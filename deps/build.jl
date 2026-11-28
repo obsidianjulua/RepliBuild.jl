@@ -87,8 +87,13 @@ end
 # Asked in a child process, never here: this process may be about to build
 # over the file, and Windows will not overwrite a DLL that a process has open.
 function library_abi()
+    # On Windows a file that is not an image is a modal "Bad Image" box in a
+    # process with the default error mode, which this child has, and the box
+    # waits for a click: SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX makes
+    # it an error the open returns (JLCSLibrary.dlopen_quiet).
     code = """
     L = Base.Libc.Libdl
+    Sys.iswindows() && ccall((:SetErrorMode, "kernel32"), UInt32, (UInt32,), 0x8001)
     h = L.dlopen(ARGS[1], L.RTLD_LAZY; throw_error = false)
     h === nothing && exit(3)
     f = L.dlsym(h, :jlcs_abi_version; throw_error = false)

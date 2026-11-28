@@ -155,6 +155,35 @@ function path(; install::Bool = true)::String
     return loc.path
 end
 
+# SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX: the loader reports a bad
+# image to the caller instead of to the screen.
+const _SEM_NO_ERROR_BOX = UInt32(0x8001)
+
+"""
+    dlopen_quiet(path, flags) -> handle or `nothing`
+
+`Libdl.dlopen(path, flags; throw_error = false)` for a file that may not be a
+library at all: a probe's open, which must come back with an answer.
+
+On Windows the loader raises a hard error for a file that is not an image
+(`STATUS_INVALID_IMAGE_NOT_MZ`), and a process with the system's default error
+mode, which is what a process started by Julia has, shows it as a modal
+"Bad Image" box and waits for a click. On a machine with nobody at it the
+probe never returns: the dev suite's `test_jlcs_abi_live.jl` sat there until
+its runner killed it, and the doctor or `Pkg.build` would on a truncated
+`libJLCS.dll`. The thread's error mode is set for the open and put back.
+"""
+function dlopen_quiet(path::AbstractString, flags::Integer)
+    Sys.iswindows() || return Libdl.dlopen(path, flags; throw_error = false)
+    old = Ref{UInt32}(0)
+    set = ccall((:SetThreadErrorMode, "kernel32"), Cint, (UInt32, Ref{UInt32}), _SEM_NO_ERROR_BOX, old) != 0
+    try
+        return Libdl.dlopen(path, flags; throw_error = false)
+    finally
+        set && ccall((:SetThreadErrorMode, "kernel32"), Cint, (UInt32, Ptr{UInt32}), old[], C_NULL)
+    end
+end
+
 """
     library_abi_version(path) -> Union{Int,Nothing}
 
@@ -166,7 +195,7 @@ tell and not a version.
 function library_abi_version(path::AbstractString)::Union{Int, Nothing}
     # The flags the `ccall`s' own open uses: the first open of a library
     # decides how its symbols bind.
-    h = Libdl.dlopen(path, Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND; throw_error = false)
+    h = dlopen_quiet(path, Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND)
     h === nothing && return nothing
     f = Libdl.dlsym(h, :jlcs_abi_version; throw_error = false)
     return f === nothing ? 0 : Int(ccall(f, Cint, ()))

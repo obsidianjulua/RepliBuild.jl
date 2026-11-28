@@ -2855,6 +2855,18 @@ changes:
   `open(path) do io … eachline(io)`, and a test closes what it opened before a
   child builds the same project (`hub_sweep.jl`'s `sweep_generators`, which made
   every Windows sweep's `clean` fail; `test_defining_headers_live.jl`).
+- **A probe's open of a file that may not be a library goes through
+  `JLCSLibrary.dlopen_quiet`.** The loader raises a hard error for a file that
+  is not an image, and a process with the system's default error mode shows
+  it as a modal "Bad Image" box and waits for a click. A process Julia
+  started has that mode; one started from an MSYS or Git shell inherits the
+  shell's and shows nothing, which is why it never appears by hand. The dev
+  suite's `test_jlcs_abi_live.jl` sat behind the box until its runner killed
+  it (2026-11-28). `library_abi_version` (the doctor, `verify_abi!`) sets the
+  thread's error mode for the open, and `deps/build.jl`'s child sets its own.
+  An unexplained Windows timeout with an empty log: enumerate the desktop's
+  windows for a `#32770` dialog owned by `csrss` before reading the test.
+  (`test_jlcs_library.jl`, `test_deps_build_gate.jl`.)
 - **The C++ runtime is libc++ here, and a test that spells libstdc++'s answer
   is red.** Its names are `std::__1::…`, its members `__data_`/`__size_` where
   libstdc++ has `_M_len`/`_M_str`, a `string_view` is {pointer, length} and a
