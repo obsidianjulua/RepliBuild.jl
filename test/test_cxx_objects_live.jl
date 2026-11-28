@@ -66,17 +66,29 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
     code = read(wrapper, String)
     body(f) = [String(m.match) for m in eachmatch(Regex("\\nfunction $f\\(.*?\\nend", "s"), code)]
 
+    # No C++ runtime's answer is written below. A std::list's function is
+    # tagged by libstdc++ (`own_Shape_chain_abi_cxx11`) and not by libc++, and
+    # a container's size is the runtime's (a std::map is 48 bytes in
+    # libstdc++, 24 in libc++): the name is read off the wrapper, and each
+    # size off what the build's compiler said (`ownership.types`).
+    chain = let m = match(r"\nfunction (own_Shape_chain\w*)\(", code)
+        m === nothing ? "own_Shape_chain" : String(m.captures[1])
+    end
+    own_types = RepliBuild._read_json(joinpath(dirname(wrapper), "compilation_metadata.json"))["ownership"]["types"]
+    bytes_of(prefix) = (ks = [k for k in keys(own_types) if startswith(k, prefix)];
+                        length(ks) == 1 ? "NTuple{$(own_types[ks[1]]["size"]), UInt8}" : "no single type $prefix")
+
     @testset "the wrapper" begin
         # Held in place: the storage, born once C++ has built into it.
-        held = ("own_iota" => "NTuple{24, UInt8}", "own_Shape_points" => "NTuple{24, UInt8}",
-                "own_Shape_index" => "NTuple{48, UInt8}", "own_Shape_chain_abi_cxx11" => "NTuple{24, UInt8}",
-                "own_Shape_boxed" => "NTuple{8, UInt8}", "own_Shape_tracked" => "Tracked",
+        held = ("own_iota" => bytes_of("vector<int"), "own_Shape_points" => bytes_of("vector<int"),
+                "own_Shape_index" => bytes_of("map<int, int"), chain => bytes_of("list<int"),
+                "own_Shape_boxed" => bytes_of("unique_ptr<own::Tracked"), "own_Shape_tracked" => "Tracked",
                 "own_Shape_token" => "Token", "own_Shape_broken" => "Tracked")
         for (f, T) in held
             b = body(f)
             @test (f, length(b)) == (f, 1)
             isempty(b) && continue
-            @test (f, occursin(Regex("_rb_ret = RepliBuild\\.CxxObjects\\.slot\\($(replace(T, "{" => "\\{", "}" => "\\}")), _RB_OWN_\\d+, LIBRARY_PATH\\)"), b[1])) == (f, true)
+            @test (f, occursin("_rb_ret = RepliBuild.CxxObjects.slot($T, _RB_OWN_", b[1])) == (f, true)
             @test (f, occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", b[1])) == (f, true)
             @test (f, occursin("slot_value", b[1])) == (f, false)
         end
@@ -102,10 +114,10 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
         # A reference to a class a return hands back as the object takes the object.
         @test length(body("own_peek")) == 2
         @test any(b -> occursin("RepliBuild.CxxObjects.Owned{Tracked}", b), body("own_peek"))
-        @test occursin("RepliBuild.CxxObjects.Owned{NTuple{8, UInt8}}", only(body("own_boxed_value")))
+        @test occursin("RepliBuild.CxxObjects.Owned{$(bytes_of("unique_ptr<own::Tracked"))}", only(body("own_boxed_value")))
         # One constant per kind a call site names, each defined once.
         named = sort!(unique(String[m.match for m in eachmatch(r"\b_RB_OWN_\d+\b", join(vcat((body(String(f)) for f in
-                    ("own_iota", "own_Shape_points", "own_Shape_index", "own_Shape_chain_abi_cxx11", "own_Shape_boxed",
+                    ("own_iota", "own_Shape_points", "own_Shape_index", chain, "own_Shape_boxed",
                      "own_Shape_tracked", "own_Shape_token", "own_Shape_take", "own_Shape_see", "own_Shape_redeem"))...)))]))
         defined = String[m.captures[1] for m in eachmatch(r"^const (_RB_OWN_\d+) = RepliBuild\.CxxObjects\.Kind\("m, code)]
         @test length(named) == 6                       # vector, map, list, unique_ptr, Tracked, Token

@@ -56,4 +56,13 @@ void own_make_tracked(void* out, int v) { ::new (out) own::Tracked(v); }
 int own_tracked_value(const void* p) { return static_cast<const own::Tracked*>(p)->value(); }
 void own_make_points(void* out, int n) { ::new (out) std::vector<int>(own::iota(n)); }
 long own_points_sum(const void* p) { return own::sum(*static_cast<const std::vector<int>*>(p)); }
+int own_sizeof(int which) {
+    switch (which) {
+        case 0: return (int)sizeof(std::vector<int>);
+        case 1: return (int)sizeof(std::map<int, int>);
+        case 2: return (int)sizeof(std::list<int>);
+        case 3: return (int)sizeof(std::unique_ptr<own::Tracked>);
+        default: return -1;
+    }
+}
 }

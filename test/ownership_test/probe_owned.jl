@@ -31,6 +31,15 @@ live() = M.own_live_count()
 # Everything unreachable is collected and its finalizer run.
 collect_all() = (for _ in 1:4; GC.gc(true); end; nothing)
 
+# `own::Shape::chain` returns a std::list, which libstdc++ tags: the wrapper
+# names it `own_Shape_chain_abi_cxx11` there and `own_Shape_chain` under libc++.
+const chain = getfield(M, first(n for n in names(M; all = true) if startswith(String(n), "own_Shape_chain")))
+# A standard type held in place: the object, in storage of the size the
+# LIBRARY says the type has (`own_sizeof`: 0 vector, 1 map, 2 list, 3
+# unique_ptr). No size is written here: a std::map is 48 bytes in libstdc++
+# and 24 in libc++.
+held(x, which) = x isa Owned && x[] isa (NTuple{N, UInt8} where N) && sizeof(x[]) == M.own_sizeof(which)
+
 # A Shape to call the member functions on: its constructor builds it in
 # storage the probe holds for the whole run.
 const SHAPE = Ref{M.Shape}()
@@ -42,10 +51,11 @@ M.own_Shape_Shape(SHAPE)
 # with nothing to end is the plain value it was.
 probe("returns_are_held_or_plain") do p
     v = M.own_iota(4)
-    check(p, "a vector", v isa Owned{NTuple{24, UInt8}}, true)
-    check(p, "a map", M.own_Shape_index(SHAPE, 3) isa Owned{NTuple{48, UInt8}}, true)
-    check(p, "a list", M.own_Shape_chain_abi_cxx11(SHAPE, 3) isa Owned{NTuple{24, UInt8}}, true)
-    check(p, "a unique_ptr", M.own_Shape_boxed(SHAPE, 1) isa Owned{NTuple{8, UInt8}}, true)
+    check(p, "a vector", held(v, 0), true)
+    check(p, "a map", held(M.own_Shape_index(SHAPE, 3), 1), true)
+    check(p, "a list", held(chain(SHAPE, 3), 2), true)
+    check(p, "a unique_ptr", held(M.own_Shape_boxed(SHAPE, 1), 3), true)
+    check(p, "the library's sizes are sizes", all(i -> M.own_sizeof(i) > 0, 0:3), true)
     check(p, "a class with a destructor", M.own_Shape_tracked(SHAPE, 1) isa Owned{M.Tracked}, true)
     check(p, "a class that cannot be copied", M.own_Shape_token(SHAPE, 1) isa Owned{M.Token}, true)
     check(p, "a copy constructor and nothing to end", M.own_Shape_copied(SHAPE) isa M.Copied, true)
@@ -61,8 +71,8 @@ collect_all()
 probe("held_objects_read_right") do p
     check(p, "sum of a vector", M.own_sum(M.own_iota(100)), 4950)
     check(p, "the last key of a map", M.own_map_last(M.own_Shape_index(SHAPE, 40)), 40)
-    check(p, "a walk to the end of a list", M.own_list_sum(M.own_Shape_chain_abi_cxx11(SHAPE, 100)), 5050)
-    check(p, "an empty list", M.own_list_sum(M.own_Shape_chain_abi_cxx11(SHAPE, 0)), 0)
+    check(p, "a walk to the end of a list", M.own_list_sum(chain(SHAPE, 100)), 5050)
+    check(p, "an empty list", M.own_list_sum(chain(SHAPE, 0)), 0)
     check(p, "a class through its own method", M.own_Tracked_value(M.own_Shape_tracked(SHAPE, 17)), 17)
     check(p, "a unique_ptr by reference", M.own_boxed_value(M.own_Shape_boxed(SHAPE, 23)), 23)
     # `Ref(x)`, the manual's way while a container was its bytes, still passes the object.
@@ -210,7 +220,7 @@ collect_all()
 
 # What is not that type is refused before any call.
 probe("another_type_is_refused") do p
-    argerr(p, "a list where a vector is taken", () -> M.own_Shape_take(SHAPE, M.own_Shape_chain_abi_cxx11(SHAPE, 3)), "by value")
+    argerr(p, "a list where a vector is taken", () -> M.own_Shape_take(SHAPE, chain(SHAPE, 3)), "by value")
     e = raised(() -> M.own_Shape_take(SHAPE, 3))
     check(p, "an integer", e isa MethodError, true)
     e = raised(() -> M.own_Shape_see(SHAPE, M.own_iota(3)))

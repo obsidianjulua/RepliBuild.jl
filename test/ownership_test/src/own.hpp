@@ -86,4 +86,9 @@ void own_make_tracked(void* out, int v);
 int own_tracked_value(const void* p);
 void own_make_points(void* out, int n);
 long own_points_sum(const void* p);
+// The library's own `sizeof` of each standard type it returns (0 vector, 1 map,
+// 2 list, 3 unique_ptr): what a test compares a held object's size with, so it
+// states no C++ runtime's answer (a std::map is 48 bytes in libstdc++, 24 in
+// libc++).
+int own_sizeof(int which);
 }

@@ -110,7 +110,10 @@ end
 # call. It is the C++ object, held where C++ built it (2026-11-27), so its
 # destructor runs: a thousand of them, short and on the heap, are ended.
 probe("wstring_is_held_not_decoded") do p
-    check(p, "wide_str type", typeof(M.wide_str_abi_cxx11(3)), RepliBuild.CxxObjects.Owned{NTuple{32,UInt8}})
+    # Its size is the C++ runtime's (32 bytes in libstdc++, 24 in libc++): read off the build.
+    wkey = only(k for k in keys(RA) if startswith(k, "basic_string<wchar_t"))
+    wbytes = Int(RepliBuild.JLCSIRGenerator.FunctionGen._parse_num(RA[wkey]["byte_size"]))
+    check(p, "wide_str type", typeof(M.wide_str_abi_cxx11(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
     src = read(wrapper, String)
     occursin(r"# std::string `basic_string<wchar_t[^`]*` returned as the C\+\+ object, not read into a String: its character type is `wchar_t`", src) ||
         push!(p, "no wchar_t reason beside wide_str's call")
