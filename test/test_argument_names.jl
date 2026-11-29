@@ -214,7 +214,7 @@ end
     @testset "the C++ generator" begin
         cfg = _an_config("cpp")
         tracked = Dict{String,Any}("kind" => "class", "byte_size" => "0x8", "scope" => "",
-            "members" => Any[Dict{String,Any}("name" => "v", "c_type" => "long", "julia_type" => "Clong",
+            "members" => Any[Dict{String,Any}("name" => "v", "c_type" => "long long", "julia_type" => "Clonglong",
                                               "offset" => "0x0", "size" => 8)])
         fns = Any[
             # Through a thunk (not noexcept) and through a plain call (noexcept and nounwind).
