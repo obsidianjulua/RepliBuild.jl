@@ -18,7 +18,8 @@
  * A union is bytes to Julia whatever it holds, so the same goes for it:
  *
  *   union fu    { float f; double d; };     XMM0
- *   union mixed { long n; struct { long a; float b; } s; };    RDI, XMM0
+ *   union mixed { long long n; struct { long long a; float b; } s; };
+ *                                           RDI, XMM0
  *   union iu    { int i; float f; };        RDI: an integer member wins
  *
  * Each function answers with its record's members as decimal digits. */
@@ -37,7 +38,7 @@ struct ff { float a; float b; };
 struct big { float a; double b; double c; };
 
 union fu { float f; double d; };
-union mixed { long n; struct { long a; float b; } s; };
+union mixed { long long n; struct { long long a; float b; } s; };
 union iu { int i; float f; };
 
 struct fd give_fd(float a, double b);

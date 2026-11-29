@@ -4138,6 +4138,14 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # byte blobs, and field-emitted ones (see the dispatch decision).
     _blob_names = @isdefined(blob_struct_names) ? union(blob_struct_names, sse_bytes_struct_names) :
                   Set{String}()
+    # The padding the structs of fields above hold as bytes, read off their
+    # text (`emitted_pad_ranges`), for the gate's padding question
+    # (`_plain_call_refusal`): the name a record is emitted under is the one
+    # `_crosses_small_blob` asks for.
+    _pad_ranges = emitted_pad_ranges(join(struct_chunks), dwarf_structs,
+        key -> replace(replace(replace(_sanitize_cpp_type_name(String(key)), "*" => "Ptr"), "&" => "Ref"),
+                       r"[^a-zA-Z0-9_]" => "_");
+        skip = _blob_names)
 
     # A parameter's `ccall` type, from its metadata julia_type. The parameter
     # loop below spells each parameter so, and a callback's `@cfunction`
@@ -4361,7 +4369,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # A `std::string` the wrapper builds for a parameter (`_string_param_plan`)
         # is passed by address and ended after the call in the Tier 2 body; a
         # `noexcept` function taking one goes there too, so the body is one.
-        use_mlir_dispatch = !is_ccall_safe(func, dwarf_structs; record_abi=record_abi) ||
+        # A record whose padding the Julia struct holds as bytes where C has
+        # a float or no register goes there too (`pad_ranges`).
+        use_mlir_dispatch = !is_ccall_safe(func, dwarf_structs; record_abi=record_abi, pad_ranges=_pad_ranges) ||
                             _crosses_small_blob(func, dwarf_structs, record_abi, _blob_names) ||
                             any(p -> _string_param_plan(String(get(p, "c_type", "")), record_abi) isa Tuple,
                                 func["parameters"])
@@ -4522,6 +4532,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # ...and so is a fixed parameter the type map does not know.
             va_fixed = [p for p in params if get(p, "name", "") != "varargs..."]
             va_unmapped = _unmapped_crossings(va_fixed, String[String(get(p, "julia_type", "Any")) for p in va_fixed])
+            # ...and so is anything a fixed parameter or the return crosses by
+            # value that the plain path sends to a thunk: no thunk makes a
+            # variadic call (`vararg_crossing_refusals`). This path had no
+            # verdict on a record at all, and `take_fd_and(struct fd, int, ...)`
+            # read its count from the wrong register (2026-11-28).
+            va_byvalue = vararg_crossing_refusals(func, dwarf_structs; record_abi = record_abi,
+                                                  pad_ranges = _pad_ranges)
             va_code, va_exports = generate_vararg_wrappers(
                 func_name, mangled, va_julia_name,
                 params, return_type, overloads,
@@ -4529,7 +4546,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 cstring_free=get(config.wrap.cstring_owned, func_name, ""),
                 conflicts=JLCSIRGenerator.FunctionGen.conflict_crossings(func, dwarf_structs),
                 trap=!isempty(va_x87) ? (n -> _x87_trap_body(n, va_x87)) :
-                     !isempty(va_unmapped) ? (n -> _unmapped_trap_body(n, va_unmapped)) : nothing
+                     !isempty(va_unmapped) ? (n -> _unmapped_trap_body(n, va_unmapped)) :
+                     !isempty(va_byvalue) ? (n -> _vararg_byvalue_trap_body(n, va_byvalue)) : nothing
             )
             push!(func_chunks, va_code)
             append!(exports, va_exports)

@@ -1974,10 +1974,13 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
     #     several types share (`conflicts`, from `FunctionGen.conflict_crossings`):
     #     every @ccall below would declare whichever definition the metadata kept;
     #   * `trap`, the generator's own verdict on the fixed parameters and the
-    #     return (`long double`, a SysV register-window blob, an over-aligned
-    #     stack slot: `GeneratorC._c_byvalue_verdict`), as a function of the
-    #     Julia name that returns the stub's body. The plain path used to be
-    #     the only one that asked (W5, 2026-10-24).
+    #     return, as a function of the Julia name that returns the stub's body:
+    #     GeneratorC's `_c_byvalue_verdict` (`long double`, a SysV
+    #     register-window blob, an over-aligned stack slot), and GeneratorCpp's
+    #     `long double`, unmapped types and `vararg_crossing_refusals` (every
+    #     value its plain path sends to a thunk, which makes no variadic call).
+    #     The plain path used to be the only one that asked (W5, 2026-10-24;
+    #     GeneratorCpp's records, 2026-11-29).
     trap_body = !isempty(conflicts) ? (n -> _conflict_trap_body(n, conflicts)) : trap
     if trap_body !== nothing
         names = vcat(julia_name, ["$(julia_name)_$(join(map(_vararg_name_part, va_types), "_"))"

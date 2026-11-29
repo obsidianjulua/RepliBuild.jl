@@ -1917,6 +1917,37 @@ the test named when you touch the area.
   the count, never `[link] optimization_level` alone. A synthetic C-linkage
   function in a test that means the ccall path states `"nounwind" => true`.
   (`test_c_linkage_unwind.jl`, devtests `test_c_linkage_unwind_live.jl`.)
+- **A C++ wrapper's variadic call passes only scalars, enums and addresses
+  by value** (2026-11-29, `vararg_crossing_refusals`). `[wrap.varargs]` is a
+  plain `@ccall` and nothing else: the dialect makes no variadic call. So a
+  fixed parameter or return the non-variadic path would send to a thunk (a
+  record, a union, an empty class, a class passed through a temporary, a
+  standard-library container, a SIMD vector, a 128-bit integer, a type the
+  table does not lay out) is a refusal naming the type and why, under every
+  name the path defines, on every host. The reasons the gate shares are one
+  function, `_plain_call_refusal`, which `is_ccall_safe` asks too: a new kind
+  of value no plain call carries goes there, and both paths see it. The
+  variadic path proves no record, so it refuses even one a plain call would
+  carry; no Hub C++ variadic function crosses one. A function crossing only
+  scalars, enums and addresses is emitted byte for byte as before.
+  (`test_cpp_varargs_byvalue.jl`, devtests `test_cpp_varargs_byvalue_live.jl`.)
+- **A C++ function crossing a small record whose padding the Julia struct
+  holds as bytes takes its thunk on SysV** (2026-11-29, the padding question
+  in `_plain_call_refusal`). GeneratorCpp emits `struct fd { float a; double
+  b; }` with `_pad_0::NTuple{4, UInt8}`, which `ccall` classes INTEGER where C
+  has SSE: a `noexcept` `take_fd` returned 0.0 for 17.5. The gate asks the C
+  generator's own question, `_c_padding_misstated` (in `GeneratorC.jl`; both
+  generators call it, so it stays callable by that name), of the padding the
+  emitted text holds (`emitted_pad_ranges`: the structs read off
+  `struct_chunks`, a held record's padding added at its member), against the
+  record's eightbyte classes (`sysv_record_abi`), for a return and a
+  parameter, at 16 bytes or less. Win64 and AAPCS64 pass these by size and
+  are not asked. Only the tier moves: no struct changes, and a struct with no
+  padding field where the record has a gap is a plain call again. Without
+  `pad_ranges` the gate does not ask, so a new C++ call site of
+  `is_ccall_safe` passes it. A union by value, or a record holding one, was
+  already the thunk's (`_is_struct_unsafe`). No Hub C++ function moved.
+  (`test_cpp_padding_class.jl`, devtests `test_cpp_padding_class_live.jl`.)
 
 ### JLCS dialect and ABI
 
@@ -3268,30 +3299,22 @@ Where the time goes was measured on Jolt, the largest Hub package
     family is a directory.
 
   (`test_cpp_type_matrix_tool.jl`.)
-- **A C++ wrapper's variadic call has no verdict on its fixed arguments**
-  (found 2026-11-28). GeneratorCpp's `[wrap.varargs]` interception hands
-  `generate_vararg_wrappers` only the `long double` and unmapped-type traps:
-  a record by value goes into the `@ccall` as Julia's own lowering places
-  it, whatever C does. `double take(struct fd r, int n, ...)` with
-  `struct fd { float a; double b; }`, compiled as C++, reads `n` from the
-  wrong register and runs off its argument list (a segmentation fault;
-  `test/padding_class_test` built as C++ is the reproduction, and its probe
-  runs that case for the C wrapper alone). GeneratorC's path takes
-  `_c_byvalue_verdict`; the C++ one needs the thunk generator's
-  `by_value_crossing` answer, or a refusal.
-- **A C++ wrapper's `ccall` path misplaces a small record with padding
-  beside a `float`** (found 2026-11-29). GeneratorCpp writes the padding
-  fields the C generator now leaves out (`fd` is `a::Cfloat; _pad_0;
-  b::Cdouble`), and a `noexcept` or C-linkage `nounwind` function crossing
-  it by value takes `ccall`: `is_ccall_safe` sees a natural layout, and
-  `_crosses_small_blob` reads only member fields written as bytes, never the
-  padding fields. `double take(struct fd) noexcept` read 0.0 and the
-  returning twin gave garbage, with no error. Either route such a function
-  to the thunk (count the padding fields with `_c_padding_misstated`) or
-  leave the padding out with the C generator's decision, shared through
-  `Utils.jl`; a record that cannot drop its padding needs the routing
-  either way. `test/padding_class_test` as C++ does not show it: its
-  functions are not `noexcept`.
+- **What a C++ variadic call still does not ask** (2026-11-29): whether the
+  function may throw (a throw through its `@ccall` is `std::terminate`; the
+  non-variadic path sends such a function to a thunk), and whether it is
+  virtual (the `@ccall` names the symbol, so a virtual variadic member is
+  called statically). Neither is a by-value question, and refusing a
+  function that may throw would refuse every Hub variadic: none is
+  `noexcept`.
+- **A C++ wrapper still writes the padding fields a C wrapper leaves out**
+  (2026-11-29). `struct fd { float a; double b; }` is `a::Cfloat;
+  b::Cdouble` from GeneratorC and `a; _pad_0; b` from GeneratorCpp. Every
+  call is right, since the C++ gate sends such a crossing to its thunk, so
+  what differs is the field list and the positional constructor between the
+  two wrappers of one header, and across a graph that imports the type.
+  Dropping them in C++ means moving `_c_padding_fields_dropped` and its two
+  helpers to `Utils.jl` and asking them in GeneratorCpp's field loop. It
+  changes C++ struct field lists, so it is John's call.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25 and 2026-11-10). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,
