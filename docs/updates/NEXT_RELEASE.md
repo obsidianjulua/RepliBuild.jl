@@ -145,7 +145,8 @@ to 120.
       check is red today and needs its decision first.
 - [ ] **The release notes say what a user upgrading must do:**
   - a package with compiled thunks is wrapped again, because the library's
-    name changed;
+    name changed, and because thunks compiled before the register-slot fix
+    keep the old code;
   - a Julia string is refused where a function may write into it, and a
     byte buffer is passed there;
   - thread-local globals and the two by-value return fixes reach a package
@@ -155,6 +156,12 @@ to 120.
     (`x[]` is the bytes it used to return), and a by-value parameter gets a
     copy;
   - `clean` keeps downloaded sources.
+- [ ] **A libJLCS with the register-slot fix is published**: a new release
+      of the same dialect number, and an `Artifacts.toml` that names it. The
+      published 3.0.1 stores a record that is longer than its registers past
+      its stack slot (found 2026-11-29), and it is the library an install
+      with no local build loads. The fix in `src/mlir` reaches only a local
+      build until then.
 - [ ] `CHANGELOG.md`'s section is compiled from the merged pull requests'
       `## Changelog` headings, after the sweep's own fixes have landed.
 - [ ] The version number is chosen (John) and `Project.toml` carries it.
