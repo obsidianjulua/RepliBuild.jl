@@ -1492,6 +1492,17 @@ the test named when you touch the area.
   parameter type through `_as_declared`, a table of the names the sanitizer
   changes. A raw keyword (`baremodule`) in a ccall type position fails the parse
   (abi_fuzz I1). (`test_c_sret_classification.jl`.)
+  **The declaration follows the same rule, for an enum too** (2026-11-28).
+  GeneratorC declared an enum under the library's spelling while every use
+  spelled the sanitizer's: an enum named `quote` or `__` did not parse or
+  load, and one whose name the sanitizer only shortens
+  (`ma_dr_wav__metadata_parser_stage`) left its uses naming an empty stand-in
+  struct. So four enum types of the Hub changed name on a re-wrap (curl's
+  `_socket_type`, miniaudio's and raylib's `…_metadata_parser_stage`, sundials'
+  `SUNErrCode`); their enumerators did not. A bitfield record's getters spell
+  a member's type through the same table (`_as_declared` in GeneratorC, the
+  key's sanitized name in GeneratorCpp), and a new emitter that writes a
+  member's or a parameter's type does too. (`test_identifier_names.jl`.)
 - Only **ccall type positions** resolve eagerly, so an undeclared type there kills
   the module; `_assert_wrapper_loadable` checks exactly those, and refuses a C
   array spelling (`float[4]`, a vector's DWARF name) there like an undefined
@@ -1746,6 +1757,41 @@ the test named when you touch the area.
   every library that has one. A new emitter goes through
   `_julia_function_name` / `_screened_function_name`, never around them.
   (`test_name_screen.jl`, devtests `test_name_screen_live.jl`.)
+  What it also asks and reads since 2026-11-28 (abi_fuzz's identifier mode;
+  `test_identifier_names.jl`, devtests `test_identifier_names_live.jl`):
+  - **A name Julia lets no module bind** (`_bindable_name`: `ccall`,
+    `cglobal`, as a constant, a struct or a primitive type) moves in any
+    text: an enumerator to `<enum>_<name>`, a record or enum to `c_<name>`.
+  - **A docstring on a method names `Tuple`, `Union` and `Any` in the module
+    it is in** (`_doc_signature_refs`, read off the expansion of `Core.@doc`):
+    no reading of the text shows them, and a library `struct Tuple` or an
+    enumerator `Union` made every documented function an error at load.
+  - **A type beside a function of its name that is the wrapper's own moves**
+    (`_own_function_clashes`: the function comes before the type, or the type
+    is an enum, or one method is defined twice). `_own_binding_beside` lets a
+    function stand beside a type because a method beside a type is its
+    constructor; `struct _check_build_identity` showed where that is wrong. A
+    helper written after a struct with a signature of its own
+    (`struct_size(name)` beside a `struct struct_size`) is left: both answer.
+  - **A function's own argument or local must not be the name of a type it
+    writes** (`_local_type_shadows`, the uses' `shadows`): in
+    `getproperty(x::T, s::Symbol)`, `Ptr{x}` is the argument. The type moves
+    (`union x_`, declared `x`, becomes `c_x`), also where the sanitizer had
+    named it (`_NameScreen.respelled`). The accessor emitters' own arguments
+    are `x`, `s`, `u` and `v`, so a library type of one of those names is
+    what this moves. No Hub wrapper has such a function.
+  - The name a moved type is reported and declared under is the sanitizer's
+    reading of `c_<name>`, and one more `c_` while that is taken: a trailing
+    `_` does not survive the sanitizer.
+- **A field the generator adds takes a name beside the library's members, and
+  a member's name is one Julia parses** (2026-11-28). C lets a member be
+  called `_pad_0`, `_pad_tail` or `baremodule`. The padding fields go through
+  `_own_field_name`; `make_c_identifier` and `make_cpp_identifier` keep their
+  word lists as they were (consumers read those field and argument names) and
+  ask `_reserved_word` for what the lists lack. The build's made-up name for a
+  nameless member (`_anon1`) steps aside the same way for a member of that
+  name (`Compiler`, needs a rebuild); generators find such a member by its
+  `anonymous_member` mark, never by the name.
 - **A parameter's name is one its function can be written with**
   (2026-11-28, `Wrapper._argument_name`, `_argument_reads_as_itself`). Inside
   a wrapper function the library's parameter name means the argument, so
