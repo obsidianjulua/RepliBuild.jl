@@ -925,11 +925,18 @@ the members alone. So where the padding shares an eightbyte with nothing but
 RDI), and where it fills an eightbyte no member is in, C passes one register
 fewer (`struct { int a; char b[3]; char c; int : 7; }`). Padding beside an
 integer member is INTEGER on both views.
+
+`ret`: the record is a return. C then leaves the register of a padding-only
+eightbyte unset and Julia reads it into the padding, which nobody reads: only
+a class that differs is a misstatement there.
 """
-function _c_padding_misstated(pad_ranges, classes::Union{AbstractVector,Nothing})::Bool
+function _c_padding_misstated(pad_ranges, classes::Union{AbstractVector,Nothing}; ret::Bool = false)::Bool
     (classes === nothing || isempty(pad_ranges)) && return false
     for r in pad_ranges, k in (first(r) >> 3):(last(r) >> 3)
-        (k + 1 <= length(classes) ? classes[k + 1] : :none) === :int || return true
+        class = k + 1 <= length(classes) ? classes[k + 1] : :none
+        class === :int && continue
+        (ret && class === :none) && continue
+        return true
     end
     return false
 end
@@ -1318,6 +1325,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # - resolved_layouts: julia struct name => (byte_size, alignment) for every
     #   struct emitted with VERIFIED named fields (eligible as inline members
     #   and ABI-exact for by-value crossings)
+    # - blob_struct_sizes/float_risk also hold the named unions (bytes too).
     # - blob_struct_names/sizes/float_risk: structs that stayed opaque byte
     #   blobs; ≤16B float-bearing blobs may not cross the SysV ABI by value
     resolved_layouts = Dict{String,Tuple{Int,Int}}()
@@ -2001,6 +2009,16 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     $julia_struct_name() = $julia_struct_name(ntuple(i -> 0x00, $byte_size))
 
                     """)
+                    # A union is bytes too, and crosses by value as they do: the
+                    # by-value verdict asks its size and whether a member is a
+                    # float, as it asks a blob's. Left out of these tables, a
+                    # union with a `float` in an eightbyte of its own, or with an
+                    # unaligned member (`#pragma pack`), was passed in general
+                    # registers where C reads an SSE register or the stack. Not
+                    # in `blob_struct_names`: its field is `data`, and the
+                    # accessors of a blob are not its own.
+                    blob_struct_sizes[julia_struct_name] = byte_size
+                    blob_float_risk[julia_struct_name] = _struct_has_float_member(struct_name, dwarf_structs)
 
                     # Collect all struct names being generated for reference
                     known_struct_names = Set{String}()
@@ -3106,7 +3124,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         let _rjt = String(get(return_type, "julia_type", "Any")),
             _rct = String(strip(replace(String(get(return_type, "c_type", "void")), r"\bconst\b" => "")))
             _rname = _rjt == "Any" ? _sanitize_c_type_name(_rct) : _rjt
-            if _rname in blob_struct_names && 1 <= get(blob_struct_sizes, _rname, 0) <= _c_class_window(abi)
+            if haskey(blob_struct_sizes, _rname) && 1 <= get(blob_struct_sizes, _rname, 0) <= _c_class_window(abi)
                 _rsz = blob_struct_sizes[_rname]
                 _rinfo = get(dwarf_structs, _rct, nothing)
                 _rkey = _rinfo !== nothing ? _rct : _fuzzy_dwarf_lookup(_rct, dwarf_structs)
@@ -3161,7 +3179,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             return _c_blob_param_misclassified(get(blob_struct_sizes, jname, 0), _rec_unaligned(info); abi)
         end
         for _pt in param_types
-            if _pt in blob_struct_names && 1 <= get(blob_struct_sizes, _pt, 0) <= _c_class_window(abi) &&
+            if haskey(blob_struct_sizes, _pt) && 1 <= get(blob_struct_sizes, _pt, 0) <= _c_class_window(abi) &&
                (_c_register_class_misstated(blob_struct_sizes[_pt], get(blob_float_risk, _pt, true); abi,
                                             hfa = _rec_hfa(get(_unaligned_bdk, _pt, _pt)),
                                             sysv_classes = _rec_sysv_classes(get(_unaligned_bdk, _pt, _pt))) ||
@@ -3183,15 +3201,15 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         # no padding.
         pad_offenders = String[]
         if abi === :sysv
-            _pads_misstated = function (jname)
+            _pads_misstated = function (jname; ret::Bool = false)
                 ranges = get(explicit_pads, jname, nothing)
                 (ranges === nothing || !(1 <= get(resolved_layouts, jname, (0, 0))[1] <= 16)) && return false
-                return _c_padding_misstated(ranges, _rec_sysv_classes(get(_unaligned_bdk, jname, jname)))
+                return _c_padding_misstated(ranges, _rec_sysv_classes(get(_unaligned_bdk, jname, jname)); ret)
             end
             let _rjt = String(get(return_type, "julia_type", "Any")),
                 _rct = String(strip(replace(String(get(return_type, "c_type", "void")), r"\bconst\b" => "")))
                 _rn = _rjt == "Any" ? _sanitize_c_type_name(_rct) : _rjt
-                _pads_misstated(_rn) && push!(pad_offenders, "returns `$_rn` by value")
+                _pads_misstated(_rn; ret = true) && push!(pad_offenders, "returns `$_rn` by value")
             end
             for _pt in unique(param_types)
                 _pads_misstated(_pt) && push!(pad_offenders, "takes `$_pt` by value")

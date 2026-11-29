@@ -19,6 +19,20 @@ double take_fd_and(struct fd r, int n, ...)
     return total;
 }
 
+double take_fu(union fu u) { return 2 * u.d; }
+union fu give_fu(double d) { union fu u; u.d = d; return u; }
+double take_mixed(union mixed u) { return 10 * u.s.a + u.s.b; }
+
+struct tail give_tail(int a, int c)
+{
+    struct tail r;
+    r.a = a;
+    r.b[0] = r.b[1] = r.b[2] = 0;
+    r.c = (char)c;
+    return r;
+}
+int take_iu(union iu u) { return u.i + 1; }
+union iu give_iu(int i) { union iu u; u.i = i; return u; }
 struct id give_id(int a, double b) { struct id r; r.a = a; r.b = b; return r; }
 double take_id(struct id r) { return 10 * r.a + r.b; }
 struct di give_di(double a, int b) { struct di r; r.a = a; r.b = b; return r; }

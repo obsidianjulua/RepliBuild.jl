@@ -61,7 +61,8 @@ function check(p, what, got, want; padded::Bool)
         ok || push!(p, "$what = $(repr(v)), not $(repr(want))")
     elseif kind === :refused
         (padded && REFUSES) || push!(p, "$what was refused: $(first(v, 120))")
-        occursin("padding", v) || push!(p, "$what: the refusal does not say why: $(first(v, 120))")
+        (occursin("padding", v) || occursin("byte blob", v)) ||
+            push!(p, "$what: the refusal does not say why: $(first(v, 120))")
     else
         push!(p, "$what threw $(first(replace(v, '\n' => ' '), 200))")
     end
@@ -84,6 +85,14 @@ probe("padding_no_member_is_in") do p
     check(p, "take_tail(tail(1), tail(2, 3))", outcome(G.take_tail, t(1, 0), t(2, 3)), 123; padded = true)
 end
 
+probe("a_union_with_a_float_of_its_own") do p
+    check(p, "take_fu(fu(2.5))", outcome(G.take_fu, rec(G.fu, 0 => 2.5)), 5.0; padded = true)
+    check(p, "take_mixed(mixed(3, 2.5))", outcome(G.take_mixed, rec(G.mixed, 0 => Clong(3), 8 => 2.5f0)), 32.5; padded = true)
+    got = outcome(G.give_fu, 2.5)
+    got[1] === :value && (got = (:value, at(got[2], Cdouble, 0)))
+    check(p, "give_fu(2.5)", got, 2.5; padded = true)
+end
+
 # The C wrapper only. A C++ wrapper's variadic call is a `@ccall` with no
 # verdict on its fixed arguments at all, whatever the record (CLAUDE.md, Open
 # problems): this one read the count from the wrong register and ran off its
@@ -102,7 +111,12 @@ probe("records_julia_and_c_agree_on") do p
     check(p, "take_di", outcome(G.take_di, rec(G.di, 0 => 1.5, 8 => Cint(4))), 19.0; padded = false)
     check(p, "take_ff", outcome(G.take_ff, rec(G.ff, 0 => 1.5f0, 4 => 2.5f0)), 17.5; padded = false)
     check(p, "take_big", outcome(G.take_big, rec(G.big, 0 => 1f0, 8 => 2.0, 16 => 3.0)), 123.0; padded = false)
+    # A union an integer member decides, and a return with padding alone in
+    # its second eight bytes.
+    check(p, "take_iu(iu(41))", outcome(G.take_iu, rec(G.iu, 0 => Cint(41))), 42; padded = false)
     for (what, got, want) in (
+            ("give_iu(7)", outcome(G.give_iu, 7), r -> at(r, Cint, 0) == 7),
+            ("give_tail(5, 6)", outcome(G.give_tail, 5, 6), r -> (at(r, Cint, 0), at(r, Cchar, 7)) == (5, 6)),
             ("give_id(3, 2.5)", outcome(G.give_id, 3, 2.5), r -> (at(r, Cint, 0), at(r, Cdouble, 8)) == (3, 2.5)),
             ("give_di(1.5, 4)", outcome(G.give_di, 1.5, 4), r -> (at(r, Cdouble, 0), at(r, Cint, 8)) == (1.5, 4)),
             ("give_ff(1.5, 2.5)", outcome(G.give_ff, 1.5f0, 2.5f0), r -> (at(r, Cfloat, 0), at(r, Cfloat, 4)) == (1.5f0, 2.5f0)),

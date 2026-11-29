@@ -15,6 +15,12 @@
  * in a general register. The others have padding beside an integer, or
  * none, or are too large for registers: Julia and C agree on them.
  *
+ * A union is bytes to Julia whatever it holds, so the same goes for it:
+ *
+ *   union fu    { float f; double d; };     XMM0
+ *   union mixed { long n; struct { long a; float b; } s; };    RDI, XMM0
+ *   union iu    { int i; float f; };        RDI: an integer member wins
+ *
  * Each function answers with its record's members as decimal digits. */
 #ifndef PADDING_CLASS_PADS_H
 #define PADDING_CLASS_PADS_H
@@ -30,6 +36,10 @@ struct di { double a; int b; };
 struct ff { float a; float b; };
 struct big { float a; double b; double c; };
 
+union fu { float f; double d; };
+union mixed { long n; struct { long a; float b; } s; };
+union iu { int i; float f; };
+
 struct fd give_fd(float a, double b);
 double take_fd(struct fd r);
 double take_fd_ptr(const struct fd *r);
@@ -40,6 +50,15 @@ double take_outer(struct outer o);
 /* Variadic: `n` more ints follow. */
 double take_fd_and(struct fd r, int n, ...);
 
+double take_fu(union fu u);
+union fu give_fu(double d);
+double take_mixed(union mixed u);
+
+/* A return whose spare eight bytes are padding alone: C leaves that register
+ * unset, and nobody reads the padding. */
+struct tail give_tail(int a, int c);
+int take_iu(union iu u);
+union iu give_iu(int i);
 struct id give_id(int a, double b);
 double take_id(struct id r);
 struct di give_di(double a, int b);

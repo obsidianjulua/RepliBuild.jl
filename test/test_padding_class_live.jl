@@ -83,10 +83,11 @@ function padding_class_build(lang)
     return joinpath(root, "julia", lang == "c" ? "Padclassc.jl" : "Padclasscpp.jl")
 end
 
-# The functions of the wrapper whose body is the padding refusal.
+# The library's functions whose body is a refusal: the padding one, or (a
+# union) the byte blob's.
 function padding_class_refused(text)
     out = String[]
-    for m in eachmatch(r"^function (\w+)\([^\n]*\n    Base\.error\(\"ABI Safety Trap: cannot call '[^']*' through ccall\. It [^\n]*its padding in none"m, text)
+    for m in eachmatch(r"^function ((?:give|take)_\w+)\([^\n]*\n    Base\.error\(\"ABI Safety Trap: cannot call [^\n]*(its padding in none|byte-blob struct by value)"m, text)
         push!(out, String(m.captures[1]))
     end
     return sort!(unique!(out))
@@ -103,8 +104,8 @@ function padding_class_check(lang)
         if lang == "c" && RepliBuild.host_record_abi() === :sysv
             # Exactly the functions that cross one of the four shapes, or a
             # record holding one, by value; the variadic ones with them.
-            @test refused == ["give_fd", "take_df", "take_fd", "take_fd_and", "take_fd_and_Cint", "take_fp",
-                              "take_outer", "take_tail"]
+            @test refused == ["give_fd", "give_fu", "take_df", "take_fd", "take_fd_and", "take_fd_and_Cint",
+                              "take_fp", "take_fu", "take_mixed", "take_outer", "take_tail"]
         else
             # Win64 passes a record by size and AAPCS64 one that is no
             # homogeneous floating aggregate by size: Julia's struct is passed
@@ -120,8 +121,8 @@ function padding_class_check(lang)
         v = probe_verdicts(r.output)
         @test r.ok
         @test haskey(v, "PROBE_DONE")
-        cases = ["padding_beside_a_float", "padding_no_member_is_in", "through_a_pointer_it_is_right",
-                 "records_julia_and_c_agree_on"]
+        cases = ["padding_beside_a_float", "padding_no_member_is_in", "a_union_with_a_float_of_its_own",
+                 "through_a_pointer_it_is_right", "records_julia_and_c_agree_on"]
         lang == "c" && push!(cases, "the_variadic_path_takes_the_same_verdict")
         for n in cases
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
