@@ -82,6 +82,12 @@ probe("members_named_like_the_wrappers_fields") do p
     same(p, "sizeof(padded)", sizeof(G.padded), 12)
 end
 
+# A member read from a compiled function, as a caller's code reads it. A byte
+# blob's getter once read through a `Ref` nothing preserved, and from a
+# function it read a dead stack slot (right at top level, wrong here).
+member_n(k) = k.n
+member_one(x) = x.one
+
 probe("member_types_as_declared") do p
     h = G.holder_make(5, 4, G.QUOTE_C)
     same(p, "holder_sum", G.holder_sum(Ref(h)), 546)
@@ -91,12 +97,15 @@ probe("member_types_as_declared") do p
     k = G.keeps_make(7, 9)
     same(p, "keeps_sum", G.keeps_sum(Ref(k)), 79)
     same(p, "k.n", Int(k.n), 7)
+    same(p, "k.n read in a function", Int(member_n(k)), 7)
     same(p, "k.zero, as an int", int_of(k.zero), 9)
-    # The union is declared once, under one name: `x`, or `c_x` where an
-    # accessor's own argument is called `x` (the C wrapper's `getproperty`).
+    # The union is declared once, under one name: `c_x`, because an
+    # accessor's own argument is called `x` where it writes the type
+    # (`getproperty(x::keeps, s)` reads `zero` as `x(bytes)` in C++ and with
+    # `Ptr{x}` in C).
     U = typeof(G.get_zero(h))
-    same(p, "the union's name", nameof(U), lang == "c" ? :c_x : :x)
-    lang == "c" && (typeof(k.zero) === U || push!(p, "k.zero is a $(typeof(k.zero))"))
+    same(p, "the union's name", nameof(U), :c_x)
+    typeof(k.zero) === U || push!(p, "k.zero is a $(typeof(k.zero))")
 end
 
 probe("a_member_called_anon1") do p
@@ -108,6 +117,35 @@ probe("a_member_called_anon1") do p
     same(p, "the nameless member's bitfield", Int(G.get_b(inner)), 9)
     same(p, "member_offset(:anon, :_anon1)", G.member_offset(:anon, :_anon1), 0)
     same(p, "member_offset(:anon, :_anon1_)", G.member_offset(:anon, :_anon1_), 16)
+end
+
+probe("member_types_named_like_julias") do p
+    # A member whose type is the library's `struct NTuple` or `enum Ptr`.
+    x = G.boxes_make(1, 2, G.PTR_HIGH)
+    B = typeof(x)
+    same(p, "sizeof(boxes)", sizeof(B), 48)
+    same(p, "struct_size(:boxes)", G.struct_size(:boxes), 48)
+    for (m, off) in ((:one, 0), (:p, 8), (:two, 12), (:at, 32), (:tag, 40))
+        same(p, "member_offset(:boxes, :$m)", G.member_offset(:boxes, m), off)
+        same(p, "fieldoffset of $m", Int(fieldoffset(B, Base.fieldindex(B, m))), off)
+    end
+    N = typeof(x.one)
+    N <: Tuple && push!(p, "boxes.one is a $N, not the library's NTuple")
+    typeof(x.two) === NTuple{2, N} || push!(p, "boxes.two is a $(typeof(x.two))")
+    same(p, "x.one", (Int(x.one.a), Int(x.one.b)), (1, 2))
+    same(p, "x.one read in a function", (Int(member_one(x).a), Int(member_one(x).b)), (1, 2))
+    same(p, "x.two", [(Int(t.a), Int(t.b)) for t in x.two], [(2, 3), (3, 4)])
+    same(p, "x.p", x.p, G.PTR_HIGH)
+    x.p isa Integer && push!(p, "boxes.p is a $(typeof(x.p)), not the library's enum")
+    x.at isa Ptr || push!(p, "boxes.at is a $(typeof(x.at))")
+    same(p, "x.at", UInt(x.at), UInt(0))
+    same(p, "x.tag", Char(x.tag), 'k')
+    same(p, "boxes_sum(boxes_make(1, 2, PTR_HIGH))", G.boxes_sum(x), 1303)
+    # An array of the library's `struct Cint`, by value both ways.
+    r = G.pair_make(5, 6)
+    same(p, "sizeof(pair_of)", sizeof(typeof(r)), 32)
+    same(p, "r.two", [(Int(t.v), Int(t.w)) for t in r.two], [(5, 7), (6, 9)])
+    same(p, "pair_sum(pair_make(5, 6))", G.pair_sum(r), 5769)
 end
 
 println("PROBE_DONE")

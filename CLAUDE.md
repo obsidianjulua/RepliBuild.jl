@@ -1460,18 +1460,32 @@ the test named when you touch the area.
     after. `ccall` classes an eightbyte from every field in it, and bytes
     are INTEGER, which wins the merge; C classes it from the members alone.
     So `struct { float a; double b; }` by value went with its float in RDI
-    where C reads XMM0, a returned one came back as garbage, and a record
-    whose last eight bytes no member is in (`int : 7` at the end) was passed
-    in one register too many: wrong values, no error, on `main` and on
-    registered 4.6.0. The verdict compares the byte ranges the emitter
-    padded (a member's own included) with the record's classes from its
-    facts (`_rec_sysv_classes`: one per eightbyte a member covers) and
-    refuses the crossing where a padded eightbyte is not INTEGER to C; in a
-    return, a padding-only eightbyte is let through (C leaves the register
-    unset, and nobody reads the padding). SysV at 16 bytes or less only:
-    Win64 passes by size, AAPCS64 by size unless every member is one
-    floating type, which has no padding. The struct itself is unchanged.
-    No Hub C function crosses such a record by value.
+    where C reads XMM0, and a record whose last eight bytes no member is in
+    (`int : 7` at the end) was passed in one register too many: wrong
+    values, no error, on registered 4.6.0. The verdict compares the byte
+    ranges the emitter padded (a member's own included) with the record's
+    classes from its facts (`_rec_sysv_classes`: one per eightbyte a member
+    covers) and refuses the crossing where a padded eightbyte is not INTEGER
+    to C; in a return, a padding-only eightbyte is let through (C leaves the
+    register unset, and nobody reads the padding). SysV at 16 bytes or less
+    only: Win64 passes by size, AAPCS64 by size unless every member is one
+    floating type, which has no padding.
+  - **Such a struct leaves its padding fields out where Julia's alignment
+    makes the gaps** (2026-11-29, `_c_padding_fields_dropped`,
+    `_c_natural_layout`). `fd` above is `a::Cfloat; b::Cdouble`, and the
+    call is made and right. It takes a struct whose own padding the rule
+    above calls misstated, whose layout `_resolve_exact_layout` proved, and
+    whose fields' Julia layouts give every member offset, the size and the
+    record's alignment (`_c_record_align`) with no padding field. Every
+    other struct keeps its fields byte for byte, and a gap Julia's alignment
+    does not make (the twelve-byte record, an over-aligned one) keeps its
+    bytes and the refusal. A record holding one is then right too: a
+    member's own padding reaches `explicit_pads` only while its type keeps
+    it. **The field list is decided by SysV's rule on every host**
+    (`_sysv_classes_any_host`, never `abi`): consumer code names fields and
+    calls the positional constructor, so the same metadata gives the same
+    struct wherever it is wrapped. No Hub C struct is affected (none has
+    misstated padding). GeneratorCpp still writes the padding fields.
   - **A named union is in the tables the verdict asks** (2026-11-28,
     `blob_struct_sizes`, `blob_float_risk`; not `blob_struct_names`, whose
     accessors are a blob's). It is bytes to Julia like a blob, and was
@@ -1806,10 +1820,33 @@ the test named when you touch the area.
     (`union x_`, declared `x`, becomes `c_x`), also where the sanitizer had
     named it (`_NameScreen.respelled`). The accessor emitters' own arguments
     are `x`, `s`, `u` and `v`, so a library type of one of those names is
-    what this moves. No Hub wrapper has such a function.
+    what this moves. No Hub wrapper has such a function. A type is written
+    in braces, after `::`, as a call's head (`x(bytes)`, a C++ byte blob
+    building a member that is a named union) and, where it is an argument
+    of the function, as `convert`'s first argument (2026-11-29); a local
+    assigned a function is called, not constructed, and one assigned a
+    value may hold a type on purpose (`_rb_setfield_copy`'s `ft`). An
+    emitter that writes a type in another position adds that position
+    there.
   - The name a moved type is reported and declared under is the sanitizer's
     reading of `c_<name>`, and one more `c_` while that is taken: a trailing
     `_` does not survive the sanitizer.
+- **A C++ field names a record or enum the way the module emits it**
+  (2026-11-29, `_library_field_type` in the struct loop, ahead of
+  `_usable_field_type`'s reading of Julia spellings). The metadata spells a
+  member of a record type by the record's C name (`julia_type: "NTuple"`),
+  and `_sanitize_cpp_type_name` emits a record or enum it renames under
+  another (`c_NTuple`; `c__` for Bullet's `enum _`). The loop read the
+  spelling as Julia's before asking whether it named a record: a member of
+  a library `struct NTuple` or `enum NTuple` was a field of Base's `NTuple`
+  (another size, layout tables that contradicted the struct), and one of a
+  `union x_` or `std::__cow_string` was its bytes. The name is looked up by
+  its key and the emitted name taken from the sanitizer once, never
+  re-sanitized: `c__` reads as `c_`. A bare name, `Ptr{…}` of one and an
+  array's element; a record keeps its bytes where its emitted type cannot
+  be measured, and a struct holding a named union is a byte blob, as for
+  any other union. (`test_identifier_names.jl`, devtests
+  `test_identifier_names_live.jl`.)
 - **A field the generator adds takes a name beside the library's members, and
   a member's name is one Julia parses** (2026-11-28). C lets a member be
   called `_pad_0`, `_pad_tail` or `baremodule`. The padding fields go through
@@ -2194,8 +2231,18 @@ the test named when you touch the area.
     `unsafe_load(Ptr{T})`, which reads C's bytes as a reference (X5).
   - A bitfield accessor gathers exactly the bytes the field spans, into an integer
     wide enough for them (X6).
+  - **A C++ byte blob's getter reads through a `Ref` it holds and preserves**
+    (`buf = Ref(getfield(x, :_data)); GC.@preserve buf …`, as the setter
+    does; 2026-11-29). It read `pointer_from_objref(Ref(x._data))` under
+    `GC.@preserve x`, which preserves nothing the pointer points into, and
+    `x._data` is a call of the same `getproperty`, which infers as a Union
+    once a member is a mutable record. Compiled code then read a dead stack
+    slot: box2d's `b2ClipVertex.v` was garbage from any function on Julia
+    1.13 and 1.14 and right at top level, where every check had run. Any
+    `pointer_from_objref` a generator writes is of a local it preserves, and
+    a check of an accessor calls it from a compiled function.
 
-  (`test_cpp_mutable_records.jl`.)
+  (`test_cpp_mutable_records.jl`, devtests `test_identifier_names_live.jl`.)
 - `!jlcs.c_struct` must never appear inside an `!llvm.struct` body; inline the literal.
 - `jlcs.marshal_arg`'s `memberTypes` are the packed body's own fields, read off
   that type. Spelled from the C types, a record, enum or array-of-records member
@@ -2408,7 +2455,13 @@ the test named when you touch the area.
 - **A name that is a record of the library is that record**
   (`map_cpp_type(t, records)`): the scalar map also answers Julia's spellings
   of C types (`Bool`, `Cint`, `UInt8`), and a `struct Bool` by value was a
-  one-byte thunk return. (`test_name_screen.jl`.)
+  one-byte thunk return. An array's element is read the same way
+  (2026-11-29, `_map_cpp_type` hands the records on): `struct Cint
+  length[2]` was `[2 x i32]` in the thunk's body, and the tail padding made
+  up the record's size, so the body passed its size check and the call
+  moved only the first eight bytes. A body's size proves nothing about a
+  member that is short and followed by padding. (`test_name_screen.jl`,
+  `test_identifier_names.jl`.)
 
 ### Subprocesses
 
@@ -3160,21 +3213,24 @@ Where the time goes was measured on Jolt, the largest Hub package
 - **Identifier stress** is measured by `abi_fuzz.jl --ident` (a library
   whose records, enums, enumerators, members, functions and parameters are
   named with Julia's keywords, Base's names, the wrapper's own names and the
-  names the generators make up). Seeds 1 to 60, as C and as C++: no failing
-  check since 2026-11-28, where registered 4.6.0 had 39 of 60 C units and 37
-  of 60 C++ units that did not load. The rules that made it so are under
-  Generators (parameter names; the name screen's questions; the declared
-  name of an enum; the generator's own fields).
-  - **The classes are a long tail, not a closed list.** Seeds 61 to 120,
-    read once the same day: every unit loads, and 18 checks fail in 9 units.
-    Three C units fail for a reason that has nothing to do with names: a
-    small record with padding beside a `float`, by value, which `ccall`
-    misplaced on `main` too (found by this run; the padding rule's pull
-    request). Not diagnosed: three more C units (wrong
-    values in 89n and 90n, a crash in 64n, the last two under `#pragma
-    pack`) and two C++ units (106n, 117n). Known and open: a C++ member
-    whose record is named like a Julia type (`struct NTuple`) is typed as
-    Base's `NTuple` (90n). A new batch of seeds is a reading, not a gate.
+  names the generators make up). Seeds 1 to 120, as C and as C++: no
+  failing check since 2026-11-29 (5,512 checks), where registered 4.6.0
+  had 39 of 60 C units and 37 of 60 C++ units of seeds 1 to 60 that did not
+  load. The rules that made it so are under Generators (parameter names;
+  the name screen's questions; the declared name of an enum; the
+  generator's own fields; a C++ field's record type) and under the JLCS
+  dialect (a record of the library in an array).
+  - **The classes are a long tail, not a closed list.** Seeds 61 to 120
+    were a second batch, read after 1 to 60 was clean: 18 checks failed in
+    9 units, for causes the first batch had not drawn (the padding rule, a
+    member typed by a library `struct NTuple` or `enum NTuple`, an array
+    of a library `struct Cint` in a thunk). A new batch of seeds is a
+    reading, not a gate.
+  - Known and open: `DWARFParser` (the llvm-dwarfdump reader behind
+    `jlcs.type_info`) gives a class the members of a FUNCTION of its name
+    (117n's `struct Node` beside `Node(...)`, member `("short", "Cvoid")`).
+    The `type_info` of a class with no virtual methods is on no call path,
+    so no check fails.
   - **The probe had three wrong readings of its own**, which were 22 of the
     32 check failures left on seeds 1 to 60 after parameter names: a library
     entity named `with` taken for the C wrapper's helper in a C++ wrapper,
@@ -3250,12 +3306,15 @@ Where the time goes was measured on Jolt, the largest Hub package
   called statically). Neither is a by-value question, and refusing a
   function that may throw would refuse every Hub variadic: none is
   `noexcept`.
-- **A small record with padding beside a `float` is refused by value, not
-  called** (2026-11-28). The call would be right if the Julia struct had no
-  padding field where Julia's own alignment already gives the gap
-  (`a::Cfloat; b::Cdouble` is `{ float; double }` exactly, and `ccall`
-  classes it as C does). That changes the field list, and the positional
-  constructor, of every such struct, in every package: John's call.
+- **A C++ wrapper still writes the padding fields a C wrapper leaves out**
+  (2026-11-29). `struct fd { float a; double b; }` is `a::Cfloat;
+  b::Cdouble` from GeneratorC and `a; _pad_0; b` from GeneratorCpp. Every
+  call is right, since the C++ gate sends such a crossing to its thunk, so
+  what differs is the field list and the positional constructor between the
+  two wrappers of one header, and across a graph that imports the type.
+  Dropping them in C++ means moving `_c_padding_fields_dropped` and its two
+  helpers to `Utils.jl` and asking them in GeneratorCpp's field loop. It
+  changes C++ struct field lists, so it is John's call.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25 and 2026-11-10). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,

@@ -149,6 +149,12 @@ to 120.
     keep the old code;
   - a Julia string is refused where a function may write into it, and a
     byte buffer is passed there;
+  - a C struct of 16 bytes or less with padding beside a `float` or
+    `double` (`struct { float a; double b; }`) loses its `_pad_N` field
+    where Julia's alignment makes the same gap, so its positional
+    constructor takes one argument fewer (`fd(a, b)`), and passing it by
+    value works; one whose gap Julia cannot make is refused by value
+    instead of passed wrong. No Hub C struct changes; a re-wrap applies it;
   - thread-local globals and the two by-value return fixes reach a package
     on a rebuild;
   - after a rebuild, a C++ function that returns a container, a smart

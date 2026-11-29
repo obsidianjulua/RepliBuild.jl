@@ -965,12 +965,18 @@ end
     _local_type_shadows(text) -> Set{String}
 
 The names some function of `text` takes as a parameter or a local and also
-writes where a type goes, in that same function: in braces (`Ptr{x}`), or
-after `::` in its body or as its return type. There the name is the local,
+writes where a type goes, in that same function: in braces (`Ptr{x}`), after
+`::` in its body or as its return type, as the head of a call (`x(bytes)`, a
+constructor) or as `convert`'s first argument where that is an argument of
+the function (a local assigned a value may hold a type on purpose:
+`_rb_setfield_copy`'s `ft = fieldtype(T, i)`). There the name is the local,
 whatever the module binds it to. `getproperty(x::c_global, s::Symbol)` read a
 member of the library's union `x` with `unsafe_load(Ptr{x}(…))`, and `x` was
-the argument ("pointerref: invalid pointer", abi_fuzz 36n). A `where`
-variable is a type and is not reported.
+the argument ("pointerref: invalid pointer", abi_fuzz 36n); a C++ byte blob's
+`getproperty(x::keeps, s)` builds a member of the union `x` with `x(bytes)`
+and stores one with `convert(x, v)`, and called its own argument (2026-11-29).
+A `where` variable is a type and is not reported. A call of a local that is
+no type of the module costs nothing: the verdict moves only library types.
 """
 function _local_type_shadows(text::AbstractString)::Set{String}
     ex = try
@@ -981,15 +987,37 @@ function _local_type_shadows(text::AbstractString)::Set{String}
     return _local_type_shadows(ex)
 end
 
+# The names `body` assigns a function (`g = x -> …`, `g = function … end`) or
+# defines one under (`function g(…) … end`), at any depth.
+function _nu_function_locals!(out::Set{Symbol}, e)
+    e isa Expr || return out
+    if e.head === :(=) && e.args[1] isa Symbol && e.args[2] isa Expr && e.args[2].head in (:->, :function)
+        push!(out, e.args[1])
+    elseif e.head === :function && e.args[1] isa Expr
+        nm = _nu_fn_name(e.args[1])
+        nm isa Symbol && push!(out, nm)
+    end
+    foreach(a -> _nu_function_locals!(out, a), e.args)
+    return out
+end
+
+# `convert` or `Base.convert`, the head of a call whose first argument is a type.
+_nu_convert_call(f) = f === :convert ||
+    (f isa Expr && f.head === :. && length(f.args) == 2 && f.args[1] === :Base && f.args[2] == QuoteNode(:convert))
+
 function _local_type_shadows(ex::Expr)::Set{String}
     out = Set{String}()
     typepos!(e, vals) =
         e isa Symbol ? (e in vals && push!(out, String(e)); nothing) :
         (e isa Expr && e.head === :curly) ? foreach(a -> typepos!(a, vals), e.args) : nothing
-    function fn!(sig, body, outer)
+    function fn!(sig, body, outer, outer_fns, outer_params)
         names = Set{Symbol}()
         _nu_sig_names!(names, sig)
+        params = union(outer_params, names)
         body === nothing || _nu_assigned!(names, body)
+        # The locals it assigns a function: calling one is a call, not a constructor.
+        fns = copy(outer_fns)
+        body === nothing || _nu_function_locals!(fns, body)
         tv = Set{Symbol}()
         s = sig
         while s isa Expr && (s.head === :where ||
@@ -998,6 +1026,7 @@ function _local_type_shadows(ex::Expr)::Set{String}
             s = s.args[1]
         end
         vals = union(setdiff(outer, tv), setdiff(names, tv))
+        params = setdiff(params, tv)
         # The declared return type is converted to inside the function.
         r = sig
         while r isa Expr && r.head === :where
@@ -1005,28 +1034,35 @@ function _local_type_shadows(ex::Expr)::Set{String}
         end
         (r isa Expr && r.head === :(::) && length(r.args) == 2 && _nu_is_method(r.args[1])) &&
             typepos!(r.args[2], vals)
-        body === nothing || visit!(body, vals)
+        body === nothing || visit!(body, vals, fns, params)
         return
     end
-    function visit!(e, vals)
+    function visit!(e, vals, fns, params)
         e isa Expr || return
         h = e.head
         (h === :quote || h === :inert) && return
         if h === :function || h === :macro
-            return fn!(e.args[1], length(e.args) >= 2 ? e.args[2] : nothing, vals)
+            return fn!(e.args[1], length(e.args) >= 2 ? e.args[2] : nothing, vals, fns, params)
         elseif h === :->
-            return fn!(e.args[1] isa Symbol ? Expr(:tuple, e.args[1]) : e.args[1], e.args[2], vals)
+            return fn!(e.args[1] isa Symbol ? Expr(:tuple, e.args[1]) : e.args[1], e.args[2], vals, fns, params)
         elseif h === :(=) && _nu_is_method(e.args[1])
-            return fn!(e.args[1], e.args[2], vals)
+            return fn!(e.args[1], e.args[2], vals, fns, params)
         elseif h === :curly
             isempty(vals) || foreach(a -> typepos!(a, vals), e.args)
         elseif h === :(::) && length(e.args) == 2
             isempty(vals) || typepos!(e.args[2], vals)
+        elseif h === :call && !isempty(e.args) && !isempty(vals)
+            f = e.args[1]
+            (f isa Symbol && f in vals && !(f in fns)) && push!(out, String(f))   # `x(bytes)`
+            # `convert(x, v)`, of an argument: an argument annotated
+            # `x::keeps` holds a value, never a type. A local assigned one may
+            # hold a type on purpose (`_rb_setfield_copy`'s `ft`).
+            (_nu_convert_call(f) && length(e.args) >= 2) && typepos!(e.args[2], intersect(vals, params))
         end
-        foreach(a -> visit!(a, vals), e.args)
+        foreach(a -> visit!(a, vals, fns, params), e.args)
         return
     end
-    visit!(ex, Set{Symbol}())
+    visit!(ex, Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
     return out
 end
 
