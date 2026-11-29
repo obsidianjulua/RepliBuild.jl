@@ -2876,11 +2876,13 @@ evidence for it is a run on plain calls.
   `PackageRegistry` is included after the Rust modules for this, so
   `RustBuild` takes the generator fingerprint from its caller.
 - **The dialect's ABI version is 3 (2 with `native_call`, 3 with its address
-  form), and the published libJLCS is 3.0.1 at that number** (release
-  `jlcs-v3.0.1`, the one `Artifacts.toml` names; its two tarballs' hashes
-  are the file's). Release `jlcs-v3.0.0` is what registered 4.6.0 downloads
-  and must stay. The next change to the dialect's ABI needs a new release
-  before its branch's CI can be green (`JLCSLibrary` above).
+  form), and the published libJLCS is 3.0.2 at that number** (release
+  `jlcs-v3.0.2`, the one `Artifacts.toml` names; its two tarballs' hashes
+  are the file's). 3.0.2 is 3.0.1 with the register-slot fix; the published
+  3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
+  `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay. The next
+  change to the dialect's ABI needs a new release before its branch's CI can
+  be green (`JLCSLibrary` above).
 - **`RustDWARF` builds a unit's DIE tree only when the unit names a wanted
   symbol**, and resolves after the tree is built, so DIE order cannot matter.
   Types are keyed by SCOPED name (`core::option::Option<i32>::Some`); two
