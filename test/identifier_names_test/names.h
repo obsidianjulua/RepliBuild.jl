@@ -15,6 +15,10 @@
  *   x_                    declared as `x`, which a generated accessor calls
  *                         its own argument
  *   _anon1                the name the build makes up for a nameless member
+ *   NTuple, Ptr           a type Julia has, as a member's type: the C++
+ *                         wrapper read the member's `NTuple` as Base's
+ *   Cint                  a record named like Julia's spelling of `int`, in
+ *                         an array member: the thunk read it as `int`
  */
 #ifndef IDENTIFIER_NAMES_H
 #define IDENTIFIER_NAMES_H
@@ -67,5 +71,20 @@ int keeps_sum(const struct keeps *k) IN_NOEXCEPT;
 /* A member of its own called `_anon1` beside a nameless one. */
 struct anon { long _anon1[2]; struct { float a; unsigned short b : 8; }; };
 struct anon anon_make(long first, float a, int b) IN_NOEXCEPT;
+
+/* Types named like types Julia has, as the types of members. The functions
+ * are not noexcept, so the C++ wrapper calls them through thunks. */
+struct NTuple { signed char a; int b; };
+enum Ptr { PTR_LOW = -2, PTR_ZERO = 0, PTR_HIGH = 9 };
+struct boxes { struct NTuple one; enum Ptr p; struct NTuple two[2]; const struct NTuple *at; char tag; };
+struct boxes boxes_make(int a, int b, enum Ptr p);
+int boxes_sum(struct boxes x);
+
+/* An array of a record named like Julia's `Cint`: 32 bytes, passed and
+ * returned in memory. */
+struct Cint { long long v; int w; };
+struct pair_of { struct Cint two[2]; };
+struct pair_of pair_make(long long a, long long b);
+long long pair_sum(struct pair_of p);
 
 #endif

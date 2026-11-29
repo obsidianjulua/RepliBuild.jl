@@ -11,6 +11,9 @@
 #     struct padded { char _pad_0; int _pad_tail; char baremodule; };
 #     union x_ { int i; float f; };   struct keeps { int n; union x_ zero; };
 #     struct anon { long _anon1[2]; struct { float a; unsigned short b : 8; }; };
+#     struct NTuple {…}; enum Ptr {…};
+#     struct boxes { struct NTuple one; enum Ptr p; struct NTuple two[2]; … };
+#     struct Cint { long long v; int w; }; struct pair_of { struct Cint two[2]; };
 #
 # What abi_fuzz's identifier mode still found after parameter names were
 # fixed (2026-11-28; registered 4.6.0 the same). Each gave a module that did
@@ -28,6 +31,13 @@
 #     that does not parse;
 #   * `x_`: declared `x`, and read as the accessor's own argument `x`;
 #   * `_anon1`: the made-up name of the nameless member beside it.
+#
+# And what identifier seeds 61 to 120 found in the C++ wrapper (2026-11-29):
+#
+#   * `NTuple`, `Ptr` as a member's type: the struct loop read the member's
+#     spelling as Julia's own type, a field of another size;
+#   * `Cint` as an array member's element: the thunk read it as C's `int`,
+#     and `pair_of` crossed with the wrong bytes after its first eight.
 #
 # This builds it as C and as C++ (one source) in a temporary copy, wraps it,
 # and loads and uses each wrapper in a child. The library-free half is
@@ -137,7 +147,7 @@ function identifier_names_check(lang)
         @test haskey(v, "PROBE_DONE")
         cases = ["enumerators_julia_will_not_bind", "docstrings_keep_tuple_and_union", "enum_types_julia_refuses",
                  "records_named_like_the_wrappers_own", "members_named_like_the_wrappers_fields",
-                 "member_types_as_declared", "a_member_called_anon1"]
+                 "member_types_as_declared", "a_member_called_anon1", "member_types_named_like_julias"]
         for n in cases
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

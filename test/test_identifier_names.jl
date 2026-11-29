@@ -20,6 +20,13 @@
 #   member types named `quote`, `Ref`       spelled raw by a bitfield record's
 #                                           getter
 #
+# and seeds 61 to 120 as C++ (2026-11-29):
+#
+#   struct S { struct NTuple n; };          the struct loop typed the member as
+#                                           Base's `NTuple` (`enum NTuple` too)
+#   struct N { struct Cint c[2]; };         the thunk laid the array out as C's
+#                                           `int[2]`
+#
 # The answers are asked of Julia and of the wrapper's own text, never listed:
 # the name screen (`_bindable_name`, `_doc_signature_refs`,
 # `_own_function_clashes`, `_local_type_shadows`), `_reserved_word`, and
@@ -239,6 +246,18 @@ end
         @test sh("function with(s::T; kw...) where {T}\n r = Ref{T}(s)\n return r[]\nend") == String[]
         @test sh("function f(x::Ptr{x})\n return 1\nend") == String[]
         @test sh("function f(x)\n g = (x::Int) -> x\n return g(x)\nend") == String[]
+        # A constructor call and `convert`'s first argument write a type too
+        # (a C++ byte blob's getter and setter of a member of the union `x`).
+        @test sh("function getproperty(x::keeps, s::Symbol)\n bytes = getfield(x, 1)\n return x(bytes)\nend") == ["x"]
+        @test sh("function f(x::keeps, v)\n return getfield(convert(x, v), 1)\nend") == ["x"]
+        @test sh("function f(x::keeps, v)\n return getfield(Base.convert(x, v), 1)\nend") == ["x"]
+        @test sh("function f(a)\n bytes = collect(a)\n return bytes(bytes)\nend") == ["bytes"]
+        # A call of an argument's value, or of a local function, is not one.
+        @test sh("function f(x::keeps, v)\n return convert(T, x)\nend") == String[]
+        # A local assigned a type is converted to on purpose.
+        @test sh("function f(x::T, s, v) where {T}\n ft = fieldtype(T, 1)\n return Base.convert(ft, v)\nend") == String[]
+        @test sh("function f(x)\n g = function (y) y end\n function h(z) z end\n return g(h(x))\nend") == String[]
+        @test sh("f(x) = g(x)") == String[]
         # No function, no local.
         @test sh("const A = Ptr{x}\nstruct S\n x::Ptr{x}\nend\nx = 1") == String[]
         @test _IN_W._name_uses("module M\nfunction f(x::T)\n return Ptr{x}\nend\nend").shadows == Set(["x"])
@@ -336,5 +355,83 @@ end
         @test !any(l -> !startswith(l, "- ") && occursin(r"::(quote|x_)\b|Ptr\{(quote|x_)\}", l), split(code, '\n'))
         @test _IN_W._assert_wrapper_loadable(code, "IdNamesCpp") === nothing
         @test _in_lowering_errors(code) == String[]
+    end
+
+    # abi_fuzz identifier seeds 90 and 106 (2026-11-29): a member whose type
+    # is the library's `struct NTuple` or `enum NTuple` was typed as Base's
+    # `NTuple` in the C++ wrapper's struct, a field of another size. The
+    # sanitizer names such a type `c_NTuple`; the struct loop read the
+    # member's spelling as Julia's before asking whether it names a record.
+    @testset "a member typed by a record or enum named like a Julia type (C++)" begin
+        cfg = _in_config("cpp")
+        meta = Dict{String,Any}(
+            "functions" => Any[Dict{String,Any}(
+                "name" => "boxes_sum", "mangled" => "_Z9boxes_sum5boxes", "demangled" => "boxes_sum(boxes)",
+                "class" => "", "is_method" => false, "is_vararg" => false, "is_noexcept" => false,
+                "exported" => true, "has_object_pointer" => false,
+                "parameters" => Any[Dict{String,Any}("name" => "x", "c_type" => "boxes", "julia_type" => "boxes")],
+                "return_type" => Dict{String,Any}("c_type" => "int", "julia_type" => "Cint"))],
+            "struct_definitions" => Dict{String,Any}(
+                "NTuple" => _in_record("struct", "0x8", [_in_member("a", "signed char", "Int8", "0x0", 1),
+                                                         _in_member("b", "int", "Cint", "0x4", 4)]),
+                "__enum__Ptr" => _in_enum("Cint", ["PTR_LOW" => -2, "PTR_HIGH" => 9]),
+                # Bullet's nested `enum _` (GJK's `eStatus::_`), emitted `c__`,
+                # which the sanitizer reads again as `c_`.
+                "__enum___" => _in_enum("Cuint", ["Valid" => 0, "Failed" => 2]),
+                "boxes" => _in_record("struct", "0x30", [_in_member("one", "NTuple", "NTuple", "0x0", 8),
+                                                         _in_member("p", "Ptr", "Ptr", "0x8", 4),
+                                                         _in_member("two", "NTuple[2]", "NTuple{2, NTuple}", "0xc", 16),
+                                                         _in_member("at", "const NTuple *", "Ptr{NTuple}", "0x20", 8),
+                                                         _in_member("tag", "char", "UInt8", "0x28", 1),
+                                                         _in_member("st", "_", "_", "0x2c", 4)])),
+            "globals" => Dict{String,Any}(), "record_abi" => Dict{String,Any}())
+        res = Base.invokelatest(_IN_W.generate_introspective_module_cpp, cfg, _in_libref(), meta,
+                                "IdNamesCppTypes", _IN_W.create_type_registry(cfg), true)
+        code = res isa Tuple ? String(first(res)) : String(res)
+        body = match(r"^struct boxes\n(.*?)^end$"ms, code)
+        @test body !== nothing
+        fields = body === nothing ? String[] : [strip(l) for l in split(body.captures[1], '\n') if !isempty(strip(l))]
+        # Each member of the library's type is a field of the type the module emits.
+        for f in ("one::c_NTuple", "p::c_Ptr", "two::NTuple{2, c_NTuple}", "at::Ptr{c_NTuple}", "tag::UInt8", "st::c__")
+            @test f in fields
+        end
+        # No field type names Julia's `NTuple` or `Ptr` where the library's is meant.
+        @test !any(f -> occursin(_IN_W._name_token("NTuple"), f) || occursin(_IN_W._name_token("Ptr"), f), fields)
+        @test occursin(r"^struct c_NTuple$"m, code) && occursin(r"^primitive type c_Ptr <: "m, code)
+        # The C spelling of a Julia type keeps Julia's meaning: only a name the
+        # library declares is respelled.
+        @test _IN_W._record_name_as_emitted("NTuple{2, UInt8}", Set(["NTuple"])) == "NTuple{2, UInt8}"
+        @test _IN_W._record_name_as_emitted("Ptr{Cvoid}", Set(["NTuple", "Ptr"])) == "Ptr{Cvoid}"
+        @test _IN_W._assert_wrapper_loadable(code, "IdNamesCppTypes") === nothing
+        @test _in_lowering_errors(code) == String[]
+    end
+
+    # abi_fuzz identifier seed 117 (2026-11-29): an array member of the
+    # library's `struct Cint` was laid out in the thunk as an array of C's
+    # `int`, and the tail padding hid it: the record had its size and the
+    # wrong bytes after its first eight.
+    @testset "an array of a record named like a Julia scalar, in a thunk" begin
+        T = RepliBuild.JLCSIRGenerator.TypeUtils
+        SG = RepliBuild.JLCSIRGenerator.StructGen
+        recs = Dict{String,Any}(
+            "Cint" => _in_record("struct", "0x10", [_in_member("v", "long long", "Clonglong", "0x0", 8),
+                                                    _in_member("w", "int", "Cint", "0x8", 4)]),
+            "__enum__Cdouble" => _in_enum("Cuint", ["D0" => 0]),
+            "pair_of" => _in_record("struct", "0x20", [_in_member("two", "Cint[2]", "NTuple{2, Cint}", "0x0", 32)]))
+        # A name the library declares is its record or enum, in an array too.
+        @test T.map_cpp_type("Cint[2]", recs) == "!llvm.array<2 x !llvm.struct<\"Cint\">>"
+        @test T.map_cpp_type("Cint[2][3]", recs) == "!llvm.array<2 x !llvm.array<3 x !llvm.struct<\"Cint\">>>"
+        @test T.map_cpp_type("Cdouble[4]", recs) == "!llvm.array<4 x !llvm.struct<\"Cdouble\">>"
+        @test SG._member_mlir_type("const Cint[2]", recs) == "!llvm.array<2 x !llvm.struct<\"Cint\">>"
+        # Without the records, or for C's own spellings, the scalar.
+        @test T.map_cpp_type("Cint[2]") == "!llvm.array<2 x i32>"
+        @test T.map_cpp_type("int[2]", recs) == "!llvm.array<2 x i32>"
+        @test T.map_cpp_type("Cint *[2]", recs) == "!llvm.array<2 x !llvm.ptr>"
+        # The body: one member of 32 bytes, the two records (an array's element
+        # is its record's bytes), and no padding standing in for them.
+        body = SG.get_llvm_equivalent_type_string("pair_of", recs["pair_of"], recs)
+        @test body == "!llvm.struct<packed (!llvm.array<2 x !llvm.array<16 x i8>>) >"
+        @test SG._mlir_layout(SG._member_mlir_type("Cint[2]", recs), recs) == (32, 8)
+        @test SG._mlir_layout(body, recs)[1] == 32
     end
 end
