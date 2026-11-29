@@ -3088,9 +3088,10 @@ Where the time goes was measured on Jolt, the largest Hub package
   name of an enum; the generator's own fields).
   - **The classes are a long tail, not a closed list.** Seeds 61 to 120,
     read once the same day: every unit loads, and 18 checks fail in 9 units.
-    Three C units fail for a reason that has nothing to do with names (a
-    small record with padding beside a `float`, by value: the Tier-3 rule
-    above, found by this run). Not diagnosed: three more C units (wrong
+    Three C units fail for a reason that has nothing to do with names: a
+    small record with padding beside a `float`, by value, which `ccall`
+    misplaced on `main` too (found by this run; the padding rule's pull
+    request). Not diagnosed: three more C units (wrong
     values in 89n and 90n, a crash in 64n, the last two under `#pragma
     pack`) and two C++ units (106n, 117n). Known and open: a C++ member
     whose record is named like a Julia type (`struct NTuple`) is typed as
