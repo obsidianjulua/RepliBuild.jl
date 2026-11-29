@@ -2822,7 +2822,14 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                     end
                                 end
                             end
-                            julia_type = sanitized_type
+                            # A record or an enum, under the name it is declared
+                            # with (`c_Ref`, `c_quote`, `c__`): spelled raw, the
+                            # getter named Base's `Ref`, or did not parse.
+                            julia_type = let m = match(r"^((?:Ptr\{|Ref\{)*)([^{}]+)(\}*)$", sanitized_type)
+                                inner = m === nothing ? "" : String(m.captures[2])
+                                (m !== nothing && (haskey(dwarf_structs, inner) || haskey(dwarf_structs, "__enum__" * inner))) ?
+                                    m.captures[1] * _sanitize_cpp_type_name(inner) * m.captures[3] : sanitized_type
+                            end
 
                             if haskey(member, "bit_size")
                                 bit_size = member["bit_size"]
@@ -3363,6 +3370,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     
                     current_offset = 0
                     pad_idx = 0
+                    # The fields the library's own members are, so the padding
+                    # this struct adds takes a name beside them (`_own_field_name`).
+                    member_fields = Set{String}(
+                        make_cpp_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in layout_members)
 
                     for member in layout_members
                         member_name = get(member, "name", "unknown")
@@ -3374,7 +3385,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         # Insert padding if needed
                         if offset > current_offset
                             pad_size = offset - current_offset
-                            push!(struct_chunks, "    _pad_$(pad_idx)::NTuple{$(pad_size), UInt8}\n")
+                            push!(struct_chunks, "    $(_own_field_name("_pad_$(pad_idx)", member_fields))::NTuple{$(pad_size), UInt8}\n")
                             pad_idx += 1
                             current_offset = offset
                         end
@@ -3402,7 +3413,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     # Add trailing padding if the struct size from DWARF is larger than the final offset
                     if byte_size > current_offset
                         pad_size = byte_size - current_offset
-                        push!(struct_chunks, "    _pad_tail::NTuple{$(pad_size), UInt8}\n")
+                        push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
                     end
                     layout_proof isa Tuple && (jl_layouts[julia_struct_name] = layout_proof)
 

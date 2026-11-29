@@ -328,9 +328,19 @@ name_candidates(s::String) = unique(filter(!isempty, [s, all(==('_'), s) ? "c__"
 
 ownbinding(MOD, sym) = isdefined(MOD, sym) && Base.which(MOD, sym) === MOD
 
+# A candidate spelling that is the unit's own name for ANOTHER record or enum
+# is that one, never this: `typedef struct baremodule {…} end;` beside
+# `struct _end {…}` gave the first the second's Julia type (candidate `_end`).
+function someone_elses(c::String, own)
+    c in own && return false
+    return any(x -> c == x.name || c == x.tag, U.records) || any(x -> c == x.name || c == x.tag, U.enums)
+end
+
 function julia_type(MOD, r::Int)
     rec = U.records[r]
+    own = (rec.name, rec.tag)
     for base in unique(filter(!isempty, [rec.name, rec.tag])), c in name_candidates(base)
+        someone_elses(c, own) && continue
         s = Symbol(c)
         ownbinding(MOD, s) || continue
         T = getfield(MOD, s)
@@ -341,7 +351,9 @@ end
 
 function julia_enum(MOD, e::Int)
     en = U.enums[e]
+    own = (en.name, en.tag)
     for base in unique(filter(!isempty, [en.name, en.tag])), c in name_candidates(base)
+        someone_elses(c, own) && continue
         s = Symbol(c)
         ownbinding(MOD, s) || continue
         T = getfield(MOD, s)
@@ -443,6 +455,15 @@ function to_julia(TT, v)
     return convert(TT, v)
 end
 
+# Whether the module's `with` is the wrapper's own helper, `with(x; field = v)`.
+# A C++ wrapper defines none, and a library function or enumerator named
+# `with` is then the library's: taken for the helper, every setter "threw".
+function has_with(MOD, x, s::Symbol)
+    isdefined(MOD, :with) || return false
+    w = getfield(MOD, :with)
+    return w isa Function && Base.invokelatest(hasmethod, w, Tuple{typeof(x)}, (s,))
+end
+
 # Set member `nm` of `x` to `v`; returns the new value of `x` (setters on
 # immutable types return a copy, on mutable ones they mutate) or `NoAccess`.
 function S(MOD, x, nm::String, v)
@@ -459,7 +480,7 @@ function S(MOD, x, nm::String, v)
                 setfield!(x, s, vv)
                 return x
             end
-            if !isdefined(MOD, :with)
+            if !has_with(MOD, x, s)
                 # what a Julia user does without `with`: the default constructor
                 gap("no-with", "$(nameof(T)): the wrapper defines no `with`")
                 return try
@@ -697,6 +718,8 @@ function check_layout(MOD, T::Table, r::Int)
             for c in name_candidates(nm)
                 i = findfirst(==(Symbol(c)), fieldnames(JT))
                 i === nothing && continue
+                # a blob's one field is its storage, not the C member `data`
+                (Symbol(c) in BLOB_FIELDS && fieldcount(JT) == 1) && continue
                 fo = Int(fieldoffset(JT, i))
                 fo == want || push!(bad, "fieldoffset($(nameof(JT)), :$c) = $fo, C says $want")
                 break
@@ -712,15 +735,21 @@ function anon_offset(MOD, mo, r, JT, nm)
         (isempty(m.name) && m.bits < 0) || continue
         inner = (m.ty::AF.RecT).r
         any(mm -> mm.name == nm, U.records[inner].members) || continue
-        base = try Base.invokelatest(mo, nameof(JT), Symbol("_anon", anon_ordinal(r, i))) catch; nothing end
-        base === nothing && return nothing
         x = zero_of(JT)
         x === nothing && return nothing
-        av = G(MOD, x, "_anon$(anon_ordinal(r, i))")
-        av isa Unreached && return nothing
-        sub = try Base.invokelatest(mo, nameof(typeof(av)), Symbol(nm)) catch; nothing end
-        sub === nothing && return nothing
-        return base + sub
+        # `_anonK`, or `_anonK_` where the record has a member of its own
+        # called `_anonK` (the build gives the made-up name a `_` more).
+        for tail in ("", "_", "__")
+            an = "_anon$(anon_ordinal(r, i))" * tail
+            base = try Base.invokelatest(mo, nameof(JT), Symbol(an)) catch; nothing end
+            base === nothing && continue
+            av = G(MOD, x, an)
+            av isa Unreached && continue
+            sub = try Base.invokelatest(mo, nameof(typeof(av)), Symbol(nm)) catch; nothing end
+            sub === nothing && continue
+            return base + sub
+        end
+        return nothing
     end
     return nothing
 end

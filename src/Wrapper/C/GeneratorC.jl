@@ -1309,6 +1309,25 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # `__init__` checks the owners' manifests when there are any.
     _imports_init = isempty(imported_jl_names) ? "" : "\n            _check_type_imports()"
 
+    # Every record and enum is declared under `_sanitize_c_type_name` of its C
+    # name, so a signature must spell it the same way. The metadata spells it
+    # raw, and only names holding `<>`, `::` or other non-identifier characters
+    # used to be re-spelled. A Julia keyword (`baremodule`) then reached a ccall
+    # type position, and the wrapper failed to parse (abi_fuzz I1). Only names
+    # the sanitizer changes are in the table, so an ordinary library's wrapper is
+    # unchanged.
+    _declared_as = Dict{String,String}()
+    for k in keys(dwarf_structs)
+        raw = String(chopprefix(String(k), "__enum__"))
+        s = _sanitize_c_type_name(raw)
+        s == raw || (_declared_as[raw] = s)
+    end
+    function _as_declared(t::AbstractString)::String
+        m = match(r"^(Ptr|Ref)\{(.*)\}$", t)
+        m === nothing && return get(_declared_as, t, String(t))
+        return "$(m.captures[1]){$(_as_declared(m.captures[2]))}"
+    end
+
     # =============================================================================
     # ENUM GENERATION (from DWARF)
     # =============================================================================
@@ -1363,6 +1382,12 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         for enum_key in sort(collect(enum_types))
             enum_name = replace(enum_key, "__enum__" => "")
             enum_info = dwarf_structs[enum_key]
+            # The type is declared as every signature and field spells it
+            # (`_declared_as`): under the sanitizer's name. Declared raw, an
+            # enum named `quote` or `macro` was text that does not parse, one
+            # named `__` a type Julia refuses, and one named `primitive` left
+            # its fields naming an empty placeholder `c_primitive`.
+            jl_enum_name = _sanitize_c_type_name(enum_name)
 
             # Get enum metadata
             underlying_type = get(enum_info, "underlying_type", "int")
@@ -1400,28 +1425,28 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 enum_sig = sort(members, by=first)
                 if haskey(emitted_enum_sigs, enum_sig)
                     canonical = emitted_enum_sigs[enum_sig]
-                    if canonical != enum_name
-                        push!(enum_chunks, _PendingEnumAlias(enum_name, canonical, """
+                    if canonical != jl_enum_name
+                        push!(enum_chunks, _PendingEnumAlias(jl_enum_name, canonical, """
                         # $enum_name is $canonical under a different DWARF spelling.
                         # Aliased rather than re-emitted: a second `@enum` would
                         # rebind every member name to this type and break ccalls
                         # expecting $canonical.
-                        const $enum_name = $canonical
+                        const $jl_enum_name = $canonical
 
                         """))
                     end
                     continue
                 end
-                emitted_enum_sigs[enum_sig] = enum_name
+                emitted_enum_sigs[enum_sig] = jl_enum_name
 
-                push!(enum_chunks, _PendingEnum(enum_name,
+                push!(enum_chunks, _PendingEnum(jl_enum_name,
                     "C enum: $enum_name (underlying type: $underlying_type)",
                     julia_underlying, members))
             else
                 # Defined with no enumerators (`enum class byte : unsigned char
                 # {};`): an integer type of its own. Never an alias of another
                 # empty enum, which the member-set dedup above would make it.
-                push!(enum_chunks, _PendingEnum(enum_name,
+                push!(enum_chunks, _PendingEnum(jl_enum_name,
                     "C enum: $enum_name (underlying type: $underlying_type, no enumerators)",
                     julia_underlying, Pair{String,Any}[]))
             end
@@ -1479,7 +1504,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     push!(emitted, n => value)
                 end
 
-                push!(enum_chunks, _PendingEnum(string(enum_name),
+                push!(enum_chunks, _PendingEnum(_sanitize_c_type_name(string(enum_name)),
                     "C enum: $enum_name (from header - not in DWARF)",
                     underlying, emitted))
                 added_header_enums += 1
@@ -1633,8 +1658,10 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         s = replace(s, r"[^a-zA-Z0-9_]" => "_")
         push!(dwarf_defined_names, s)
     end
-    # Also exclude enum names — they're already defined via @enum
+    # Also exclude enum names — they're already defined via @enum, under the
+    # name a field or a signature spells them with.
     union!(dwarf_defined_names, enum_names)
+    union!(dwarf_defined_names, (_sanitize_c_type_name(n) for n in enum_names))
 
     if !isempty(all_forward_decls)
         push!(struct_chunks, """
@@ -2052,7 +2079,10 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                                     sanitized_type = _sanitize_c_type_name(julia_type)
                                 end
                             end
-                            julia_type = sanitized_type
+                            # A record or an enum, under the name it is declared
+                            # with (`c_quote`, `c__`): spelled raw, a member of a
+                            # type named `elseif` was text that does not parse.
+                            julia_type = _as_declared(sanitized_type)
 
                             if haskey(member, "bit_size")
                                 bit_size = member["bit_size"]
@@ -2523,6 +2553,10 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
 
                     current_offset = 0
                     pad_idx = 0
+                    # The fields the library's own members are, so the padding
+                    # this struct adds takes a name beside them (`_own_field_name`).
+                    member_fields = Set{String}(
+                        make_c_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in members)
 
                     for member in members
                         member_name = get(member, "name", "unknown")
@@ -2533,7 +2567,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                         # Insert padding if needed
                         if offset > current_offset
                             pad_size = offset - current_offset
-                            push!(struct_chunks, "    _pad_$(pad_idx)::NTuple{$(pad_size), UInt8}\n")
+                            push!(struct_chunks, "    $(_own_field_name("_pad_$(pad_idx)", member_fields))::NTuple{$(pad_size), UInt8}\n")
                             pad_idx += 1
                             current_offset = offset
                         end
@@ -2584,7 +2618,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     # Add trailing padding if the struct size from DWARF is larger than the final offset
                     if byte_size > current_offset
                         pad_size = byte_size - current_offset
-                        push!(struct_chunks, "    _pad_tail::NTuple{$(pad_size), UInt8}\n")
+                        push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
                     end
 
                     push!(struct_chunks, """
@@ -2894,24 +2928,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         end
     end
 
-    # Every record and enum is declared under `_sanitize_c_type_name` of its C
-    # name, so a signature must spell it the same way. The metadata spells it
-    # raw, and only names holding `<>`, `::` or other non-identifier characters
-    # used to be re-spelled. A Julia keyword (`baremodule`) then reached a ccall
-    # type position, and the wrapper failed to parse (abi_fuzz I1). Only names
-    # the sanitizer changes are in the table, so an ordinary library's wrapper is
-    # unchanged.
-    _declared_as = Dict{String,String}()
-    for k in keys(dwarf_structs)
-        raw = String(chopprefix(String(k), "__enum__"))
-        s = _sanitize_c_type_name(raw)
-        s == raw || (_declared_as[raw] = s)
-    end
-    function _as_declared(t::AbstractString)::String
-        m = match(r"^(Ptr|Ref)\{(.*)\}$", t)
-        m === nothing && return get(_declared_as, t, String(t))
-        return "$(m.captures[1]){$(_as_declared(m.captures[2]))}"
-    end
+    # (`_declared_as` and `_as_declared`, the names a signature spells a record
+    # or enum with, are defined ahead of the enum section: the accessors of a
+    # record spell a member's type through them too.)
     # A copy: `params` shares its Dicts with the metadata.
     function _param_as_declared(p)
         q = copy(p)
@@ -4446,10 +4465,10 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
     # imported enum's are the aliases the import section bound.
     enum_exports = String[]
     for enum_key in sort!(collect(enum_types))
-        enum_name = replace(enum_key, "__enum__" => "")
+        enum_name = _sanitize_c_type_name(replace(enum_key, "__enum__" => ""))   # as declared
         push!(enum_exports, enum_name)
         append!(enum_exports, get(enum_member_names, enum_name,
-                                  get(imported_enum_names, _sanitize_c_type_name(enum_name), String[])))
+                                  get(imported_enum_names, enum_name, String[])))
     end
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 

@@ -91,7 +91,9 @@ function make_cpp_identifier(name::String)::String
         "false", "nothing", "missing", "NaN", "Inf"
     ]
 
-    if clean in julia_keywords
+    # The list above, as it always was, and any word Julia's parser refuses
+    # that it lacks (`baremodule`): `_reserved_word` asks.
+    if clean in julia_keywords || _reserved_word(clean)
         clean = clean * "_"
     end
 
