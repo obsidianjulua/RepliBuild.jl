@@ -2278,6 +2278,27 @@ the test named when you touch the area.
   made as a `CppVector{Bool}` `push!` stored wrong bits and indexing read the
   proxy as an address. (`test_template_arg_records.jl`, devtests
   `test_template_arg_records_live.jl`.)
+- **A register-class record's stack slot covers the record, not only its
+  registers** (2026-11-29, `coercionSlotType` in `JLCSPasses.cpp`). The
+  record is stored whole into the slot (an argument) or loaded whole from it
+  (a return). A record can be longer than its registers: on SysV an
+  eightbyte no member is in has no class, so `struct { int a; char b[4];
+  int : 7; }` and a record aligned beyond its members are 12 and 16 bytes
+  stated `regs:int` or `regs:sse`. Sized by the registers, the store ran
+  past the slot onto a callee-saved register's spill, and the caller crashed
+  or not by what it kept in that register: three CI cells green, the Julia
+  1.13.2 one red. A slot in the lowering is sized from what is stored AND
+  what is loaded.
+  - A fix in `src/mlir` reaches only a local build. An install with no
+    local build loads the published artifact, so the fix needs a new
+    release of the library (same dialect number) before a registration,
+    and an AOT thunks library keeps the old code until it is wrapped again.
+  - A stack overrun in a thunk shows as a crash in the CALLER, after the
+    call returned, on some hosts only. Read the thunk's machine code
+    (`REPLIBUILD_JIT_OBJDUMP`, `objdump -d`) for a store above its frame
+    before reading the test.
+
+  (devtests `test_register_slot_live.jl`, which reads the module's LLVM IR.)
 - **A byte region never crosses a thunk as an array.** A record with no
   field-by-field body (a union, a bitfield record, overlapping members) is
   `!llvm.array<N x i8>` to StructGen, and LLVM splits an array argument into one

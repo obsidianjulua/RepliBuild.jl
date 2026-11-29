@@ -236,6 +236,7 @@ const TESTS = TestFile[
     T("test_sysv_abi_oracle.jl", :dev, [:dialect]),
     T("test_aapcs64_abi_spec.jl", :dev, [:dialect]),
     T("test_sysv_live.jl", :dev, [:dialect, :cpp], locks = ["sysv_live_test"]),
+    T("test_register_slot_live.jl", :dev, [:dialect, :cpp]),
     T("test_simd_vectors_live.jl", :dev, [:dwarf, :c, :cpp], locks = ["simd_live_test"]),
     T("test_multilib_jit.jl", :dev, [:cpp], locks = ["mi_test", "vi_test"],
       after = ["fixture:mi_test", "fixture:vi_test"]),
