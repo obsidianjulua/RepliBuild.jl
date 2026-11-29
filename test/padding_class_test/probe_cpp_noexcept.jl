@@ -73,7 +73,7 @@ end
 probe("unions") do p
     value(p, "take_fu_nx(fu(2.5))", G.take_fu_nx, rec(G.fu, 0 => 2.5); want = 5.0)
     value(p, "give_fu_nx(2.5)", G.give_fu_nx, 2.5; want = r -> at(r, Cdouble, 0) == 2.5)
-    value(p, "take_mixed_nx", G.take_mixed_nx, rec(G.mixed, 0 => Clong(3), 8 => 2.5f0); want = 32.5)
+    value(p, "take_mixed_nx", G.take_mixed_nx, rec(G.mixed, 0 => Clonglong(3), 8 => 2.5f0); want = 32.5)
     value(p, "take_iu_nx(iu(41))", G.take_iu_nx, rec(G.iu, 0 => Cint(41)); want = 42)
     value(p, "take_holds_fu_nx", G.take_holds_fu_nx, rec(G.holds_fu, 0 => 2.5); want = 5.0)
 end
