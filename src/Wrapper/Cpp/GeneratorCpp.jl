@@ -3260,11 +3260,23 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                             end
                             available_size = next_offset - m_offset
 
+                            # Every getter reads the bytes through a `Ref` it
+                            # holds and preserves (`buf`), as the setter does,
+                            # and takes them with `getfield`. It read
+                            # `pointer_from_objref(Ref(x._data))` under
+                            # `GC.@preserve x`: the `Ref` was preserved by
+                            # nothing, and where `x._data` (a call of this
+                            # same method) inferred as a Union, as it does
+                            # once a member is a mutable record, compiled code
+                            # read a dead stack slot. box2d's
+                            # `b2ClipVertex.v` was garbage from any function
+                            # and right at top level (2026-11-29).
                             # Pointer types
                             if endswith(m_c_type, "*")
                                 push!(_accessor_branches, """
                                     if s === :$m_name
-                                        return GC.@preserve x unsafe_load(Ptr{Ptr{Cvoid}}(pointer_from_objref(Ref(x._data)) + $m_offset))
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{Ptr{Cvoid}}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :pointer))
                             # Primitive types we can unsafe_load directly
@@ -3272,7 +3284,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                 jt, _ = _loadable_primitives[m_julia_type]
                                 push!(_accessor_branches, """
                                     if s === :$m_name
-                                        return GC.@preserve x unsafe_load(Ptr{$jt}(pointer_from_objref(Ref(x._data)) + $m_offset))
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$jt}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :primitive; julia_type=jt))
                             # Nested struct types — extract sub-blob
@@ -3319,7 +3332,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 if actual_size == nested_bs
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
-                                        bytes = GC.@preserve x ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(Ref(x._data)) + $m_offset + i - 1)), $nested_bs)
+                                        buf = Ref(getfield(x, :_data))
+                                        bytes = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $nested_bs)
                                         return $(m_sanitized)(bytes)
                                     end""")
                                                     push!(_setter_branches, _blob_store_expr(m_name, m_offset, :blob_struct_full;
@@ -3327,7 +3341,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 else
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
-                                        raw = GC.@preserve x ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(Ref(x._data)) + $m_offset + i - 1)), $actual_size)
+                                        buf = Ref(getfield(x, :_data))
+                                        raw = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $actual_size)
                                         padded = ntuple(i -> i <= $actual_size ? raw[i] : 0x00, $nested_bs)
                                         return $(m_sanitized)(padded)
                                     end""")
@@ -3342,7 +3357,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 if nested_bs <= available_size
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
-                                        bytes = GC.@preserve x ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(Ref(x._data)) + $m_offset + i - 1)), $nested_bs)
+                                        buf = Ref(getfield(x, :_data))
+                                        bytes = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $nested_bs)
                                         return $(m_sanitized)(bytes)
                                     end""")
                                                     push!(_setter_branches, _blob_store_expr(m_name, m_offset, :mutable_record;
@@ -3352,7 +3368,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 # Target is a normal typed struct — unsafe_load directly
                                                 push!(_accessor_branches, """
                                     if s === :$m_name
-                                        return GC.@preserve x unsafe_load(Ptr{$m_sanitized}(pointer_from_objref(Ref(x._data)) + $m_offset))
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$m_sanitized}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :typed_struct;
                                                     struct_name=m_sanitized))

@@ -82,6 +82,12 @@ probe("members_named_like_the_wrappers_fields") do p
     same(p, "sizeof(padded)", sizeof(G.padded), 12)
 end
 
+# A member read from a compiled function, as a caller's code reads it. A byte
+# blob's getter once read through a `Ref` nothing preserved, and from a
+# function it read a dead stack slot (right at top level, wrong here).
+member_n(k) = k.n
+member_one(x) = x.one
+
 probe("member_types_as_declared") do p
     h = G.holder_make(5, 4, G.QUOTE_C)
     same(p, "holder_sum", G.holder_sum(Ref(h)), 546)
@@ -91,6 +97,7 @@ probe("member_types_as_declared") do p
     k = G.keeps_make(7, 9)
     same(p, "keeps_sum", G.keeps_sum(Ref(k)), 79)
     same(p, "k.n", Int(k.n), 7)
+    same(p, "k.n read in a function", Int(member_n(k)), 7)
     same(p, "k.zero, as an int", int_of(k.zero), 9)
     # The union is declared once, under one name: `c_x`, because an
     # accessor's own argument is called `x` where it writes the type
@@ -126,6 +133,7 @@ probe("member_types_named_like_julias") do p
     N <: Tuple && push!(p, "boxes.one is a $N, not the library's NTuple")
     typeof(x.two) === NTuple{2, N} || push!(p, "boxes.two is a $(typeof(x.two))")
     same(p, "x.one", (Int(x.one.a), Int(x.one.b)), (1, 2))
+    same(p, "x.one read in a function", (Int(member_one(x).a), Int(member_one(x).b)), (1, 2))
     same(p, "x.two", [(Int(t.a), Int(t.b)) for t in x.two], [(2, 3), (3, 4)])
     same(p, "x.p", x.p, G.PTR_HIGH)
     x.p isa Integer && push!(p, "boxes.p is a $(typeof(x.p)), not the library's enum")

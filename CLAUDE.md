@@ -2186,8 +2186,18 @@ the test named when you touch the area.
     `unsafe_load(Ptr{T})`, which reads C's bytes as a reference (X5).
   - A bitfield accessor gathers exactly the bytes the field spans, into an integer
     wide enough for them (X6).
+  - **A C++ byte blob's getter reads through a `Ref` it holds and preserves**
+    (`buf = Ref(getfield(x, :_data)); GC.@preserve buf …`, as the setter
+    does; 2026-11-29). It read `pointer_from_objref(Ref(x._data))` under
+    `GC.@preserve x`, which preserves nothing the pointer points into, and
+    `x._data` is a call of the same `getproperty`, which infers as a Union
+    once a member is a mutable record. Compiled code then read a dead stack
+    slot: box2d's `b2ClipVertex.v` was garbage from any function on Julia
+    1.13 and 1.14 and right at top level, where every check had run. Any
+    `pointer_from_objref` a generator writes is of a local it preserves, and
+    a check of an accessor calls it from a compiled function.
 
-  (`test_cpp_mutable_records.jl`.)
+  (`test_cpp_mutable_records.jl`, devtests `test_identifier_names_live.jl`.)
 - `!jlcs.c_struct` must never appear inside an `!llvm.struct` body; inline the literal.
 - `jlcs.marshal_arg`'s `memberTypes` are the packed body's own fields, read off
   that type. Spelled from the C types, a record, enum or array-of-records member
