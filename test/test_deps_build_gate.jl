@@ -49,7 +49,14 @@ function _dbg_run(script::AbstractString, dir::AbstractString; timeout::Real = 2
     out = joinpath(dir, "out.txt")
     cmd = addenv(`$(Base.julia_cmd()) --startup-file=no $script`,
                  "MSYS2_ROOT" => joinpath(dir, "no-msys2"), "REPLIBUILD_JLCS" => "local")
-    p = run(pipeline(ignorestatus(cmd); stdout = out, stderr = out); wait = false)
+    # One handle for both streams, as `run_isolated` has. The script writes to
+    # stdout (`println`) and to stderr (`@info`); given the path twice, each
+    # stream had its own handle writing from offset 0, and where the script
+    # went on to a local build its "building …" line overwrote the start of
+    # the message this file looks for.
+    p = open(out, "w") do io
+        run(pipeline(ignorestatus(cmd); stdout = io, stderr = io); wait = false)
+    end
     timedout = timedwait(() -> process_exited(p), float(timeout); pollint = 0.2) === :timed_out
     timedout && kill(p, Base.SIGKILL)
     wait(p)
