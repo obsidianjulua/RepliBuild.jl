@@ -214,3 +214,76 @@ end
     # And at top level, where it always was right.
     @test Base.invokelatest(getproperty, k, :n) === Cint(7)
 end
+
+# A bitfield record's getter for a member that is not a bitfield read
+# `pointer(collect(s._data))`: the array the pointer points into was held by
+# nothing once `pointer` had returned, so the load read memory the collector
+# was free to take. No wrong read was seen (the identifier session ran 20,000
+# compiled calls on each Julia), and none has to be: the byte blob's getter
+# above read through a temporary too, and that one did return garbage. The
+# getter now reads through a `Ref` it holds and preserves, as that one does.
+@testset "C++ bitfield records: a member's getter reads through a reference it holds" begin
+    dir = mktempdir()
+    write(joinpath(dir, "replibuild.toml"), """
+    [project]
+    name = "cppbitread"
+    root = "$(escape_string(dir))"
+    [wrap]
+    language = "cpp"
+    [types]
+    strictness = "warn"
+    allow_unknown_structs = true
+    [cache]
+    enabled = false
+    """)
+    cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+    # `long long`, not `long`: the member is eight bytes on every host.
+    plain = (("n", "Cint", "int", 4, 4, Cint(-7)),
+             ("d", "Cdouble", "double", 8, 8, 2.5),
+             ("w", "Clonglong", "long long", 16, 8, Clonglong(-3)),
+             ("p", "Ptr{Cvoid}", "void*", 24, 8, Ptr{Cvoid}(UInt(0x1234))))
+    meta = Dict{String,Any}(
+        "functions" => Any[], "globals" => Dict{String,Any}(),
+        "struct_definitions" => Dict{String,Any}(
+            "BF" => _mrec(32, _mbit("flag", "Cuint", "unsigned int", 3, 0),
+                          (_mm(name, jt, ct, "0x" * string(off, base = 16), size) for (name, jt, ct, off, size, _) in plain)...),
+        ))
+    libref = abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
+    res = _MW.generate_introspective_module_cpp(cfg, libref, meta, "CppBitRead",
+                                                _MW.create_type_registry(cfg), true)
+    code = String(res isa Tuple ? res[1] : res)
+
+    # No getter of the module reads through an array or a `Ref` it does not hold.
+    @test !occursin("pointer(collect(", code)
+    @test !occursin("pointer_from_objref(Ref(", code)
+
+    pieces = String[_chunk(code, "mutable struct BF\n")]
+    checked = 0
+    for (name, jt, _, _, _, _) in plain
+        c = _chunk(code, "function get_$name(s::BF)")
+        @test (name, !isempty(c)) == (name, true)
+        # What it loads from is a local the load is preserved under.
+        @test (name, occursin("buf = Ref(getfield(s, :_data))", c)) == (name, true)
+        @test (name, occursin("GC.@preserve buf unsafe_load(Ptr{$jt}(pointer_from_objref(buf)", c)) == (name, true)
+        push!(pieces, c)
+        # Called from a compiled function, where the byte blob's getter went wrong.
+        push!(pieces, "read_$name(s) = get_$name(s)\n")
+        checked += 1
+    end
+    @test checked == length(plain)
+    M = Module(:CppBitRead)
+    Base.include_string(M, join(pieces, "\n"))
+
+    bytes = zeros(UInt8, 32)
+    GC.@preserve bytes for (_, _, _, off, _, value) in plain
+        unsafe_store!(Ptr{typeof(value)}(pointer(bytes) + off), value)
+    end
+    s = Base.invokelatest(M.BF, NTuple{32,UInt8}(bytes))
+    for (name, _, _, _, _, value) in plain
+        read = getfield(M, Symbol("read_", name))
+        @test (name, Base.invokelatest(read, s)) === (name, value)
+        # With the collector run between calls, and again after it.
+        GC.gc()
+        @test (name, Base.invokelatest(read, s)) === (name, value)
+    end
+end
