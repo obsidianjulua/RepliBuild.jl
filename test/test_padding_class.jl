@@ -104,8 +104,11 @@ function _pc_metadata()
             "outer" => _pc_rec("0x10", [_pc_m("inner", "fd", "fd", "0x0", 16)]),
             "fu" => _pc_union("0x8", [_pc_m("f", "float", "Cfloat", "0x0", 4), _pc_m("d", "double", "Cdouble", "0x0", 8)]),
             "iu" => _pc_union("0x4", [_pc_m("i", "int", "Cint", "0x0", 4), _pc_m("f", "float", "Cfloat", "0x0", 4)]),
-            "mixed_s" => _pc_rec("0x10", [_pc_m("a", "long", "Clong", "0x0", 8), _pc_m("b", "float", "Cfloat", "0x8", 4)]),
-            "mixed" => _pc_union("0x10", [_pc_m("n", "long", "Clong", "0x0", 8), _pc_m("s", "mixed_s", "mixed_s", "0x0", 16)]),
+            # `long long`, not `long`: these members are eight bytes, and `long`
+            # is four under LLP64, where Julia's `Clong` would not fill them and
+            # the struct could not leave its padding out.
+            "mixed_s" => _pc_rec("0x10", [_pc_m("a", "long long", "Clonglong", "0x0", 8), _pc_m("b", "float", "Cfloat", "0x8", 4)]),
+            "mixed" => _pc_union("0x10", [_pc_m("n", "long long", "Clonglong", "0x0", 8), _pc_m("s", "mixed_s", "mixed_s", "0x0", 16)]),
             "id" => _pc_rec("0x10", [_pc_m("a", "int", "Cint", "0x0", 4), _pc_m("b", "double", "Cdouble", "0x8", 8)]),
             "di" => _pc_rec("0x10", [_pc_m("a", "double", "Cdouble", "0x0", 8), _pc_m("b", "int", "Cint", "0x8", 4)]),
             "ff" => _pc_rec("0x8", [_pc_m("a", "float", "Cfloat", "0x0", 4), _pc_m("b", "float", "Cfloat", "0x4", 4)]),
@@ -219,7 +222,7 @@ end
         "fd" => "struct fd\n    a::Cfloat\n    b::Cdouble\nend",
         "df" => "struct df\n    a::Cdouble\n    b::Cfloat\nend",
         "fp" => "struct fp\n    a::Cfloat\n    b::Ptr{Cvoid}\nend",
-        "mixed_s" => "struct mixed_s\n    a::Clong\n    b::Cfloat\nend",
+        "mixed_s" => "struct mixed_s\n    a::Clonglong\n    b::Cfloat\nend",
         "outer" => "struct outer\n    inner::fd\nend",
         "ht" => "struct ht\n    t::tail\n    f::Cfloat\nend")
     with_padding = Dict(
