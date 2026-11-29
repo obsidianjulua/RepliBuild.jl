@@ -3158,21 +3158,24 @@ Where the time goes was measured on Jolt, the largest Hub package
 - **Identifier stress** is measured by `abi_fuzz.jl --ident` (a library
   whose records, enums, enumerators, members, functions and parameters are
   named with Julia's keywords, Base's names, the wrapper's own names and the
-  names the generators make up). Seeds 1 to 60, as C and as C++: no failing
-  check since 2026-11-28, where registered 4.6.0 had 39 of 60 C units and 37
-  of 60 C++ units that did not load. The rules that made it so are under
-  Generators (parameter names; the name screen's questions; the declared
-  name of an enum; the generator's own fields).
-  - **The classes are a long tail, not a closed list.** Seeds 61 to 120,
-    read once the same day: every unit loads, and 18 checks fail in 9 units.
-    Three C units fail for a reason that has nothing to do with names: a
-    small record with padding beside a `float`, by value, which `ccall`
-    misplaced on `main` too (found by this run; the padding rule's pull
-    request). Not diagnosed: three more C units (wrong
-    values in 89n and 90n, a crash in 64n, the last two under `#pragma
-    pack`) and two C++ units (106n, 117n). Known and open: a C++ member
-    whose record is named like a Julia type (`struct NTuple`) is typed as
-    Base's `NTuple` (90n). A new batch of seeds is a reading, not a gate.
+  names the generators make up). Seeds 1 to 120, as C and as C++: no
+  failing check since 2026-11-29 (5,512 checks), where registered 4.6.0
+  had 39 of 60 C units and 37 of 60 C++ units of seeds 1 to 60 that did not
+  load. The rules that made it so are under Generators (parameter names;
+  the name screen's questions; the declared name of an enum; the
+  generator's own fields; a C++ field's record type) and under the JLCS
+  dialect (a record of the library in an array).
+  - **The classes are a long tail, not a closed list.** Seeds 61 to 120
+    were a second batch, read after 1 to 60 was clean: 18 checks failed in
+    9 units, for causes the first batch had not drawn (the padding rule, a
+    member typed by a library `struct NTuple` or `enum NTuple`, an array
+    of a library `struct Cint` in a thunk). A new batch of seeds is a
+    reading, not a gate.
+  - Known and open: `DWARFParser` (the llvm-dwarfdump reader behind
+    `jlcs.type_info`) gives a class the members of a FUNCTION of its name
+    (117n's `struct Node` beside `Node(...)`, member `("short", "Cvoid")`).
+    The `type_info` of a class with no virtual methods is on no call path,
+    so no check fails.
   - **The probe had three wrong readings of its own**, which were 22 of the
     32 check failures left on seeds 1 to 60 after parameter names: a library
     entity named `with` taken for the C wrapper's helper in a C++ wrapper,
