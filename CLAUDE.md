@@ -1460,18 +1460,32 @@ the test named when you touch the area.
     after. `ccall` classes an eightbyte from every field in it, and bytes
     are INTEGER, which wins the merge; C classes it from the members alone.
     So `struct { float a; double b; }` by value went with its float in RDI
-    where C reads XMM0, a returned one came back as garbage, and a record
-    whose last eight bytes no member is in (`int : 7` at the end) was passed
-    in one register too many: wrong values, no error, on `main` and on
-    registered 4.6.0. The verdict compares the byte ranges the emitter
-    padded (a member's own included) with the record's classes from its
-    facts (`_rec_sysv_classes`: one per eightbyte a member covers) and
-    refuses the crossing where a padded eightbyte is not INTEGER to C; in a
-    return, a padding-only eightbyte is let through (C leaves the register
-    unset, and nobody reads the padding). SysV at 16 bytes or less only:
-    Win64 passes by size, AAPCS64 by size unless every member is one
-    floating type, which has no padding. The struct itself is unchanged.
-    No Hub C function crosses such a record by value.
+    where C reads XMM0, and a record whose last eight bytes no member is in
+    (`int : 7` at the end) was passed in one register too many: wrong
+    values, no error, on registered 4.6.0. The verdict compares the byte
+    ranges the emitter padded (a member's own included) with the record's
+    classes from its facts (`_rec_sysv_classes`: one per eightbyte a member
+    covers) and refuses the crossing where a padded eightbyte is not INTEGER
+    to C; in a return, a padding-only eightbyte is let through (C leaves the
+    register unset, and nobody reads the padding). SysV at 16 bytes or less
+    only: Win64 passes by size, AAPCS64 by size unless every member is one
+    floating type, which has no padding.
+  - **Such a struct leaves its padding fields out where Julia's alignment
+    makes the gaps** (2026-11-29, `_c_padding_fields_dropped`,
+    `_c_natural_layout`). `fd` above is `a::Cfloat; b::Cdouble`, and the
+    call is made and right. It takes a struct whose own padding the rule
+    above calls misstated, whose layout `_resolve_exact_layout` proved, and
+    whose fields' Julia layouts give every member offset, the size and the
+    record's alignment (`_c_record_align`) with no padding field. Every
+    other struct keeps its fields byte for byte, and a gap Julia's alignment
+    does not make (the twelve-byte record, an over-aligned one) keeps its
+    bytes and the refusal. A record holding one is then right too: a
+    member's own padding reaches `explicit_pads` only while its type keeps
+    it. **The field list is decided by SysV's rule on every host**
+    (`_sysv_classes_any_host`, never `abi`): consumer code names fields and
+    calls the positional constructor, so the same metadata gives the same
+    struct wherever it is wrapped. No Hub C struct is affected (none has
+    misstated padding). GeneratorCpp still writes the padding fields.
   - **A named union is in the tables the verdict asks** (2026-11-28,
     `blob_struct_sizes`, `blob_float_risk`; not `blob_struct_names`, whose
     accessors are a blob's). It is bytes to Julia like a blob, and was
@@ -3223,12 +3237,19 @@ Where the time goes was measured on Jolt, the largest Hub package
   runs that case for the C wrapper alone). GeneratorC's path takes
   `_c_byvalue_verdict`; the C++ one needs the thunk generator's
   `by_value_crossing` answer, or a refusal.
-- **A small record with padding beside a `float` is refused by value, not
-  called** (2026-11-28). The call would be right if the Julia struct had no
-  padding field where Julia's own alignment already gives the gap
-  (`a::Cfloat; b::Cdouble` is `{ float; double }` exactly, and `ccall`
-  classes it as C does). That changes the field list, and the positional
-  constructor, of every such struct, in every package: John's call.
+- **A C++ wrapper's `ccall` path misplaces a small record with padding
+  beside a `float`** (found 2026-11-29). GeneratorCpp writes the padding
+  fields the C generator now leaves out (`fd` is `a::Cfloat; _pad_0;
+  b::Cdouble`), and a `noexcept` or C-linkage `nounwind` function crossing
+  it by value takes `ccall`: `is_ccall_safe` sees a natural layout, and
+  `_crosses_small_blob` reads only member fields written as bytes, never the
+  padding fields. `double take(struct fd) noexcept` read 0.0 and the
+  returning twin gave garbage, with no error. Either route such a function
+  to the thunk (count the padding fields with `_c_padding_misstated`) or
+  leave the padding out with the C generator's decision, shared through
+  `Utils.jl`; a record that cannot drop its padding needs the routing
+  either way. `test/padding_class_test` as C++ does not show it: its
+  functions are not `noexcept`.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25 and 2026-11-10). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,

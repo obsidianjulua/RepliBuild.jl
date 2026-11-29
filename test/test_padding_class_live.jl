@@ -16,13 +16,16 @@
 # A record whose last eight bytes no member is in (`int : 7` at its end) is
 # the same case: C passes one register fewer.
 #
-# Such a call is now a refusal that says so (`_c_padding_misstated`). This
-# builds test/padding_class_test as C and as C++ in a temporary copy, wraps
-# it, and calls every function from a child: each gives the right value or,
-# through the C wrapper on SysV and for these shapes alone, the refusal. The
-# C++ wrapper carries the calls through thunks, which state the record's
-# classes, and is right about all of them. The library-free half is
-# test_padding_class.jl.
+# Such a struct now leaves its padding fields out where Julia's own alignment
+# makes the same gaps (`_c_padding_fields_dropped`: `fd` is `a::Cfloat;
+# b::Cdouble`), and the call is made and right; where it cannot (the
+# twelve-byte record, a union), the call is a refusal that says so
+# (`_c_padding_misstated`). This builds test/padding_class_test as C and as
+# C++ in a temporary copy, wraps it, and calls every function from a child:
+# each gives the right value or, through the C wrapper on SysV and for those
+# shapes alone, the refusal. The C++ wrapper carries the calls through
+# thunks, which state the record's classes, and is right about all of them.
+# The library-free half is test_padding_class.jl.
 # =============================================================================
 
 using Test
@@ -102,18 +105,25 @@ function padding_class_check(lang)
         @test RepliBuild.Wrapper._assert_wrapper_loadable(text, lang == "c" ? "Padclassc" : "Padclasscpp") === nothing
         refused = padding_class_refused(text)
         if lang == "c" && RepliBuild.host_record_abi() === :sysv
-            # Exactly the functions that cross one of the four shapes, or a
-            # record holding one, by value; the variadic ones with them.
-            @test refused == ["give_fd", "give_fu", "take_df", "take_fd", "take_fd_and", "take_fd_and_Cint",
-                              "take_fp", "take_fu", "take_mixed", "take_outer", "take_tail"]
+            # Exactly the functions that cross by value the record whose
+            # padding Julia's alignment does not make, or a union with a
+            # float in an eightbyte of its own.
+            @test refused == ["give_fu", "take_fu", "take_mixed", "take_tail"]
         else
             # Win64 passes a record by size and AAPCS64 one that is no
             # homogeneous floating aggregate by size: Julia's struct is passed
             # as C's. A C++ wrapper's thunk states the classes.
             @test refused == String[]
         end
-        # The struct is what it was: the refusal is about the call.
-        @test occursin("struct fd\n    a::Cfloat\n    _pad_0::NTuple{4, UInt8}\n    b::Cdouble\nend", text)
+        if lang == "c"
+            # On every host: the padding Julia's alignment makes is no field,
+            # and the padding it does not make is one.
+            @test occursin("struct fd\n    a::Cfloat\n    b::Cdouble\nend", text)
+            @test occursin("struct outer\n    inner::fd\nend", text)
+            @test occursin(r"struct tail\n    a::Cint\n    b::NTuple\{3, UInt8\}\n    c::UInt8\n    _pad_tail::NTuple\{4, UInt8\}\nend", text)
+        else
+            @test occursin("struct fd\n    a::Cfloat\n    _pad_0::NTuple{4, UInt8}\n    b::Cdouble\nend", text)
+        end
     end
 
     @testset "called from a child" begin
@@ -123,7 +133,7 @@ function padding_class_check(lang)
         @test haskey(v, "PROBE_DONE")
         cases = ["padding_beside_a_float", "padding_no_member_is_in", "a_union_with_a_float_of_its_own",
                  "through_a_pointer_it_is_right", "records_julia_and_c_agree_on"]
-        lang == "c" && push!(cases, "the_variadic_path_takes_the_same_verdict")
+        lang == "c" && push!(cases, "the_variadic_path_takes_the_same_verdict", "the_struct_is_its_members")
         for n in cases
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end
