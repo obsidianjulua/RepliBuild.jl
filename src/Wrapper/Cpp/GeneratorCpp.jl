@@ -2930,11 +2930,21 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                         push!(exports, "get_$(safe_member)")
                                     end
                                 elseif julia_type != "Any" && !startswith(julia_type, "NTuple{")
+                                    # The bytes are read through a `Ref` the
+                                    # getter holds and preserves, like a byte
+                                    # blob's (below). It read
+                                    # `pointer(collect(s._data))`: the array
+                                    # the pointer points into was held by
+                                    # nothing once `pointer` returned, so the
+                                    # load read memory the collector was free
+                                    # to take (2026-11-29; no wrong read was
+                                    # seen, and none has to be for this to be
+                                    # wrong).
                                     push!(struct_chunks, """
                                     \"\"\"Get non-bitfield member `$member_name` from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$julia_type
-                                        p = pointer(collect(s._data)) + $byte_off
-                                        return unsafe_load(Ptr{$julia_type}(p))
+                                        buf = Ref(getfield(s, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$julia_type}(pointer_from_objref(buf) + $byte_off))
                                     end
 
                                     """)
