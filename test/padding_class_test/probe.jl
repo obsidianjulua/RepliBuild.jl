@@ -101,7 +101,7 @@ end
 
 probe("a_union_with_a_float_of_its_own") do p
     check(p, "take_fu(fu(2.5))", outcome(G.take_fu, rec(G.fu, 0 => 2.5)), 5.0; refused = true)
-    check(p, "take_mixed(mixed(3, 2.5))", outcome(G.take_mixed, rec(G.mixed, 0 => Clong(3), 8 => 2.5f0)), 32.5; refused = true)
+    check(p, "take_mixed(mixed(3, 2.5))", outcome(G.take_mixed, rec(G.mixed, 0 => Clonglong(3), 8 => 2.5f0)), 32.5; refused = true)
     got = outcome(G.give_fu, 2.5)
     got[1] === :value && (got = (:value, at(got[2], Cdouble, 0)))
     check(p, "give_fu(2.5)", got, 2.5; refused = true)
