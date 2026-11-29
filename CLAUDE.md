@@ -3078,21 +3078,33 @@ Where the time goes was measured on Jolt, the largest Hub package
   slicing on read the same with it off. A Hub deep test asserts that slices
   exist where its recipe turns them on, so a plain-call run of those
   packages needs that one testset to follow the recipe.
-- **A C library whose identifiers are Julia's own words can give a wrapper
-  that does not load** (measured 2026-11-28, `abi_fuzz.jl --seeds=1:60
-  --ident`). Parameter names are no longer a cause (the Generators rule):
-  16 of 60 C units and 12 of 60 as C++ still fail to load or are refused,
-  where registered 4.6.0 had 39 and 37. What is left is names of enums,
-  enumerators and records, C mode: an enumerator named `ccall` (4), an enum
-  type named with a keyword (`macro`, `quote`, `elseif`), whose wrap is
-  refused as text that does not parse (3), two names that meet after a move
-  (3, the item under the 2026-11-17 audit), a struct named `Tuple` (2), an
-  enumerator bound where the wrapper's text means a type (2), an enum named
-  `__` (1), a record that ends in two `_pad_tail` fields (1). The name
-  screen covers functions, records and enumerators against the names it
-  knows; these are the ones it does not. The shape seeds are clean
-  (`--seeds=1:60`: no FAIL), and every Hub package loads: this is stress,
-  not something a wrapped library has shown.
+- **Identifier stress** is measured by `abi_fuzz.jl --ident` (a library
+  whose records, enums, enumerators, members, functions and parameters are
+  named with Julia's keywords, Base's names, the wrapper's own names and the
+  names the generators make up). Seeds 1 to 60, as C and as C++: no failing
+  check since 2026-11-28, where registered 4.6.0 had 39 of 60 C units and 37
+  of 60 C++ units that did not load. The rules that made it so are under
+  Generators (parameter names; the name screen's questions; the declared
+  name of an enum; the generator's own fields).
+  - **The classes are a long tail, not a closed list.** Seeds 61 to 120,
+    read once the same day: every unit loads, and 18 checks fail in 9 units.
+    Three C units fail for a reason that has nothing to do with names (a
+    small record with padding beside a `float`, by value: the Tier-3 rule
+    above, found by this run). Not diagnosed: three more C units (wrong
+    values in 89n and 90n, a crash in 64n, the last two under `#pragma
+    pack`) and two C++ units (106n, 117n). Known and open: a C++ member
+    whose record is named like a Julia type (`struct NTuple`) is typed as
+    Base's `NTuple` (90n). A new batch of seeds is a reading, not a gate.
+  - **The probe had three wrong readings of its own**, which were 22 of the
+    32 check failures left on seeds 1 to 60 after parameter names: a library
+    entity named `with` taken for the C wrapper's helper in a C++ wrapper,
+    which has none; `_end` taken for the Julia type of `typedef struct … end`
+    beside a `struct _end`; a blob's storage field `_data` taken for a C
+    member `data`. Before blaming the wrapper for an identifier-mode
+    failure, read which Julia name the probe matched.
+  - The shape seeds are clean on 1 to 120 (`--seeds=1:120`: no FAIL), and
+    every Hub package loads: this is stress, not something a wrapped library
+    has shown.
 - **C++ coverage** is measured by `test/tools/cpp_thunk_coverage.jl`, the C
   tool's twin (reads the Hub's wrappers, `compilation_metadata.json`,
   `thunk_manifest.json` and the graph manifests as they are; rebuilds

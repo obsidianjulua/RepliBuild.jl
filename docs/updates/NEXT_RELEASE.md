@@ -130,10 +130,11 @@ packages (the Hub itself was not touched).
 **Not in the claim, and worth knowing.** Under identifier stress
 (`abi_fuzz.jl --ident`: C identifiers that are Julia syntax words, Base
 names or names the wrapper itself uses), 39 of 60 C units gave a wrapper
-that does not load, or a wrap that is refused, on registered 4.6.0 and on
-`main` alike. Parameter names were the largest part and are fixed
-(2026-11-28): 16 of 60 are left, all of them names of enums, enumerators and
-records, listed in `CLAUDE.md` under Open problems.
+that does not load, or a wrap that is refused, on registered 4.6.0. Since
+2026-11-28 no check fails on those seeds, as C or as C++. A second batch
+(seeds 61 to 120) loads every unit and still fails 18 checks in 9 units;
+`CLAUDE.md` lists them under Open problems. The shape seeds are clean on 1
+to 120.
 
 ## 5. The release itself
 
