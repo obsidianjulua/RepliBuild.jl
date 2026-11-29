@@ -1894,6 +1894,23 @@ the test named when you touch the area.
   carry; no Hub C++ variadic function crosses one. A function crossing only
   scalars, enums and addresses is emitted byte for byte as before.
   (`test_cpp_varargs_byvalue.jl`, devtests `test_cpp_varargs_byvalue_live.jl`.)
+- **A C++ function crossing a small record whose padding the Julia struct
+  holds as bytes takes its thunk on SysV** (2026-11-29, the padding question
+  in `_plain_call_refusal`). GeneratorCpp emits `struct fd { float a; double
+  b; }` with `_pad_0::NTuple{4, UInt8}`, which `ccall` classes INTEGER where C
+  has SSE: a `noexcept` `take_fd` returned 0.0 for 17.5. The gate asks the C
+  generator's own question, `_c_padding_misstated` (in `GeneratorC.jl`; both
+  generators call it, so it stays callable by that name), of the padding the
+  emitted text holds (`emitted_pad_ranges`: the structs read off
+  `struct_chunks`, a held record's padding added at its member), against the
+  record's eightbyte classes (`sysv_record_abi`), for a return and a
+  parameter, at 16 bytes or less. Win64 and AAPCS64 pass these by size and
+  are not asked. Only the tier moves: no struct changes, and a struct with no
+  padding field where the record has a gap is a plain call again. Without
+  `pad_ranges` the gate does not ask, so a new C++ call site of
+  `is_ccall_safe` passes it. A union by value, or a record holding one, was
+  already the thunk's (`_is_struct_unsafe`). No Hub C++ function moved.
+  (`test_cpp_padding_class.jl`, devtests `test_cpp_padding_class_live.jl`.)
 
 ### JLCS dialect and ABI
 
@@ -3226,15 +3243,6 @@ Where the time goes was measured on Jolt, the largest Hub package
     family is a directory.
 
   (`test_cpp_type_matrix_tool.jl`.)
-- **A `noexcept` C++ function taking a small record with padding beside a
-  `float` by value is a plain `ccall`, and wrong on SysV** (found
-  2026-11-29). GeneratorCpp emits `struct fd { float a; double b; }` with
-  `_pad_0`, like GeneratorC, and its gate (`is_ccall_safe`,
-  `_crosses_small_blob`) counts bytes over a float only where a MEMBER is
-  written as bytes, never a padding field. `double take_fd_nx(fd) noexcept`
-  returned 0.0 for 17.5, with no error; the same function without `noexcept`
-  takes its thunk and is right. The fix is the C++ twin of
-  `_c_padding_misstated`, or the padding decision below.
 - **What a C++ variadic call still does not ask** (2026-11-29): whether the
   function may throw (a throw through its `@ccall` is `std::terminate`; the
   non-variadic path sends such a function to a thunk), and whether it is

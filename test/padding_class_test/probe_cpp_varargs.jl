@@ -58,9 +58,9 @@ function refused(p, what, got, says)
 end
 
 probe("a_record_by_value_is_refused") do p
-    refused(p, "take_fd_and(fd, 0)", outcome(G.take_fd_and, fd(1.5, 2.5), 0), "takes `fd` by value (a record)")
+    refused(p, "take_fd_and(fd, 0)", outcome(G.take_fd_and, fd(1.5, 2.5), 0), "takes `fd` by value (a record")
     refused(p, "take_fd_and_Cint(fd, 1, 4)", outcome(G.take_fd_and_Cint, fd(1.5, 2.5), 1, 4),
-            "takes `fd` by value (a record)")
+            "takes `fd` by value (a record")
     # No padding beside the float: refused all the same, since nothing proves it.
     refused(p, "take_id_and_Cint(id, 1, 4)",
             outcome(G.take_id_and_Cint, rec(G.id, 0 => Cint(3), 8 => 2.5), 1, 4), "takes `id` by value (a record)")
@@ -69,8 +69,8 @@ end
 probe("a_union_and_a_record_return_are_refused") do p
     refused(p, "take_fu_and_Cint(fu, 1, 4)", outcome(G.take_fu_and_Cint, rec(G.fu, 0 => 2.5), 1, 4),
             "takes `fu` by value (a union)")
-    refused(p, "give_fd_and_Cint(1, 4)", outcome(G.give_fd_and_Cint, 1, 4), "returns `fd` (a record)")
-    refused(p, "give_fd_and(0)", outcome(G.give_fd_and, 0), "returns `fd` (a record)")
+    refused(p, "give_fd_and_Cint(1, 4)", outcome(G.give_fd_and_Cint, 1, 4), "returns `fd` (a record")
+    refused(p, "give_fd_and(0)", outcome(G.give_fd_and, 0), "returns `fd` (a record")
 end
 
 probe("scalars_and_addresses_are_called") do p

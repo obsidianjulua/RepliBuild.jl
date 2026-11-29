@@ -250,7 +250,9 @@ end
 
     @test !any(a -> a isa Expr && a.head in (:incomplete, :error), Meta.parseall(code).args)
 
-    trapped = Dict("va_rec" => "takes `fd` by value (a record)", "va_ret" => "returns `fd` (a record)",
+    # `fd`'s reason is the padding one on SysV (`_plain_call_refusal`), "a
+    # record" elsewhere: the prefix holds on every host.
+    trapped = Dict("va_rec" => "takes `fd` by value (a record", "va_ret" => "returns `fd` (a record",
                    "va_union" => "takes `fu` by value (a union)", "va_vec" => "takes `float[4]` by value (a SIMD vector)",
                    "va_i128" => "takes `__int128` by value (a 128-bit integer",
                    "va_empty" => "takes `Empty` by value (an empty class")
