@@ -178,9 +178,7 @@ end
             code = _PC_W.generate_introspective_module_c(cfg, _pc_libref(), _pc_metadata(), "PadClass",
                                                          _PC_W.create_type_registry(cfg), true; abi = abi)
             (refused, _) = _pc_split(code)
-            # (AAPCS64 has its own refusal for a float-bearing union, which
-            # may be a homogeneous floating aggregate: `fu` is one.)
-            @test filter(n -> !(abi === :aapcs64 && n in ("give_fu", "take_fu", "take_mixed")), refused) == String[]
+            @test refused == String[]
             @test !occursin("its padding in none", code)
         end
     end
