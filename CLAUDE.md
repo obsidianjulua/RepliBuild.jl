@@ -1453,9 +1453,36 @@ the test named when you touch the area.
     consumed by the plain path and by the `[wrap.varargs]` branch, which
     hands `generate_vararg_wrappers` its `trap`, `sret` and per-parameter
     `byval_carrier`. A guard added to one path and not the other is W5 again.
+  - **Padding the emitter writes as bytes is a field to Julia and nothing to
+    C** (2026-11-28, `_c_padding_misstated`, `explicit_pads`,
+    `pad_offenders`). A struct of fields keeps its members at their DWARF
+    offsets with `_pad_N::NTuple{k, UInt8}` between them and `_pad_tail`
+    after. `ccall` classes an eightbyte from every field in it, and bytes
+    are INTEGER, which wins the merge; C classes it from the members alone.
+    So `struct { float a; double b; }` by value went with its float in RDI
+    where C reads XMM0, a returned one came back as garbage, and a record
+    whose last eight bytes no member is in (`int : 7` at the end) was passed
+    in one register too many: wrong values, no error, on `main` and on
+    registered 4.6.0. The verdict compares the byte ranges the emitter
+    padded (a member's own included) with the record's classes from its
+    facts (`_rec_sysv_classes`: one per eightbyte a member covers) and
+    refuses the crossing where a padded eightbyte is not INTEGER to C; in a
+    return, a padding-only eightbyte is let through (C leaves the register
+    unset, and nobody reads the padding). SysV at 16 bytes or less only:
+    Win64 passes by size, AAPCS64 by size unless every member is one
+    floating type, which has no padding. The struct itself is unchanged.
+    No Hub C function crosses such a record by value.
+  - **A named union is in the tables the verdict asks** (2026-11-28,
+    `blob_struct_sizes`, `blob_float_risk`; not `blob_struct_names`, whose
+    accessors are a blob's). It is bytes to Julia like a blob, and was
+    passed by value with no check: one with a `float` in an eightbyte of its
+    own, or with an unaligned member under `#pragma pack`, was sent in
+    general registers. A union an integer member decides
+    (`union { int i; float f; }`) is called as before.
 
   Tests: `test_c_sret_classification.jl`, `test_c_sret_abi.jl`,
-  `test_record_natural_layout.jl`, `test_varargs_emission.jl`.
+  `test_record_natural_layout.jl`, `test_varargs_emission.jl`,
+  `test_padding_class.jl`, devtests `test_padding_class_live.jl`.
 - **A hidden return buffer has the record's alignment.** Julia's own sret
   buffer is aligned to the stand-in (a byte blob: 1), and the callee may store
   with `movaps`. `_c_record_align` is the record's (the parser records
@@ -3151,6 +3178,23 @@ Where the time goes was measured on Jolt, the largest Hub package
     family is a directory.
 
   (`test_cpp_type_matrix_tool.jl`.)
+- **A C++ wrapper's variadic call has no verdict on its fixed arguments**
+  (found 2026-11-28). GeneratorCpp's `[wrap.varargs]` interception hands
+  `generate_vararg_wrappers` only the `long double` and unmapped-type traps:
+  a record by value goes into the `@ccall` as Julia's own lowering places
+  it, whatever C does. `double take(struct fd r, int n, ...)` with
+  `struct fd { float a; double b; }`, compiled as C++, reads `n` from the
+  wrong register and runs off its argument list (a segmentation fault;
+  `test/padding_class_test` built as C++ is the reproduction, and its probe
+  runs that case for the C wrapper alone). GeneratorC's path takes
+  `_c_byvalue_verdict`; the C++ one needs the thunk generator's
+  `by_value_crossing` answer, or a refusal.
+- **A small record with padding beside a `float` is refused by value, not
+  called** (2026-11-28). The call would be right if the Julia struct had no
+  padding field where Julia's own alignment already gives the gap
+  (`a::Cfloat; b::Cdouble` is `{ float; double }` exactly, and `ccall`
+  classes it as C does). That changes the field list, and the positional
+  constructor, of every such struct, in every package: John's call.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25 and 2026-11-10). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,
