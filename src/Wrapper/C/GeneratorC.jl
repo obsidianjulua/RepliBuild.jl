@@ -941,6 +941,53 @@ function _c_padding_misstated(pad_ranges, classes::Union{AbstractVector,Nothing}
     return false
 end
 
+"""
+    _c_natural_layout(fields, byte_size, align) -> Bool
+
+Whether Julia's own layout of a struct of `fields` with no padding field puts
+each at its offset and ends at `byte_size` with alignment `align`. `fields`
+are `(offset, size, alignment)` of each field's Julia type, in offset order;
+`byte_size` and `align` are the C record's.
+"""
+function _c_natural_layout(fields, byte_size::Int, align::Int)::Bool
+    isempty(fields) && return false
+    cur = 0
+    maxal = 1
+    for (off, size, al) in fields
+        _align_up(cur, al) == off || return false
+        cur = off + size
+        maxal = max(maxal, al)
+    end
+    return maxal == align && _align_up(cur, maxal) == byte_size
+end
+
+"""
+    _c_padding_fields_dropped(pad_ranges, classes, fields, byte_size, align) -> Bool
+
+Whether a struct of fields leaves out the padding fields the emitter would
+write for it (`_pad_N` between members, `_pad_tail` after them, at the 0-based
+byte ranges `pad_ranges`).
+
+A padding field is bytes to Julia, and `ccall` classes an eightbyte from
+every field in it, bytes INTEGER; C classes it from the members alone. Where
+that differs (`_c_padding_misstated`, against the record's SysV classes from
+its DWARF facts) and Julia's own alignment already makes the gap
+(`_c_natural_layout`: `struct { float a; double b; }` is `a::Cfloat;
+b::Cdouble` at the same offsets, size and alignment), the struct is written
+without its padding fields, and `ccall` then classes it as C does. Every other
+struct keeps them: a gap Julia's alignment does not make (twelve bytes of
+which no member is in the last four) needs its bytes, and the call stays a
+refusal.
+
+The question is SysV's on every host, so the field list, which consumer code
+names, does not depend on where the library was wrapped. Win64 and AAPCS64
+pass such a record by its size and alignment, which the padding fields do not
+change.
+"""
+_c_padding_fields_dropped(pad_ranges, classes, fields, byte_size::Int, align::Int)::Bool =
+    !isempty(pad_ranges) && _c_padding_misstated(pad_ranges, classes) &&
+    _c_natural_layout(fields, byte_size, align)
+
 # Emitted once into a wrapper whose functions pass a record through
 # `_RB_ByVal16` (`_c_byval_param_shape` → `:carrier`), ahead of the functions:
 # a ccall type position resolves when the method is defined.
@@ -1340,6 +1387,15 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # Per struct of fields: the byte ranges its explicit padding fields cover,
     # its members' included (`_c_padding_misstated`).
     explicit_pads = Dict{String,Vector{UnitRange{Int}}}()
+    # A record's SysV eightbyte classes from its DWARF facts, whatever `abi` is:
+    # whether a struct keeps its padding fields (`_c_padding_fields_dropped`)
+    # must not depend on the host that wraps.
+    _sysv_classes_any_host(key) = try
+        v = JLCSIRGenerator.FunctionGen.sysv_record_abi(key, dwarf_structs)
+        v.kind === :regs ? v.classes : nothing
+    catch
+        nothing
+    end
 
     # Struct definitions
     # Collect all struct names from DWARF (excluding enums which have __enum__ prefix)
@@ -2605,10 +2661,6 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     # this point means layout_verified == true or byte_size <= 0.
 
                     member_count = length(members)
-                    push!(struct_chunks, """
-                    # C struct: $struct_name ($member_count members)
-                    struct $julia_struct_name
-                    """)
 
                     current_offset = 0
                     pad_idx = 0
@@ -2617,6 +2669,42 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     member_fields = Set{String}(
                         make_c_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in members)
                     pad_ranges = UnitRange{Int}[]
+
+                    # The padding this struct writes, and whether it may leave it
+                    # out (`_c_padding_fields_dropped`): only a struct whose
+                    # layout was proven, from its fields' Julia layouts.
+                    drop_pads = false
+                    if layout_verified
+                        own_pads = UnitRange{Int}[]
+                        fields = Tuple{Int,Int,Int}[]
+                        end_offset = 0
+                        for member in members
+                            offset = _parse_int_or_hex(get(member, "offset", "0"))
+                            offset > end_offset && push!(own_pads, end_offset:(offset - 1))
+                            lay = _field_layout(String(get(member, "julia_type", "Any")),
+                                                String(strip(replace(String(get(member, "c_type", "")), r"\bconst\b" => ""))),
+                                                resolved_layouts, enum_layouts)
+                            if lay === nothing
+                                empty!(fields)
+                                break
+                            end
+                            push!(fields, (offset, lay[2], lay[3]))
+                            end_offset = max(end_offset, offset + lay[2])
+                        end
+                        byte_size > end_offset && push!(own_pads, end_offset:(byte_size - 1))
+                        drop_pads = length(fields) == length(members) &&
+                            _c_padding_fields_dropped(own_pads, _sysv_classes_any_host(struct_name), fields,
+                                                      byte_size, _c_record_align(struct_info, dwarf_structs;
+                                                                                 best_dwarf_key = best_dwarf_key))
+                    end
+
+                    no_pads_note = drop_pads ?
+                        "# No padding fields: Julia's alignment makes the same gaps, and\n" *
+                        "# ccall then passes the struct in the registers C does.\n" : ""
+                    push!(struct_chunks, """
+                    # C struct: $struct_name ($member_count members)
+                    $(no_pads_note)struct $julia_struct_name
+                    """)
 
                     for member in members
                         member_name = get(member, "name", "unknown")
@@ -2635,12 +2723,15 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             end
                         end
                         
-                        # Insert padding if needed
-                        if offset > current_offset
+                        # Insert padding if needed (unless Julia's alignment makes
+                        # the same gap: `drop_pads`)
+                        if offset > current_offset && !drop_pads
                             pad_size = offset - current_offset
                             push!(pad_ranges, current_offset:(offset - 1))
                             push!(struct_chunks, "    $(_own_field_name("_pad_$(pad_idx)", member_fields))::NTuple{$(pad_size), UInt8}\n")
                             pad_idx += 1
+                            current_offset = offset
+                        elseif offset > current_offset
                             current_offset = offset
                         end
 
@@ -2688,7 +2779,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     end
 
                     # Add trailing padding if the struct size from DWARF is larger than the final offset
-                    if byte_size > current_offset
+                    if byte_size > current_offset && !drop_pads
                         pad_size = byte_size - current_offset
                         push!(pad_ranges, current_offset:(byte_size - 1))
                         push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
