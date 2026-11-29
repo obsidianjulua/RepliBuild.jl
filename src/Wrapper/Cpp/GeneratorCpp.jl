@@ -1277,7 +1277,10 @@ function _factory_ctor_plan(factories, julia_name::Function)
         types      = String[]
         used_names = Set{String}()
         for (i, p) in enumerate(get(fac_func, "parameters", Any[]))
-            p_nm = _argument_name(make_cpp_identifier(get(p, "name", "arg$(i)")), i)
+            # The constructor's body calls the factory and `finalizer` by
+            # name, so an argument takes neither name.
+            p_nm = _argument_name(make_cpp_identifier(get(p, "name", "arg$(i)")), i;
+                                  avoid = (fac_jl, "finalizer"))
             while p_nm in used_names; p_nm = "$(p_nm)_$(i)"; end
             push!(used_names, p_nm)
             p_jt = String(get(p, "julia_type", "Any"))
@@ -3977,7 +3980,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 for (i, p) in enumerate(meth_params)
                     p_nm_raw = get(p, "name", "arg$(i)")
                     lowercase(p_nm_raw) == "this" && continue
-                    p_nm = _argument_name(make_cpp_identifier(p_nm_raw), i)
+                    # `obj` is the proxy's own receiver, and its body calls
+                    # the raw function by name.
+                    p_nm = _argument_name(make_cpp_identifier(p_nm_raw), i; avoid = ("obj", raw_jl))
                     while p_nm in used_names; p_nm = "$(p_nm)_$(i)"; end
                     push!(used_names, p_nm)
                     p_jt = get(p, "julia_type", "Any")

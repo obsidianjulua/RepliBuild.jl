@@ -14,6 +14,14 @@ int an_direct(int Base, int Ptr, int _, int ccall) noexcept
 int Meter::add(int ccall, int _) { total += 10 * ccall + _; return total; }
 int Meter::scaled(int Base) const noexcept { return total * Base; }
 
+int Meter::take(int obj, int handle) { total -= 10 * obj + handle; return total; }
+
+Meter *make_meter_of(int finalizer, int handle, int obj) noexcept
+{
+    Meter *m = new Meter;
+    m->total = 100 * finalizer + 10 * handle + obj;
+    return m;
+}
 Meter *make_meter(int ccall, int Ptr) noexcept
 {
     Meter *m = new Meter;

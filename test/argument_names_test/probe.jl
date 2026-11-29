@@ -40,9 +40,7 @@ end
 probe("words_that_are_syntax") do p
     same(p, "an_ccall(1, 2)", G.an_ccall(1, 2), 12)
     same(p, "an_keywords(1, …, 6)", G.an_keywords(1, 2, 3, 4, 5, 6), 123456)
-    same(p, "an_infix(1, 2, 3)", G.an_infix(1, 2, 3), 123)
     same(p, "names of an_ccall", argument_names(G.an_ccall), [["ccall_", "cglobal_"]])
-    same(p, "names of an_infix", argument_names(G.an_infix), [["isa_", "in_", "where_"]])
 end
 
 probe("names_the_body_is_written_with") do p
@@ -73,6 +71,9 @@ end
 probe("ordinary_names_are_kept") do p
     same(p, "an_plain(1, …, 5)", G.an_plain(1, 2, 3, 4, 5), 12345)
     same(p, "names of an_plain", argument_names(G.an_plain), [["count", "read", "get", "size", "mod"]])
+    # Words Julia reads between two values are arguments like any other.
+    same(p, "an_infix(1, 2, 3)", G.an_infix(1, 2, 3), 123)
+    same(p, "names of an_infix", argument_names(G.an_infix), [["isa", "in", "where"]])
 end
 
 probe("variadic") do p
@@ -97,6 +98,13 @@ if lang == "cpp"
         same(p, "scaled(m, 2)", G.scaled(m, Cint(2)), 92)
         same(p, "Meter_add(m, 0, 1)", G.Meter_add(m, 0, 1), 47)
         same(p, "Meter_scaled(m, 3)", G.Meter_scaled(m, 3), 141)
+        # A parameter named like the proxy's own receiver.
+        same(p, "take(m, 1, 2)", G.take(m, Cint(1), Cint(2)), 35)     # 47 - 12
+        same(p, "names of take", argument_names(G.take), [["obj", "obj_2", "handle"]])
+        # ...and a factory's, named like what its constructor's body calls.
+        m3 = G.Meter(Cint(1), Cint(2), Cint(3))
+        same(p, "scaled(Meter(1, 2, 3), 1)", G.scaled(m3, Cint(1)), 123)
+        same(p, "names of make_meter_of", argument_names(G.make_meter_of), [["finalizer", "handle", "obj"]])
         raw = G.make_meter(9, 9)
         same(p, "Meter_scaled(make_meter(9, 9), 1)", G.Meter_scaled(raw, 1), 99)
         G.destroy_meter(raw)

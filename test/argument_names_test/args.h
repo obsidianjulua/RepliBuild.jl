@@ -1,11 +1,12 @@
 /* Parameters named with words Julia, or a generated wrapper's own text,
  * already uses (test_argument_names_live.jl). Every one is an ordinary
  * identifier in C and in C++. In Julia `_` and `__` cannot be read, `ccall`
- * and `cglobal` are syntax, `isa`, `in` and `where` are read between two
- * values, and `Ptr`, `Cint`, `Base`, `GC`, `RepliBuild` and `LIBRARY_PATH`
- * are names the wrapper's function bodies are written with: an argument of
- * that name is read in their place. A parameter named like a type its own
- * signature names (`struct state *state`) is the same case.
+ * and `cglobal` are syntax, and `Ptr`, `Cint`, `Base`, `GC`, `RepliBuild` and
+ * `LIBRARY_PATH` are names the wrapper's function bodies are written with:
+ * an argument of that name is read in their place. A parameter named like a
+ * type its own signature names (`struct state *state`) is the same case.
+ * `isa`, `in` and `where` are words Julia reads between two values, and
+ * arguments like any other: they keep their names.
  *
  * Each function returns its arguments as decimal digits, first one highest,
  * so an argument bound to the wrong position shows. */
@@ -47,14 +48,17 @@ int an_thunked(int Base, int RepliBuild, int GC, int Ptr);
 int an_direct(int Base, int Ptr, int _, int ccall) noexcept;
 
 /* A class a factory makes: its member functions are called through the
- * owning Julia type, and the factory's parameters are a constructor's. */
+ * owning Julia type, whose receiver the wrapper names `obj`, and a factory's
+ * parameters are a constructor's, whose body calls `finalizer`. */
 class Meter {
 public:
     int add(int ccall, int _);
     int scaled(int Base) const noexcept;
+    int take(int obj, int handle);
     int total;
 };
 Meter *make_meter(int ccall, int Ptr) noexcept;
+Meter *make_meter_of(int finalizer, int handle, int obj) noexcept;
 void destroy_meter(Meter *m) noexcept;
 #endif
 

@@ -13,13 +13,17 @@
 #   int f(int Base);           it loaded, and `Base.unsafe_convert(…)` in the
 #                              body read the argument: a FieldError at the call
 #   int f(int Ptr);            `Ptr{Cvoid}` in the body's own ccall
-#   int f(int isa);            `x isa T`
 #   int f(int LIBRARY_PATH);   the library every ccall names
+#   int C::f(int obj);         a method proxy's receiver is `obj`: two
+#                              arguments of one name, and the module did not load
 #
 # `Wrapper._argument_name` is the one derivation, asked by both generators'
 # function loops, the varargs path, and the C++ factory constructors and
 # method proxies. It asks Julia and keeps no list of words. A name that reads
-# as its argument is kept byte for byte: `count`, `size`, `read`, `error`.
+# as its argument is kept byte for byte: `count`, `size`, `read`, `error`, and
+# `in`, `where` and `isa` too, which Julia reads between two values and which
+# are arguments like any other (curl, libwebp and zlib have an `in`, pcre2 a
+# `where`).
 #
 # No compiler: the rule, and the wrapper text of both generators for made-up
 # metadata. test_argument_names_live.jl calls a library.
@@ -118,9 +122,10 @@ end
         for n in ("ccall", "cglobal", "_", "__", "___", "end", "function", "baremodule", "let", "global", "")
             @test (n, reads(n)) == (n, false)
         end
-        # A word Julia reads between two values.
+        # A word Julia reads between two values is an argument like any
+        # other: no body written for a library's function uses one that way.
         for n in ("isa", "in", "where")
-            @test (n, reads(n)) == (n, false)
+            @test (n, reads(n)) == (n, true)
         end
         # A type, a module or a constant a body names bare.
         for n in ("Ptr", "Ref", "Cint", "Cvoid", "Cstring", "UInt8", "NTuple", "Tuple", "Any", "String", "Int",
@@ -138,7 +143,8 @@ end
     @testset "the name a parameter is written with" begin
         name(n, i = 3; kw...) = _AN_W._argument_name(n, i; kw...)
         # Kept byte for byte wherever it can be.
-        for n in ("x", "count", "size", "read", "error", "ctx", "pEngine", "L", "end_")
+        for n in ("x", "count", "size", "read", "error", "ctx", "pEngine", "L", "end_", "in", "where", "isa",
+                  "obj", "handle", "finalizer")
             @test name(n) == n
         end
         # No name, or an all-underscore one: its position.
@@ -146,7 +152,7 @@ end
         # Not readable as the argument: one underscore more.
         for (n, want) in ("ccall" => "ccall_", "cglobal" => "cglobal_", "Ptr" => "Ptr_", "Cint" => "Cint_",
                           "Base" => "Base_", "Core" => "Core_", "GC" => "GC_", "RepliBuild" => "RepliBuild_",
-                          "LIBRARY_PATH" => "LIBRARY_PATH_", "isa" => "isa_", "in" => "in_", "where" => "where_",
+                          "LIBRARY_PATH" => "LIBRARY_PATH_",
                           "C_NULL" => "C_NULL_", "baremodule" => "baremodule_", "String" => "String_")
             @test (n, name(n)) == (n, want)
             @test _AN_W._argument_reads_as_itself(want)
@@ -157,11 +163,14 @@ end
         @test name("Ptr", 2; taken = ["Ptr_"]) == "Ptr__2"
         @test name("_", 2; taken = ["arg2"]) == "arg2_2"
         @test name("x", 2; taken = ["y"], avoid = Set(["z"])) == "x"
+        # What only the caller knows its body is written with.
+        @test name("obj", 2; avoid = ("obj", "Meter_take")) == "obj_2"
+        @test name("finalizer", 1; avoid = ("make_meter", "finalizer")) == "finalizer_1"
     end
 
-    odd = ["ccall", "cglobal", "_", "__", "Ptr", "Cint", "Base", "RepliBuild", "LIBRARY_PATH", "isa"]
-    odd_want = ["ccall_", "cglobal_", "arg3", "arg4", "Ptr_", "Cint_", "Base_", "RepliBuild_", "LIBRARY_PATH_", "isa_"]
-    plain = ["count", "size", "read", "get", "error"]
+    odd = ["ccall", "cglobal", "_", "__", "Ptr", "Cint", "Base", "RepliBuild", "LIBRARY_PATH", "GC"]
+    odd_want = ["ccall_", "cglobal_", "arg3", "arg4", "Ptr_", "Cint_", "Base_", "RepliBuild_", "LIBRARY_PATH_", "GC_"]
+    plain = ["count", "size", "read", "get", "error", "in", "where", "isa"]
 
     @testset "the C generator" begin
         cfg = _an_config("c")
@@ -211,7 +220,7 @@ end
             # Through a thunk (not noexcept) and through a plain call (noexcept and nounwind).
             _an_func("odd_thunk", [(n,) for n in odd]; mangled = "_Z9odd_thunkiiiiiiiiii", noexcept = false, nounwind = false),
             _an_func("odd_plain", [(n,) for n in odd]; mangled = "_Z9odd_plainiiiiiiiiii"),
-            _an_func("plain_names", [(n,) for n in plain]; mangled = "_Z11plain_namesiiiii", noexcept = false, nounwind = false),
+            _an_func("plain_names", [(n,) for n in plain]; mangled = "_Z11plain_namesiiiiiiii", noexcept = false, nounwind = false),
             # A parameter named like the class its own signature names.
             _an_func("use", [("Tracked", "Tracked*", "Ptr{Tracked}"), ("n",)]; mangled = "_Z3useP7Trackedi",
                      noexcept = false, nounwind = false),
@@ -234,6 +243,15 @@ end
         @test occursin("Cint(RepliBuild_)", thunk) && occursin("Cint(Base_)", thunk) && occursin("Cint(arg3)", thunk)
         @test occursin("pointer_arg(Ptr{Tracked}, Tracked_1)", code)
         @test _an_lowering_errors(code) == String[]
+
+        # A factory's constructor calls the factory and `finalizer` by name.
+        plan = _AN_W._factory_ctor_plan(
+            Any[_an_func("make_tracked", [("finalizer",), ("make_tracked",), ("obj",), ("handle",), ("ccall",)];
+                         ret = ("Tracked*", "Ptr{Tracked}"), mangled = "_Z12make_trackediiiii")],
+            (name, mangled) -> name)
+        @test length(plan) == 1
+        @test plan[1].call_args == ["finalizer_1", "make_tracked_2", "obj", "handle", "ccall_"]
+        @test plan[1].sig_parts == plan[1].call_args .* "::Cint"
     end
 
     @testset "the varargs path" begin

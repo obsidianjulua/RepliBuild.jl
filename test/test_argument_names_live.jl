@@ -9,21 +9,23 @@
 #     int an_types(int Ptr, int Cint, int Ref, int NTuple);
 #     int an_modules(int Base, int Core, int RepliBuild, int GC);
 #     int an_own(int LIBRARY_PATH, int nothing, int missing);
-#     int an_infix(int isa, int in, int where);
 #     int an_state(struct state *state);
+#     int Meter::take(int obj, int handle);        (C++)
 #
 # All of it is ordinary C and C++. Found by abi_fuzz's identifier mode
 # (2026-11-28, the same on registered 4.6.0): the first two kinds gave a
 # wrapper that did not load, and the others one that loaded and failed at the
 # call, the argument being read where the body meant the type, the module or
-# the library's path.
+# the library's path. The last gave a method proxy two arguments named `obj`,
+# and the module did not load.
 #
 # This builds it as C and as C++ (one source) in a temporary copy, wraps it,
 # and loads and calls each wrapper in a child: every function answers with
 # its arguments in their positions, under the names `Wrapper._argument_name`
-# gives, and a name that reads as its argument is the library's own. The C++
-# half also goes through a thunk, a factory's constructor and a class's
-# method proxies. The library-free half is test_argument_names.jl.
+# gives, and a name that reads as its argument is the library's own (`in`,
+# `where` and `isa` among them). The C++ half also goes through a thunk, a
+# factory's constructors and a class's method proxies. The library-free half
+# is test_argument_names.jl.
 # =============================================================================
 
 using Test

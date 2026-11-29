@@ -2035,11 +2035,15 @@ end
 #   int f(int _, int __);    all-underscore identifiers are write-only
 #   int f(int Base);         `Base.unsafe_convert(...)` reads the argument
 #   int f(int Ptr);          `Ptr{Cvoid}` in the body's own `ccall`
-#   int f(int isa);          `x isa T`
 #   int f(int LIBRARY_PATH); the library every `ccall` names
 #
 # All are legal C. The first two gave a wrapper that did not load, the rest a
 # function that threw when called (abi_fuzz's identifier mode, 2026-11-28).
+#
+# A name that works is left alone, whatever it looks like: `in`, `where` and
+# `isa` are words Julia reads between two values, and they are arguments like
+# any other (curl's and libwebp's `in`, pcre2's `where`). No body written for
+# a library's function uses one of them that way.
 
 # The wrapper's own names every foreign-call body is written with.
 const _BODY_OWN_NAMES = ("LIBRARY_PATH",)
@@ -2055,8 +2059,6 @@ what its body says. Asked of Julia, with no list of words kept here:
 
   * Julia must parse and lower `function f(name) … name … end` (`ccall`,
     `cglobal`, an all-underscore name and every reserved word fail there);
-  * `name` must not be a word Julia reads between two values (`isa`, `in`,
-    `where`);
   * it must not be bound in `Core` or `Base` to anything but a function: a
     body names types (`Ptr`, `Cint`), modules (`Base`, `GC`) and constants
     (`C_NULL`, `nothing`) bare. A function of `Base` is always called as
@@ -2081,9 +2083,6 @@ function _argument_name_verdict(n::String)::Bool
         return false
     end
     (lowered isa Expr && lowered.head === :error) && return false
-    # A word Julia reads between two values (`x isa T`, `a in b`, `T where S`).
-    infix = Meta.parse("a $n b"; raise = false)
-    (infix isa Expr && !(infix.head in (:error, :incomplete))) && return false
     s = Symbol(n)
     (n == "RepliBuild" || n in _BODY_OWN_NAMES) && return false
     for m in (Core, Base)
@@ -2104,8 +2103,10 @@ but the name is what the function's documentation and its error messages say.
   * An empty or all-underscore name is `arg<i>`.
   * A name that would not read as the argument (`_argument_reads_as_itself`)
     gets a `_`: `ccall_`, `Ptr_`, `Base_`.
-  * A name already `taken` by an earlier parameter, or in `avoid` (the types
-    the function's own call names), gets `_<i>`, as it always did.
+  * A name already `taken` by an earlier parameter, or in `avoid`, gets
+    `_<i>`, as it always did. `avoid` is what only the caller knows its body
+    is written with: the types the function's own call names, a method
+    proxy's receiver `obj`, the function a constructor calls.
 
 Every emitter that writes a signature from the library's parameter names asks
 this: both generators' function loops, the `[wrap.varargs]` path, and the C++
