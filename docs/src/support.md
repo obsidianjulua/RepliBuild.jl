@@ -3,6 +3,25 @@
 What a RepliBuild release promises, which releases get fixes, where it runs,
 and what to do after you update.
 
+## What is stable
+
+**Wrapping C is stable.** The promises on this page hold in full for a C
+library that RepliBuild builds from its source and that you call through the
+plain calls its wrapper makes.
+
+Outside that promise:
+
+- **Three experimental keys**, listed under
+  [Experimental keys](config.md#Experimental-keys). `[wrap.tier1]` and
+  `[link] enable_lto` call a C function through the library's compiled code
+  embedded in the wrapper, instead of through the library file. `[ingest]`
+  wraps a library you compiled yourself, without its source. A recipe that
+  sets none of them, and keeps the `enable_lto = false` line that `discover`
+  writes, makes plain calls.
+- **C++ and Rust.** Both are tested on every pull request and neither is
+  called stable yet: a release may still change what their wrappers return
+  or accept. The [Changelog](release-notes.md) says when one does.
+
 ## Which releases get fixes
 
 | Your Julia | RepliBuild | Fixes |

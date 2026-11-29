@@ -96,15 +96,37 @@ function, which is most of the 24 cases with nothing to pass.
 
 ## 4. C through `ccall`
 
+Measured 2026-11-28 with `main` at `67ce2f7`, on copies of the Hub's
+packages (the Hub itself was not touched).
+
 - [ ] `test/tools/c_ccall_coverage.jl` on the swept Hub loses no function
-      against the 4.6.0 reading (10,315 of 10,316).
-- [ ] `test/tools/abi_fuzz.jl` on the usual seeds fails nowhere but the
-      expected `long double` cases.
-- [ ] The thirteen Hub C recipes that turn slicing on pass their deep tests
+      against the 4.6.0 reading (10,315 of 10,316). (True on a copy of all
+      thirty C packages rebuilt with `67ce2f7`: 10,313 of 10,316 by symbol,
+      10,315 with the two names reached through a sibling, the same per
+      package as 4.6.0. The box is checked by the reading on the release
+      sweep.)
+- [x] `test/tools/abi_fuzz.jl` on the usual seeds fails nowhere but the
+      expected `long double` cases. (Seeds 1 to 60, both modes: 120 units,
+      2,804 checks, no FAIL; all 68 expected refusals are `long double`. C
+      mode also refuses ten functions with a stated ABI trap, a packed or
+      float-bearing record of 16 bytes or less by value.)
+- [x] The thirteen Hub C recipes that turn slicing on pass their deep tests
       on plain calls too. The evidence for a `ccall` promise has to be a
-      `ccall` run.
-- [ ] The support page says what is stable and what is outside it, in the
-      words of "What stable means" above.
+      `ccall` run. (Each rebuilt with `[wrap.tier1] enable = false`: no
+      wrapper contains an `llvmcall`, and every deep test passes. As the
+      tests are written, eleven of them assert that slices exist, and those
+      assertions are the only ones that fail on a plain-call build; the run
+      that passes has that one testset follow the recipe's own setting.)
+- [x] The support page says what is stable and what is outside it, in the
+      words of "What stable means" above. (`docs/src/support.md`, "What is
+      stable".)
+
+**Not in the claim, and worth knowing.** Under identifier stress
+(`abi_fuzz.jl --ident`: C identifiers that are Julia syntax words, Base
+names or names the wrapper itself uses), 39 of 60 C units give a wrapper
+that does not load, or a wrap that is refused. Registered 4.6.0 gives the
+same answer check for check, so nothing regressed; the classes are listed in
+`CLAUDE.md` under Open problems.
 
 ## 5. The release itself
 
@@ -152,3 +174,7 @@ function, which is most of the 24 cases with nothing to pass.
   generated unit, or the recipe excludes them.
 - Whether the Windows matrix measurement is a gate or only a reading.
 - Whether a 4.5.3 follows.
+- Whether `[link] enable_lto` should default to `false` for C. Today a C
+  recipe written by hand without the line gets the experimental mode, which
+  is outside the stable claim; `discover` writes the line.
+- Whether identifier stress is a gate (section 4's note).
