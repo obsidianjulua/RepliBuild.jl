@@ -42,12 +42,18 @@ end
 
 # Run the staged script the way Pkg does. No MSYS2 at the root it is given and
 # never the network, so a build that is wanted cannot start on either host.
-function _dbg_run(script::AbstractString, dir::AbstractString)
+#
+# With a limit: the script opens a file that may not be a library, and on
+# Windows that can be a box on the screen waiting for a click.
+function _dbg_run(script::AbstractString, dir::AbstractString; timeout::Real = 240)
     out = joinpath(dir, "out.txt")
     cmd = addenv(`$(Base.julia_cmd()) --startup-file=no $script`,
                  "MSYS2_ROOT" => joinpath(dir, "no-msys2"), "REPLIBUILD_JLCS" => "local")
-    p = run(pipeline(ignorestatus(cmd); stdout = out, stderr = out))
-    return (; exitcode = p.exitcode, output = read(out, String))
+    p = run(pipeline(ignorestatus(cmd); stdout = out, stderr = out); wait = false)
+    timedout = timedwait(() -> process_exited(p), float(timeout); pollint = 0.2) === :timed_out
+    timedout && kill(p, Base.SIGKILL)
+    wait(p)
+    return (; exitcode = p.exitcode, timedout, output = read(out, String))
 end
 
 @testset "Pkg.build's gate asks the library for its dialect ABI" begin
@@ -74,6 +80,22 @@ end
             @test r.exitcode == 0
             @test occursin(_DBG_BUILT, r.output)
             @test !occursin("dialect ABI", r.output)
+        end
+    end
+
+    # A file there that is no library at all (a link cut short) "does not
+    # load", and the script comes back to say so. Its child asks with the
+    # error mode set: without that, Windows shows a "Bad Image" box and the
+    # build waits behind it (JLCSLibrary.dlopen_quiet has the story).
+    @testset "a file that is not a library does not hold the build up" begin
+        mktempdir() do dir
+            junk = joinpath(dir, "junk.bin")
+            write(junk, "not a library")
+            r = _dbg_run(_dbg_stage(dir, junk), dir)
+            @test !r.timedout
+            @test r.exitcode == 0
+            @test occursin("does not load", r.output)
+            @test !occursin(_DBG_BUILT, r.output)
         end
     end
 

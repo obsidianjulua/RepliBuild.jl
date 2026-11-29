@@ -100,3 +100,45 @@ end
     end
     @test archs == Set(["x86_64", "aarch64"])
 end
+
+# A probe's open of a file that is not a library comes back with an answer.
+# On Windows the loader raises a hard error for one, and a process with the
+# system's default error mode, which a process Julia starts has, shows a modal
+# "Bad Image" box and waits for a click: the dev suite's test_jlcs_abi_live.jl
+# sat behind it until its runner killed it at 30 minutes (2026-11-28), and the
+# doctor or Pkg.build would on a truncated libJLCS.dll. `dlopen_quiet` sets the
+# thread's error mode for the open. The child here is this process's child, so
+# it has the mode the hang needs; on Linux the same call simply returns.
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
+@testset "a file that is not a library is an answer, never a dialog" begin
+    mktempdir() do dir
+        junk = joinpath(dir, "libjunk." * Libdl.dlext)
+        write(junk, "not a library")
+        code = """
+        using RepliBuild
+        J = RepliBuild.JLCSLibrary
+        println("VERSION ", repr(J.library_abi_version(ARGS[1])))
+        println("PROBLEM ", repr(J.abi_problem(J.Location(ARGS[1], :override, ""))))
+        println("HANDLE ", repr(J.dlopen_quiet(ARGS[1], 0)))
+        """
+        r = run_isolated(`-e $code $junk`; timeout = 180)
+        @test !r.timedout                 # timed out: the box is up, waiting
+        @test r.ok
+        @test occursin("VERSION nothing", r.output)
+        @test occursin("PROBLEM nothing", r.output)
+        @test occursin("HANDLE nothing", r.output)
+    end
+    # The mode is the thread's, for the open only: it is what it was afterwards.
+    if Sys.iswindows()
+        mode() = ccall((:GetThreadErrorMode, "kernel32"), UInt32, ())
+        before = mode()
+        @test _JL.dlopen_quiet(joinpath(tempdir(), "no-such-library-" * string(getpid()) * ".dll"), 0) === nothing
+        @test mode() == before
+    end
+    # A real library still opens through it.
+    h = _JL.dlopen_quiet(Libdl.dlpath(Base.libm_name), Libdl.RTLD_LAZY)
+    @test h !== nothing
+end

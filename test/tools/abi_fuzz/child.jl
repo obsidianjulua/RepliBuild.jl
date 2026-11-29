@@ -567,6 +567,21 @@ end
 # ── Building an argument ─────────────────────────────────────────────────────
 
 """
+`v` as the field itself holds it. The model generates a plain `char` unsigned
+on every host, and where `char` is signed a `char` bitfield is a signed field:
+`char m : 1` holds 0 and -1, and a setter takes exactly the field's range
+(`_bitfield_signed_store`, 2026-11-18), so the generated 1 was an
+`InexactError` and not a wrong store. The same bits, read as the field reads
+them. Every other leaf is already in its own range.
+"""
+function field_value(T::Table, l::AF.Leaf, v)
+    (l.bits > 0 && v isa Integer && l.ty isa AF.Prim && leafsigned(T, l.ty, l.signed)) || return v
+    span = Int128(1) << l.bits
+    x = mod(Int128(v), span)
+    return x >= span >> 1 ? x - span : x
+end
+
+"""
 Build record `r` with `vals[i]` in leaf `i`: the C image the callee should see,
 and the Julia value made through the wrapper's own setters. A leaf the wrapper
 cannot set (no setter: a gap; a setter that threw: an error, returned in
@@ -584,7 +599,7 @@ function build_record(MOD, T::Table, r::Int, JT, vals)
     notes = String[]
     raw = String[]
     for (l, v) in zip(ls, vals)
-        y = setpath(MOD, x, l.steps, v)
+        y = setpath(MOD, x, l.steps, field_value(T, l, v))
         if y isa NoAccess
             push!(raw, l.cpath)
             gap("no-setter", string(nameof(JT), l.cpath, ": ", y.why))
