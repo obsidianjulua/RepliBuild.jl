@@ -4466,6 +4466,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # ...and so is a fixed parameter the type map does not know.
             va_fixed = [p for p in params if get(p, "name", "") != "varargs..."]
             va_unmapped = _unmapped_crossings(va_fixed, String[String(get(p, "julia_type", "Any")) for p in va_fixed])
+            # ...and so is anything a fixed parameter or the return crosses by
+            # value that the plain path sends to a thunk: no thunk makes a
+            # variadic call (`vararg_crossing_refusals`). This path had no
+            # verdict on a record at all, and `take_fd_and(struct fd, int, ...)`
+            # read its count from the wrong register (2026-11-28).
+            va_byvalue = vararg_crossing_refusals(func, dwarf_structs; record_abi = record_abi)
             va_code, va_exports = generate_vararg_wrappers(
                 func_name, mangled, va_julia_name,
                 params, return_type, overloads,
@@ -4473,7 +4479,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 cstring_free=get(config.wrap.cstring_owned, func_name, ""),
                 conflicts=JLCSIRGenerator.FunctionGen.conflict_crossings(func, dwarf_structs),
                 trap=!isempty(va_x87) ? (n -> _x87_trap_body(n, va_x87)) :
-                     !isempty(va_unmapped) ? (n -> _unmapped_trap_body(n, va_unmapped)) : nothing
+                     !isempty(va_unmapped) ? (n -> _unmapped_trap_body(n, va_unmapped)) :
+                     !isempty(va_byvalue) ? (n -> _vararg_byvalue_trap_body(n, va_byvalue)) : nothing
             )
             push!(func_chunks, va_code)
             append!(exports, va_exports)

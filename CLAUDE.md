@@ -1880,6 +1880,20 @@ the test named when you touch the area.
   the count, never `[link] optimization_level` alone. A synthetic C-linkage
   function in a test that means the ccall path states `"nounwind" => true`.
   (`test_c_linkage_unwind.jl`, devtests `test_c_linkage_unwind_live.jl`.)
+- **A C++ wrapper's variadic call passes only scalars, enums and addresses
+  by value** (2026-11-29, `vararg_crossing_refusals`). `[wrap.varargs]` is a
+  plain `@ccall` and nothing else: the dialect makes no variadic call. So a
+  fixed parameter or return the non-variadic path would send to a thunk (a
+  record, a union, an empty class, a class passed through a temporary, a
+  standard-library container, a SIMD vector, a 128-bit integer, a type the
+  table does not lay out) is a refusal naming the type and why, under every
+  name the path defines, on every host. The reasons the gate shares are one
+  function, `_plain_call_refusal`, which `is_ccall_safe` asks too: a new kind
+  of value no plain call carries goes there, and both paths see it. The
+  variadic path proves no record, so it refuses even one a plain call would
+  carry; no Hub C++ variadic function crosses one. A function crossing only
+  scalars, enums and addresses is emitted byte for byte as before.
+  (`test_cpp_varargs_byvalue.jl`, devtests `test_cpp_varargs_byvalue_live.jl`.)
 
 ### JLCS dialect and ABI
 
@@ -3212,17 +3226,22 @@ Where the time goes was measured on Jolt, the largest Hub package
     family is a directory.
 
   (`test_cpp_type_matrix_tool.jl`.)
-- **A C++ wrapper's variadic call has no verdict on its fixed arguments**
-  (found 2026-11-28). GeneratorCpp's `[wrap.varargs]` interception hands
-  `generate_vararg_wrappers` only the `long double` and unmapped-type traps:
-  a record by value goes into the `@ccall` as Julia's own lowering places
-  it, whatever C does. `double take(struct fd r, int n, ...)` with
-  `struct fd { float a; double b; }`, compiled as C++, reads `n` from the
-  wrong register and runs off its argument list (a segmentation fault;
-  `test/padding_class_test` built as C++ is the reproduction, and its probe
-  runs that case for the C wrapper alone). GeneratorC's path takes
-  `_c_byvalue_verdict`; the C++ one needs the thunk generator's
-  `by_value_crossing` answer, or a refusal.
+- **A `noexcept` C++ function taking a small record with padding beside a
+  `float` by value is a plain `ccall`, and wrong on SysV** (found
+  2026-11-29). GeneratorCpp emits `struct fd { float a; double b; }` with
+  `_pad_0`, like GeneratorC, and its gate (`is_ccall_safe`,
+  `_crosses_small_blob`) counts bytes over a float only where a MEMBER is
+  written as bytes, never a padding field. `double take_fd_nx(fd) noexcept`
+  returned 0.0 for 17.5, with no error; the same function without `noexcept`
+  takes its thunk and is right. The fix is the C++ twin of
+  `_c_padding_misstated`, or the padding decision below.
+- **What a C++ variadic call still does not ask** (2026-11-29): whether the
+  function may throw (a throw through its `@ccall` is `std::terminate`; the
+  non-variadic path sends such a function to a thunk), and whether it is
+  virtual (the `@ccall` names the symbol, so a virtual variadic member is
+  called statically). Neither is a by-value question, and refusing a
+  function that may throw would refuse every Hub variadic: none is
+  `noexcept`.
 - **A small record with padding beside a `float` is refused by value, not
   called** (2026-11-28). The call would be right if the Julia struct had no
   padding field where Julia's own alignment already gives the gap
