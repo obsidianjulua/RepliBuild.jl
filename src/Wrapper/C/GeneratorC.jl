@@ -3519,13 +3519,12 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         end
 
         for (i, param) in enumerate(params)
-            # Sanitize parameter name (e.g., avoid 'end', 'function' keywords)
-            safe_name = make_c_identifier(param["name"])
-            # Ensure unique parameter names (duplicate names cause Julia syntax errors)
-            # and that none shadows a type the ccall tuple names (see above).
-            if safe_name in param_names || safe_name in _ccall_type_names
-                safe_name = "$(safe_name)_$(i)"
-            end
+            # The library's name, as an identifier, where it can be an
+            # argument's name (`_argument_name`): not a name Julia refuses or
+            # the body is written with, not one an earlier parameter has, and
+            # not a type the ccall tuple names (see above).
+            safe_name = _argument_name(make_c_identifier(param["name"]), i;
+                                       taken = param_names, avoid = _ccall_type_names)
             push!(param_names, safe_name)
             actual_c_type = _ccall_param_type(param["julia_type"], get(param, "c_type", ""))
             push!(param_types, actual_c_type)

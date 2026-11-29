@@ -1277,7 +1277,7 @@ function _factory_ctor_plan(factories, julia_name::Function)
         types      = String[]
         used_names = Set{String}()
         for (i, p) in enumerate(get(fac_func, "parameters", Any[]))
-            p_nm = make_cpp_identifier(get(p, "name", "arg$(i)"))
+            p_nm = _argument_name(make_cpp_identifier(get(p, "name", "arg$(i)")), i)
             while p_nm in used_names; p_nm = "$(p_nm)_$(i)"; end
             push!(used_names, p_nm)
             p_jt = String(get(p, "julia_type", "Any"))
@@ -3977,7 +3977,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 for (i, p) in enumerate(meth_params)
                     p_nm_raw = get(p, "name", "arg$(i)")
                     lowercase(p_nm_raw) == "this" && continue
-                    p_nm = make_cpp_identifier(p_nm_raw)
+                    p_nm = _argument_name(make_cpp_identifier(p_nm_raw), i)
                     while p_nm in used_names; p_nm = "$(p_nm)_$(i)"; end
                     push!(used_names, p_nm)
                     p_jt = get(p, "julia_type", "Any")
@@ -4475,13 +4475,24 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         value_ref_params = Bool[]                 # per parameter: also takes a `Ref` of a value's bytes (`_value_ref_bytes`)
         own_plans = Any[]                         # per parameter: nothing, or (:address | :lend, kind) for a by-value object
 
-        for (i, param) in enumerate(params)
-            # Sanitize parameter name (e.g., avoid 'end', 'function' keywords)
-            safe_name = make_cpp_identifier(param["name"])
-            # Ensure unique parameter names (duplicate names cause Julia syntax errors)
-            if safe_name in param_names
-                safe_name = "$(safe_name)_$(i)"
+        # The types this module emits that the function's own signature
+        # names: its body is written with them (`pointer_arg(Ptr{state}, …)`,
+        # `E(x)`), so a parameter of the same name (`struct state *state`)
+        # would be read in their place.
+        own_type_names = Set{String}()
+        for t in Iterators.flatten(((String(get(return_type, "julia_type", "")),),
+                                    (_ccall_param_type(p["julia_type"], get(p, "c_type", "")) for p in params)))
+            for m in eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", t)
+                (m.match in defined_struct_names || _sig_is_enum(m.match)) && push!(own_type_names, String(m.match))
             end
+        end
+
+        for (i, param) in enumerate(params)
+            # The library's name, as an identifier, where it can be an
+            # argument's name (`_argument_name`); unique among the parameters
+            # (a duplicate is a syntax error).
+            safe_name = _argument_name(make_cpp_identifier(param["name"]), i;
+                                       taken = param_names, avoid = own_type_names)
             push!(param_names, safe_name)
             actual_c_type = _ccall_param_type(param["julia_type"], get(param, "c_type", ""))
             push!(param_types, actual_c_type)

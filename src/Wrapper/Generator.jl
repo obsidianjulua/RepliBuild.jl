@@ -2014,7 +2014,8 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
         if param["name"] == "varargs..."
             continue
         end
-        safe_name = lang == :c ? make_c_identifier(param["name"]) : make_cpp_identifier(param["name"])
+        safe_name = _argument_name(lang == :c ? make_c_identifier(param["name"]) : make_cpp_identifier(param["name"]),
+                                   length(fixed_param_names) + 1; taken = fixed_param_names)
         push!(fixed_param_names, safe_name)
 
         julia_type = param["julia_type"]

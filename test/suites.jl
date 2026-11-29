@@ -170,6 +170,7 @@ const TESTS = TestFile[
     T("test_deps_build_gate.jl", :unit, [:build, :dialect]),
     T("test_ownership_unit.jl", :unit, [:build, :cpp, :dialect]),
     T("test_cxx_objects.jl", :unit, [:cpp, :dialect]),
+    T("test_argument_names.jl", :unit, [:c, :cpp]),
     T("test_llvm_tool_table.jl", :unit, [:build]),
     T("test_llvm_prefix_search.jl", :unit, [:build]),
     T("test_doctor_llvm_probe.jl", :unit, [:build]),
