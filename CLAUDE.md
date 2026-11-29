@@ -2240,7 +2240,11 @@ the test named when you touch the area.
     slot: box2d's `b2ClipVertex.v` was garbage from any function on Julia
     1.13 and 1.14 and right at top level, where every check had run. Any
     `pointer_from_objref` a generator writes is of a local it preserves, and
-    a check of an accessor calls it from a compiled function.
+    a check of an accessor calls it from a compiled function. A bitfield
+    record's getter for a plain member reads the same way: it read
+    `pointer(collect(s._data))`, an array nothing held once `pointer` had
+    returned. The same goes for `pointer` of anything a generated body makes:
+    bind it, and load under `GC.@preserve` of that binding.
 
   (`test_cpp_mutable_records.jl`, devtests `test_identifier_names_live.jl`.)
 - `!jlcs.c_struct` must never appear inside an `!llvm.struct` body; inline the literal.
