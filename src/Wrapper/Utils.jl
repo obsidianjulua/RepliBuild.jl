@@ -116,6 +116,49 @@ function _escape_keyword(name::String)::String
     return name
 end
 
+const _RESERVED_WORD = Dict{String,Bool}()
+const _RESERVED_WORD_LOCK = ReentrantLock()
+
+"""
+    _reserved_word(name) -> Bool
+
+Whether Julia's parser refuses `name` as a plain identifier: `baremodule = 1`
+does not parse, `where = 1` and `ccall = 1` do. Asked of the running Julia.
+The two identifier functions (`make_c_identifier`, `make_cpp_identifier`) keep
+a list from before this existed, which lacked `baremodule`: a struct member of
+that name was a field that does not parse, and the whole wrap was refused.
+"""
+function _reserved_word(name::AbstractString)::Bool
+    n = String(name)
+    occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", n) || return false
+    return lock(_RESERVED_WORD_LOCK) do
+        get!(_RESERVED_WORD, n) do
+            ex = try
+                Meta.parse("$n = 1"; raise = false)
+            catch
+                return true
+            end
+            return !(ex isa Expr && ex.head === :(=) && ex.args[1] === Symbol(n))
+        end
+    end
+end
+
+"""
+    _own_field_name(base, member_fields) -> String
+
+The name of a field the generator adds to a struct by itself (`_pad_0`,
+`_pad_tail`): `base`, with a `_` more for as long as a member of the library's
+has that name. C lets a member be called `_pad_tail`; two fields of one name
+are a struct Julia refuses.
+"""
+function _own_field_name(base::AbstractString, member_fields)::String
+    n = String(base)
+    while n in member_fields
+        n *= "_"
+    end
+    return n
+end
+
 # Words the parser refuses in a function-name position (`function end(x)` is a
 # syntax error). Measured on 1.13 by parsing `function <w>(x) 1 end` per word.
 # Deliberately NOT `_JULIA_KEYWORDS`: that set also holds contextual words

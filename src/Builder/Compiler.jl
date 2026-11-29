@@ -9028,6 +9028,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             pname = get(ti, "name", "")
             _named_ok(pname) || continue          # parent still anonymous — wait a round
             anon_idx = 0
+            # The names the record's own members have: a made-up `_anonN` takes
+            # a name beside them (C lets a member be called `_anon1`, and two
+            # members of one name gave one offset for both).
+            real_members = Set{String}()
+            for mm in ti["members"]
+                n = get(mm, "name", nothing)
+                (n isa AbstractString && get(mm, "anonymous_member", false) != true) && push!(real_members, String(n))
+            end
             for m in ti["members"]
                 mname = get(m, "name", nothing)
                 isnothing(mname) && (anon_idx += 1)
@@ -9040,6 +9048,9 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 # underscore, because the sanitizer would collapse two anyway.
                 suffix = if isnothing(mname)
                     mname = "_anon$(anon_idx)"
+                    while mname in real_members
+                        mname *= "_"
+                    end
                     m["name"] = mname
                     m["anonymous_member"] = true
                     "anon$(anon_idx)"

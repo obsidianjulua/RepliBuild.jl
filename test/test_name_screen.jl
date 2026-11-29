@@ -415,13 +415,15 @@ end
           Dict("name" => "next", "c_type" => "c_Ptr*", "julia_type" => "Ptr{c_Ptr}", "offset" => "0x10", "size" => 8)
     @test moved_p["type_registry"]["c_Ptr*"]["julia_type"] == "Ptr{c_Ptr}"
 
-    # An enum's key carries a prefix, and a taken alternative is not reused.
+    # An enum's key carries a prefix, and a taken alternative is not reused:
+    # one more `c_`, since a trailing `_` does not survive the sanitizer the
+    # type is declared through (`c_Task_` would be `c_Task` again).
     meta2 = Dict{String,Any}("functions" => Any[], "struct_definitions" => Dict{String,Any}(
         "__enum__Task" => Dict{String,Any}("kind" => "enum", "julia_type" => "Cint", "enumerators" => Any[]),
         "c_Task" => Dict{String,Any}("kind" => "struct", "byte_size" => "0x4", "members" => Any[])))
     sc3 = _NS._NameScreen()
     m2 = _NS._screen_records(sc3, meta2, _NS._sanitize_c_type_name)
-    @test sort!(collect(keys(m2["struct_definitions"]))) == ["__enum__c_Task_", "c_Task"]
+    @test sort!(collect(keys(m2["struct_definitions"]))) == ["__enum__c_c_Task", "c_Task"]
 
     # A type manifest is keyed and digested by the library's own names.
     manifest = Dict{String,Any}("types" => Dict{String,Any}(

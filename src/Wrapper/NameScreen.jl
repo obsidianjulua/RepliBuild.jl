@@ -109,6 +109,33 @@ function _definable_function_name(name::AbstractString)::Bool
     end
 end
 
+const _BINDABLE = Dict{String,Bool}()
+
+# Whether Julia lets a module bind `name` at all. Lowering refuses `ccall` and
+# `cglobal` as a constant, a struct and a primitive type alike ("invalid
+# assignment location"), so an enumerator or a record of that name cost the
+# whole module. Asked, like `_definable_function_name`. A reserved word is not
+# this question: its emitter escapes it, or the type sanitizer moves it.
+function _bindable_name(name::AbstractString)::Bool
+    n = String(name)
+    return lock(_FRESH_LOCK) do
+        get!(_BINDABLE, n) do
+            ex = try
+                Meta.parse("const $n = 1"; raise = false)
+            catch
+                return true
+            end
+            (ex isa Expr && ex.head === :const) || return true
+            low = try
+                Meta.lower(_fresh_module(), ex)
+            catch
+                return false
+            end
+            return !(low isa Expr && low.head === :error)
+        end
+    end
+end
+
 """
     _function_name_refusal(name) -> Union{Nothing,Symbol}
 
@@ -139,6 +166,7 @@ end
 _screen_why(why::Symbol, name::AbstractString) =
     why === :syntax       ? "Julia has no function named `$name`" :
     why === :every_module ? "every module binds its own `$name`" :
+    why === :unbindable   ? "Julia lets no module bind the name `$name`" :
     why === :base_type    ? "`$name` is a type of Base or Core, and a function of that name would be a method of it in every module" :
     why === :own_use      ? "the wrapper's own text uses `$name`" :
     why === :own_binding  ? "the wrapper itself binds `$name`" :
@@ -168,7 +196,9 @@ every candidate (a name `_fresh_binding` knows) moves. A later generation
 moves exactly `move`, what the verdict on the text before it found. `met` are
 the candidates this generation met and `judged` the ones a probe has ruled on;
 `kept` are the names it bound as the library spells them, by kind; `moves` is
-what it moved, for the report.
+what it moved, for the report. `respelled` are the records and enums the type
+sanitizer names by itself (`x_` is `x`, `end` is `c_end`), Julia name to
+library name: no candidates, but a verdict may still ask one to move.
 """
 mutable struct _NameScreen
     probe::Bool
@@ -177,6 +207,7 @@ mutable struct _NameScreen
     met::Set{Tuple{Symbol,String}}
     kept::Dict{Symbol,Set{String}}
     moves::Vector{_NameMove}
+    respelled::Dict{String,String}
 end
 
 _NameScreen(; probe::Bool = true,
@@ -184,7 +215,7 @@ _NameScreen(; probe::Bool = true,
             judged = Set{Tuple{Symbol,String}}()) =
     _NameScreen(probe, move, judged, Set{Tuple{Symbol,String}}(),
                 Dict{Symbol,Set{String}}(k => Set{String}() for k in (:function, :type, :enumerator)),
-                _NameMove[])
+                _NameMove[], Dict{String,String}())
 
 # The screen of the generation in progress. `wrap_introspective` installs it
 # (`with_name_screen`); a generator called on its own runs with none and gets
@@ -246,7 +277,8 @@ collides with another binding of the wrapper.
 """
 function _screen_enumerator(base::AbstractString)::Union{Nothing,Symbol}
     n = String(base)
-    return _screen_decide!(_SCREEN[], :enumerator, n, _every_module_binds(n) ? :every_module : nothing)
+    refusal = _every_module_binds(n) ? :every_module : _bindable_name(n) ? nothing : :unbindable
+    return _screen_decide!(_SCREEN[], :enumerator, n, refusal)
 end
 
 _screen_note_enumerator!(base::AbstractString, to::AbstractString, why::Symbol, enum::AbstractString) =
@@ -279,7 +311,8 @@ demangled text are untouched, and the thunk side reads the file on disk.
 
 A candidate is a record or enum key that is a plain identifier the sanitizer
 leaves alone (so the names `_sanitize_cpp_type_name` already moves stay its
-own) and that `_fresh_binding` knows.
+own) and that `_fresh_binding` knows. One Julia lets no module bind (`ccall`)
+moves in any text (`_bindable_name`).
 """
 function _screen_records(sc::_NameScreen, metadata::AbstractDict, sanitize)
     defs = get(metadata, "struct_definitions", nothing)
@@ -291,16 +324,31 @@ function _screen_records(sc::_NameScreen, metadata::AbstractDict, sanitize)
     henums isa AbstractDict && union!(names, String.(keys(henums)))
 
     plan = Pair{String,String}[]
+    planned = Set{String}()
+    # The Julia names the records and enums have without any move.
+    declared = Set{String}(String(sanitize(n)) for n in names if _plain_identifier(n))
     for name in sort!(collect(names))
-        (_plain_identifier(name) && String(sanitize(name)) == name) || continue
-        why = _screen_decide!(sc, :type, name, nothing)
-        why === nothing && continue
-        to = "c_" * name
-        while to in names || _fresh_binding(to) !== nothing
-            to *= "_"
+        _plain_identifier(name) || continue
+        jl = String(sanitize(name))
+        why = if jl == name
+            _screen_decide!(sc, :type, name, _bindable_name(name) ? nothing : :unbindable)
+        else
+            # The sanitizer's own name for it. It moves only where the verdict
+            # on a text asked for that name (`_local_type_shadows`).
+            sc.respelled[jl] = name
+            get(sc.move, (:type, jl), nothing)
         end
+        why === nothing && continue
+        # The name it is declared and reported under: the sanitizer's own
+        # reading of `c_<name>` (`c__check` is `c_check`), and one more `c_`
+        # for as long as that is taken; a trailing `_` would not survive it.
+        to = String(sanitize("c_" * jl))
+        while to in names || to in declared || to in planned || _fresh_binding(to) !== nothing
+            to = String(sanitize("c_" * to))
+        end
+        push!(planned, to)
         push!(plan, name => to)
-        push!(sc.moves, _NameMove(:type, name, to, why, name))
+        push!(sc.moves, _NameMove(:type, jl, to, why, name))
     end
     isempty(plan) && return metadata
 
@@ -397,7 +445,7 @@ function _library_named_manifest!(manifest::AbstractDict, metadata::AbstractDict
     types = get(manifest, "types", nothing)
     types isa AbstractDict || return manifest
     defs = get(metadata, "struct_definitions", Dict{String,Any}())
-    back = Dict{String,String}(m.to => m.from for m in moves if m.kind === :type)
+    back = Dict{String,String}(m.to => m.source for m in moves if m.kind === :type)
     isempty(back) && return manifest
     strong_index = _strong_member_index(metadata)
     for key in sort!(collect(String.(keys(types))))
@@ -431,11 +479,13 @@ bound as, in source order (`:function`, `:struct`, `:type`, `:const`,
 report, `:import` and `:module`). `refs`: every name it references at module
 scope, by Julia's scope rules: a parameter, a local, a `let` or `for` variable,
 a field name, a keyword and a quoted symbol are not references, and
-`Base.error` references `Base`.
+`Base.error` references `Base`. `shadows`: the names a function takes as its
+own and writes where a type goes (`_local_type_shadows`).
 """
 struct _NameUses
     bound::Dict{String,Vector{Symbol}}
     refs::Set{String}
+    shadows::Set{String}
 end
 
 """
@@ -455,10 +505,12 @@ function _name_uses(text::AbstractString)::Union{Nothing,_NameUses}
     catch
         return nothing
     end
-    u = _NameUses(Dict{String,Vector{Symbol}}(), Set{String}())
+    u = _NameUses(Dict{String,Vector{Symbol}}(), Set{String}(), Set{String}())
     bad = Ref(false)
     _uses!(u, ex, _NO_LOCALS, true, bad)
-    return bad[] ? nothing : u
+    bad[] && return nothing
+    union!(u.shadows, _local_type_shadows(ex))
+    return u
 end
 
 const _NO_LOCALS = Set{Symbol}()
@@ -725,6 +777,28 @@ function _nu_import!(u::_NameUses, a)
     return
 end
 
+const _DOC_REFS = Ref{Union{Nothing,Vector{Symbol}}}(nothing)
+
+# The names a docstring on a method leaves to the module it is in. Base's
+# `@doc` records the method's signature as `Union{Tuple{T, Any}}` and does
+# not qualify those names, so in a module where a library `struct Tuple` or an
+# enumerator `Union` took one, every documented function failed at load
+# ("in Type{...} expression, expected UnionAll"). No reading of the text shows
+# them. Asked of the running Julia: what the expansion of a documented method
+# names bare, less the names put in.
+function _doc_signature_refs()::Vector{Symbol}
+    r = _DOC_REFS[]
+    r === nothing || return r
+    names = Set{Symbol}()
+    walk(e) = e isa Symbol ? push!(names, e) : e isa Expr ? foreach(walk, e.args) : nothing
+    try
+        walk(macroexpand(_fresh_module(), :(Core.@doc "d" _rb_f(_rb_x::_rb_T, _rb_y) = 1)))
+    catch
+    end
+    out = sort!(Symbol[n for n in names if Base.isidentifier(n) && !startswith(String(n), "_rb_")])
+    return _DOC_REFS[] = out
+end
+
 function _nu_macrocall!(u::_NameUses, ex::Expr, locals, top::Bool, bad)
     mac = ex.args[1]
     macname = mac isa Symbol ? mac :
@@ -751,6 +825,7 @@ function _nu_macrocall!(u::_NameUses, ex::Expr, locals, top::Bool, bad)
         return
     end
     is_doc = macname === Symbol("@doc")
+    is_doc && foreach(n -> _nu_ref!(u, n, _NO_LOCALS), _doc_signature_refs())
     for a in rest
         if a isa Expr && a.head === :(=) && a.args[1] isa Symbol && !is_doc
             _uses!(u, a.args[2], locals, top, bad)     # `@warn "…" key=value`
@@ -886,6 +961,75 @@ function _uses!(u::_NameUses, ex, locals::Set{Symbol}, top::Bool, bad)
     return
 end
 
+"""
+    _local_type_shadows(text) -> Set{String}
+
+The names some function of `text` takes as a parameter or a local and also
+writes where a type goes, in that same function: in braces (`Ptr{x}`), or
+after `::` in its body or as its return type. There the name is the local,
+whatever the module binds it to. `getproperty(x::c_global, s::Symbol)` read a
+member of the library's union `x` with `unsafe_load(Ptr{x}(…))`, and `x` was
+the argument ("pointerref: invalid pointer", abi_fuzz 36n). A `where`
+variable is a type and is not reported.
+"""
+function _local_type_shadows(text::AbstractString)::Set{String}
+    ex = try
+        Meta.parseall(text)
+    catch
+        return Set{String}()
+    end
+    return _local_type_shadows(ex)
+end
+
+function _local_type_shadows(ex::Expr)::Set{String}
+    out = Set{String}()
+    typepos!(e, vals) =
+        e isa Symbol ? (e in vals && push!(out, String(e)); nothing) :
+        (e isa Expr && e.head === :curly) ? foreach(a -> typepos!(a, vals), e.args) : nothing
+    function fn!(sig, body, outer)
+        names = Set{Symbol}()
+        _nu_sig_names!(names, sig)
+        body === nothing || _nu_assigned!(names, body)
+        tv = Set{Symbol}()
+        s = sig
+        while s isa Expr && (s.head === :where ||
+                             (s.head === :(::) && length(s.args) == 2 && _nu_is_method(s.args[1])))
+            s.head === :where && _nu_where_names!(tv, s.args[2:end])
+            s = s.args[1]
+        end
+        vals = union(setdiff(outer, tv), setdiff(names, tv))
+        # The declared return type is converted to inside the function.
+        r = sig
+        while r isa Expr && r.head === :where
+            r = r.args[1]
+        end
+        (r isa Expr && r.head === :(::) && length(r.args) == 2 && _nu_is_method(r.args[1])) &&
+            typepos!(r.args[2], vals)
+        body === nothing || visit!(body, vals)
+        return
+    end
+    function visit!(e, vals)
+        e isa Expr || return
+        h = e.head
+        (h === :quote || h === :inert) && return
+        if h === :function || h === :macro
+            return fn!(e.args[1], length(e.args) >= 2 ? e.args[2] : nothing, vals)
+        elseif h === :->
+            return fn!(e.args[1] isa Symbol ? Expr(:tuple, e.args[1]) : e.args[1], e.args[2], vals)
+        elseif h === :(=) && _nu_is_method(e.args[1])
+            return fn!(e.args[1], e.args[2], vals)
+        elseif h === :curly
+            isempty(vals) || foreach(a -> typepos!(a, vals), e.args)
+        elseif h === :(::) && length(e.args) == 2
+            isempty(vals) || typepos!(e.args[2], vals)
+        end
+        foreach(a -> visit!(a, vals), e.args)
+        return
+    end
+    visit!(ex, Set{Symbol}())
+    return out
+end
+
 # ── The verdict on a generation ─────────────────────────────────────────────
 
 # A probe and the generation its verdict asks for; one more when a name turns
@@ -933,6 +1077,55 @@ function _constructor_clashes(sc::_NameScreen, uses::_NameUses, text::AbstractSt
         if sig in seen
             name = sig[1:prevind(sig, something(findfirst('(', sig), lastindex(sig) + 1))]
             name in beside && push!(out, name)
+        else
+            push!(seen, sig)
+        end
+    end
+    return out
+end
+
+"""
+    _own_function_clashes(sc, uses, text) -> Set{String}
+
+The types `sc` kept that stand beside a function of their name which is the
+WRAPPER'S: `struct _check_build_identity`, `struct _flush_cstdout`, an enum
+typedef'd `_check_build_identity`. `_own_binding_beside` lets a function stand
+beside a type, since a method beside a type is its constructor; that is wrong
+where the function is the wrapper's own. Read off the text, for a type no
+library function shares its name with (that one is `_constructor_clashes`'):
+
+  * a function bound before the type is: no constructor of a type precedes it;
+  * a type that is not a struct (an enum) has no constructor the wrapper
+    writes, so any function of its name is another's;
+  * a method the text defines twice under the name: the wrapper's function and
+    the type's zero-initializer, which `_assert_no_duplicate_methods` refused
+    the whole wrap for.
+
+A helper written after a struct, with a signature of its own
+(`struct_size(name)` beside a `struct struct_size`), is none of these, and
+both still answer.
+"""
+function _own_function_clashes(sc::_NameScreen, uses::_NameUses, text::AbstractString)::Set{String}
+    out = Set{String}()
+    twice = String[]
+    for name in sc.kept[:type]
+        name in sc.kept[:function] && continue
+        kinds = get(uses.bound, name, nothing)
+        (kinds === nothing || !(:function in kinds)) && continue
+        own = findfirst(k -> k !== :function, kinds)
+        own === nothing && continue                 # not defined as a type in this text
+        if any(==(:function), kinds[1:own-1]) || kinds[own] !== :struct
+            push!(out, name)
+        elseif count(==(:function), kinds) >= 2
+            push!(twice, name)
+        end
+    end
+    isempty(twice) && return out
+    seen = Set{String}()
+    for (sig, _) in _method_definitions(text)
+        if sig in seen
+            name = sig[1:prevind(sig, something(findfirst('(', sig), lastindex(sig) + 1))]
+            name in twice && push!(out, name)
         else
             push!(seen, sig)
         end
@@ -1068,8 +1261,11 @@ the text binds it as something else too (`_own_binding_beside`): the module's
 own constant, an import, the module; and a function kept beside a type of its
 name has to move when one of its methods is a constructor the type defines
 already (`_constructor_clashes`) or takes the calls of the type's field
-constructor (`_field_constructor_clashes`). Decisions only accumulate, so
-the generations end.
+constructor (`_field_constructor_clashes`); and a type kept beside a function
+of its name has to move when that function is the wrapper's own
+(`_own_function_clashes`), or when a function of the text has a local of its
+name where it writes the type (`_local_type_shadows`). Decisions only
+accumulate, so the generations end.
 """
 function _screen_verdict(sc::_NameScreen, text::AbstractString)::Union{Nothing,_NameScreen}
     uses = _name_uses(text)
@@ -1094,8 +1290,18 @@ function _screen_verdict(sc::_NameScreen, text::AbstractString)::Union{Nothing,_
     for name in _field_constructor_clashes(sc, uses, text)
         haskey(want, (:function, name)) || (want[(:function, name)] = :field_constructor)
     end
+    for name in _own_function_clashes(sc, uses, text)
+        haskey(want, (:type, name)) || (want[(:type, name)] = :own_binding)
+    end
+    # A type some function of the text cannot name, one of its own locals
+    # having the name where it writes the type.
+    for name in uses.shadows
+        ((name in sc.kept[:type] || haskey(sc.respelled, name)) && !haskey(want, (:type, name))) &&
+            (want[(:type, name)] = :own_use)
+    end
     moved = Set{Tuple{Symbol,String}}((m.kind, m.from) for m in sc.moves if m.why !== :syntax &&
-                                      m.why !== :every_module && m.why !== :base_type)
+                                      m.why !== :every_module && m.why !== :base_type &&
+                                      m.why !== :unbindable)
     # Nothing moved that did not have to, and nothing has to move that this
     # generation was not already told to (a name it was told to move and did
     # not meet is not a reason to generate again).
@@ -1200,7 +1406,9 @@ function _screen_report(sc::_NameScreen)::Vector{String}
     for m in sort(sc.moves; by = m -> (String(m.kind), m.from, m.to))
         (m.kind, m.from, m.to) in seen && continue
         push!(seen, (m.kind, m.from, m.to))
-        push!(rows, (_screen_kind(m.kind), m.from, m.to, _screen_why(m.why, m.from)))
+        # A type the sanitizer had renamed is named as the library has it.
+        lib = (m.kind === :type && !isempty(m.source)) ? m.source : m.from
+        push!(rows, (_screen_kind(m.kind), lib, m.to, _screen_why(m.why, m.from)))
     end
     return String["$kind `$from` is bound as `$to`: $why" for (kind, from, to, why) in rows]
 end
