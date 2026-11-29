@@ -21,6 +21,14 @@ const M = include(wrapper)
 const JM = RepliBuild.JITManager
 
 function probe(f, name)
+    # A case counts the library's live objects and its destructor calls from a
+    # baseline it takes itself. An object an earlier case left to the
+    # collector is ended whenever the collector next runs, so it runs here,
+    # before the baseline: run in the middle of a case, it gave that case one
+    # destructor call and one dead object more than it made
+    # (`move_consumes_once` on Linux AArch64, 2026-11-29: (13, 2) for (12, 1)).
+    GC.gc()
+    GC.gc()
     verdict = try
         p = String[]
         f(p)
