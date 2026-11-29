@@ -3315,9 +3315,14 @@ DWARF-resolved destructors — **is** built.)
   elements of a held container from Julia (the `create_std_*` wrappers are a
   separate type). A finalizer runs on the collector's thread, which a
   thread-affine destructor would not accept. The helpers' PE path
-  (`dllexport`, the export gate) has not run on a Windows host. The build
-  cost is one more relink and extraction for a C++ package with such types;
-  folding it into step 4b's relink is not done.
+  (`dllexport`, the export gate) has not run on a Windows host: the full
+  Windows run of 2026-11-28 predates the ownership tests. The build
+  cost is one more relink and extraction for a C++ package with such types,
+  and a relink is the whole library's code generation again: about ten of
+  the 32 minutes of a llama.cpp rebuild (2026-11-28). Folding it into step
+  4b's relink is not done; the ownership plan reads the functions the
+  forced unit defines, so the two units would have to be planned from one
+  extraction.
 - Thread-local globals without an accessor (2026-11-23): a static
   `thread_local` data member (the unit would need its class's definition,
   as the forced unit includes record headers), a graph-mode library (no

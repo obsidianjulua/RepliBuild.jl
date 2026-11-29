@@ -73,8 +73,14 @@ copied into a Julia value. Three things are wrong with that today:
 - [x] A unit test and a live test for each rule, each negative-checked.
       (`test_cxx_objects.jl`, `test_cxx_objects_live.jl`,
       `test_ownership_unit.jl`, `test_ownership_unit_live.jl`.)
-- [ ] The Hub packages that return such types are wrapped again and their
-      deep tests pass. The pull request counts them.
+- [x] The Hub packages that return such types are wrapped again and their
+      deep tests pass. The pull request counts them. (Six: bullet3,
+      clipper2, fmt, jolt, llamacpp, pugixml, rebuilt on a copy of the Hub
+      on 2026-11-28. 74 types described, 86 returns held in place, 49
+      by-value passes copied or lent, one return the wrapper says it cannot
+      hold. Every deep test passes. Two Hub tests pin the number of
+      compiled sources and need one more, `replibuild_own.cpp`, when the Hub
+      itself is rebuilt: bullet3's and jolt's `test.jl`.)
 
 ## 3. The type matrix
 
