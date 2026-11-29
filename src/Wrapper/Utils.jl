@@ -2023,6 +2023,107 @@ function _resolve_forward_ptr(julia_type::AbstractString, defined_names::Set{Str
 end
 
 # =============================================================================
+# PARAMETER NAMES
+# =============================================================================
+
+# A wrapper's function is written with the library's own parameter names, and
+# inside that function the name means the argument. So a parameter must not
+# take a name its own function body is written with, or one Julia will not
+# read back as an argument:
+#
+#   int f(int ccall);        "ccall" is not a valid function argument name
+#   int f(int _, int __);    all-underscore identifiers are write-only
+#   int f(int Base);         `Base.unsafe_convert(...)` reads the argument
+#   int f(int Ptr);          `Ptr{Cvoid}` in the body's own `ccall`
+#   int f(int LIBRARY_PATH); the library every `ccall` names
+#
+# All are legal C. The first two gave a wrapper that did not load, the rest a
+# function that threw when called (abi_fuzz's identifier mode, 2026-11-28).
+#
+# A name that works is left alone, whatever it looks like: `in`, `where` and
+# `isa` are words Julia reads between two values, and they are arguments like
+# any other (curl's and libwebp's `in`, pcre2's `where`). No body written for
+# a library's function uses one of them that way.
+
+# The wrapper's own names every foreign-call body is written with.
+const _BODY_OWN_NAMES = ("LIBRARY_PATH",)
+
+const _ARGUMENT_NAME_VERDICTS = Dict{String,Bool}()
+const _ARGUMENT_NAME_LOCK = ReentrantLock()
+
+"""
+    _argument_reads_as_itself(name) -> Bool
+
+Whether a wrapper function can take an argument named `name` and still mean
+what its body says. Asked of Julia, with no list of words kept here:
+
+  * Julia must parse and lower `function f(name) … name … end` (`ccall`,
+    `cglobal`, an all-underscore name and every reserved word fail there);
+  * it must not be bound in `Core` or `Base` to anything but a function: a
+    body names types (`Ptr`, `Cint`), modules (`Base`, `GC`) and constants
+    (`C_NULL`, `nothing`) bare. A function of `Base` is always called as
+    `Base.f` by generated text, so `count`, `size` and `read` stay as they are;
+  * it must not be `RepliBuild`, or one of the wrapper's own names a body is
+    written with (`_BODY_OWN_NAMES`).
+"""
+function _argument_reads_as_itself(name::AbstractString)::Bool
+    n = String(name)
+    return lock(_ARGUMENT_NAME_LOCK) do
+        get!(() -> _argument_name_verdict(n), _ARGUMENT_NAME_VERDICTS, n)
+    end
+end
+
+function _argument_name_verdict(n::String)::Bool
+    (isempty(n) || !Base.isidentifier(n)) && return false
+    ex = Meta.parse("function f($n::Any)\n    return $n\nend"; raise = false)
+    (ex isa Expr && ex.head === :function) || return false
+    lowered = try
+        Meta.lower(Main, ex)
+    catch
+        return false
+    end
+    (lowered isa Expr && lowered.head === :error) && return false
+    s = Symbol(n)
+    (n == "RepliBuild" || n in _BODY_OWN_NAMES) && return false
+    for m in (Core, Base)
+        (isdefined(m, s) && !Base.isdeprecated(m, s)) || continue
+        return getfield(m, s) isa Function
+    end
+    return true
+end
+
+"""
+    _argument_name(name, i; taken, avoid) -> String
+
+The name parameter `i` of a wrapper function is written with. `name` is the
+library's, already an identifier (`make_c_identifier`, `make_cpp_identifier`).
+It is kept wherever it can be: positional arguments are called by position,
+but the name is what the function's documentation and its error messages say.
+
+  * An empty or all-underscore name is `arg<i>`.
+  * A name that would not read as the argument (`_argument_reads_as_itself`)
+    gets a `_`: `ccall_`, `Ptr_`, `Base_`.
+  * A name already `taken` by an earlier parameter, or in `avoid`, gets
+    `_<i>`, as it always did. `avoid` is what only the caller knows its body
+    is written with: the types the function's own call names, a method
+    proxy's receiver `obj`, the function a constructor calls.
+
+Every emitter that writes a signature from the library's parameter names asks
+this: both generators' function loops, the `[wrap.varargs]` path, and the C++
+factory constructors and method proxies.
+"""
+function _argument_name(name::AbstractString, i::Integer; taken = (), avoid = ())::String
+    n = String(name)
+    if isempty(n) || all(==('_'), n)
+        n = "arg$(i)"
+    elseif !_argument_reads_as_itself(n)
+        n = _argument_reads_as_itself(n * "_") ? n * "_" : "arg$(i)"
+    end
+    (n in taken || n in avoid) && (n = "$(n)_$(i)")
+    return n
+end
+
+# =============================================================================
 # DISPATCH LOGIC HELPERS
 # =============================================================================
 

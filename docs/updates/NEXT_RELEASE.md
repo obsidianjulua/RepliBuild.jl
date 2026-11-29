@@ -129,10 +129,11 @@ packages (the Hub itself was not touched).
 
 **Not in the claim, and worth knowing.** Under identifier stress
 (`abi_fuzz.jl --ident`: C identifiers that are Julia syntax words, Base
-names or names the wrapper itself uses), 39 of 60 C units give a wrapper
-that does not load, or a wrap that is refused. Registered 4.6.0 gives the
-same answer check for check, so nothing regressed; the classes are listed in
-`CLAUDE.md` under Open problems.
+names or names the wrapper itself uses), 39 of 60 C units gave a wrapper
+that does not load, or a wrap that is refused, on registered 4.6.0 and on
+`main` alike. Parameter names were the largest part and are fixed
+(2026-11-28): 16 of 60 are left, all of them names of enums, enumerators and
+records, listed in `CLAUDE.md` under Open problems.
 
 ## 5. The release itself
 
