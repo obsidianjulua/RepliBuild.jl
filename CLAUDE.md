@@ -2999,7 +2999,27 @@ Where the time goes was measured on Jolt, the largest Hub package
   presence of a float). Count `ccall` targets in parsed code, not emitted
   names: a trap stub is not coverage, and a name a recipe's `exclude_symbols`
   drops (glfw's `_glfw*`) is excluded, not missed. Not an open problem any
-  more; kept for the method.
+  more; kept for the method. Read again 2026-11-28 on a copy rebuilt with
+  `main`: the same numbers per package, and the thirteen recipes that turn
+  slicing on read the same with it off. A Hub deep test asserts that slices
+  exist where its recipe turns them on, so a plain-call run of those
+  packages needs that one testset to follow the recipe.
+- **A C library whose identifiers are Julia's own words can give a wrapper
+  that does not load** (measured 2026-11-28, `abi_fuzz.jl --seeds=1:60
+  --ident`; registered 4.6.0 answers the same, check for check). 39 of 60 C
+  units, 37 of 60 as C++. By class, C mode: a parameter named `_` or `__`
+  (12: "all-underscore identifiers are write-only"), a parameter named
+  `ccall` or `cglobal` (8), an enumerator named `ccall` (3), a struct
+  named `Tuple` (2), a record whose name meets the wrapper's size table
+  (1), a record that ends in two `_pad_tail` fields (1); and wraps refused
+  where the text would not parse (7), where two names meet after a move
+  (3, the item under the 2026-11-17 audit) or where a parameter is named
+  like its own `ccall` type (2). Parameter
+  names go through `make_c_identifier` / `make_cpp_identifier`, which keep
+  a keyword list and know none of these; the name screen covers functions,
+  records and enumerators, not parameters. The shape seeds are clean
+  (`--seeds=1:60`: no FAIL), and every Hub package loads: this is stress,
+  not something a wrapped library has shown.
 - **C++ coverage** is measured by `test/tools/cpp_thunk_coverage.jl`, the C
   tool's twin (reads the Hub's wrappers, `compilation_metadata.json`,
   `thunk_manifest.json` and the graph manifests as they are; rebuilds
