@@ -1746,6 +1746,34 @@ the test named when you touch the area.
   every library that has one. A new emitter goes through
   `_julia_function_name` / `_screened_function_name`, never around them.
   (`test_name_screen.jl`, devtests `test_name_screen_live.jl`.)
+- **A parameter's name is one its function can be written with**
+  (2026-11-28, `Wrapper._argument_name`, `_argument_reads_as_itself`). Inside
+  a wrapper function the library's parameter name means the argument, so
+  `int f(int ccall)` and `int f(int _)` gave a module that did not load, and
+  `int f(int Base)`, `int f(int Ptr)` or `int f(int LIBRARY_PATH)` a function
+  that failed when called, the argument being read where the body meant the
+  module, the type or the library. The rule asks Julia and keeps no list: a
+  name Julia will not parse and lower as an argument, or one bound in `Core`
+  or `Base` to anything but a function (types, modules, constants: what a
+  body names bare), or `RepliBuild`, or the wrapper's own `_BODY_OWN_NAMES`,
+  gets a `_`; an all-underscore name is `arg<i>`. Everything else is kept byte
+  for byte, `in`, `where` and `isa` included (Hub packages have those and
+  they work).
+  - Every emitter that writes a signature from the library's parameter names
+    asks it: both function loops, the `[wrap.varargs]` path, factory
+    constructors, method proxies. A new one does too.
+  - **An emitter tells the rule what only it knows its body is written
+    with**, through `avoid`: the types the function's own call names
+    (GeneratorC's `_ccall_type_names`, GeneratorCpp's `own_type_names`), a
+    method proxy's receiver `obj` and the raw function it calls, the factory
+    a constructor calls and `finalizer`. A new bare name in a body written
+    for a library's function is either one the rule refuses already or goes
+    into that emitter's `avoid`; a Base function is called as `Base.f`.
+  - The docstring's "Arguments" list keeps the library's own names: it
+    describes the C declaration.
+
+  (`test_argument_names.jl`, devtests `test_argument_names_live.jl`;
+  `abi_fuzz.jl --ident` is the broad instrument.)
 - **A Tier 2 body converts every pointer argument and `this` with
   `JITManager.pointer_arg(<declared type>, x)`** (2026-11-18). The positions
   stay `::Any`, and `_arg_marshal_plan` cannot tell a pointer position from a
@@ -3006,18 +3034,17 @@ Where the time goes was measured on Jolt, the largest Hub package
   packages needs that one testset to follow the recipe.
 - **A C library whose identifiers are Julia's own words can give a wrapper
   that does not load** (measured 2026-11-28, `abi_fuzz.jl --seeds=1:60
-  --ident`; registered 4.6.0 answers the same, check for check). 39 of 60 C
-  units, 37 of 60 as C++. By class, C mode: a parameter named `_` or `__`
-  (12: "all-underscore identifiers are write-only"), a parameter named
-  `ccall` or `cglobal` (8), an enumerator named `ccall` (3), a struct
-  named `Tuple` (2), a record whose name meets the wrapper's size table
-  (1), a record that ends in two `_pad_tail` fields (1); and wraps refused
-  where the text would not parse (7), where two names meet after a move
-  (3, the item under the 2026-11-17 audit) or where a parameter is named
-  like its own `ccall` type (2). Parameter
-  names go through `make_c_identifier` / `make_cpp_identifier`, which keep
-  a keyword list and know none of these; the name screen covers functions,
-  records and enumerators, not parameters. The shape seeds are clean
+  --ident`). Parameter names are no longer a cause (the Generators rule):
+  16 of 60 C units and 12 of 60 as C++ still fail to load or are refused,
+  where registered 4.6.0 had 39 and 37. What is left is names of enums,
+  enumerators and records, C mode: an enumerator named `ccall` (4), an enum
+  type named with a keyword (`macro`, `quote`, `elseif`), whose wrap is
+  refused as text that does not parse (3), two names that meet after a move
+  (3, the item under the 2026-11-17 audit), a struct named `Tuple` (2), an
+  enumerator bound where the wrapper's text means a type (2), an enum named
+  `__` (1), a record that ends in two `_pad_tail` fields (1). The name
+  screen covers functions, records and enumerators against the names it
+  knows; these are the ones it does not. The shape seeds are clean
   (`--seeds=1:60`: no FAIL), and every Hub package loads: this is stress,
   not something a wrapped library has shown.
 - **C++ coverage** is measured by `test/tools/cpp_thunk_coverage.jl`, the C
