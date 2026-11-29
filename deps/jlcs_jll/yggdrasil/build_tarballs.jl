@@ -3,7 +3,7 @@
 using BinaryBuilder, Pkg
 
 name = "JLCS"
-version = v"3.0.1"
+version = v"3.0.2"
 
 # libJLCS is the JLCS MLIR dialect of RepliBuild.jl: the library that lowers
 # and JITs the call thunks RepliBuild's Julia wrappers of C++ and Rust
