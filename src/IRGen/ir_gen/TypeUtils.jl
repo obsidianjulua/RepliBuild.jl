@@ -74,7 +74,16 @@ end
 
 Map C++ type string to MLIR type.
 """
-function map_cpp_type(type_str::String)
+map_cpp_type(type_str::String) = _map_cpp_type(type_str, nothing)
+
+# The table itself. `records` is `map_cpp_type(t, records)`'s, handed on to an
+# array's element: `Cint length[2]` is an array of the library's `struct
+# Cint` when there is one, as a bare `Cint` member is that record. Read
+# without them, the element was C's `int`, and a 48-byte record holding two
+# 24-byte `Cint`s had a body of `[2 x i32]` and 40 bytes of tail padding: the
+# right size, the wrong bytes at every member after the first (abi_fuzz
+# identifier seed 117, 2026-11-29).
+function _map_cpp_type(type_str::String, records)
     # Basic types
     if type_str == "void"
         return "" # Void return usually means no value
@@ -171,7 +180,7 @@ function map_cpp_type(type_str::String)
     # of this branch; it is not an array member.
     elseif (am = match(r"^([A-Za-z_][A-Za-z0-9_ ]*?\s*\**)\s*((?:\[\d*\])+)$", type_str)) !== nothing &&
            !contains(type_str, "(")
-        elem = map_cpp_type(String(strip(String(am.captures[1]))))
+        elem = map_cpp_type(String(strip(String(am.captures[1]))), records)
         isempty(elem) && return "!llvm.ptr"   # T = void: no sensible element
         # Innermost dimension binds tightest: `T[4][8]` is 4 arrays of 8 T.
         dims = [isempty(d.captures[1]) ? 0 : parse(Int, d.captures[1])
@@ -215,7 +224,7 @@ function map_cpp_type(type_str::AbstractString, records)
     t = String(type_str)
     (records isa AbstractDict && occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", t) &&
      (haskey(records, t) || haskey(records, "__enum__" * t))) && return mlir_struct_ref(t)
-    return map_cpp_type(t)
+    return _map_cpp_type(t, records)
 end
 
 """

@@ -65,3 +65,39 @@ struct anon anon_make(long first, float a, int b) IN_NOEXCEPT
     r.b = (unsigned short)b;
     return r;
 }
+
+struct boxes boxes_make(int a, int b, enum Ptr p)
+{
+    struct boxes x;
+    memset(&x, 0, sizeof x);
+    x.one.a = (signed char)a;
+    x.one.b = b;
+    x.p = p;
+    x.two[0].a = (signed char)(a + 1);
+    x.two[0].b = b + 1;
+    x.two[1].a = (signed char)(a + 2);
+    x.two[1].b = b + 2;
+    x.at = 0;
+    x.tag = 'k';
+    return x;
+}
+int boxes_sum(struct boxes x)
+{
+    return 1000 * x.one.a + 100 * x.one.b + 10 * (int)x.p + x.two[0].a + x.two[0].b +
+           x.two[1].a + x.two[1].b + (x.tag == 'k') + (x.at != 0) * 100000;
+}
+
+struct pair_of pair_make(long long a, long long b)
+{
+    struct pair_of r;
+    memset(&r, 0, sizeof r);
+    r.two[0].v = a;
+    r.two[0].w = 7;
+    r.two[1].v = b;
+    r.two[1].w = 9;
+    return r;
+}
+long long pair_sum(struct pair_of p)
+{
+    return 1000 * p.two[0].v + 100 * p.two[0].w + 10 * p.two[1].v + p.two[1].w;
+}

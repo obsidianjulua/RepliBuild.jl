@@ -1806,10 +1806,33 @@ the test named when you touch the area.
     (`union x_`, declared `x`, becomes `c_x`), also where the sanitizer had
     named it (`_NameScreen.respelled`). The accessor emitters' own arguments
     are `x`, `s`, `u` and `v`, so a library type of one of those names is
-    what this moves. No Hub wrapper has such a function.
+    what this moves. No Hub wrapper has such a function. A type is written
+    in braces, after `::`, as a call's head (`x(bytes)`, a C++ byte blob
+    building a member that is a named union) and, where it is an argument
+    of the function, as `convert`'s first argument (2026-11-29); a local
+    assigned a function is called, not constructed, and one assigned a
+    value may hold a type on purpose (`_rb_setfield_copy`'s `ft`). An
+    emitter that writes a type in another position adds that position
+    there.
   - The name a moved type is reported and declared under is the sanitizer's
     reading of `c_<name>`, and one more `c_` while that is taken: a trailing
     `_` does not survive the sanitizer.
+- **A C++ field names a record or enum the way the module emits it**
+  (2026-11-29, `_library_field_type` in the struct loop, ahead of
+  `_usable_field_type`'s reading of Julia spellings). The metadata spells a
+  member of a record type by the record's C name (`julia_type: "NTuple"`),
+  and `_sanitize_cpp_type_name` emits a record or enum it renames under
+  another (`c_NTuple`; `c__` for Bullet's `enum _`). The loop read the
+  spelling as Julia's before asking whether it named a record: a member of
+  a library `struct NTuple` or `enum NTuple` was a field of Base's `NTuple`
+  (another size, layout tables that contradicted the struct), and one of a
+  `union x_` or `std::__cow_string` was its bytes. The name is looked up by
+  its key and the emitted name taken from the sanitizer once, never
+  re-sanitized: `c__` reads as `c_`. A bare name, `Ptr{…}` of one and an
+  array's element; a record keeps its bytes where its emitted type cannot
+  be measured, and a struct holding a named union is a byte blob, as for
+  any other union. (`test_identifier_names.jl`, devtests
+  `test_identifier_names_live.jl`.)
 - **A field the generator adds takes a name beside the library's members, and
   a member's name is one Julia parses** (2026-11-28). C lets a member be
   called `_pad_0`, `_pad_tail` or `baremodule`. The padding fields go through
@@ -2377,7 +2400,13 @@ the test named when you touch the area.
 - **A name that is a record of the library is that record**
   (`map_cpp_type(t, records)`): the scalar map also answers Julia's spellings
   of C types (`Bool`, `Cint`, `UInt8`), and a `struct Bool` by value was a
-  one-byte thunk return. (`test_name_screen.jl`.)
+  one-byte thunk return. An array's element is read the same way
+  (2026-11-29, `_map_cpp_type` hands the records on): `struct Cint
+  length[2]` was `[2 x i32]` in the thunk's body, and the tail padding made
+  up the record's size, so the body passed its size check and the call
+  moved only the first eight bytes. A body's size proves nothing about a
+  member that is short and followed by padding. (`test_name_screen.jl`,
+  `test_identifier_names.jl`.)
 
 ### Subprocesses
 

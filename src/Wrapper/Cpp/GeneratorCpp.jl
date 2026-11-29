@@ -2985,6 +2985,40 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                          parse(Int, string(byte_size_str)[3:end], base=16) :
                          parse(Int, string(byte_size_str)))
 
+                    # A member whose type is a record or enum of the library
+                    # is spelled by the record's C name (`julia_type:
+                    # "NTuple"`), and the module emits a record the sanitizer
+                    # renames under another (`c_NTuple`, `c__` for an `enum
+                    # _`). The field takes the emitted name, found by the
+                    # key, as a signature takes it (`_record_name_as_emitted`):
+                    # read as a Julia spelling, a library `struct NTuple` or
+                    # `enum NTuple` was a field of Base's `NTuple`, another
+                    # size, and a struct the layout tables contradicted
+                    # (abi_fuzz identifier seeds 90 and 106, 2026-11-29); one
+                    # of a `union x_` or `std::__cow_string` was its bytes.
+                    # `nothing` when the spelling names no such record (the
+                    # paths below read it), `:bytes` when the record cannot be
+                    # a field here. Never re-sanitized: `c__` reads as `c_`.
+                    _library_field_type = function (t::String)
+                        m = match(r"^((?:Ptr\{)*)([A-Za-z_][A-Za-z0-9_]*)(\}*)$", t)
+                        m === nothing && return nothing
+                        ptrs = count("Ptr{", m.captures[1])
+                        ptrs == length(m.captures[3]) || return nothing
+                        name = String(m.captures[2])
+                        name in emitted_record_names || return nothing
+                        jl = _sanitize_cpp_type_name(name)
+                        jl == name && return nothing
+                        is_record = haskey(dwarf_structs, name)
+                        if !is_record
+                            # An enum: emitted before every struct, under `jl`.
+                            haskey(emitted_enum_layout, jl) || return ptrs > 0 ? m.captures[1] * "Cvoid" * m.captures[3] : :bytes
+                            return m.captures[1] * jl * m.captures[3]
+                        end
+                        ptrs > 0 && return _resolve_forward_ptr(m.captures[1] * jl * m.captures[3], defined_struct_names)
+                        (jl in defined_struct_names && (haskey(jl_layouts, jl) || jl in jl_mutable)) || return :bytes
+                        return jl
+                    end
+
                     # The Julia type `julia_type` is written as in a field here,
                     # or `nothing` when this module cannot name it at this point.
                     _usable_field_type = function (julia_type::String)
@@ -3000,6 +3034,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         el === nothing && return nothing
                         return el == am.captures[2] ? julia_type : "NTuple{$(am.captures[1]), $el}"
                     end
+                    # A record or enum of the library the sanitizer renames,
+                    # bare or under `Ptr{…}`: asked by its key, before the
+                    # spelling is read as Julia's (`_library_field_type`).
+                    lib = _library_field_type(julia_type)
+                    lib === nothing || return lib === :bytes ? nothing : lib
                     # Sanitize member types that reference other structs with template syntax
                     # Only sanitize custom struct names, not built-in Julia types like NTuple
                     sanitized_type = julia_type
