@@ -172,6 +172,7 @@ const TESTS = TestFile[
     T("test_cxx_objects.jl", :unit, [:cpp, :dialect]),
     T("test_argument_names.jl", :unit, [:c, :cpp]),
     T("test_identifier_names.jl", :unit, [:c, :cpp]),
+    T("test_enum_legacy_names.jl", :unit, [:c]),
     T("test_padding_class.jl", :unit, [:c]),
     T("test_cpp_varargs_byvalue.jl", :unit, [:cpp]),
     T("test_cpp_padding_class.jl", :unit, [:cpp]),

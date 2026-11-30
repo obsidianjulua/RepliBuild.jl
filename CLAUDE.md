@@ -1544,6 +1544,18 @@ the test named when you touch the area.
   a member's type through the same table (`_as_declared` in GeneratorC, the
   key's sanitized name in GeneratorCpp), and a new emitter that writes a
   member's or a parameter's type does too. (`test_identifier_names.jl`.)
+  **The old spelling stays bound** (2026-11-29, `_legacy_enum_type_aliases`):
+  where GeneratorC declares an enum under another name than the library's
+  spelling, `const <spelling> = <declared>` follows the enum section and is
+  exported (`const SUNErrCode_ = SUNErrCode`), because 4.6.0 declared and
+  exported the type there and `docs/src/support.md` promises that a wrapper
+  name which changes keeps its old name working. Only for a spelling that is
+  a plain identifier Julia binds, that a module which has bound nothing does
+  not know, and that nothing else in the module binds (`__init__`); an enum
+  the name screen moved reaches the generator under its new key and has
+  none, since that name never loaded. **A change that renames what a C
+  wrapper declares keeps the old name as an alias, or says in its pull
+  request why the old name never worked.** (`test_enum_legacy_names.jl`.)
 - Only **ccall type positions** resolve eagerly, so an undeclared type there kills
   the module; `_assert_wrapper_loadable` checks exactly those, and refuses a C
   array spelling (`float[4]`, a vector's DWARF name) there like an undefined

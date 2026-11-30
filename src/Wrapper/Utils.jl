@@ -3501,6 +3501,65 @@ function _nested_type_alias_chunk(aliases::AbstractVector{<:Pair})::String
     """
 end
 
+"""
+    _legacy_enum_type_aliases(raw_to_declared, taken) -> Vector{Pair{String,String}}
+
+`old name => declared name` for each C enum the wrapper declares under another
+name than the library's own spelling. Up to 4.6.0 GeneratorC declared an enum
+under the library's spelling (`SUNErrCode_`, `__socket_type`) while every
+signature and field spelled the sanitizer's (`SUNErrCode`, `_socket_type`);
+since 4.6.1 the declaration follows the sanitizer. A wrapper name that changes
+keeps its old name working (`docs/src/support.md`, "The names in your
+wrapper"), so the old spelling stays bound to the same type, as a `const`.
+
+Only where the old name was one a module could bind, and this one binds it
+nowhere else: a plain identifier that is not all underscores, that Julia
+parses and lets a module bind (`_reserved_word`, `_bindable_name`), that a
+module which has bound nothing does not know (`_fresh_binding`: an alias named
+`Ref` would take Base's name from every body of the wrapper), and that is not
+in `taken` (every other top-level name of the wrapper, enum types and
+enumerators included). An enum the name screen moved reaches the generator
+under its new key, so it has no old spelling here and gets no alias: such a
+name never loaded. `raw_to_declared` is one pair per enum the module
+declares; sorted by alias, and an old name two declared names would claim is
+bound to neither.
+"""
+function _legacy_enum_type_aliases(raw_to_declared, taken)::Vector{Pair{String,String}}
+    out = Dict{String,String}()
+    dropped = Set{String}()
+    for (r, d) in raw_to_declared
+        raw = String(r)
+        declared = String(d)
+        raw == declared && continue
+        occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", raw) || continue
+        all(==('_'), raw) && continue
+        (_reserved_word(raw) || !_bindable_name(raw)) && continue
+        _fresh_binding(raw) === nothing || continue
+        (raw in taken || raw in dropped) && continue
+        if haskey(out, raw)
+            out[raw] == declared && continue
+            delete!(out, raw)
+            push!(dropped, raw)
+            continue
+        end
+        out[raw] = declared
+    end
+    return [a => out[a] for a in sort!(collect(keys(out)))]
+end
+
+"The legacy enum alias section's text, or `\"\"` with nothing to alias."
+function _legacy_enum_alias_chunk(aliases::AbstractVector{<:Pair})::String
+    isempty(aliases) && return ""
+    return """
+    # ── Enum types under the names RepliBuild 4.6.0 and earlier gave them ────
+    # An enum is declared under the name its functions and fields spell it
+    # with. Up to 4.6.0 it was declared under the library's own spelling;
+    # each alias below is that spelling, bound to the same type.
+    $(join(("const $(a) = $(n)" for (a, n) in aliases), "\n"))
+
+    """
+end
+
 # Layout keys come from DWARF and carry C++ spellings; the emitted Julia type
 # name is what a caller can actually name, so the table is keyed on that.
 _sanitize_type_name_for_layout(s::AbstractString) =

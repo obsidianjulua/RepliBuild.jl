@@ -1443,6 +1443,10 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # another enum's member is prefixed with its enum's name there. The text
     # still lands first in the file. Strings in this list are emitted verbatim.
     enum_chunks = _EnumChunk[]
+    # The library's own spelling of each enum this module declares, beside the
+    # name it is declared under, for the aliases that keep the spelling 4.6.0
+    # declared it with (`_legacy_enum_type_aliases`).
+    enum_raw_names = Pair{String,String}[]
 
     # Extract enums (stored with __enum__ prefix)
     enum_types = filter(k -> startswith(k, "__enum__"), keys(dwarf_structs))
@@ -1508,6 +1512,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             # The owner's module defines it; `enum_layouts` above already has
             # its width for the fields of this type.
             _imported(enum_key) && continue
+            push!(enum_raw_names, enum_name => jl_enum_name)
 
             if !isempty(enumerators)
                 # Sanitize FIRST, then choose the shape. Both branches consume the
@@ -1609,6 +1614,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     push!(emitted, n => value)
                 end
 
+                push!(enum_raw_names, string(enum_name) => _sanitize_c_type_name(string(enum_name)))
                 push!(enum_chunks, _PendingEnum(_sanitize_c_type_name(string(enum_name)),
                     "C enum: $enum_name (from header - not in DWARF)",
                     underlying, emitted))
@@ -4656,7 +4662,15 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
                             _toplevel_names(own_text))
     taken = _toplevel_names(own_text * imports_section)
     (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken)
-    _enums = join(rendered_enums)
+    # An enum whose declared name is not the library's spelling also answers
+    # to that spelling, the name 4.6.0 declared it under, where nothing else
+    # this module binds has it: its types, its enumerators as bound, and
+    # everything `taken` holds.
+    legacy_enum_aliases = _legacy_enum_type_aliases(
+        enum_raw_names,
+        union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
+              Set{String}(Iterators.flatten(values(enum_member_names)))))
+    _enums = join(rendered_enums) * _legacy_enum_alias_chunk(legacy_enum_aliases)
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
@@ -4668,6 +4682,8 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
         append!(enum_exports, get(enum_member_names, enum_name,
                                   get(imported_enum_names, enum_name, String[])))
     end
+    # ...and the old spellings, which 4.6.0 exported as the types' names.
+    append!(enum_exports, first.(legacy_enum_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,
