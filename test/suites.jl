@@ -84,6 +84,7 @@ const TESTS = TestFile[
     T("test_dwarf_version_flag.jl", :unit, [:build, :dwarf, :graph]),
     T("test_c_generator_policies.jl", :unit, [:c]),
     T("test_c_sret_classification.jl", :unit, [:c]),
+    T("test_padding_class.jl", :unit, [:c]),
     T("test_record_natural_layout.jl", :unit, [:c, :cpp]),
     T("test_cpp_mutable_records.jl", :unit, [:cpp]),
     T("test_cpp_finalizers.jl", :unit, [:cpp]),
@@ -211,6 +212,7 @@ const TESTS = TestFile[
     # By-value records, live, on both tiers.
     T("test_abi_nested.jl", :dev, [:c], locks = ["abi_nested_test"]),
     T("test_c_sret_abi.jl", :dev, [:c], locks = ["c_sret_test"]),
+    T("test_padding_class_live.jl", :dev, [:build, :c, :cpp, :dialect], locks = ["padding_class_test"]),
     T("test_cpp_record_routing.jl", :dev, [:cpp], locks = ["cpp_routing_test"]),
     T("test_memberless_live.jl", :dev, [:dwarf, :cpp], locks = ["memberless_test"]),
     T("test_inline_ctors_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_ctor_test"]),

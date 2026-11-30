@@ -1058,9 +1058,39 @@ the test named when you touch the area.
     consumed by the plain path and by the `[wrap.varargs]` branch, which
     hands `generate_vararg_wrappers` its `trap`, `sret` and per-parameter
     `byval_carrier`. A guard added to one path and not the other is W5 again.
+  - **Padding the emitter writes as bytes is a field to Julia and nothing to
+    C** (2026-11-28, `_c_padding_misstated`, `explicit_pads`,
+    `pad_offenders`). A struct of fields keeps its members at their DWARF
+    offsets with `_pad_N::NTuple{k, UInt8}` between them and `_pad_tail`
+    after. `ccall` classes an eightbyte from every field in it, and bytes
+    are INTEGER, which wins the merge; C classes it from the members alone.
+    So `struct { float a; double b; }` by value went with its float in RDI
+    where C reads XMM0, and a record whose last eight bytes no member is in
+    (`int : 7` at the end) was passed in one register too many: wrong
+    values, no error. The verdict compares the byte ranges the emitter
+    padded (a member's own included) with the record's classes from its
+    facts (`_rec_sysv_classes`: one per eightbyte a member covers) and
+    refuses the crossing where a padded eightbyte is not INTEGER to C; in a
+    return, a padding-only eightbyte is let through (C leaves the register
+    unset, and nobody reads the padding). SysV at 16 bytes or less only:
+    Win64 passes by size, AAPCS64 by size unless every member is one
+    floating type, which has no padding. **On this line the crossing stays
+    a refusal**: main later leaves the padding fields out where Julia's
+    alignment makes the gaps, which changes a struct's field list and is
+    not ported. A parameter with a padding-only eightbyte is refused in
+    every position, as on main, although one with no integer-register
+    argument after it gave the right value before.
+  - **A named union is in the tables the verdict asks** (2026-11-28,
+    `blob_struct_sizes`, `blob_float_risk`; not `blob_struct_names`, whose
+    accessors are a blob's). It is bytes to Julia like a blob, and was
+    passed by value with no check: one with a `float` in an eightbyte of its
+    own, or with an unaligned member under `#pragma pack`, was sent in
+    general registers. A union an integer member decides
+    (`union { int i; float f; }`) is called as before.
 
   Tests: `test_c_sret_classification.jl`, `test_c_sret_abi.jl`,
-  `test_record_natural_layout.jl`, `test_varargs_emission.jl`.
+  `test_record_natural_layout.jl`, `test_varargs_emission.jl`,
+  `test_padding_class.jl`, devtests `test_padding_class_live.jl`.
 - **A hidden return buffer has the record's alignment.** Julia's own sret
   buffer is aligned to the stand-in (a byte blob: 1), and the callee may store
   with `movaps`. `_c_record_align` is the record's (the parser records
@@ -1957,6 +1987,16 @@ Where the time goes was measured on Jolt, the largest Hub package
   (attribution to check in the DWARF parser); imgui's two undeclared
   varargs. The 6 traps are fmt's `long double` and `allocator<char>` and
   clipper2's `std::function`, all by value.
+- **A C++ wrapper still makes plain calls with a padded record by value**
+  (measured on this line 2026-11-29; fixed on main only, where the gate
+  sends such a crossing to its thunk and the variadic path refuses it). A
+  `noexcept` function taking `struct { float a; double b; }` by value is a
+  `ccall` with GeneratorCpp's struct, whose `_pad_0` bytes class INTEGER:
+  `take_fd` returned 0.0 for 17.5 and a returned record was garbage. A
+  `[wrap.varargs]` function of a C++ wrapper is a `@ccall` with no verdict
+  on its fixed arguments at all: one taking that record was a segmentation
+  fault. A function that is not `noexcept` goes through its thunk and is
+  right. The C generator refuses both shapes (`_c_padding_misstated`).
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25 and 2026-11-10). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,
