@@ -1538,6 +1538,25 @@ the test named when you touch the area.
   unit defines). A byte-region body crosses as `_byte_blob_type(N)` on the
   packed branch too, as it always did on the other.
   (`test_const_members.jl` "B", devtests `test_const_members_live.jl`.)
+- **A register-class record's stack slot covers the record, not only its
+  registers** (2026-11-29, `coercionSlotType` in `JLCSPasses.cpp`). The
+  record is stored whole into the slot (an argument) or loaded whole from it
+  (a return). A record can be longer than its registers: on SysV an
+  eightbyte no member is in has no class, so `struct { int a; char b[4];
+  int : 7; }` and a record aligned beyond its members are 12 and 16 bytes
+  stated `regs:int` or `regs:sse`. Sized by the registers, the store ran
+  past the slot onto a callee-saved register's spill, and the caller crashed
+  or not by what it kept in that register. A slot in the lowering is sized
+  from what is stored AND what is loaded.
+  - A fix in `src/mlir` reaches a machine when libJLCS is built again
+    (`build.sh`, or `deps/build.jl` at install), and an AOT thunks library
+    keeps the old code until it is wrapped again.
+  - A stack overrun in a thunk shows as a crash in the CALLER, after the
+    call returned, on some hosts only. Read the thunk's machine code
+    (`REPLIBUILD_JIT_OBJDUMP`, `objdump -d`) for a store above its frame
+    before reading the test.
+
+  (devtests `test_register_slot_live.jl`, which reads the module's LLVM IR.)
 - **A byte region never crosses a thunk as an array.** A record with no
   field-by-field body (a union, a bitfield record, overlapping members) is
   `!llvm.array<N x i8>` to StructGen, and LLVM splits an array argument into one
