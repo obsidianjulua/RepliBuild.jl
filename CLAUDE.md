@@ -1058,9 +1058,39 @@ the test named when you touch the area.
     consumed by the plain path and by the `[wrap.varargs]` branch, which
     hands `generate_vararg_wrappers` its `trap`, `sret` and per-parameter
     `byval_carrier`. A guard added to one path and not the other is W5 again.
+  - **Padding the emitter writes as bytes is a field to Julia and nothing to
+    C** (2026-11-28, `_c_padding_misstated`, `explicit_pads`,
+    `pad_offenders`). A struct of fields keeps its members at their DWARF
+    offsets with `_pad_N::NTuple{k, UInt8}` between them and `_pad_tail`
+    after. `ccall` classes an eightbyte from every field in it, and bytes
+    are INTEGER, which wins the merge; C classes it from the members alone.
+    So `struct { float a; double b; }` by value went with its float in RDI
+    where C reads XMM0, and a record whose last eight bytes no member is in
+    (`int : 7` at the end) was passed in one register too many: wrong
+    values, no error. The verdict compares the byte ranges the emitter
+    padded (a member's own included) with the record's classes from its
+    facts (`_rec_sysv_classes`: one per eightbyte a member covers) and
+    refuses the crossing where a padded eightbyte is not INTEGER to C; in a
+    return, a padding-only eightbyte is let through (C leaves the register
+    unset, and nobody reads the padding). SysV at 16 bytes or less only:
+    Win64 passes by size, AAPCS64 by size unless every member is one
+    floating type, which has no padding. **On this line the crossing stays
+    a refusal**: main later leaves the padding fields out where Julia's
+    alignment makes the gaps, which changes a struct's field list and is
+    not ported. A parameter with a padding-only eightbyte is refused in
+    every position, as on main, although one with no integer-register
+    argument after it gave the right value before.
+  - **A named union is in the tables the verdict asks** (2026-11-28,
+    `blob_struct_sizes`, `blob_float_risk`; not `blob_struct_names`, whose
+    accessors are a blob's). It is bytes to Julia like a blob, and was
+    passed by value with no check: one with a `float` in an eightbyte of its
+    own, or with an unaligned member under `#pragma pack`, was sent in
+    general registers. A union an integer member decides
+    (`union { int i; float f; }`) is called as before.
 
   Tests: `test_c_sret_classification.jl`, `test_c_sret_abi.jl`,
-  `test_record_natural_layout.jl`, `test_varargs_emission.jl`.
+  `test_record_natural_layout.jl`, `test_varargs_emission.jl`,
+  `test_padding_class.jl`, devtests `test_padding_class_live.jl`.
 - **A hidden return buffer has the record's alignment.** Julia's own sret
   buffer is aligned to the stand-in (a byte blob: 1), and the callee may store
   with `movaps`. `_c_record_align` is the record's (the parser records
@@ -1438,6 +1468,20 @@ the test named when you touch the area.
     `unsafe_load(Ptr{T})`, which reads C's bytes as a reference (X5).
   - A bitfield accessor gathers exactly the bytes the field spans, into an integer
     wide enough for them (X6).
+  - **A C++ byte blob's getter reads through a `Ref` it holds and preserves**
+    (`buf = Ref(getfield(x, :_data)); GC.@preserve buf …`, as the setter
+    does; 2026-11-29). It read `pointer_from_objref(Ref(x._data))` under
+    `GC.@preserve x`, which preserves nothing the pointer points into, and
+    `x._data` is a call of the same `getproperty`, which infers as a Union
+    once a member is a mutable record. Compiled code then read a dead stack
+    slot: a blob holding a record and a union (box2d's `b2ClipVertex`) read
+    garbage from any function and was right at top level, where every check
+    had run. Any `pointer_from_objref` a generator writes is of a local it
+    preserves, and a check of an accessor calls it from a compiled function.
+    A bitfield record's getter for a plain member reads the same way: it read
+    `pointer(collect(s._data))`, an array nothing held once `pointer` had
+    returned. The same goes for `pointer` of anything a generated body makes:
+    bind it, and load under `GC.@preserve` of that binding.
 
   (`test_cpp_mutable_records.jl`.)
 - `!jlcs.c_struct` must never appear inside an `!llvm.struct` body; inline the literal.
@@ -1465,6 +1509,31 @@ the test named when you touch the area.
   the STL-size fallback in `generate_function_thunks` never measures the
   container behind a reference (`path::native()` returned a stack slot).
   (`test_by_value_crossing.jl`, `test_cpp_return_resolution.jl`.)
+  **The build reads the name the same way** (2026-11-23,
+  `Compiler._by_value_record_name`): it decides which records get
+  `record_abi` facts, and it read the declarator characters over the whole
+  spelling, so `unique_ptr<int[], default_delete<int[]>>`, `vector<Node *>`,
+  `function<int (int)>` and an empty `Tag<int *>` had none. With no `pass`
+  fact a `std::unique_ptr<int[]>` was returned as eight bytes in a register
+  while the callee wrote through the first argument register, and a class
+  with a destructor (`Holder<int *>`) was returned and passed in registers.
+  Needs a rebuild.
+  (`test_template_arg_records.jl`, devtests
+  `test_template_arg_records_live.jl`.)
+- **A record C++ takes by value through the caller's object's address, with
+  no layout here, is spelled as a reference to it** (2026-11-29 on this
+  line, `FunctionGen.takes_object_address`: `:indirect` and no table entry, a
+  `std::function` by value). The thunk's slot holds the object's address, and
+  this line passes a pointer position as it came (there is no
+  `JITManager.pointer_arg` here), so GeneratorCpp spells the position
+  `Ref{<name>}` (`_object_address_ctype`, through the one closure
+  `_object_address_sig` the loop and `_integer_width_overloads`' prediction
+  both ask): a `Ptr` or a `Ref` of the record passes, as at a `const T&`, and
+  anything else is a `MethodError`. Spelled by its own name the position
+  took only a value of the empty struct that name is bound to, and the thunk
+  read an address out of it: once the name rule above gave such a record its
+  facts, that was a crash where 4.5.2 had a refusal. An STL container keeps
+  its own path, and a record with a layout crosses as its bytes.
 - **A toolchain record the library reaches by value keeps its layout**
   (2026-10-29, merged 2026-11-08). The provenance gate keeps a record declared in a
   toolchain header out of `struct_definitions`, so `std::pair<double, double>`
@@ -1538,6 +1607,43 @@ the test named when you touch the area.
   unit defines). A byte-region body crosses as `_byte_blob_type(N)` on the
   packed branch too, as it always did on the other.
   (`test_const_members.jl` "B", devtests `test_const_members_live.jl`.)
+- **A container's by-value size is the DWARF's, then the table's**
+  (2026-11-23, `FunctionGen.stl_value_bytes`). `stl_container_size` keys on
+  the template's name and one name has several sizes: `std::vector<bool>` is
+  40 bytes in libstdc++ where every other `std::vector` is 24, and libc++'s
+  containers are not libstdc++'s. The thunk side already read the size from
+  `record_abi` (`_record_abi_bytes`) while GeneratorCpp sized its return
+  buffer from the table, so a returned `vector<bool>` was built 40 bytes long
+  in a 24-byte buffer. Every place that sizes a container VALUE asks
+  `stl_value_bytes(c_type, record_abi)`; `stl_container_size` alone answers
+  only "is this a container". The table is the fallback for metadata with no
+  fact and must never be smaller than the object (`vector<bool>` is 40
+  there). The `create_std_*` factories still size from the table.
+  **`std::vector<bool>` gets no `CppVector` factory**
+  (`_is_bool_vector_element`, a warning naming it): it is bit-packed, its
+  `operator[]` returns a proxy and `push_back` takes a `bool` by value, so
+  made as a `CppVector{Bool}` `push!` stored wrong bits and indexing read the
+  proxy as an address. (`test_template_arg_records.jl`, devtests
+  `test_template_arg_records_live.jl`.)
+- **A register-class record's stack slot covers the record, not only its
+  registers** (2026-11-29, `coercionSlotType` in `JLCSPasses.cpp`). The
+  record is stored whole into the slot (an argument) or loaded whole from it
+  (a return). A record can be longer than its registers: on SysV an
+  eightbyte no member is in has no class, so `struct { int a; char b[4];
+  int : 7; }` and a record aligned beyond its members are 12 and 16 bytes
+  stated `regs:int` or `regs:sse`. Sized by the registers, the store ran
+  past the slot onto a callee-saved register's spill, and the caller crashed
+  or not by what it kept in that register. A slot in the lowering is sized
+  from what is stored AND what is loaded.
+  - A fix in `src/mlir` reaches a machine when libJLCS is built again
+    (`build.sh`, or `deps/build.jl` at install), and an AOT thunks library
+    keeps the old code until it is wrapped again.
+  - A stack overrun in a thunk shows as a crash in the CALLER, after the
+    call returned, on some hosts only. Read the thunk's machine code
+    (`REPLIBUILD_JIT_OBJDUMP`, `objdump -d`) for a store above its frame
+    before reading the test.
+
+  (devtests `test_register_slot_live.jl`, which reads the module's LLVM IR.)
 - **A byte region never crosses a thunk as an array.** A record with no
   field-by-field body (a union, a bitfield record, overlapping members) is
   `!llvm.array<N x i8>` to StructGen, and LLVM splits an array argument into one
@@ -1740,6 +1846,18 @@ changes:
 - libc++ ABI tags (`size[abi:…]()`) and `exclude_from_explicit_instantiation` shape the
   STL path. Anchor `basic_string` matches.
 - LLP64: `long` is 4 bytes. Use `C_LONG_MLIR`/`C_WCHAR_MLIR` (`test_llp64_widths.jl`).
+- **A Windows compile asks for DWARF 5** (`ConfigurationManager.dwarf_version_flags`,
+  in `get_compile_flags`, so in the compile fingerprint, and in GraphBuild's
+  `_compile_args`), unless the project names a version. clang's default for a
+  mingw target is 4, which has no `DW_AT_deleted` and no `DW_AT_defaulted`: a
+  deleted constructor looked callable and was planned into the forced unit.
+  This line also reads a version 4 file table as version 5's
+  (`_dwarf_file_tables`), so every declaration file was `0\t0\t<name>` and
+  the forced unit skipped every row; both were measured on Linux with
+  `-gdwarf-4` in the flags (2026-11-29), never on a Windows host. A fact read
+  from DWARF must exist in the version every host emits; other hosts keep
+  their default, since the flag there would only move every fingerprint.
+  (`test_dwarf_version_flag.jl`.)
 - ORC deadlocks on unresolved symbols, so the LTO path has
   `_lto_unresolved_symbols`. There is no `dlsym` in a Windows process.
 - JIT `.pdata` is registered with `RtlAddFunctionTable` in the dialect-owned LLJIT
@@ -1869,6 +1987,16 @@ Where the time goes was measured on Jolt, the largest Hub package
   (attribution to check in the DWARF parser); imgui's two undeclared
   varargs. The 6 traps are fmt's `long double` and `allocator<char>` and
   clipper2's `std::function`, all by value.
+- **A C++ wrapper still makes plain calls with a padded record by value**
+  (measured on this line 2026-11-29; fixed on main only, where the gate
+  sends such a crossing to its thunk and the variadic path refuses it). A
+  `noexcept` function taking `struct { float a; double b; }` by value is a
+  `ccall` with GeneratorCpp's struct, whose `_pad_0` bytes class INTEGER:
+  `take_fd` returned 0.0 for 17.5 and a returned record was garbage. A
+  `[wrap.varargs]` function of a C++ wrapper is a `@ccall` with no verdict
+  on its fixed arguments at all: one taking that record was a segmentation
+  fault. A function that is not `noexcept` goes through its thunk and is
+  right. The C generator refuses both shapes (`_c_padding_misstated`).
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25 and 2026-11-10). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,

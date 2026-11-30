@@ -1109,16 +1109,35 @@ static StructABI classifyStruct(LLVM::LLVMStructType s, MLIRContext* ctx,
 // Alloca element type sized/aligned for coercion. On SysV the coerced eightbyte
 // scalars round the slot up to a multiple of 8 with 8-byte alignment; on Win64
 // the single register is iN of the struct's own size, so the slot fits it
-// exactly. Either way, storing the struct and loading the register scalars (or
-// vice versa) never reads or writes past the slot.
-static Type coercionSlotType(const StructABI& abi, MLIRContext* ctx) {
+// exactly.
+//
+// The record is stored whole into the slot (an argument) or loaded whole from
+// it (a return), so the slot covers the RECORD as well as its registers. A
+// record can be longer than its registers: an eightbyte no member is in has no
+// class and no register, so `struct { int a; char b[4]; int : 7; }` is twelve
+// bytes in one register, and a record aligned beyond its members
+// (`alignas(16) struct { double d; }`) is sixteen in one. Sized by the
+// registers alone, the store of such a record ran past the slot and over
+// whatever the backend had put above it: a callee-saved register's spill, in
+// the thunk that showed it (2026-11-29). The registers keep their offsets;
+// only bytes are added behind them, and a slot that already covers its record
+// is byte for byte what it was.
+static Type coercionSlotType(const StructABI& abi, Type record, MLIRContext* ctx) {
+    Type slot;
     // A record whose low eightbyte is padding: one register, read from and
     // written to offset 8 of a 16-byte slot.
     if (abi.loNone)
-        return LLVM::LLVMStructType::getLiteral(ctx, {IntegerType::get(ctx, 64), abi.regs[0]});
-    if (abi.regs.size() == 1)
-        return abi.regs[0];
-    return LLVM::LLVMStructType::getLiteral(ctx, abi.regs);
+        slot = LLVM::LLVMStructType::getLiteral(ctx, {IntegerType::get(ctx, 64), abi.regs[0]});
+    else if (abi.regs.size() == 1)
+        slot = abi.regs[0];
+    else
+        slot = LLVM::LLVMStructType::getLiteral(ctx, abi.regs);
+    uint64_t have = abiSize(slot);
+    uint64_t need = abiSize(record);
+    if (need > have)
+        slot = LLVM::LLVMStructType::getLiteral(ctx,
+            {slot, LLVM::LLVMArrayType::get(IntegerType::get(ctx, 8), need - have)});
+    return slot;
 }
 
 // What the call passes or returns for a register-class record: the scalars.
@@ -1259,7 +1278,7 @@ static CallShape buildCallShape(ConversionPatternRewriter& rewriter, Location lo
             } else {
                 s.origRetStructType = retStructType;
                 s.coercedRetType = coercedType(abi, ctx);
-                s.retSlotType = coercionSlotType(abi, ctx);
+                s.retSlotType = coercionSlotType(abi, retStructType, ctx);
                 s.retSlotOffset = coercionOffset(abi);
                 if (target == AbiTarget::AAPCS64)
                     s.retSlotAlign = kA64CoercionSlotAlign;
@@ -1326,7 +1345,7 @@ static CallShape buildCallShape(ConversionPatternRewriter& rewriter, Location lo
                 // a single block, so the stride is never exercised there. A
                 // record whose low eightbyte is padding passes its high one
                 // alone, read from offset 8.
-                Type slotType = coercionSlotType(abi, ctx);
+                Type slotType = coercionSlotType(abi, structType, ctx);
                 Value slot = target == AbiTarget::AAPCS64
                     ? LLVM::AllocaOp::create(rewriter, loc, ptrType, slotType, one, kA64CoercionSlotAlign)
                     : LLVM::AllocaOp::create(rewriter, loc, ptrType, slotType, one);

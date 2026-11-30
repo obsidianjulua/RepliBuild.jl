@@ -1814,12 +1814,39 @@ the other visibility and the wrapper's API silently belongs to the previous sett
 
 Idempotent against the legacy spelling — a package carrying `-fvisibility=hidden` in
 `flags` directly (argon2, box2d3 and zstd all predate the key) gets one flag, not two.
+
+The DWARF version is folded in here for the same reason (`dwarf_version_flags`).
+`windows` is the host, passed in so a test drives both answers.
 """
-function get_compile_flags(c::RepliBuildConfig)
+function get_compile_flags(c::RepliBuildConfig; windows::Bool = Sys.iswindows())
     flags = c.compile.flags
-    c.compile.visibility === :hidden || return flags
-    any(f -> startswith(f, "-fvisibility="), flags) && return flags
-    return vcat(flags, "-fvisibility=hidden")
+    if c.compile.visibility === :hidden && !any(f -> startswith(f, "-fvisibility="), flags)
+        flags = vcat(flags, "-fvisibility=hidden")
+    end
+    return dwarf_version_flags(flags; windows)
+end
+
+"""
+    dwarf_version_flags(flags; windows) -> Vector{String}
+
+`flags`, with `-gdwarf-5` after them on Windows unless they name a DWARF version
+themselves (`-gdwarf-4`, `-gdwarf`).
+
+The metadata is read from DWARF, and what it reads assumes version 5, clang's
+default on Linux. Its default for a mingw target is 4, which has no
+`DW_AT_deleted` and no `DW_AT_defaulted`, so a deleted constructor looked
+callable and was planned into the forced unit; and this line reads a
+version 4 file table as version 5's, so every declaration file came out as
+`0\t0\t<name>` and the forced unit skipped every row for a header that does
+not compile (measured on Linux with `-gdwarf-4`, 2026-11-29; on main the
+first full run on Windows found the first half, 2026-11-28). Other hosts are
+left as they are: the flag would change every compile fingerprint there and
+nothing else.
+"""
+function dwarf_version_flags(flags::AbstractVector{<:AbstractString}; windows::Bool = Sys.iswindows())
+    windows || return flags
+    any(f -> occursin(r"^-gdwarf(-\d+)?$", f), flags) && return flags
+    return vcat(flags, "-gdwarf-5")
 end
 
 """Should run parallel compilation?"""

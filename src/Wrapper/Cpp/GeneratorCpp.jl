@@ -50,6 +50,9 @@ function _is_ctor_or_dtor_cpp(class_name::AbstractString, func_name::AbstractStr
     return func_name == _bare_type_name_cpp(class_name)
 end
 
+"Whether a `std::vector`'s element spelling (`bool`, `bool, std::allocator<bool> `) is `bool`: the bit-packed specialization."
+_is_bool_vector_element(elem_cpp::AbstractString) = occursin(r"^\s*bool\s*(?:,|$)", elem_cpp)
+
 """
     _stl_vector_element_type(elem_cpp, defined_struct_names, infer) -> Union{String,Nothing}
 
@@ -177,6 +180,25 @@ function _type_name_bound(t::AbstractString, defined_names)::Bool
     sym = Symbol(t)
     return isdefined(Base, sym) || isdefined(Core, sym)
 end
+
+"""
+    _object_address_ctype(ctype, bound) -> String
+
+The type a parameter's SIGNATURE is spelled from when the thunk takes the
+position by the address of the caller's object
+(`FunctionGen.takes_object_address`: a `std::function` by value, a record C++
+passes by invisible reference and nothing here lays out). `ctype` is the
+record's own name, bound to an empty placeholder struct; spelled by it, the
+position took only a value of that struct, and the thunk read an address out
+of a value that has no bytes. It is spelled `Ref{<name>}`, which is what a
+reference to the same record is spelled and what the thunk takes: a `Ptr` or
+a `Ref` of that type passes, and anything else is a `MethodError` before any
+C++ runs. A name the module does not bind keeps `ctype` (it relaxes to
+`::Any`, as it did). The function loop and the overload prediction both spell
+such a position through one closure of this (`_object_address_sig`).
+"""
+_object_address_ctype(ctype::AbstractString, bound) =
+    (occursin(r"^[A-Za-z_]\w*$", ctype) && ctype != "Any" && bound(ctype)) ? "Ref{$(ctype)}" : String(ctype)
 
 "The `::Any`-relaxed kind a parameter's C type takes in a signature the loop builds."
 _relaxed_param_kind(t::AbstractString, bound) =
@@ -340,7 +362,7 @@ imgui's `GetID(const char*)` beside `(const void*)`, 2026-11-13).
 function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   concrete = _concrete_ctype, bound = _ -> true,
                                   owners = _ -> String[], is_enum = _ -> false,
-                                  string_param = _ -> false)
+                                  string_param = _ -> false, object_address = (_, ctype) -> ctype)
     groups = Dict{String,Vector{Tuple{String,Vector{String}}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
@@ -355,7 +377,12 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         has_this = !isempty(raw) && get(raw[1], "name", "") == "this"
         injects = is_method && !isempty(class_name) && hop !== false && !has_this &&
                   (_cpp_this_param(class_name, func_name, struct_types) !== nothing || hop === true)
-        ctypes = String[ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")))
+        # A record the thunk takes by the address of the caller's object is
+        # spelled as a reference to it, here as in the loop (`object_address`,
+        # the loop's own `_object_address_sig`).
+        ctypes = String[object_address(String(get(p, "c_type", "")),
+                                       ccall_param_type(String(get(p, "julia_type", "Any")),
+                                                        String(get(p, "c_type", ""))))
                         for p in raw]
         # A `std::string` parameter the wrapper builds from a Julia string
         # (`_string_param_plan`) is spelled `_STD_STRING_PARAM` here as in the
@@ -2226,11 +2253,21 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                         push!(exports, "get_$(safe_member)")
                                     end
                                 elseif julia_type != "Any" && !startswith(julia_type, "NTuple{")
+                                    # The bytes are read through a `Ref` the
+                                    # getter holds and preserves, like a byte
+                                    # blob's (below). It read
+                                    # `pointer(collect(s._data))`: the array
+                                    # the pointer points into was held by
+                                    # nothing once `pointer` returned, so the
+                                    # load read memory the collector was free
+                                    # to take (2026-11-29; no wrong read was
+                                    # seen, and none has to be for this to be
+                                    # wrong).
                                     push!(struct_chunks, """
                                     \"\"\"Get non-bitfield member `$member_name` from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$julia_type
-                                        p = pointer(collect(s._data)) + $byte_off
-                                        return unsafe_load(Ptr{$julia_type}(p))
+                                        buf = Ref(getfield(s, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$julia_type}(pointer_from_objref(buf) + $byte_off))
                                     end
 
                                     """)
@@ -2507,11 +2544,23 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                             end
                             available_size = next_offset - m_offset
 
+                            # Every getter reads the bytes through a `Ref` it
+                            # holds and preserves (`buf`), as the setter does,
+                            # and takes them with `getfield`. It read
+                            # `pointer_from_objref(Ref(x._data))` under
+                            # `GC.@preserve x`: the `Ref` was preserved by
+                            # nothing, and where `x._data` (a call of this
+                            # same method) inferred as a Union, as it does
+                            # once a member is a mutable record, compiled code
+                            # read a dead stack slot. box2d's
+                            # `b2ClipVertex.v` was garbage from any function
+                            # and right at top level (2026-11-29).
                             # Pointer types
                             if endswith(m_c_type, "*")
                                 push!(_accessor_branches, """
                                     if s === :$m_name
-                                        return GC.@preserve x unsafe_load(Ptr{Ptr{Cvoid}}(pointer_from_objref(Ref(x._data)) + $m_offset))
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{Ptr{Cvoid}}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :pointer))
                             # Primitive types we can unsafe_load directly
@@ -2519,7 +2568,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                 jt, _ = _loadable_primitives[m_julia_type]
                                 push!(_accessor_branches, """
                                     if s === :$m_name
-                                        return GC.@preserve x unsafe_load(Ptr{$jt}(pointer_from_objref(Ref(x._data)) + $m_offset))
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$jt}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :primitive; julia_type=jt))
                             # Nested struct types — extract sub-blob
@@ -2566,7 +2616,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 if actual_size == nested_bs
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
-                                        bytes = GC.@preserve x ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(Ref(x._data)) + $m_offset + i - 1)), $nested_bs)
+                                        buf = Ref(getfield(x, :_data))
+                                        bytes = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $nested_bs)
                                         return $(m_sanitized)(bytes)
                                     end""")
                                                     push!(_setter_branches, _blob_store_expr(m_name, m_offset, :blob_struct_full;
@@ -2574,7 +2625,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 else
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
-                                        raw = GC.@preserve x ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(Ref(x._data)) + $m_offset + i - 1)), $actual_size)
+                                        buf = Ref(getfield(x, :_data))
+                                        raw = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $actual_size)
                                         padded = ntuple(i -> i <= $actual_size ? raw[i] : 0x00, $nested_bs)
                                         return $(m_sanitized)(padded)
                                     end""")
@@ -2589,7 +2641,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 if nested_bs <= available_size
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
-                                        bytes = GC.@preserve x ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(Ref(x._data)) + $m_offset + i - 1)), $nested_bs)
+                                        buf = Ref(getfield(x, :_data))
+                                        bytes = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $nested_bs)
                                         return $(m_sanitized)(bytes)
                                     end""")
                                                     push!(_setter_branches, _blob_store_expr(m_name, m_offset, :mutable_record;
@@ -2599,7 +2652,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                 # Target is a normal typed struct — unsafe_load directly
                                                 push!(_accessor_branches, """
                                     if s === :$m_name
-                                        return GC.@preserve x unsafe_load(Ptr{$m_sanitized}(pointer_from_objref(Ref(x._data)) + $m_offset))
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$m_sanitized}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :typed_struct;
                                                     struct_name=m_sanitized))
@@ -3314,6 +3368,20 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # emits, the owning types that convert to each record's pointer, and the
     # enums it emitted, which the loop below spells the same way.
     _sig_type_bound(t) = _type_name_bound(t, defined_struct_names)
+    # The names a forward declaration bound (`struct X end`).
+    # `defined_struct_names` is seeded with them only inside the struct
+    # block, so a library with no record of its own has them bound in the
+    # text and unknown to `_sig_type_bound`.
+    placeholder_struct_names = @isdefined(seen_forward_decls) ?
+        setdiff(seen_forward_decls, dwarf_defined_names) : Set{String}()
+    # The signature spelling of a by-value parameter the thunk takes by the
+    # address of the caller's object (`FunctionGen.takes_object_address`: a
+    # `std::function` by value): a reference to the record
+    # (`_object_address_ctype`). Any other parameter keeps `ctype`. The
+    # prediction below and the function loop both ask this.
+    _object_address_sig(c_type, ctype) =
+        JLCSIRGenerator.FunctionGen.takes_object_address(String(c_type), dwarf_structs, record_abi) ?
+        _object_address_ctype(ctype, t -> _sig_type_bound(t) || t in placeholder_struct_names) : String(ctype)
     _sig_is_enum(t) = haskey(emitted_enum_base, String(t))
     _sig_owners(t) = begin
         jn = String(t)
@@ -3330,7 +3398,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         [f for f in functions if !(String(get(f, "mangled", "")) in rvalue_shadowed)],
         struct_types, _ccall_param_type;
         bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
-        string_param = c -> _string_param_plan(c, record_abi) isa Tuple)
+        string_param = c -> _string_param_plan(c, record_abi) isa Tuple,
+        object_address = _object_address_sig)
 
     # What a pointer or reference return may be typed with (`_typed_pointer_return`).
     typed_return_names = _typed_return_names(join(struct_chunks))
@@ -3458,8 +3527,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # This handles by-value returns of template types
         ret_type_str = get(return_type, "julia_type", "Cvoid")
         if occursin(r"[<>]", ret_type_str) && !startswith(ret_type_str, "Ptr{") && !startswith(ret_type_str, "Ref{")
-            # If the raw return type is an STL container, use NTuple with correct ABI size
-            stl_sz = get_stl_container_size(ret_type_str)
+            # If the raw return type is an STL container, use NTuple with the
+            # size the DWARF gave this instantiation (`stl_value_bytes`).
+            stl_sz = JLCSIRGenerator.FunctionGen.stl_value_bytes(ret_type_str, record_abi)
             if stl_sz > 0
                 return_type["julia_type"] = "NTuple{$stl_sz, UInt8}"
             elseif _stl_internal(ret_type_str)
@@ -3537,11 +3607,17 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # spelling the prediction above used for this position.
             splan = _string_param_plan(String(get(param, "c_type", "")), record_abi)
             push!(string_plans, splan)
+            # A record the thunk takes by the address of the caller's object
+            # (`takes_object_address`: a `std::function` by value) is spelled
+            # as a reference to it (`_object_address_sig`), as the prediction
+            # spelled it. The call passes the argument as it came, like a
+            # reference parameter's.
+            sig_c_type = _object_address_sig(String(get(param, "c_type", "")), actual_c_type)
             push!(julia_param_types,
                   splan isa Tuple ? _STD_STRING_PARAM :
-                  strict ? _strict_param_spelling(actual_c_type; bound = _sig_type_bound,
+                  strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
                                                   owners = _sig_owners, is_enum = _sig_is_enum) :
-                           _relaxed_param_kind(actual_c_type, _sig_type_bound))
+                           _relaxed_param_kind(sig_c_type, _sig_type_bound))
             push!(needs_conversion, actual_c_type in _INTEGER_CTYPES)
         end
 
@@ -3737,7 +3813,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 # UndefRefError (found live: tinyxml2 XMLDocument::Parse → XMLError).
                 # The generated @enum type is a Julia primitive type, so
                 # _invoke_call takes the scalar ccall path with it.
-                stl_size = _stl_internal(_bare_ret) ? get_stl_container_size(_bare_ret) : 0
+                stl_size = _stl_internal(_bare_ret) ? JLCSIRGenerator.FunctionGen.stl_value_bytes(_bare_ret, record_abi) : 0
                 if haskey(dwarf_structs, "__enum__$(_bare_ret)")
                     jit_ret_type = _sanitize_cpp_type_name(_bare_ret)
                 elseif stl_size > 0
@@ -3752,7 +3828,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     # Fuzzy match: DWARF keys may have trailing " >" nesting artifacts
                     matched_key = _fuzzy_dwarf_lookup(_bare_ret, dwarf_structs)
                     if matched_key !== nothing
-                        stl_size = _stl_internal(matched_key) ? get_stl_container_size(matched_key) : 0
+                        stl_size = _stl_internal(matched_key) ? JLCSIRGenerator.FunctionGen.stl_value_bytes(matched_key, record_abi) : 0
                         if stl_size > 0
                             jit_ret_type = "NTuple{$stl_size, UInt8}"
                         elseif _stl_internal(matched_key)
@@ -4488,6 +4564,17 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 elem_match === nothing && (elem_match = match(r"^std::vector<(.+)>$", container_type))
                 if !isnothing(elem_match)
                     elem_cpp = String(strip(elem_match.captures[1]))
+                    # `std::vector<bool>` is the bit-packed specialization: its
+                    # `operator[]` returns a proxy object and `push_back` takes
+                    # a `bool` by value, where a `CppVector` reads and writes
+                    # elements through a pointer. Made as one, `push!` stored
+                    # wrong bits and indexing read the proxy as an address.
+                    if _is_bool_vector_element(elem_cpp)
+                        @warn "STL: no CppVector factory for $(repr(container_type)): `std::vector<bool>` is " *
+                              "bit-packed, and its members take and return bits where a CppVector reads " *
+                              "and writes elements through a pointer"
+                        continue
+                    end
                     elem_julia = _stl_vector_element_type(elem_cpp, defined_struct_names,
                                                           t -> _normalize_stl_elem_type(infer_julia_type(registry, t; context="STL factory element type")))
                     if elem_julia === nothing

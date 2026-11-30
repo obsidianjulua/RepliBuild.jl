@@ -896,6 +896,51 @@ _c_vector_trap_body(julia_name::AbstractString, offenders::Vector{String}) =
         "wrong registers or memory. Use a variant of this C function that takes or returns the " *
         "vector through a pointer.") * ")\n"
 
+# The body of the padding refusal (`pad_offenders`), shared by the plain path
+# and the `[wrap.varargs]` path.
+_c_padding_trap_body(julia_name::AbstractString, offenders::Vector{String}) =
+    "    Base.error(" * repr(
+        "ABI Safety Trap: cannot call '$julia_name' through ccall. It $(join(offenders, "; ")). " *
+        "C passes a record of 16 bytes or less in registers its members pick, and its padding in " *
+        "none: a `float` or `double` with padding beside it travels in a floating-point register, " *
+        "and eight bytes no member covers travel nowhere. The Julia struct standing in for the " *
+        "record holds that padding as bytes, which ccall passes in a general register, so the " *
+        "call would read or write the wrong registers. Use a variant of this C function that " *
+        "takes or returns the struct through a pointer.") * ")\n"
+
+"""
+    _c_padding_misstated(pad_ranges, classes; ret = false) -> Bool
+
+Whether a struct of fields with explicit padding (`_pad_0::NTuple{4, UInt8}`,
+at the 0-based byte ranges `pad_ranges`) travels in other registers than the C
+record it stands in for, on SysV at 16 bytes or less. `classes` are the
+record's eightbyte classes from its DWARF facts (`sysv_record_abi`): one per
+eightbyte a member covers.
+
+Julia's `ccall` classes an eightbyte from every field in it, and padding
+written as bytes is a field: INTEGER, which wins the merge. C classes it from
+the members alone. So where the padding shares an eightbyte with nothing but
+`float` or `double` members, C says SSE and Julia says INTEGER
+(`struct { float a; double b; }`: the float is read from XMM0 and was sent in
+RDI), and where it fills an eightbyte no member is in, C passes one register
+fewer (`struct { int a; char b[3]; char c; int : 7; }`). Padding beside an
+integer member is INTEGER on both views.
+
+`ret`: the record is a return. C then leaves the register of a padding-only
+eightbyte unset and Julia reads it into the padding, which nobody reads: only
+a class that differs is a misstatement there.
+"""
+function _c_padding_misstated(pad_ranges, classes::Union{AbstractVector,Nothing}; ret::Bool = false)::Bool
+    (classes === nothing || isempty(pad_ranges)) && return false
+    for r in pad_ranges, k in (first(r) >> 3):(last(r) >> 3)
+        class = k + 1 <= length(classes) ? classes[k + 1] : :none
+        class === :int && continue
+        (ret && class === :none) && continue
+        return true
+    end
+    return false
+end
+
 # Emitted once into a wrapper whose functions pass a record through
 # `_RB_ByVal16` (`_c_byval_param_shape` → `:carrier`), ahead of the functions:
 # a ccall type position resolves when the method is defined.
@@ -1282,6 +1327,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     #   and ABI-exact for by-value crossings)
     # - blob_struct_names/sizes/float_risk: structs that stayed opaque byte
     #   blobs; ≤16B float-bearing blobs may not cross the SysV ABI by value
+    # - blob_struct_sizes/float_risk also hold the named unions (bytes too).
     resolved_layouts = Dict{String,Tuple{Int,Int}}()
     blob_struct_names = Set{String}()
     blob_struct_sizes = Dict{String,Int}()
@@ -1291,6 +1337,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # a member's risk is always known before its container is emitted.
     abi_class_risk = Set{String}()
     blob_float_risk = Dict{String,Bool}()
+    # Per struct of fields: the byte ranges its explicit padding fields cover,
+    # its members' included (`_c_padding_misstated`).
+    explicit_pads = Dict{String,Vector{UnitRange{Int}}}()
 
     # Struct definitions
     # Collect all struct names from DWARF (excluding enums which have __enum__ prefix)
@@ -1923,6 +1972,16 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     $julia_struct_name() = $julia_struct_name(ntuple(i -> 0x00, $byte_size))
 
                     """)
+                    # A union is bytes too, and crosses by value as they do: the
+                    # by-value verdict asks its size and whether a member is a
+                    # float, as it asks a blob's. Left out of these tables, a
+                    # union with a `float` in an eightbyte of its own, or with an
+                    # unaligned member (`#pragma pack`), was passed in general
+                    # registers where C reads an SSE register or the stack. Not
+                    # in `blob_struct_names`: its field is `data`, and the
+                    # accessors of a blob are not its own.
+                    blob_struct_sizes[julia_struct_name] = byte_size
+                    blob_float_risk[julia_struct_name] = _struct_has_float_member(struct_name, dwarf_structs)
 
                     # Collect all struct names being generated for reference
                     known_struct_names = Set{String}()
@@ -2504,16 +2563,32 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
 
                     current_offset = 0
                     pad_idx = 0
+                    pad_ranges = UnitRange{Int}[]
 
                     for member in members
                         member_name = get(member, "name", "unknown")
                         julia_type = get(member, "julia_type", "Any")
                         
                         offset = _parse_int_or_hex(get(member, "offset", "0"))
+                        # The padding a member's own type carries, at this
+                        # member. The member's struct is keyed as it was
+                        # emitted (`_sanitize_c_type_name`, as `_field_layout`
+                        # looks it up).
+                        let am = match(r"^NTuple\{(\d+),\s*([A-Za-z_][A-Za-z0-9_]*)\}$", String(julia_type)),
+                            el = _sanitize_c_type_name(am === nothing ? String(julia_type) : String(am.captures[2])),
+                            n = am === nothing ? 1 : parse(Int, am.captures[1])
+                            if haskey(explicit_pads, el)
+                                stride = get(resolved_layouts, el, (0, 0))[1]
+                                for k in 0:n-1, r in explicit_pads[el]
+                                    push!(pad_ranges, (offset + k * stride + first(r)):(offset + k * stride + last(r)))
+                                end
+                            end
+                        end
                         
                         # Insert padding if needed
                         if offset > current_offset
                             pad_size = offset - current_offset
+                            push!(pad_ranges, current_offset:(offset - 1))
                             push!(struct_chunks, "    _pad_$(pad_idx)::NTuple{$(pad_size), UInt8}\n")
                             pad_idx += 1
                             current_offset = offset
@@ -2565,8 +2640,10 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                     # Add trailing padding if the struct size from DWARF is larger than the final offset
                     if byte_size > current_offset
                         pad_size = byte_size - current_offset
+                        push!(pad_ranges, current_offset:(byte_size - 1))
                         push!(struct_chunks, "    _pad_tail::NTuple{$(pad_size), UInt8}\n")
                     end
+                    isempty(pad_ranges) || (explicit_pads[julia_struct_name] = pad_ranges)
 
                     push!(struct_chunks, """
                     end
@@ -2972,6 +3049,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     #
     #   * `vector_offenders`: a SIMD vector crossing by value, bare or in a
     #     record, that ccall would place differently from C (see the block).
+    #   * `pad_offenders`: a struct of fields whose padding, written as bytes,
+    #     C passes in another register class or in none (`_c_padding_misstated`).
     #
     # `param_types` are the ccall types in parameter order (`_ccall_param_type`).
     needs_byval16 = Ref(false)
@@ -2985,7 +3064,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         let _rjt = String(get(return_type, "julia_type", "Any")),
             _rct = String(strip(replace(String(get(return_type, "c_type", "void")), r"\bconst\b" => "")))
             _rname = _rjt == "Any" ? _sanitize_c_type_name(_rct) : _rjt
-            if _rname in blob_struct_names && 1 <= get(blob_struct_sizes, _rname, 0) <= _c_class_window(abi)
+            if haskey(blob_struct_sizes, _rname) && 1 <= get(blob_struct_sizes, _rname, 0) <= _c_class_window(abi)
                 _rsz = blob_struct_sizes[_rname]
                 _rinfo = get(dwarf_structs, _rct, nothing)
                 _rkey = _rinfo !== nothing ? _rct : _fuzzy_dwarf_lookup(_rct, dwarf_structs)
@@ -3040,7 +3119,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             return _c_blob_param_misclassified(get(blob_struct_sizes, jname, 0), _rec_unaligned(info); abi)
         end
         for _pt in param_types
-            if _pt in blob_struct_names && 1 <= get(blob_struct_sizes, _pt, 0) <= _c_class_window(abi) &&
+            if haskey(blob_struct_sizes, _pt) && 1 <= get(blob_struct_sizes, _pt, 0) <= _c_class_window(abi) &&
                (_c_register_class_misstated(blob_struct_sizes[_pt], get(blob_float_risk, _pt, true); abi,
                                             hfa = _rec_hfa(get(_unaligned_bdk, _pt, _pt)),
                                             sysv_classes = _rec_sysv_classes(get(_unaligned_bdk, _pt, _pt))) ||
@@ -3051,6 +3130,29 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                                                hfa = _rec_hfa(get(_unaligned_bdk, _pt, _pt)),
                                                sysv_classes = _rec_sysv_classes(get(_unaligned_bdk, _pt, _pt)))
                 push!(blob_abi_offenders, "takes `$_pt` by value")
+            end
+        end
+
+        # A struct of fields whose padding the emitter wrote as bytes, where C
+        # passes that padding in another register class or in none
+        # (`_c_padding_misstated`). SysV's alone, at 16 bytes or less: above
+        # that the record is MEMORY on both views, Win64 passes by size, and
+        # AAPCS64 by size unless every member is one floating type, which has
+        # no padding.
+        pad_offenders = String[]
+        if abi === :sysv
+            _pads_misstated = function (jname; ret::Bool = false)
+                ranges = get(explicit_pads, jname, nothing)
+                (ranges === nothing || !(1 <= get(resolved_layouts, jname, (0, 0))[1] <= 16)) && return false
+                return _c_padding_misstated(ranges, _rec_sysv_classes(get(_unaligned_bdk, jname, jname)); ret)
+            end
+            let _rjt = String(get(return_type, "julia_type", "Any")),
+                _rct = String(strip(replace(String(get(return_type, "c_type", "void")), r"\bconst\b" => "")))
+                _rn = _rjt == "Any" ? _sanitize_c_type_name(_rct) : _rjt
+                _pads_misstated(_rn; ret = true) && push!(pad_offenders, "returns `$_rn` by value")
+            end
+            for _pt in unique(param_types)
+                _pads_misstated(_pt) && push!(pad_offenders, "takes `$_pt` by value")
             end
         end
 
@@ -3251,9 +3353,11 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         needs_sret = isempty(x87) && (sret_align > 0 || (ret_struct_info !== nothing &&
             _c_explicit_sret(rs_size, _rec_unaligned(ret_struct_info); abi)))
         emit_sret = needs_sret && (!c_safe || rs_size <= 16 || sret_align > 0) &&
-                    isempty(blob_abi_offenders) && isempty(vector_offenders) && isempty(slot_traps)
+                    isempty(blob_abi_offenders) && isempty(pad_offenders) && isempty(vector_offenders) &&
+                    isempty(slot_traps)
         sret = emit_sret ? (; type = String(sret_ret_type), size = rs_size, align = sret_align) : nothing
-        return (; blob_abi_offenders, vector_offenders, slot_traps, carriers, x87, sret, c_safe, cleaned_c_ret)
+        return (; blob_abi_offenders, pad_offenders, vector_offenders, slot_traps, carriers, x87, sret, c_safe,
+                cleaned_c_ret)
     end
 
     for func in functions
@@ -3385,6 +3489,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             end
             va_trap = !isempty(vd.x87) ? (n -> _x87_trap_body(n, vd.x87)) :
                       !isempty(vd.blob_abi_offenders) ? (n -> _c_blob_trap_body(n, vd.blob_abi_offenders; abi)) :
+                      !isempty(vd.pad_offenders) ? (n -> _c_padding_trap_body(n, vd.pad_offenders)) :
                       !isempty(vd.vector_offenders) ? (n -> _c_vector_trap_body(n, vd.vector_offenders)) :
                       !isempty(vd.slot_traps) ? (n -> _c_slot_trap_body(n, vd.slot_traps; abi)) : nothing
             va_code, va_exports = generate_vararg_wrappers(
@@ -3554,8 +3659,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         # varargs path (`_c_byvalue_verdict` above): the SysV register-window
         # refusals, the over-aligned stack slots and their carriers, `long
         # double`, and BRANCH 0's return shape.
-        (; blob_abi_offenders, vector_offenders, slot_traps, carriers, x87, sret, c_safe, cleaned_c_ret) =
-            _c_byvalue_verdict(func, param_types, return_type)
+        (; blob_abi_offenders, pad_offenders, vector_offenders, slot_traps, carriers, x87, sret, c_safe,
+           cleaned_c_ret) = _c_byvalue_verdict(func, param_types, return_type)
         # The ccall's parameter types and argument expressions, each
         # over-aligned record inside its carrier (`_rb_byval16`).
         ccall_param_types = [get(carriers, i, t) for (i, t) in enumerate(param_types)]
@@ -3828,6 +3933,13 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             $doc_comment
             function $julia_name($param_sig)
             $(_c_blob_trap_body(julia_name, blob_abi_offenders; abi))end
+
+            """
+        elseif !isempty(pad_offenders)
+            func_def = """
+            $doc_comment
+            function $julia_name($param_sig)
+            $(_c_padding_trap_body(julia_name, pad_offenders))end
 
             """
         elseif !isempty(vector_offenders)
