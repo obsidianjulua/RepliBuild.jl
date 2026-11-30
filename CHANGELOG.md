@@ -4,6 +4,943 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
+## v4.6.1 (2026-11-29)
+
+Version 4.6.0 → 4.6.1; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
+1.12 stays on the 4.5 line.
+
+Everything merged since 4.6.0 (#140 to #167), and what the release branch
+adds (#168). It is numbered as a patch release by John's choice. The support
+page promises the same of a minor and of a patch release, "add and fix", and
+nothing here changes how RepliBuild is called or what a recipe that worked
+does.
+
+**Calls that were wrong with no error.** Each of these is in registered
+4.6.0:
+
+- **C through `ccall`:** a record of 16 bytes or less with padding beside a
+  `float` or a `double`, passed or returned by value on x86-64 SysV, went in
+  the wrong registers. #161 refuses the crossing, and #164 makes it right
+  where Julia's own alignment makes the gap, by leaving the padding field
+  out. A named union by value had no check at all (#161).
+- **C++ plain calls:** the same record through a `noexcept` function, and
+  any record by value through a variadic function (#166).
+- **The dialect:** a register-class record longer than its registers was
+  stored past its stack slot in the thunk, onto a saved register of the
+  caller (#163). The fix is in libJLCS and is published as 3.0.2 (#168).
+- **C++ accessors:** a byte blob's getter read a dead stack slot from
+  compiled code, and gave the right value at top level, where every check had
+  run (#165); a bitfield record's member getter loaded from an array nothing
+  held (#167).
+- **C++ by-value returns:** `std::vector<bool>` was built 40 bytes long in a
+  24-byte buffer, and `std::unique_ptr<T[]>` came back in a register where
+  C++ uses a hidden pointer (#147).
+- **C++ layouts:** a member typed by a library record or enum named like a
+  Julia type (`NTuple`, `Ptr`) was a field of Base's type, and an array of a
+  library record named like a C type was laid out as that C type in a thunk
+  (#165).
+- **A thread-local global** was the first calling thread's instance on every
+  thread (#143).
+- **A function named like its struct** took the struct's field-constructor
+  calls (#142).
+- **A Julia string at a `char*` the function writes into** was changed in
+  place, a literal included (#145).
+
+**Wrappers that did not load.** A library whose parameters, enumerators,
+enums, records or members are named with Julia's keywords, Base's names, the
+wrapper's own names or the names the generators make up (#159, #160, #165).
+`test/tools/abi_fuzz.jl --ident` on seeds 1 to 120, as C and as C++, has no
+failing check; on registered 4.6.0, 39 of 60 C units and 37 of 60 C++ units
+of seeds 1 to 60 did not load.
+
+**Added:**
+
+- **C++ ownership.** An object that has to be ended is held where C++ built
+  it, ended once by its own destructor, and copied only by its own copy
+  constructor; the build's compiler says which types those are (#153, #156).
+- **Thread-local globals** are read through an accessor the build compiles
+  (#143).
+- **Two tools:** `test/tools/hub_sweep.jl`, the Hub sweep as one command
+  (#141), and `test/tools/cpp_type_matrix.jl`, which measures what a wrapper
+  can make, pass and read back for the C++ standard library's types (#146,
+  #148, #149).
+- **The manual** says what is stable, a C library built from source and
+  called through plain calls (#157); its Set up page matches 4.6's toolchain
+  (#151); and `long double` has a section (#145).
+
+**Windows.** The dev suite ran in full on a Windows box for the first time
+since the 4.3 line (#154, #155). Registered 4.6.0's libJLCS does not compile
+there: `src/mlir/VERSION` is libc++'s `<version>` on a filesystem that folds
+case, so C++ wrapping did not work on Windows in 4.6.0. A Windows compile now
+asks for DWARF 5, which carries the deleted functions DWARF 4 does not.
+The last full run there was on `main` at `67ce2f7` with #155: the pkg suite
+137 of 137, the unit suite 11,281 of 11,281, the dev suite 84 of 93 jobs with
+eight failures read and named. What was merged after it (#156 to #167) and
+this branch have run on Windows through CI's pkg and unit cells alone; the
+full run on the release branch is John's, and #168 records it before
+registration.
+
+**libJLCS.** The library's soname is the dialect's (#150, dialect 3.0.1), and
+3.0.2 is 3.0.1 with #163's fix (#168, release `jlcs-v3.0.2`, the one
+`Artifacts.toml` names). Run against each published x86-64 library,
+`test_register_slot_live.jl` fails on 3.0.0 and on 3.0.1 and passes on 3.0.2.
+
+**`clean` keeps downloaded sources** unless a person says to delete them
+(#144).
+
+Measured on the release branch before registration (Linux x86-64, Julia
+1.13.4 and 1.14.0-beta1, libJLCS 3.0.2 loaded from the artifact as an
+install has it):
+
+- **The three suites** at `3b3f6898`, the last commit that touches `src/` or
+  `test/`:
+
+  | | Julia 1.13.4 | Julia 1.14.0-beta1 |
+  |:--|:--|:--|
+  | pkg (`test/runtests.jl`) | green | green |
+  | unit (`test/unit.jl`) | 12,456 of 12,456 | 12,458 of 12,458 |
+  | dev (`test/devtests.jl`) | 7,606 of 7,606 | 7,605 of 7,605 |
+
+  And on `main` at `496bba5` with a local libJLCS (system LLVM/MLIR 23.1.5),
+  Julia 1.13.4: unit 12,420 of 12,420, dev 7,608 of 7,608.
+- **CI** on the same commit, 12 of 12: pkg and unit on Ubuntu, AArch64 and
+  Windows with Julia 1.13.2 and 1.14.0-beta1; dev on LLVM 22 and 23 with both
+  Julias, and on AArch64; Docs. The Linux pkg cells download libJLCS 3.0.2,
+  which is the AArch64 build's first load.
+- **The installed copy:** `Pkg.add` of the branch into a throwaway
+  environment, with no local libJLCS, then `Pkg.test`, and a C, a C++ and a
+  Rust project built, wrapped and used. 35 of 35 checks on each Julia.
+- **The type matrix:** 193 cases; 111 work, 32 are opaque handles, 20 take no
+  plain Julia value, 5 are refused, 22 have nothing to pass, 3 are errors.
+  None is wrong and none kills the process.
+- **`abi_fuzz`**, as C and as C++: shape seeds 1 to 60, 2,804 checks, no
+  FAIL, and all 68 expected refusals are `long double`; identifier mode,
+  seeds 1 to 120, 5,512 checks, no FAIL.
+- **The Hub sweep, as a rebuild**, on a copy of the Hub's 46 packages (oneDNN
+  left out; the Hub checkout itself was not touched): 45 clean, with every
+  deep test passing, a compiled thunks library wherever a recipe asks for
+  one, and no source fetched again. One is red, as at 4.6.0: boostmath's own
+  check of its export table (8 of 9; its deep test passes, 70 of 70).
+- **Coverage on the swept copy**, by `test/tools/`'s two tools: C, 10,315 of
+  10,316 exported functions callable over 30 packages (99.99%), the same
+  functions as at 4.6.0; C++, 12,754 of 12,799 over the indexed libraries
+  without oneDNN (99.65%), with 38 traps and 7 drops, and no thunk in a
+  manifest that nothing invokes.
+
+What a package needs to pick this release up:
+
+- **A re-wrap** for everything the generators write. A package with a
+  compiled thunks library (`aot_thunks`, and every Rust crate) is wrapped
+  again in any case: the library's soname changed after 4.6.0, RepliBuild
+  refuses a thunks library linked against the old one and says so, and
+  thunks compiled before #163 keep the old code. `use()` wraps again by
+  itself.
+- **A rebuild** (delete `.replibuild_cache/project_hash`) for what the build
+  makes: the ownership facts and their three functions per type (#153), the
+  accessors of thread-local globals (#143), the by-value facts of a class
+  template named with a pointer, array or function type (#147), and the name
+  of a nameless member beside a member called `_anon1` (#160).
+- **A local `libJLCS` is built again** (`src/mlir/build.sh` or `Pkg.build`),
+  for the soname and for #163. On Windows that is `Pkg.build("RepliBuild")`,
+  and every package is compiled again on its next build, because the compile
+  fingerprint has the DWARF version in it (#154).
+- **Names and calls to check for in callers:**
+  - a parameter declared `char*`, not `const char*`, refuses a `String`, a
+    `SubString`, a `Symbol` and `codeunits` of a string, and takes a byte
+    buffer (#145);
+  - a C struct of 16 bytes or less with padding beside a `float` or a
+    `double` has no `_pad_N` field where Julia's alignment makes the gap, so
+    its positional constructor takes the members alone; one whose gap Julia
+    cannot make, and a union a floating-point member decides, is a refusal
+    by value (#161, #164). No Hub C struct changes;
+  - after a rebuild, a C++ function that returns a container, a smart
+    pointer or a class with a destructor by value returns the object
+    (`x[]` is the bytes it used to return), and a by-value parameter gets a
+    copy (#153);
+  - a C++ variadic function that takes or returns a record by value is a
+    refusal (#166). No Hub function is one;
+  - a function named like a struct, with as many parameters as the struct
+    has fields, is `name_` (#142). No Hub function moves;
+  - a parameter Julia or the wrapper has a use for gets a `_`, an enumerator
+    its enum's name, a record or enum `c_` (#159, #160);
+  - a C enum is declared under the name its uses spell, and keeps the
+    spelling 4.6.0 declared it under as an alias: four Hub enum types (curl,
+    miniaudio, raylib, sundials) answer to both names (#160, #168);
+  - `std::vector<bool>` has no `CppVector` factory (#147), and the `_ZTH…`
+    stubs of thread-local variables, which could never be called, are gone
+    (#143);
+  - `clean(toml)` keeps downloaded sources, and `deps = true` deletes them
+    (#144).
+
+Left as it is, and known:
+
+- boostmath's own check of its export table still fails, as at 4.6.0: the
+  forced unit exports constructors of `boost::math::detail::` classes the
+  recipe means to hide. The wrapper works.
+- On Windows, under libc++: a Julia `String` is not taken for a
+  `std::string` parameter, and a returned `std::string` is the C++ object and
+  not a `String`. Rust crates are not run on Windows.
+- A C++ wrapper still writes the padding fields a C wrapper now leaves out,
+  so the two wrappers of one header differ in a struct's field list; every
+  call is right either way.
+
+The sections below are compiled from the merged pull requests' `## Changelog`
+headings, newest first.
+
+### 2026-11-29: the release branch: dialect 3.0.2, and a C enum keeps the name 4.6.0 declared it under (#168)
+
+- **Shipped:** `src/mlir/JLCS_VERSION` is 3.0.2, built with BinaryBuilder for x86-64 and AArch64 Linux and published as `jlcs-v3.0.2`; `Artifacts.toml` and the Yggdrasil copy of the recipe name it. The C generator binds the library's own spelling of an enum as a `const` of the type it declares under the sanitizer's name, and exports it (`Wrapper._legacy_enum_type_aliases`): only where that spelling is a plain identifier Julia binds, that a module which has bound nothing does not know, and that nothing else in the module binds.
+- **Found:** the release audit read #160 against the support page's rule for wrapper names. Four enum types of the Hub's packages had changed name on a re-wrap with the old name bound nowhere: curl's `__socket_type`, sundials' `SUNErrCode_`, miniaudio's `ma_dr_wav__metadata_parser_stage` and raylib's `drwav__metadata_parser_stage`. Both published libJLCS builds, 3.0.0 and 3.0.1, have the stack-slot overrun #163 fixed in the sources.
+- **Tests:** `test_enum_legacy_names.jl` (unit, 45). With the rule returning nothing, 18 of 44 fail or error; with its check against the module's other names removed, the wrapper is refused for a name bound twice. The four Hub packages re-wrapped on a copy carry one alias each and pass their tests.
+
+### 2026-11-29: a C++ bitfield record's member getter reads through a Ref it holds (#167)
+
+**What was wrong.** For a member that is not a bitfield, in a record that has bitfields, GeneratorCpp wrote
+
+```julia
+function get_n(s::BF)::Cint
+    p = pointer(collect(s._data)) + 4
+    return unsafe_load(Ptr{Cint}(p))
+end
+```
+
+The array `collect` makes is referenced by nothing once `pointer` has returned, so the load reads memory the collector is free to take. No wrong value was observed: the session that noticed it ran 20,000 compiled calls on each Julia. It is wrong all the same, and its twin in the byte blob's getter (`pointer_from_objref(Ref(x._data))`, fixed in #165) did return garbage from compiled code. imgui has about 300 such getters.
+
+**The fix.** The getter binds a `Ref` of the bytes and loads under `GC.@preserve` of that binding, as the byte blob's getter and setter do:
+
+```julia
+buf = Ref(getfield(s, :_data))
+return GC.@preserve buf unsafe_load(Ptr{Cint}(pointer_from_objref(buf) + 4))
+```
+
+It also no longer allocates an array per read. The C generator's getter of the same kind already preserved its array and is unchanged.
+
+**What changes on a re-wrap.** The text of those getters in C++ wrappers that have bitfield records; nothing else.
+
+**Looked at and left.** The union accessors of both generators load through `pointer_from_objref(u)` of their own argument with no `GC.@preserve u`. The caller holds the argument, and nothing between taking the pointer and the load can run the collector, so I left them; adding the preserve would be stricter and would rewrite every union accessor's text in every wrapper.
+
+**Tests.** `test_cpp_mutable_records.jl`, a new testset: a bitfield record with an `int`, a `double`, a `long long` and a pointer member; each getter's text binds what it loads from and preserves it, and each is called from a compiled function, with the collector run between calls. With the emitter put back, 9 of its 23 checks fail (the text ones; the values still read right, as they did before). `CLAUDE.md` extends the rule under "JLCS dialect and ABI". Run locally on this branch: the pkg suite, that file, `test_char_bitfield_emission.jl` and `test_char_bitfield_live.jl`.
+
+### 2026-11-29: A C++ wrapper's variadic call takes a by-value verdict (#166)
+
+**What was wrong.** GeneratorCpp's `[wrap.varargs]` interception passed `generate_vararg_wrappers` only the `long double` and unmapped-type traps. A fixed parameter or a return that crossed a record by value went into the `@ccall` with Julia's own layout. Julia's struct for `fd` is `a::Cfloat; _pad_0::NTuple{4, UInt8}; b::Cdouble`, and Julia classes the padding bytes INTEGER where C++ has SSE. So `take_fd_and(fd(1.5, 2.5), 0)` read its count from a general register holding the float's bits and walked off the end of its arguments. A bare SIMD vector (`NTuple{4, Cfloat}`) and an `Int128` were passed the same way, unchecked. A non-variadic C++ function crossing any of these goes to its thunk; a variadic one has no thunk to go to.
+
+**The fix.** The verdict lives in `DispatchLogic.jl`:
+
+- `_plain_call_refusal` holds, for one crossing, the reasons `is_ccall_safe` sends a function to its thunk: a class passed through a temporary's address, a name several types share, an empty class, a SIMD vector or a record holding one, a 128-bit integer, and (second commit) padding the Julia struct holds where C passes none. `is_ccall_safe` used to check these inline and now asks this function. A new kind of value no plain call carries goes there, and both paths see it.
+- `vararg_crossing_refusals` returns one phrase per fixed parameter and for the return. It covers what `_plain_call_refusal` names, plus any other record, union, standard-library container, or type the table does not lay out (`FunctionGen.by_value_crossing`, the thunk's own verdict). GeneratorCpp's variadic path passes it to `generate_vararg_wrappers` as `trap`, after `long double` and unmapped types. GeneratorC is unchanged; its variadic path already takes `_c_byvalue_verdict`.
+
+I chose refusal over a call for every record by value, including one a plain call would carry right (`struct id { int a; double b; }`):
+
+- The right call for a record is the thunk's, and no thunk can make a variadic call.
+- The gate lets a `noexcept` function pass a record to `ccall` only after proving the Julia struct against it. The variadic path makes no proof.
+- Measured on the Hub, no C++ variadic function crosses a record by value, so the refusal costs no Hub function.
+
+The answer is the same on SysV, Win64 and AAPCS64, apart from which reason names a padded record.
+
+**Not done.** A C++ variadic call still does not check whether the function may throw (a throw through `@ccall` is `std::terminate`) or whether it is virtual (the `@ccall` calls the symbol statically). Neither is a by-value question. Refusing functions that may throw would refuse every Hub variadic, since none is `noexcept`. Both are logged under "Open problems" in `CLAUDE.md`.
+
+**Byte-for-byte evidence.** Each comparison uses the unpatched base (6c9c191) and the branch:
+
+- **Hub copies of imgui (20 variadic functions) and box2d (2):** copied into a scratch directory, re-wrapped with JIT dispatch by each version, and diffed as whole wrappers. They are identical apart from the baked library path and `# Generated:`, at both commits. The Hub checkout was not written to.
+- **`argument_names_test` built as C++ (`an_sum`):** whole wrapper identical apart from the path.
+- **`padding_class_test` built as C++:** only `take_fd_and` and `take_fd_and_Cint` change. Every function left in the wrapper now goes through a thunk, so the wrapper no longer has a `DISPATCH_TIER` table; it is derived from the emitted calls.
+- **The unit test's synthetic C++ module:** exactly the six functions that cross by value change (twelve names). Every kept function is identical.
+- **`is_ccall_safe` asked without padding:** the same answer old and new for all 26,491 functions in nine C++ metadata files (bullet3, clipper2, fmt, jolt, llamacpp, pugixml, imgui, box2d and the fixture). It is also the same with every function forced `noexcept`, which makes the by-value checks decide (2,465 are refused).
+
+**Tests.**
+
+- `test/test_cpp_varargs_byvalue.jl` (unit, 198 checks). It covers:
+  - the verdict for every parameter and return kind, on each of `:sysv`, `:win64` and `:aapcs64`;
+  - that the gate gives the same reasons;
+  - GeneratorCpp end to end over synthetic metadata: traps under the base name and the overload names, and the kept `@ccall` lines pinned to the base's text.
+- `test/test_cpp_varargs_byvalue_live.jl` (dev, 15 checks, locks `padding_class_test`). It builds `test/padding_class_test` as C++ with the new `variadic.cpp`, wraps it, and runs `probe_cpp_varargs.jl` in a child process. A record, a union or a returned record by value is refused with its reason. `sum_ints` and the record passed through a pointer give the right values. The non-variadic `take_fd` through its thunk gives 17.5.
+- Negative checks, each made by redefining the function with its exact signature, keywords included:
+  - `vararg_crossing_refusals` returning nothing: 94 of 198 unit checks fail. The live test's child crashes with SIGSEGV at its first variadic call, and 8 of 15 live checks fail.
+  - `_plain_call_refusal` returning `nothing`: 47 unit checks fail, 6 of them in the gate's testset.
+
+### 2026-11-29: A noexcept C++ function crossing a padded small record takes its thunk (#166)
+
+**What was wrong.** A C++ function that cannot throw is a plain `ccall` when the records it crosses allow one (`is_ccall_safe`, `_crosses_small_blob`). GeneratorCpp emits `struct fd { float a; double b; }` with `_pad_0::NTuple{4, UInt8}`. `ccall` classes an eightbyte from every field in it, and padding written as bytes is INTEGER, while C classes it from the members alone: SSE. The gate counted bytes over a float only where a member was written as bytes, never a padding field. On x86-64 SysV, with no error:
+
+- `double take_fd_nx(fd) noexcept` returned 0.0 for 17.5;
+- `take_df_nx` returned 15.0 for 17.5;
+- `take_fp_nx` returned 1.0 for 16.0;
+- `give_fd_nx` and `give_outer_nx` returned garbage records.
+
+Without `noexcept` the same functions go through their thunks and are right.
+
+**The fix.** `_plain_call_refusal` now asks the C generator's own question, `_c_padding_misstated`, of the padding the emitted struct holds, against the record's SysV eightbyte classes (`sysv_record_abi`). It asks for a return and a parameter, at 16 bytes or less; a larger record is passed in memory and is not affected. `_c_padding_misstated` is called where it is, in `GeneratorC.jl`, which is not edited: both generators now ask that one function.
+
+The padding comes from what GeneratorCpp actually emitted. `emitted_pad_ranges` reads the structs off `struct_chunks`: a field named like one of the record's members ends where the member does, and any other `NTuple{k, UInt8}` field is padding. The padding of a record held by value, or in an array, is added at its member. A field it cannot place makes the whole record padding, which sends the crossing to the thunk.
+
+GeneratorCpp passes the reader to `is_ccall_safe` and to `vararg_crossing_refusals`, so the variadic path names the padding reason too. A caller that passes nothing gets the old answer. Win64 and AAPCS64 pass these records by size, as the Julia struct is passed, and are not asked.
+
+Only the tier moves: no struct's field list changes. If the emitter stops writing a padding field where Julia's alignment already gives the gap, the question answers no by itself. The C generator's own padding decision, John's call in "Open problems", is untouched.
+
+**The union half.** A C++ wrapper's `ccall` path does not have it. A named union by value, or a record holding one by value, already goes to the thunk: `_is_struct_unsafe` refuses a union, and `_record_natural_layout` refuses a record with a union inside. The live test confirms it on both the base and the branch: `take_fu_nx`, `give_fu_nx`, `take_mixed_nx`, `take_iu_nx` and `take_holds_fu_nx` all take the thunk and give the right values.
+
+**What moves.**
+
+- **The Hub's C++ packages: nothing.** I asked the gate with and without the padding question for every function of eight copies (bullet3, clipper2, fmt, jolt, llamacpp, pugixml, imgui, box2d), reading padding off each copy's own wrapper text. That is 26,469 functions and 1,703 records with padding fields, and none moves. imgui and box2d were also re-wrapped with the branch: whole wrappers identical apart from the path.
+- **The fixture: exactly the seven padded `noexcept` functions** (`take_fd`, `give_fd`, `take_df`, `take_fp`, `take_outer`, `give_outer`, `take_fd_in_array`).
+- `tail`'s functions were already thunks: its DWARF size is more than its members lay out to, so `_record_natural_layout` refuses it.
+
+**Tests.**
+
+- `test/test_cpp_padding_class.jl` (unit, 139 checks). It covers:
+  - the padding read off GeneratorCpp's own text for `fd`, `df`, `fp`, `tail`, `outer`, a record in an array, the agreeing records, a union and a blob;
+  - that a struct with no padding field is a plain call;
+  - the gate per `:sysv`, `:win64` and `:aapcs64`, for parameters and returns: the padded ones take the thunk on SysV only, the records Julia and C agree on (`id`, `di`, `ff`, `big`) stay on `ccall` when `noexcept`, and unions stay on the thunk;
+  - the shared reason for a return and a parameter (`tail`'s padding-only return is let through);
+  - the variadic path's phrase;
+  - GeneratorCpp's routing.
+- `test/test_cpp_padding_class_live.jl` (dev, 34 checks, locks `padding_class_test`). It builds the fixture as C++ with the new `noexcept.cpp`, checks the tier each `noexcept` function takes, and calls all 22 from a child through `probe_cpp_noexcept.jl`: every value is right.
+- Negative checks, with the exact signatures:
+  - `emitted_pad_ranges` returning `key -> nothing`: 37 unit checks fail. In the live child `take_fd_nx` = 0.0, `take_df_nx` = 15.0, `take_fp_nx` = 1.0, `take_outer_nx` = 0.0, and garbage returned records; 9 of 34 live checks fail.
+  - `_c_padding_misstated` returning `false`: 24 unit checks fail.
+- `test_cpp_varargs_byvalue.jl` and `probe_cpp_varargs.jl` now accept `fd`'s padding reason as well as "a record" (the prefix "takes `fd` by value (a record" holds on every host).
+
+**Suites,** on Julia 1.13.4 and 1.14.0-beta1, with a local libJLCS that includes PR #163: `runtests.jl` green on both; `unit.jl` 12,299 / 12,299 on both; `devtests.jl` 7,605 / 7,605 on both (99 jobs).
+
+**Also here.** The padding fixture's `union mixed` is `long long`, so its members are eight bytes on Windows too (the last commit of the padding work, which missed #164), and the `noexcept` probe builds that union from a `Clonglong` to match. `CLAUDE.md`'s "Open problems" is consolidated across the three pieces of work: the variadic and `noexcept` entries are closed, and one is added for what is left (a C++ wrapper still writes the padding fields a C wrapper leaves out, so the two wrappers of one header differ in a struct's field list; every call is right either way).
+
+On the merged tree the pkg suite, the four new test files, `test_padding_class.jl`, `test_varargs_emission.jl` and the identifier and padding live tests pass locally; CI is the full run.
+
+### 2026-11-29: C++ members typed by a record named like a Julia type (#165)
+
+**What was wrong.**
+
+- *The C++ wrapper's structs (90n, 106n).* A member whose type is the
+  library's `struct NTuple` (90n) or `enum NTuple` (106n) was a field of
+  Base's `NTuple`. The metadata spells such a member by the record's C name
+  (`julia_type: "NTuple"`), the sanitizer emits the record as `c_NTuple`, and
+  the struct loop read the spelling as a Julia type before it asked whether
+  it named a record. The struct had another size than C's (8 bytes for 12,
+  48 for 40), so nothing could be built, passed or returned. A member of a
+  record the sanitizer renames in some other way (`union x_`, emitted `x`;
+  libstdc++'s `std::__cow_string`, emitted `_cow_string`) was its bytes.
+- *The thunk's record bodies (117n).* `struct Node { Cint length[2]; }`,
+  where `Cint` is the library's 24-byte record: the thunk laid `length` out
+  as C's `int[2]` and padded the record to its size with 40 bytes. The body
+  passed its size check, and every call moved the first eight bytes and
+  garbage after them, in both directions. `map_cpp_type(t, records)` read a
+  bare name against the library's records but did not hand them on to an
+  array's element.
+- *A blob's accessor and its own argument (found by the live test of the
+  first fix).* With `union x_` typed in a field, `struct keeps { int n;
+  union x_ zero; }` became a byte blob, as every struct holding a named union
+  is, and its `getproperty(x::keeps, s)` builds the member with `x(bytes)`
+  and stores it with `convert(x, v)`: `x` was the argument. The name screen
+  moves a type a function's local shadows, but read only braces and `::` as
+  the places a type is written. A library `union x` held in a blob had the
+  same bug before this change.
+
+**The fix.**
+
+- `GeneratorCpp`: `_library_field_type`, ahead of the struct loop's reading
+  of Julia spellings. A member spelled by a record or enum the sanitizer
+  renames, bare or under `Ptr{…}` or as an array's element, is looked up by
+  its key and takes the emitted name (never re-sanitized: Bullet's
+  `enum _` is emitted `c__`, which the sanitizer reads as `c_`).
+- `TypeUtils`: `map_cpp_type(t, records)` hands the records on to an
+  array's element (`_map_cpp_type`).
+- `NameScreen._local_type_shadows`: a call's head (`x(bytes)`) is a place a
+  type is written, unless the local is assigned a function, and so is
+  `convert`'s first argument where it is an argument of the function (a
+  local assigned a value may hold a type on purpose: `_rb_setfield_copy`'s
+  `ft`).
+
+**What was found on the way.** (The getter bug below is the main one.)
+
+- `DWARFParser` (the llvm-dwarfdump reader behind `jlcs.type_info` and
+  virtual dispatch) gave 117n's `Node` the member `("short", "Cvoid", 0)`:
+  the unit also has a function named `Node`, and the line parser mixes the
+  two. The `type_info` of a class with no virtual methods is not on any call
+  path, and the three units pass with it; not fixed here.
+- The Hub's fmt wrapper changes in one field: `system_error`'s `_M_msg`
+  (from `std::runtime_error`) is a field of type `_cow_string` instead of 8
+  bytes (below).
+
+**Tests.**
+
+- `test_identifier_names.jl` (unit): a C++ struct whose members are a
+  `struct NTuple`, an `enum Ptr`, an array of `NTuple`, a pointer to one and
+  an `enum _`; the thunk body of an array of a `struct Cint`; the call-head
+  and `convert` shadows, and what is not one.
+- `test_identifier_names_live.jl` (devtests): the fixture gains `struct
+  NTuple`, `enum Ptr`, `struct boxes` holding them, and `struct pair_of {
+  struct Cint two[2]; }`, called through thunks in C++; the union `x_` is now
+  `c_x` in both wrappers.
+- Negative checks, each fix taken out of the source in turn (the field rule
+  and the array rule live in a closure and a recursive helper, so no method
+  override reaches them):
+  - the field rule: 5 unit failures (`one::NTuple`, `p::Ptr`,
+    `two::NTuple{2, NTuple}`, `at::Ptr{Cvoid}`); with the array rule also
+    out, the C++ child of the live test dies with signal 11 in the new
+    `boxes` case;
+  - the array rule: 6 unit failures (`[2 x i32]` and 24 bytes of padding
+    for `pair_of`'s body);
+  - the call head: 2 unit failures; `convert`'s argument: 2; both out, the
+    live C++ case `member_types_as_declared` fails (`keeps` is not
+    callable).
+
+### 2026-11-29: a C++ byte blob's getter reads through a Ref it holds (#165)
+
+**What was wrong.** Every getter of a C++ byte-blob struct read its bytes as
+`pointer_from_objref(Ref(x._data))` under `GC.@preserve x`. The `Ref` the
+pointer points into was preserved by nothing, and `x._data` is a call of the
+same `getproperty`, which infers as a Union once a member is a mutable
+record (a named union, a bitfield record). Compiled code then read a dead
+stack slot. box2d's `b2ClipVertex.v` (a `b2Vec2` beside the union
+`b2ContactID`) is garbage when read from any function, on Julia 1.13 and
+1.14, and right at top level, which is where every existing check read it.
+No error. On registered code and on `main`.
+
+**How it was found.** The first fix made the identifier fixture's `struct
+keeps { int n; union x_ zero; }` such a blob in C++, and the dev suite on
+Julia 1.14 read `k.n` as garbage in the live probe.
+
+**The fix.** The getter holds the `Ref` in a local and preserves it, and
+takes the bytes with `getfield` (`buf = Ref(getfield(x, :_data)); GC.@preserve
+buf …`), as the generated setter already did. Six templates in
+`GeneratorCpp`'s blob accessor.
+
+**Tests.** `test_cpp_mutable_records.jl`: two blobs of that shape (box2d's
+and the fixture's), their generated getters evaluated in a scratch module
+and called from compiled functions; the identifier probe reads members from
+a function too. Negative check (the old read put back): `c.v` reads
+`(4.0f-45, 0.0f0)` and `k.n` 3019 on 1.13, `(1.19f-23, …)` and 2 on 1.14,
+and the text check fails.
+
+### 2026-11-29: A small C struct leaves out padding Julia's alignment already makes (#164)
+
+**What was wrong.** On x86-64 SysV a record of 16 bytes or less travels in
+registers its members pick, one per eight bytes, and padding picks none.
+The C generator wrote the padding as `_pad_N::NTuple{k, UInt8}` fields, and
+Julia's `ccall` classes an eightbyte from every field in it, so padding beside
+a `float` made the eightbyte INTEGER where C says SSE. Registered 4.6.0
+passed such a record in the wrong registers with no error; #161 made the
+call a refusal.
+
+**The fix.** `_c_padding_fields_dropped` (GeneratorC): a struct of fields
+leaves its own padding fields out when
+
+- its padding is misstated by the rule #161 added (`_c_padding_misstated`,
+  against the record's SysV eightbyte classes from its DWARF facts), and
+- `_c_natural_layout` proves that Julia's layout of its fields, with no
+  padding field, puts every member at its DWARF offset and gives the
+  record's size and alignment (`_c_record_align`).
+
+Every other struct keeps its fields byte for byte. The SysV classes are asked
+on every host (`_sysv_classes_any_host`, never the `abi` argument), so the
+same metadata gives the same field list wherever it is wrapped: consumer code
+names the fields. Win64 and AAPCS64 pass such a record by its size and
+alignment, which the padding fields never changed. A record holding one
+(`struct outer { struct fd inner; }`) is right too: a member's own padding
+reaches the verdict only while its type keeps it. The emitted struct says
+why it has no padding field in a comment.
+
+Still refused on SysV: a gap Julia's alignment does not make (`struct tail
+{ int a; char b[3]; char c; int : 7; }`, twelve bytes, of which Julia's
+layout of the fields makes eight), an over-aligned record (`aligned(16)`), a
+member aligned beyond its type, a record holding one of those, and unions.
+
+**What changes for a user.** Such a struct has one field fewer per gap, so its
+positional constructor takes the members alone (`fd(1.5f0, 2.5)`).
+`STRUCT_OFFSETS`, `STRUCT_SIZES`, the zero-initializer, `with`, the type
+manifest's layout signature and layout fact are unchanged (they come from
+DWARF or from the size and alignment). A re-wrap applies it.
+
+**What was found.**
+
+- Hub: no C struct changes. Re-wrapping a copy of the Hub's 31 C packages
+  gives wrappers byte-identical to #161's apart from the timestamp and the
+  root path (2,800 struct definitions compared). Read independently from the
+  metadata: 734 records of 16 bytes or less, 137 with padding, none whose
+  padding `ccall` misstates. So no Hub test or example constructs an
+  affected struct.
+- abi_fuzz, seeds 1 to 120, C mode, against #161's tables on the same
+  seeds, no FAIL in either mode:
+  - shape: 2,753 checks, identical (2,629 PASS, 56 GAP, 68 XFAIL). No
+    shape-mode unit has such a record, on #161 or here, so this is a
+    non-regression reading only.
+  - `--ident`: 2,756 checks; 4 GAP became PASS (86n `with` and 104n
+    `struct_size`, call and return, each a record whose padding Julia's
+    alignment makes), no PASS moved. 73n's `f5` stays refused: its record is
+    the twelve-byte shape (`unsigned int; char[3]; signed char; int : 7;`).
+- **A C++ wrapper has the same bug on its `ccall` path, not fixed here.**
+  GeneratorCpp still writes `_pad_0` into `fd`, and a `noexcept` (or C-linkage
+  `nounwind`) function crossing it by value takes `ccall`:
+  `_crosses_small_blob` reads only member fields written as bytes, never the
+  padding fields. `double take_fd_nx(struct fd) noexcept` returned 0.0, and
+  the returning twin garbage. Recorded under Open problems in `CLAUDE.md`.
+  The C++ struct should follow the C one: the same header then gives the
+  same field list in both wrappers (and in a graph that imports a type
+  across languages), and its `ccall` path becomes right for the records
+  that can drop their padding. That takes `_c_padding_misstated`,
+  `_c_natural_layout` and `_c_padding_fields_dropped` moved to `Utils.jl`,
+  GeneratorCpp's field loop asking them, and `_crosses_small_blob` counting
+  the padding fields that remain, so a record that keeps them goes to the
+  thunk. The thunks read a Julia value at DWARF offsets and need nothing.
+
+**Tests.**
+
+- `test/test_padding_class.jl` (unit): the two new halves of the rule, the
+  refusal list per `abi`, every struct's text on SysV, three records that
+  must keep their padding (one holding `tail`, an `aligned(16)` one, a
+  member aligned beyond its type), and the field list equal on `:sysv`,
+  `:win64` and `:aapcs64` (the loop's count asserted).
+- `test/test_padding_class_live.jl` with `test/padding_class_test/probe.jl`:
+  the C wrapper calls `take_fd`, `take_df`, `take_fp`, `take_outer`,
+  `give_fd` and the variadic `take_fd_and` with the right values on SysV,
+  `take_tail`, `take_fu`, `take_mixed` and `give_fu` are still stated
+  refusals, and a new case builds `fd` and `outer` from their members.
+- Negative checks, each red where it should be:
+  - `_c_padding_fields_dropped(pad_ranges, classes, fields, byte_size::Int,
+    align::Int)` answering `false` (the struct keeps its padding, #161's
+    behaviour): unit 10 failures (the rule, the SysV refusal and call lists,
+    four struct texts); live 5 failures, C only (the struct texts, three
+    probe cases refused, `fd(1.5f0, 2.5)` a `MethodError`).
+  - `_c_natural_layout(fields, byte_size::Int, align::Int)` answering `true`
+    (the natural layout assumed, not proven): unit 13 failures (six rule
+    cases; `tail`, `fda` and `ffa` lose their padding and are called); live
+    3 failures (`tail`'s text, and `take_tail` called where it must be
+    refused).
+  - The classes asked only when `abi === :sysv` (a source edit in a copy of
+    the tree): unit 8 failures, all in "the field list is the same on every
+    convention" (`fd`, `df`, `fp`, `mixed_s` on `:win64` and `:aapcs64`).
+
+- Every synthetic record's sizes hold under LLP64: the eight-byte integer
+  members are `long long`, in the unit test (babba05: `mixed_s` gave `long`
+  eight bytes, and both Windows unit cells failed) and in the live fixture's
+  `union mixed`, whose probe wrote past an eight-byte union under LLP64.
+  With the generator's `Clong` made four bytes in-process, the unit test
+  before babba05 fails at that line and passes after it (81 of 81).
+
+**Suites** (Linux x86-64, at 29498cf; after babba05 and the fixture change
+the padding unit and live tests were run again on both Julias, green):
+
+| | Julia 1.13 | Julia 1.14 |
+|---|---|---|
+| pkg (`test/runtests.jl`) | green | green |
+| unit (`test/unit.jl`) | 12,016 passed | 12,018 passed |
+| dev (`test/devtests.jl`) | 7,555 passed | 7,554 passed |
+
+Not run: Windows and AArch64 (CI's cells), and the C++ follow-up.
+
+CI at babba05: all twelve cells green, the Windows unit cells included (their first run failed on a synthetic record that gave `long` eight bytes; babba05 makes it `long long`). The live fixture's `union mixed` gets the same change in the next pull request (it matters only to a dev-suite run on Windows).
+
+### 2026-11-29: a register-class record's stack slot covers the record (#163)
+
+**What was wrong.** On x86-64 SysV an eightbyte no member is in has no class and no register:
+
+```c
+struct tail { int a; char b[3]; char c; int : 7; };   /* 12 bytes, one register */
+struct alignas(16) al { double d; };                  /* 16 bytes, one register */
+```
+
+The generator states such a record `regs:int` or `regs:sse`, which is what C does. `buildCallShape` then allocated the slot as the one register (`i64`, 8 bytes), stored the whole record into it (12 or 16 bytes) and read the register back. The store ran 4 or 8 bytes past the slot. What lay there was the backend's choice. In the thunk of `int take_tail(struct tail, struct tail)` it was the saved copy of `%rbx`:
+
+```
+sub    $0x18,%rsp          ; a 24-byte frame
+...
+mov    %cx,0x19(%rsp)      ; the second record's last bytes, above the frame
+mov    %r14b,0x18(%rsp)
+...
+pop    %rbx                ; comes back changed
+```
+
+The caller is Julia's compiled code. Whether it crashed depended on what it kept in that register: PR #161's new live test segfaulted in `JITManager.invoke` on CI's Julia 1.13.2 (both LLVM cells) and passed on 1.13.4, on 1.14 and on AArch64. A return had the mirror fault: the register stored into an 8-byte slot and a 12-byte record loaded from it.
+
+It is in `main` and in registered 4.6.0, for any C++ function that takes or returns such a record by value through a thunk. Other targets size the slot by the record already (Win64 an integer of the record's size, AAPCS64 a block that covers it), and so does SysV wherever the registers cover the record, which is every record without a classless trailing eightbyte.
+
+**Who has it.** No Hub package: the metadata of the Hub's twelve C++ packages (oneDNN left out) generates 25,908 thunk calls, and none crosses a record longer than its registers. The same scan finds the three such crossings in PR #161's fixture, so it is not blind to the shape. A library needs an unnamed bitfield at the end of a small record, or a small record aligned beyond its members, passed or returned by value.
+
+**The fix.** `coercionSlotType` takes the record and adds bytes behind the registers when the record is longer. The registers keep their offsets, and a slot that already covered its record is byte for byte what it was.
+
+**Not fixed by a merge alone.**
+- The published libJLCS (3.0.1) has the old lowering, and it is what an install with no local build loads. `docs/updates/NEXT_RELEASE.md` gets a box for a new release of the library at the same dialect number.
+- An AOT thunks library keeps the code it was compiled with until its package is wrapped again. The release notes item about wrapping again says so.
+- A checkout with a local build needs `cd src/mlir && ./build.sh`.
+
+**Tests.** `test/test_register_slot_live.jl` (dev suite) generates a module with both record shapes taken and returned, lowers it, and reads its LLVM IR: every record stored whole into a stack slot, and every record loaded whole from one, fits in that slot. That rule holds on every target and does not depend on what the caller keeps in a register. Against a libJLCS without the fix it fails naming all five slots (`%tail in a slot of i64` three times, `%al in a slot of double` twice); with it, 20 of 20. `CLAUDE.md` has the rule under "JLCS dialect and ABI".
+
+### 2026-11-29: the by-value class probe collects before each case takes its baseline (#162)
+
+**What was wrong.** `test/byvalue_class_test/probe_bv.jl` (the child of `test_byvalue_class_live.jl`, from the ownership work) counts the library's live objects and its destructor calls, each case from a baseline it takes itself. An object an earlier case left to the collector is ended whenever the collector next runs. On the Linux AArch64 dev cell of #160 it ran in the middle of `move_consumes_once`:
+
+```
+("move_consumes_once", "FAIL collected afterwards: nothing more: got (13, 2), want (12, 1)")
+```
+
+one destructor call and one dead object more than the case made. #160 touches nothing the case exercises, and the same cell passed on #156 and #159: the collector's timing, not the code under test.
+
+**What shipped.** The probe's case helper runs the collector before each case, so what earlier cases left is ended before a baseline is taken.
+
+**Tests.** `test_byvalue_class_live.jl`: 92 of 92 on Julia 1.13.4 and on 1.14.0-beta1; the pkg suite passes. The failure itself depends on when the collector runs and was not reproduced here.
+
+### 2026-11-28: a small record whose padding C passes in another register, or in none, is refused (#161)
+
+**What shipped.**
+
+- **`_c_padding_misstated`** (GeneratorC): the byte ranges the emitter wrote as padding, a member's own included (`explicit_pads`), against the record's eightbyte classes from its DWARF facts (`sysv_record_abi`, one per eightbyte a member covers). A padded eightbyte that is not INTEGER to C is a misstatement; in a return, a padding-only one is let through. SysV at 16 bytes or less: Win64 passes a record by size, and AAPCS64 by size unless every member is one floating type, which has no padding.
+- **`pad_offenders`** in `_c_byvalue_verdict`, so the plain path and the `[wrap.varargs]` path take it alike, with a refusal text of its own.
+- **A named union's size and float risk are in the tables the verdict asks** (`blob_struct_sizes`, `blob_float_risk`), so it gets the register-class and unaligned-member refusals a blob gets.
+
+**What was found on the way.**
+
+- **The shape fuzzer never generated the shape.** 120 seeds, 5,500 checks, no failure: every record with a float followed by padding that was passed by value happened to be over 16 bytes. Identifier mode draws other shapes from the same generator and hit it three times in 60 seeds. A clean shape run says what those seeds drew.
+- **A C++ wrapper's variadic call has no verdict on its fixed arguments**: `double take(struct fd r, int n, ...)` compiled as C++ reads `n` from the wrong register and runs off its argument list. Open, in `CLAUDE.md`; the live probe runs that case for the C wrapper alone.
+- **The call could be made right instead of refused**, by leaving out a padding field where Julia's own alignment already gives the gap (`a::Cfloat; b::Cdouble` is the record exactly, and `ccall` classes it as C does). That changes the field list and the positional constructor of every such struct in every package, so it is John's call and is listed, not done.
+
+**Tests.** `test_padding_class.jl` (unit: the rule, and the generator's text for made-up metadata under SysV, Win64 and AAPCS64). `test_padding_class_live.jl` (dev: `test/padding_class_test` built as C and as C++ from one source and called from a child; each call gives the right value or, through the C wrapper on SysV and for these shapes alone, the refusal).
+
+Negative check, the padding rule answering "no" for everything: 10 of the unit test's assertions fail, and in the live test the C wrapper's calls are made and come back wrong (10 assertions fail), which is the defect reproduced. The C++ half is unaffected.
+
+**The fuzzer**, as C:
+
+| | `main`, and #160 | with this change |
+|:--|:--|:--|
+| shape seeds 1 to 120 (2,753 checks) | 2,629 pass, 68 expected `long double` refusals, 56 gaps | the same, check for check |
+| identifier seeds 1 to 120 (2,756 checks, on top of #160) | 8 fail: wrong values in five units, a crash in one | none fails: those 8, and 6 other checks of the same functions, are stated refusals |
+
+As C++, seeds 61 to 120 in identifier mode still fail 10 checks in three units (90n, 106n, 117n), none of them this.
+
+### 2026-11-28: enums, enumerators, records and members with names Julia or the wrapper has a use for (#160)
+
+**What was wrong.** Each of these is ordinary C, and each gave a module that did not load, a wrap that was refused, or an accessor that threw:
+
+| In the library | What happened |
+|:--|:--|
+| an enumerator `ccall`, a `struct cglobal` | Julia lets no module bind either name: "invalid assignment location" |
+| `struct Tuple`, an enumerator `Union` | a docstring on a method names `Tuple` and `Union` in the module it is in, so every documented function failed at load |
+| `enum quote`, `enum __`, an enum typedef'd `macro` | the C generator declared an enum under the library's spelling and used it under the sanitizer's: text that does not parse, a type Julia refuses, or uses naming an empty stand-in struct |
+| `struct _check_build_identity`, `struct _flush_cstdout` | the struct's zero-initializer was the wrapper's own function again; the wrap was refused for a method defined twice |
+| a member `_pad_tail` or `_pad_0` | two fields of one name |
+| a member `baremodule` | a field that does not parse |
+| `union x_` as a member's type | declared `x`, and `getproperty(x::T, s::Symbol)` read `Ptr{x}` with its own argument |
+| a member of type `union Ref`, `enum quote` in a record with bitfields | the getter spelled the type as the library does: Base's `Ref`, or text that does not parse |
+| a member `_anon1` beside a nameless member | the build's made-up name for the nameless one was `_anon1` too |
+
+**What shipped.**
+
+- **The name screen asks Julia three more things and reads two more off the text** (`Wrapper/NameScreen.jl`); none is a list.
+  - `_bindable_name`: a name Julia lets no module bind moves in any text, an enumerator to `<enum>_<name>`, a type to `c_<name>`.
+  - `_doc_signature_refs`: what a docstring on a method leaves to its module, read off the expansion of `Core.@doc`.
+  - `_own_function_clashes`: a type beside a function of its name that is the wrapper's own (the function comes first, or the type is an enum, or one method is defined twice).
+  - `_local_type_shadows`: a function's own argument or local written where a type goes. The type moves, also where the sanitizer had already renamed it.
+  - The name a moved type is reported under is the name it is declared under.
+- **The C generator declares an enum under `_sanitize_c_type_name` of its name**, as its signatures and fields always spelled it. A bitfield record's getters spell a member's type as declared, in both generators.
+- **A field the generator adds takes a name beside the library's members** (`_own_field_name`), and a member's name is one Julia parses: `make_c_identifier` and `make_cpp_identifier` keep their word lists and ask `_reserved_word` for what the lists lack (`baremodule`).
+- **The build gives a nameless member a name beside the record's own members** (`_anon1_`); needs a rebuild.
+- **Three wrong readings in the fuzzer's probe are corrected** (`test/tools/abi_fuzz/child.jl`). They were 22 of the 32 failing checks in units that loaded: a library entity named `with` taken for the C wrapper's helper in a C++ wrapper, which has none; `_end` taken for the Julia type of `typedef struct … end` beside a `struct _end`; a blob's storage field `_data` taken for a C member `data`.
+
+**What was found on the way.**
+
+- **Four Hub enums were declared under one name and used under another** (above). In miniaudio and raylib the uses named an empty struct the wrapper had put in the enum's place.
+- **A second batch of seeds (61 to 120) loads every unit and still fails 18 checks in 9 units.** The classes are a long tail. `CLAUDE.md` lists what is left under Open problems.
+- **Three of those are not about names**: a small record with padding beside a `float`, and a union, passed by value through `ccall`, give wrong values on `main` with plain names too. That is its own pull request.
+- An existing test pinned `c_Task_` as the name of a second moved type. A trailing `_` does not survive the sanitizer a type is declared through, so the name is `c_c_Task`.
+
+**Tests.** `test_identifier_names.jl` (unit: each rule against the running Julia, the verdict on small texts, and both generators' text for made-up metadata). `test_identifier_names_live.jl` (dev: `test/identifier_names_test` built as C and as C++ from one source, wrapped, loaded and used from a child).
+
+Negative checks, each by replacing the rule with its exact method signature:
+
+| Rule neutered | Unit (117) | Live (51) |
+|:--|:--|:--|
+| `_bindable_name` says yes | 12 fail | 28 fail: neither module loads |
+| `_doc_signature_refs` is empty | 3 fail | 12 fail: the C module does not load |
+| `_own_function_clashes` finds none | 4 fail | both wraps refused |
+| `_local_type_shadows` finds none | 8 fail | 2 fail: `k.zero` throws |
+| `_reserved_word` says no | 9 fail or error | both wraps refused |
+| `_own_field_name` keeps the name | 6 fail | 20 fail: neither module loads |
+
+**The fuzzer** (`test/tools/abi_fuzz.jl`, as C and as C++):
+
+| | registered 4.6.0 / `main` before #159 | after #159 | now |
+|:--|:--|:--|:--|
+| identifier mode, seeds 1 to 60: C units that do not load | 39 of 60 | 16 | 0 |
+| identifier mode, seeds 1 to 60: C++ units that do not load | 37 of 60 | 12 | 0 |
+| identifier mode, seeds 1 to 60: failing checks (of 2,794) | 102, and 1,664 that could not run | 60, and 636 | 0 |
+| shape seeds 1 to 60 (2,804 checks) | no failure | the same | the same, check for check |
+| shape seeds 61 to 120 (2,702 checks) | | | no failure |
+| identifier mode, seeds 61 to 120 (2,718 checks) | | | every unit loads; 18 checks fail in 9 units |
+
+### 2026-11-28: a parameter's name is one its function can be written with (#159)
+
+**What was wrong.** A wrapper function is written with the library's own parameter names, and inside that function the name means the argument. All of this is ordinary C:
+
+| Declaration | What happened |
+|:--|:--|
+| `int f(int ccall)`, `int f(int cglobal)` | the module did not load: "ccall" is not a valid function argument name |
+| `int f(int _, int __)` | the module did not load: all-underscore identifiers are write-only |
+| `int f(int Base)`, `int f(int RepliBuild)`, `int f(int GC)` | loaded; `Base.unsafe_convert(…)` in the body read the argument, and the call threw |
+| `int f(int Ptr)`, `int f(int Cint)` | the same, at the body's own `Ptr{Cvoid}` or `Cint(x)` |
+| `int f(int LIBRARY_PATH)` | the same, at the library every `ccall` names |
+| `int C::f(int obj)`, C++, on a class a factory makes | the method proxy got two arguments named `obj`, and the module did not load |
+
+Parameter names went through `make_c_identifier` / `make_cpp_identifier`, which keep a list of keywords and know none of these. The name screen covers functions, records and enumerators, not parameters.
+
+**What shipped.**
+
+- **One derivation, `Wrapper._argument_name`** (`Wrapper/Utils.jl`), asked by every emitter that writes a signature from the library's parameter names: both generators' function loops, the `[wrap.varargs]` path, and the C++ factory constructors and method proxies.
+- **It asks Julia and keeps no list of words** (`_argument_reads_as_itself`): a name is moved when Julia will not parse and lower it as an argument, when `Core` or `Base` binds it to anything but a function (types, modules and constants are what a body names bare; a Base function is always called as `Base.f`), or when it is `RepliBuild` or the wrapper's own `LIBRARY_PATH`. A moved name gets a `_`; an all-underscore name is `arg<i>`.
+- **An emitter tells the rule what only it knows its body is written with** (`avoid`): the types the function's own call names (`struct state *state`, which the C generator already handled and the C++ generator did not), a proxy's receiver `obj` and the raw function it calls, the factory a constructor calls and `finalizer`.
+- The docstring's "Arguments" list keeps the library's own names: it describes the C declaration.
+
+**What was found on the way.**
+
+- **The first version of the rule moved too much.** It also moved any word Julia reads between two values (`isa`, `in`, `where`). Re-wrapping the Hub's C packages showed sixteen functions in six packages with a parameter named `in` or `where` (curl, libwebp, micropython, miniaudio, pcre2, zlib), all of which work: no body written for a library's function uses those words that way. The rule now leaves them alone, and the re-wrap is byte-identical.
+- **The `obj` case was not in the fuzzer's results** (it generates no classes). It turned up when the live fixture got a method with that parameter name.
+- **Two unit tests are red on `main` on a machine with a system LLVM**, for a reason in the test: #158.
+
+**Tests.** `test_argument_names.jl` (unit: the rule, and the text of both generators and the varargs path for made-up metadata, every function lowered by Julia). `test_argument_names_live.jl` (dev: `test/argument_names_test` built as C and as C++ from one source, wrapped, and called from a child; each function returns its arguments as decimal digits, so an argument bound to the wrong position shows; the C++ half goes through a thunk, a plain call, two factory constructors and the method proxies).
+
+Negative checks, each by replacing the rule with the exact method signature and watching the tests go red:
+
+| Rule neutered | Unit (135) | Live |
+|:--|:--|:--|
+| names as before the rule | 36 fail | the C wrapper does not load ("ccall" is not a valid function argument name); the C++ wrap is refused |
+| every name "reads as itself" | 63 fail | the same |
+| `avoid` ignored | 7 fail | the C wrap is refused (three `ccall` types shadowed by a parameter); the C++ module does not load (function argument name not unique: "obj") |
+
+**The fuzzer, before and after** (`test/tools/abi_fuzz.jl --seeds=1:60`, as C and as C++, `main` at `67ce2f7` against this branch):
+
+| | before | after |
+|:--|:--|:--|
+| identifier mode, C units that do not load or whose wrap is refused | 39 of 60 | 16 of 60 |
+| identifier mode, C++ units | 37 of 60 | 12 of 60 |
+| identifier mode, checks that pass (of 2,794) | 970 | 1,979 |
+| shape seeds (2,804 checks) | 2,719 pass, 68 expected refusals, 17 gaps, no failure | the same, check for check |
+
+No check that passed fails. 951 checks that could not run now pass, and 58 that failed pass. Sixteen checks that could not run before now run and fail, in four C++ units and one C unit; each comes from the name of a record, a field or an enumerator, none from a parameter's. What is left in identifier mode is names of enums, enumerators and records (an enumerator named `ccall`, an enum type named `quote`, a struct named `Tuple`, two names that meet after a move, an enum named `__`, a record ending in two `_pad_tail` fields); `CLAUDE.md` lists them with counts under Open problems.
+
+**Existing packages.** Re-wrapped with this branch from metadata built on `main`, on copies of the Hub: 31 C packages (35 wrapper files) and the six C++ packages rebuilt for #153 (bullet3, clipper2, fmt, jolt, llamacpp, pugixml; wrappers and thunk manifests). Every file is identical to what `main` wrote apart from its `# Generated:` line.
+
+### 2026-11-28: the build-gate test reads its child's two streams through one handle (#158)
+
+**What was wrong.** `test_deps_build_gate.jl` runs `deps/build.jl` in a child and reads what it printed. `_dbg_run` gave `pipeline` the output file's path once for stdout and once for stderr, so the file was opened twice and each stream wrote from its own offset 0. The script says why it will not use the library it found on stderr (`@info`: "has no dialect ABI version", "does not load"), and on a machine with a system LLVM and MLIR it then goes on to a local build and prints "building JLCS dialect against LLVM/MLIR …" on stdout. That line landed on top of the start of the first message, and the two assertions that look for it failed:
+
+```
+a library with no ABI version is not "already built"    |    2     1      3
+a file that is not a library does not hold the build up |    3     1      4
+```
+
+CI's cells have no system MLIR, never print the second line, and are green. On the dev box (LLVM and MLIR 23.1.5 installed) the unit suite was red on `main` at these two.
+
+**What shipped.** One open, both streams, the way `run_isolated` in `test/support/TestSupport.jl` already does it.
+
+**Tests.** The file itself: 10 pass and 2 fail before, on this branch's base and from the main checkout; 12 of 12 after, three runs in a row. The pkg suite passes.
+
+### 2026-11-28: C through `ccall`, measured for the release list (#157)
+
+- **Shipped:** `docs/src/support.md` says what is stable (a C library built from source and called through plain calls) and what is outside it (`[wrap.tier1]`, `[link] enable_lto`, `[ingest]`, and C++ and Rust for now). No engine change.
+- **Measured:** the ABI fuzzer on seeds 1 to 60 has no FAIL; the thirteen Hub recipes with slicing on pass their deep tests on plain calls; C coverage on thirty rebuilt packages is unchanged from 4.6.0.
+- **Found:** identifier stress breaks 39 of 60 generated C units, as it did in 4.6.0. Recorded under Open problems.
+
+### 2026-11-28: the ownership tests state the invariant; the Hub packages counted (#156)
+
+- **Shipped:** nothing in the engine. `test/ownership_test` gains `own_sizeof`; `test_cxx_objects_live.jl`, its probe and the in-place return probe read names and sizes from the build.
+- **Found:** the Windows run of #154 predates the ownership tests, and two of them would have been red there for stating libstdc++'s names and sizes. The ownership step is about a third of a llama.cpp rebuild.
+- **Checked in `docs/updates/NEXT_RELEASE.md`:** section 2's last box (the Hub packages), with the counts.
+- **Tests:** `test_cxx_objects_live.jl`, `test_ownership_unit_live.jl`, `test_sret_in_caller_buffer.jl`.
+
+### 2026-11-28: a file that is not a library is an answer, never a dialog (#155)
+
+- **Shipped:** `JLCSLibrary.dlopen_quiet`, and `library_abi_version` through it; `deps/build.jl`'s child sets its error mode before it opens libJLCS. `abi_fuzz` gives a signed bitfield's setter a value in the field's range (`field_value`).
+- **Found:** on Windows a process started by Julia shows a modal "Bad Image" box for a file that is not an image and waits for a click; the dev suite's `test_jlcs_abi_live.jl` hung behind it, and the doctor or `Pkg.build` would on a truncated `libJLCS.dll`. The fuzzer had failed seeds 10 and 37 since the setter rule of 2026-11-18, for a value it chose itself.
+- **Tests:** `test_jlcs_library.jl`, `test_deps_build_gate.jl` (unit). `abi_fuzz` seeds 1:60 on Windows: 0 FAIL in C and in C++.
+
+### 2026-11-28: a full run on a Windows box (#154)
+
+- **Shipped:** the dialect's version file is `src/mlir/JLCS_VERSION`; `Pkg.build` builds libJLCS again when the one that is there speaks another dialect ABI; a Windows compile asks for DWARF 5 unless the project names a version (`dwarf_version_flags`); the Hub sweep tool closes the wrappers it reads; a Rust thunks library links on Windows with an entry point of its own.
+- **Found:** `src/mlir/VERSION` was libc++'s `<version>` on a case-folding filesystem and libJLCS did not compile on Windows; DWARF 4, clang's mingw default, has no `DW_AT_deleted`, so a class that can be neither copied nor moved was passed by value there; a Windows Hub sweep's `clean` failed on every package and the sweep went on without it.
+- **Needs:** `Pkg.build("RepliBuild")` after updating a Windows checkout. A Windows package is recompiled on its next build (the compile fingerprint moves) and its metadata is DWARF 5 from then on.
+- **Tests:** `test_deps_build_gate.jl`, `test_dwarf_version_flag.jl` (unit); new testsets in `test_windows_port.jl`, `test_graph_build.jl`, `test_rust_thunks.jl`; thirteen test files that stated Linux's answer.
+
+### 2026-11-27: a C++ object that has to be ended is held where C++ built it (#153)
+
+**What was wrong.** A by-value return was built in the caller's buffer and its bytes were then copied into a Julia value. An object that points into itself (`std::list`, `std::map`, `std::set`, `std::unordered_map`, a short `std::string` inside a `pair`) was invalid at the new address: lookups happened to work, `rbegin()` answered wrong, and a walk to `end()` did not stop. Nothing ever ran a destructor on the bytes. A by-value parameter was lent the caller's bytes where C++ copies or moves, so a callee that moved out of its parameter left the caller holding a dead object it could pass again.
+
+**What shipped.**
+
+- **The build asks the compiler** (`Builder/OwnershipUnit.jl`, `compile_project`'s step 4d). A generated unit names each type a function returns or takes by value through an address. The compiler states its size, alignment, and whether it is trivially destructible, copy-constructible and move-constructible, and compiles three functions per type that end, copy and move one. The answers are the metadata's `ownership`. Nothing is inferred from a type's shape or name. A type is named through a declaration where one exists, and otherwise by its own qualified name (the scope its definition was read in, now recorded with each by-value record's facts), with the standard headers its spelling needs. The compile judges every line, and a size other than DWARF's refuses it.
+- **The runtime** (`CxxObjects.jl`): `Owned{T}` is the storage a call built into, kept. The C++ object is the Julia object's first bytes, so its address never changes. `release!`, `isalive`, `copy`, `move`.
+- **The C++ generator** returns an `Owned` where the facts say the type has to be ended; makes a temporary with the copy constructor for a by-value container (`CxxObjects.byvalue`); lends a library class to the thunk's own copy or move constructor (`CxxObjects.lend`); and settles both in a `finally`, so a call that throws ends what it was given. A reference to such a class or smart pointer takes the object. A return it cannot hold says so in a comment beside the call, with the build's reason, and `wrap` lists those functions.
+- No change to the dialect, to a thunk's convention or to the ABI version.
+
+**What was found on the way.**
+
+- **The dev suite stayed fully green after the generator changed**, with tests that assert the old shape. Every fixture that is a single `.cpp` with no header had got no facts: a return type was named only through a declaration the unit could include. Naming a type by its own name closed that.
+- **A unit was written with the winners' headers alone.** A row can compile only because another candidate's header declares what it names; without that header the unit did not compile and the library was built without it. The unit is now written with the include block its rows were judged with.
+- **A `const T&` parameter of a library class is typed `Ref{T}`**, not `::Any`, so a returned object would have been a `MethodError` at every reference to its own class. The position takes the object too.
+- **An implicit copy constructor nothing emitted now exists.** The unit copies one object of each class, so the compiler defines the constructor, and a class that was refused by value ("its copy constructor is implicit and not trivial") is passed correctly.
+- **A moved object gets its second destructor call**, as in C++: the temporary's when the call returns, and the moved-from object's.
+- With the old lending restored as a negative check, the live probe dies of a segmentation fault after the library keeps a vector it was passed by value: the defect this closes, reproduced.
+
+**Tests.** `test_ownership_unit.jl` and `test_cxx_objects.jl` (unit); `test_ownership_unit_live.jl` and `test_cxx_objects_live.jl` (dev: `test/ownership_test` is built, wrapped and called from Julia in a child; the library counts its live objects, so a leak and a double ending both show). Older live tests that asserted the bytes shape are updated to the rule: a self-pointing record comes back pointing at itself, a wide string is held and ended, a returned container passes at a reference as itself.
+
+Negative checks, each by neutering the rule and watching its test go red:
+
+| Rule neutered | Unit | Live probe |
+|:--|:--|:--|
+| no finalizer registered | 3 fail | `collected_once`: 900 of 900 still alive |
+| by value lends instead of copying (the old behaviour) | 13 fail | the caller's vector reads 0, then SIGSEGV |
+| a moved object is not spent | 11 fail | 3 cases fail |
+| ending is not guarded by state | 6 fail | |
+| a dead object still passes | 12 fail | |
+| the generator ignores the facts | 23 fail | |
+| a type is not named by its own name | | 3 std types skipped in a header-less project |
+| the unit is written with the winners' headers | | the unit does not compile; no type gets facts |
+
+**The type matrix** (`docs/updates/CPP_TYPE_MATRIX.md`, measured with this change): 193 cases; 111 work, 32 are handles, 20 take no plain Julia value, 5 are refused, 22 have nothing to pass, 3 are errors. **None is wrong and none kills the process** (2026-11-24: 98 work, 10 wrong). The three errors are the same three as before and are explained in the document; none is a wrong call.
+
+**What the build step costs.** One more small compile, a relink and an extraction for a C++ package that crosses such types. On a copy of the Hub's pugixml (480 functions, compile cache warm, other jobs running on the box): a rebuild in a warm process went from 4.4 to 4.9 s on `main` to 6.8 to 7.0 s here. A package with no such type runs no step.
+
+**What is not covered** (in `CLAUDE.md` under Not Yet Built): a class defined in a source file, which no unit can include; a graph-mode or ingested library; a class the wrapper emits as a mutable record; a type aligned above 16 bytes; a class with a trivial destructor that points into itself. Windows has not run the new code beyond the suites that need no compiler.
+
+### 2026-11-27: the gate for the next registration (#152)
+
+- **Shipped:** `docs/updates/NEXT_RELEASE.md`, the list of what must be true before the next version is registered, and its rule in `CLAUDE.md`.
+- **Decided:** C's stable surface is the `ccall` path (John).
+
+### 2026-11-26 — Set up page matches 4.6's toolchain (#151)
+
+- **Which copy runs.** `llvm-dwarfdump` is tried from the system first on every host (`system_first`); the page said Linux always tries RepliBuild's copy first. The "recent addition" framing is gone: the page says which programs come with RepliBuild and that the system's copy is the fallback.
+- **Running a C++ wrapper** needs neither `clang++` nor the system LLVM on Linux (the deployment page already said so); on Windows `libJLCS.dll` needs MSYS2's LLVM, and the table says so.
+- **`llc`** compiles a wrapper's stubs ahead of time (`aot_thunks = true`, and every Rust crate's `wrap`) and was named nowhere. It is now in the table and in the list of names looked up on `PATH`; without it the stubs are compiled at load. The Rust page names a missing `llc` as the usual reason for `thunks: not compiled ahead of time`.
+- **`c++filt`** comes with RepliBuild and is in the binutils row.
+- **Settings:** `REPLIBUILD_TOOLS` also orders `c++filt` and `llvm-dwarfdump`, and for the C linker `system` means the compiler's default linker; `REPLIBUILD_TOOL_<NAME>` also takes `CXXFILT`, `LD_LLD`, `CARGO` and `RUSTC`.
+- **Reading the report:** the sample shows the path line printed under each program, and the groups table has the Rust group.
+
+Docs build (`julia --project=docs docs/make.jl`) passes with only the existing warnings. The stable site changes at the next tag.
+
+Not checked, and not claimed on the page: whether a system `llc` older than 23 reads the IR the prebuilt libJLCS (LLVM 23 inside) writes for ahead-of-time stubs.
+
+### 2026-11-25: libJLCS has the dialect's soname (dialect 3.0.1) (#150)
+
+- **Shipped:** the library's soname is `libJLCS.so.<ABI_VERSION>` and its file `libJLCS.so.<VERSION>`, set by the dialect's CMake after `add_llvm_library`. `open_thunks_library` refuses a thunks library that brought another libJLCS into the process. Dialect 3.0.1, release `jlcs-v3.0.1`; both recipes install LLVM's licence.
+- **Found:** a thunks library linked against a libJLCS of another soname loads the old file as a second copy, silently; five Hub packages on the dev box did. The stray tag `jlcs-v4.5.0` is deleted.
+- **Needs:** AOT packages wrapped again after the library changes; a local build made again with `src/mlir/build.sh`.
+- **Tests:** `test_jlcs_soname.jl` (unit), `test_jlcs_soname_live.jl` (dev).
+
+### 2026-11-24: a reference to a smart pointer takes the bytes one is returned as (#149)
+
+- **Shipped:** a reference parameter to a `std::shared_ptr` or `std::unique_ptr` takes its typed pointer or a `Ref` of the bytes a by-value return gives (`_value_ref_bytes`). A pointer or reference return to a record named with a function type is typed (`_typed_pointer_return` reads a function pointer's `(` outside the template arguments).
+- **Found:** made `::Any`, the reference took any pointer, and a `@cfunction` pointer passed for a `std::function&` was read as the object and killed the process; the position stays typed.
+- **Tests:** `test_placeholder_references.jl` (unit), `test_placeholder_references_live.jl` (dev, fixture `test/placeholder_refs_test/`). `docs/updates/CPP_TYPE_MATRIX.md` re-measured.
+
+### 2026-11-24: the type matrix measured again after the by-value fixes (#148)
+
+- **Shipped:** `docs/updates/CPP_TYPE_MATRIX.md` re-measured on main: 191 cases, none of which kills the process. The `function` probe library hands out a `std::function` it owns, so a by-value and a by-reference pass are measured.
+- **Found:** a `std::function*` the library returns is `Ptr{Cvoid}` and is not taken where a `const std::function&` is declared, the same defect as a smart pointer's reference; a pointer of the declared type made by hand works.
+- **Tests:** none added; `test_cpp_type_matrix_tool.jl` covers the changed family.
+
+### 2026-11-23: by-value returns of `std::vector<bool>` and `std::unique_ptr<T[]>` (#147)
+
+- **Shipped:** a container's by-value size comes from the DWARF, then from the table (`stl_value_bytes`), and the table answers 40 for `vector<bool>`. A record is named by what is outside its template arguments (`_by_value_record_name`), so one with a pointer, reference, array or function type in its arguments keeps its by-value facts. A record taken by value through the caller's object's address with no layout (a `std::function`) is converted like any pointer. `std::vector<bool>` gets no `CppVector` factory.
+- **Found:** `std::vector<bool>` returned by value was built 40 bytes long in a 24-byte buffer. `std::unique_ptr<T[]>` and `std::shared_ptr<T[]>` were returned in registers while the callee wrote through an argument register. A class with a destructor named with a pointer was returned and passed in registers. A class template instantiated on a pointer type is spelled two ways and gets no copy-constructed temporary (open).
+- **Tests:** `test_template_arg_records.jl` (unit), `test_template_arg_records_live.jl` (dev, fixture `test/tmplarg_records_test/`); one assertion of `test_by_value_crossing.jl` pinned the old name rule and is corrected.
+
+### 2026-11-23: a type matrix for the C++ standard library (#146)
+
+- **Shipped:** `test/tools/cpp_type_matrix.jl` and 22 probe libraries. For each standard-library type it answers whether Julia can make one, pass one by value and by reference, and read one back, by building the library, wrapping it and calling the wrapper. `docs/updates/CPP_TYPE_MATRIX.md` is the first measurement.
+- **Found:** values that point into themselves (`list`, `map`, `set`, `unordered_map`, a short `std::string` inside a record, wide strings) are not valid after a by-value return; `std::vector<bool>` returned by value overruns its buffer; `std::unique_ptr<T[]>` is returned without its hidden pointer; nothing ends a value returned by value; `std::function`, `std::variant` and `std::istream` by reference are bound with nothing to pass; a smart pointer by reference refuses `Ref` of its bytes. None is fixed here.
+- **Tests:** `test_cpp_type_matrix_tool.jl` (unit): every family is whole, a probe's lines are read back as written, a probe that dies is resumed from the next case, the table loses no case.
+
+### 2026-11-23: a Julia string is refused at a `char*` the function may write into; `long double` documented (#145)
+
+**For the release notes:** a C or C++ function parameter declared `char *` (not `const char *`) no longer accepts a Julia `String`, `SubString`, `Symbol` or `codeunits(s)`: the function may write into it, and a Julia string must not change. Pass a byte buffer instead, for example `buf = Vector{UInt8}("text\0")`, and read the text back with `GC.@preserve buf unsafe_string(pointer(buf))`. A `Vector{UInt8}`, `Ptr`, `Ref` and `C_NULL` pass as before, and `const char *` still takes a `String`. Takes effect on a re-wrap.
+
+**Shipped.**
+- `Wrapper._points_to_writable_char`: a pointer to plain `char` whose pointee is not `const`, read off the spelling before the last `*` (`FunctionGen._strip_top_cv` drops a leading `const`, so `_points_to_plain_char` alone cannot tell).
+- Every `ccall` path binds such an argument through `JITManager.char_buffer_arg` (GeneratorC, GeneratorCpp's `ccall` path and the `[wrap.varargs]` fixed parameters, all through `_cstring_param_arg`); Tier 2 tells `pointer_arg` the new pointee `JITManager.CharBuffer` (`_pointer_arg_type`).
+- A `String`, `SubString`, `Symbol` or `codeunits` of a string is an `ArgumentError` naming what to pass:
+  > a `String` cannot be passed where C takes a `char *` it may write into (not `const char *`): a Julia string is immutable and may be shared (a string literal is one object for every call), and the function would change it in place. Pass a byte buffer it can write into, NUL-terminated and as large as the function needs, for example `buf = Vector{UInt8}("text\0")` or `buf = zeros(UInt8, 256)`, and read the text back with `GC.@preserve buf unsafe_string(pointer(buf))`.
+- Everything else passes exactly as `cstring_arg` passes it, so every such function stays callable. On Tier 2 a `char*` keeps refusing what it refused before (an object, a `Vector{Float64}`, an integer) with the same `MethodError`.
+- The refusal is out of line (`@noinline _refuse_string_at_char_buffer`), as `_refuse_embedded_nul` is: a wrapper compiled for a `Ptr` or an integer beside the buffer has no GC frame, and one for a `Vector{UInt8}` has exactly what the `const char*` conversion already gave it (the longjmp rule; `test_cstring_arg_roots.jl` reads `code_llvm`).
+- `const char*` is unchanged, the NUL rule included. A `char* const` parameter (the pointer `const`, the `char` writable) is a buffer too; spelled `char *const`, `_strip_top_cv` does not read it, so it is no C string to `_points_to_plain_char` and stays as it was. No Hub parameter is spelled either way.
+- `docs/src/calling.md`: the Strings section states the rule with a run example (`upcase(buf)`, `copy_name(out, length(out))`), the type table and "What a pointer argument accepts" say which `char*` takes what, and a new `long double` section says what a call does today (the `ABI Safety Trap` error) and what to do instead: `[wrap] exclude_symbols`, or that plus a `[wrap.macros]` entry of the same name with `double` types, which RepliBuild compiles into a small converting function (run: `mx_half(3.0) == 1.5`). The design note under "Not Yet Built" in `CLAUDE.md` is unchanged.
+
+**Found.** Before, on `main`: `f() = (s = "abc"; M.upcase(s); s)` returned `"ABC"`, and a second call found the literal already `"ABC"` before `upcase` ran: the function had rewritten the string literal compiled into `f`. `t = "hello"; u = t; M.upcase(t)` left `u == "HELLO"`.
+
+**Hub.** Read-only over every package's `compilation_metadata.json`: 155 C functions take a non-`const` `char*` (156 parameters, 17 of 30 C packages: lz4 51, curl 29, mpack 28, quickjs 10, miniaudio 8, argon2, glfw and raylib 4, libvterm and micropython 3, cjson, libjpegturbo, sqlite and sundials 2, lua, miniz and zlib 1), and 64 C++ functions (68 parameters: tinyxml2 21, imgui 16, llama.cpp 13, fmt 9, bullet3 2, jolt, onednn, pugixml 1). Nearly all are output buffers (`dst`, `buf`, `zBuf`, `pBufferOut`) or functions that edit in place (`cJSON_Minify`).
+- **Hub call sites changed: none.** Every Hub script line that calls one of these functions (46 lines in 11 packages: lz4 25, argon2 4, cjson 4, mpack 3, libvterm 2, miniz 2, llama.cpp 2 in its example `generate.jl`, curl, imgui, sundials and zlib 1) already passes a byte buffer, a `pointer` of one, or `C_NULL`; none passes a `String` or `codeunits`.
+- **Still working:** the ten packages whose tests call such functions were re-wrapped with this branch (`test/tools/hub_sweep.jl --rewrap`, which saved each `julia/` first) and every test passed: argon2 test_deep 86/86, cjson 809/809, curl 243/243 and test 30/30, imgui 202/202 and test 96/96 (thunks library present), libvterm 46/46, lz4 323/323, miniz 173/173, mpack 172/172, sundials test 141/142 with its own `@test_broken`, zlib 271/271. No source was fetched again. The saved `julia/` folders were then put back (`--restore`), so the Hub's wrappers are the 4.6.0 ones it had; no Hub file was edited.
+
+**Tests.**
+- `test/test_cstring_params.jl` (unit): the writable spellings, the conversion each path binds (`_cstring_param_arg`, the varargs fixed parameters), the refusals and their message for every kind of string on both `char_buffer_arg` and `pointer_arg(CharBuffer, …)`, everything else passing unchanged, and Tier 2's `_pointer_arg_type`.
+- `test/test_tier2_pointer_args.jl` (unit): its `_pointer_arg_type` table said `char*` is `Cstring`; it is `CharBuffer` now, and `const char* const` stays `Cstring`.
+- `test/test_cstring_arg_roots.jl` (unit): `code_llvm` of the generator's own conversion inside the `ccall` shape it emits: no GC frame for a `Ptr` or an integer, nothing beyond the `const char*` baseline for a `Vector{UInt8}`, and the `String` path a call followed by `unreachable` with no allocation.
+- `test/test_cstring_params_live.jl` (dev): `cs_upcase` (C), `cpp_upcase` (C++ `ccall`) and `thunk_upcase` (Tier 2), each given a `String`, a `SubString`, a `Symbol` and two kinds of `codeunits` (all refused, the literal unchanged afterwards), a byte buffer, an `Int8` buffer, a pointer and a `Ref` (all written); `cs_copy`'s `dst` refuses a `String` too.
+- Negative check: `_points_to_writable_char(c_type::AbstractString)` returning `false` fails 10 of the unit file's 126 checks and 35 of the live test's 128.
+
+**Verified** on Linux x86-64 (Julia 1.13.4, system LLVM/MLIR 23.1.5): `runtests.jl` green; `unit.jl` green on 1.13 and on 1.14.0-beta1 (10,719 pass each, on the final commit); `devtests.jl --changed` green (5,798 pass, 72 jobs) on the commit before the last, which changed only `test_tier2_pointer_args.jl` (a unit file whose table said `char*` is `Cstring`) and `CLAUDE.md`. **Not verified:** Windows and AArch64 (CI only); the change is host-independent text and Julia-side conversion.
+
+### 2026-11-23: `clean` keeps downloaded sources unless a person says to delete them (#144)
+
+- **Shipped:** `clean(toml)` keeps the sources a project downloaded. At an interactive prompt on a terminal it asks whether to delete them too, and only `y` deletes; in a script nobody is asked and they stay, with a line saying how to delete them. `deps = true` deletes without asking, `deps = false` keeps without asking. `build(toml; clean = true)` always keeps them.
+- **Found:** a bare `clean(toml)` and `build(toml; clean = true)` both deleted `.replibuild_cache/deps/`, so the next build downloaded unchanged sources again. The upgrade notes recommend `build(toml; clean = true)`, and nine Hub `test.jl` scripts called a bare `clean`.
+- **Tests:** `test_clean.jl` (unit); `test_graph_mode_live.jl` now asserts that a bare `clean` keeps a fetched project and `deps = true` removes it.
+
+### 2026-11-23: thread-local globals read the calling thread's instance (#143)
+
+**Shipped.**
+- The build reads which variables are thread-local off the linked IR (`Compiler._thread_local_definitions`: `@x = thread_local global`, any linkage another module can name). That is the same statement on every target: `nm` prints `D`/`B` for such a symbol, `readelf --dyn-syms` types it `TLS` on ELF only, and clang writes no DWARF location for one on COFF. The metadata marks each such global `thread_local`.
+- A new step 4c in `compile_project` compiles one exported function per thread-local global into the library, `replibuild_tls_<symbol>`, returning the calling thread's address (`_tls_accessor_plan`, `_tls_unit_text`; the unit is `replibuild_tls.c`/`.cpp` in the build cache). The unit declares each variable itself, in its namespace, with an incomplete type of its own (`struct replibuild_tls_opaque`), so it needs no header, and the compiler computes the address: `__tls_get_addr`, the TEB, and for C++ the variable's wrapper function, which runs a dynamic initializer in a thread that has not used the variable yet. The compiled unit's IR must name each symbol (`_tls_rows_checked`). A library that does not build with the unit is built without it, and every row is refused with the linker's line. The metadata is extracted a second time only when a unit was linked: the first extraction already plans, and writes each refused row's reason, so a library whose thread-local globals are all refused (or that has none) costs nothing more.
+- Both generators call the accessor on every use (`Wrapper._thread_local_global_chunk`, one derivation). `<name>_ptr()`'s docstring says the address is valid on the calling thread only, and that a task can move to another thread where it yields. A thread-local global with no accessor gets `<name>()`/`<name>_ptr()` that raise an error naming the reason (`tls_refused` in the metadata): a static `thread_local` data member (no unit can declare it outside its class; the metadata now marks static members `record_member`), a variable the library does not export, and a graph-mode library (no step 4c).
+- `wrap` reports `N thread-local global(s), read in the calling thread through an accessor` and names the ones that refuse.
+- C++'s `_ZTH<x>` ("TLS init function") and `_ZTW<x>` ("TLS wrapper function") are no longer listed as API functions; the first was wrapped as a stub that refused for want of debug information. `replibuild_tls_*` are the globals' accessors, not functions of the module.
+- On PE the accessors are `dllexport` (as the macro shims are) and `_pe_export_intent` counts them as ours, so a library that relied on auto-export keeps it.
+
+**Found.** Reproduced on `test/tls_global_test` before the change, Julia 1.13, two threads, the main thread calling first:
+- C: on another thread `tls_counter_ptr()` was the main thread's address (`0x…356ae220` against the library's `&tls_counter` `0x7fc8…0830`); `tls_counter()` read the main thread's 100, not 7; a write through `tls_counter_ptr()` on that thread changed the main thread's value to 55.
+- C++: `cfg_depth_ptr()` was the first thread's instance; `dyn()` (a `thread_local` initialized by a call) read 0 on a new thread, its initializer never run; `Slot_n_ptr()` (a static member) answered silently.
+
+After: every case passes, `dyn()` reads its initialized value on a fresh thread, and `Slot_n()`/`Slot_n_ptr()` refuse with "it is a static data member, which can be declared only inside its class".
+
+**Reaches a package on a rebuild**, not a re-wrap: the mark and the accessor are made by the build. Metadata without `thread_local` (built before this) keeps today's `cglobal` accessors. An ingested library has no IR to read and cannot be added to, so its thread-local globals keep `cglobal` too (listed under Not Yet Built).
+
+**Names.** No name changes. Removed: the `_ZTH…` stubs, which could never be called (`docs/src/support.md`: "when it never worked"). The accessors of a static `thread_local` member keep their names and now refuse where they used to return the first caller's instance.
+
+**Hub.** No change expected. Read-only over every Hub package's built library (`readelf --dyn-syms`, symbols of type `TLS` that are defined) and its `compilation_metadata.json`: no C or C++ package binds a thread-local global (libjpegturbo's one TLS symbol is a promoted static, `__rb_libjpegturbo_errStr`, not in its globals; rustlibm's and rustsemver's six are Rust's standard library, and the Rust front end does not take this path), and no package's metadata has a `_ZTH`/`_ZTW` function row.
+
+**Tests.**
+- `test/test_tls_globals.jl` (unit): the IR read on clang 23's lines for x86-64 Linux, `-fvisibility=hidden` and x86_64-w64-windows-gnu; the plan (C and C++, refusals); the unit's text; the IR check; the metadata marks; `_is_tls_helper`; both generators' text, loaded; the global drop through the accessor.
+- `test/test_tls_globals_live.jl` (dev): builds `test/tls_global_test` as C and as C++, wraps it, and runs `probe.jl` in a child started with `--threads=2`, comparing each accessor with the library's own `&variable` on a thread other than the first caller's.
+- `test/test_cpp_globals.jl`: `record_member` on real DWARF 4 and 5 dumps.
+- Negative checks, each with its exact method signature: `_thread_local_definitions(ir_files)` returning an empty set fails 12 and errors 6 of the live test's 34; `_is_thread_local_global(entry) = false` fails 11 live and 16 unit checks.
+
+**Verified** on Linux x86-64 (Julia 1.13.4, system LLVM/MLIR 23.1.5): `runtests.jl` green and `unit.jl` green (10,470 pass) on 1.13, `unit.jl` green (10,470 pass) on 1.14.0-beta1, `devtests.jl --changed` green (7,012 pass, 86 jobs), all on the final commit. **Not verified:** Windows (the accessors' `dllexport` and export-gate path never ran on a Windows host; CI's Windows cells run no compiler) and AArch64 (CI only).
+
+**Not Yet Built** (logged in `CLAUDE.md`): accessors for a static `thread_local` data member (the unit would need the class's definition), for a graph-mode library, and for an ingested library.
+
+### 2026-11-23: a function that takes its struct's field-constructor calls moves to `name_` (#142)
+
+**Shipped.**
+- Julia gives `struct pair; a::Cint; b::Cint; end` two constructors, `pair(::Cint, ::Cint)` and the converting `pair(a, b)`. The library function's method, `pair(::Union{Integer, Base.Enum}, …)` in C and `pair(::Integer, ::Integer)` in C++, is more specific than the converting one, so `pair(1, 2)` called the C function and `pair(Cint(1), Cint(2))` built the struct. No text defines a method twice (the field constructor is implicit), so neither `_assert_no_duplicate_methods` nor `NameScreen._constructor_clashes` saw it.
+- The name screen now moves a kept function with a method of as many positional arguments as a struct of its name has fields (`NameScreen._field_constructor_clashes`, reason `:field_constructor`), through the mechanism that already moves a function beside a type's zero-initializer: the function becomes `pair_`, the type keeps `pair(…)`, and the wrap's `names:` report says why. A varargs method that can take that many arguments counts.
+- Only where the clash is real (`_field_constructor_arities`): a struct with no inner constructor (one turns Julia's off) and at least one field that is not `NTuple{N, UInt8}`. A byte blob, a bitfield record and a union are built from their bytes, which no function argument the generators type takes, so a function beside one keeps its name, and so does a method of another arity. Both generators; the screen reads the text either one writes.
+- `docs/src/calling.md`'s table of renamed names has the new row.
+
+**Found.** Reproduced on the new `test/field_ctor_shadow_test` before the change (C and C++): `pair(3, 4)` returned the `Int32` 34 from the C function, so `pair_sum(pair(3, 4))` was a `MethodError`; `pair(Cint(3), Cint(4))` built the struct.
+
+**Names (`docs/src/support.md`).** This moves a wrapper name: the function `pair` becomes `pair_`. The rule keeps an old name working unless it "never worked", and one call cannot keep both meanings: under `pair`, the function was reached only for arguments that are not exactly the field types, so `pair(get_a(), get_b())` with two `Cint`s from the library built a struct where a C caller meant the function, and the struct's own `pair(1, 2)` never built a struct. This follows the existing invariant that a type's constructor keeps its name over a function of that name. **Hub count: 0 functions move.** Read-only over the Hub's 4.6.0 wrappers (the new rule run on each wrapper's text) and over every package's `compilation_metadata.json` (a free function named like a record with as many parameters as the record has members): 4 functions share a name with a record (clipper2's `RectClip64` and `RectClipLines64`, llama.cpp's `ggml_backend_graph_copy`, sqlite's `sqlite3_trace`), and none has as many parameters as the record has fields.
+
+**Tests.**
+- `test/test_type_name_collisions.jl` (unit): the screen's verdict on a toy text (the move, the generation after it standing, the report line, the loaded module building the struct from `pair(1, 2)`), a varargs method, `_field_constructor_arities` (field struct, padded struct, bitfield record, union, byte blob, inner constructor, no field), `_signature_arity`, and both generators on synthetic metadata with `pair`, a bitfield record, a union, a byte blob and another arity. The existing case "a method of another signature" was a one-field struct beside a one-argument function, which is this defect; it now uses another arity.
+- `test/test_field_ctor_shadow_live.jl` (dev): builds `test/field_ctor_shadow_test` as C and as C++ in a temporary copy, wraps it and calls it from a child: `pair(1, 2)`, `pair(Cint(1), Cint(2))` and `pair(Int8(1), UInt16(2))` are the struct the library reads, `pair_(1, 2)` is the function, and the bitfield, union, packed and other-arity functions keep their names.
+- Negative check: `_field_constructor_clashes(sc::_NameScreen, uses::_NameUses, text::AbstractString)` returning an empty set fails 10 of the live test's 24 (C and C++: `pair_sum(::Int32)`, `pair_` undefined) and fails the unit file at its new testset.
+
+**Verified** on Linux x86-64 (Julia 1.13.4, system LLVM/MLIR 23.1.5): `runtests.jl` green, `unit.jl` green (10,437 pass) on 1.13, `unit.jl` green (10,437 pass) on 1.14.0-beta1, `devtests.jl --changed` green (6,998 pass, 86 jobs). A wrapper change only: reaches a package on a re-wrap. **Not verified:** Windows and AArch64 run in CI only (the change is text-level and host-independent).
+
+### 2026-11-23: the Hub sweep is one command, and nothing pulls unchanged sources (#141)
+
+- **Shipped:** `test/tools/hub_sweep.jl <hub>`: per package it saves `julia/`, rebuilds from the sources already there (`clean(deps = false)`, `build`, `wrap`), runs every `test_deep*.jl` and `test.jl`, checks the generator stamp, the compiled thunks library and that no source was fetched again, and writes one table. A rebuild that leaves no wrapper gets its saved folder back. A test script that calls `clean` is not run and fails its package. `--verify`, `--rewrap`, `--plan`, `--resume`, `--restore`.
+- **Found:** nothing in the engine: the resolver already fetches only when a pin is new. The pulls came from a bare `clean` in nine Hub `test.jl` scripts, which deleted the checkout on every run.
+- **Tests:** `test_hub_sweep_tool.jl` (unit), `test_hub_sweep_live.jl` (dev, a three-package Hub made in a temporary directory, one with a git dependency).
+
 ## v4.6.0 (2026-11-21)
 
 Version 4.5.1 → 4.6.0; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
