@@ -138,3 +138,78 @@ end
         @test_throws ErrorException RepliBuild.JITManager._invoke_call(C_NULL, Base.RefValue{Any}, Ptr{Cvoid}[])
     end
 end
+
+# A byte blob's getters, called from compiled code (2026-11-29). Each read the
+# blob's bytes as `pointer_from_objref(Ref(x._data))` under `GC.@preserve x`,
+# so the `Ref` it read through was preserved by nothing. Where `x._data` (a
+# call of the same `getproperty`) infers as a Union, which it does once a
+# member is a mutable record, compiled code read a dead stack slot: box2d's
+# `b2ClipVertex.v` was garbage from any function and right at top level, on
+# Julia 1.13 and 1.14 both. The shapes below are that record and the one
+# test/identifier_names_test found it with.
+@testset "C++ byte blobs: a getter reads through a reference it holds" begin
+    dir = mktempdir()
+    write(joinpath(dir, "replibuild.toml"), """
+    [project]
+    name = "cppblobread"
+    root = "$(escape_string(dir))"
+    [wrap]
+    language = "cpp"
+    [types]
+    strictness = "warn"
+    allow_unknown_structs = true
+    [cache]
+    enabled = false
+    """)
+    cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+    union4 = Dict{String,Any}("kind" => "union", "byte_size" => "0x4",
+                              "members" => Any[_mm("i", "Cint", "int", "0x0", 4), _mm("f", "Cfloat", "float", "0x0", 4)])
+    meta = Dict{String,Any}(
+        "functions" => Any[], "globals" => Dict{String,Any}(),
+        "struct_definitions" => Dict{String,Any}(
+            "U" => union4,
+            "P" => _mrec(8, _mm("px", "Cfloat", "float", "0x0", 4), _mm("py", "Cfloat", "float", "0x4", 4)),
+            # box2d's b2ClipVertex: a record and a union.
+            "Clip" => _mrec(12, _mm("v", "P", "P", "0x0", 8), _mm("id", "U", "U", "0x8", 4)),
+            # The identifier fixture's `keeps`: an int and a union.
+            "Keeps" => _mrec(8, _mm("n", "Cint", "int", "0x0", 4), _mm("zero", "U", "U", "0x4", 4)),
+        ))
+    libref = abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
+    res = _MW.generate_introspective_module_cpp(cfg, libref, meta, "CppBlobRead",
+                                                _MW.create_type_registry(cfg), true)
+    code = String(res isa Tuple ? res[1] : res)
+
+    # The definitions of the four types and the two getters, from the parsed module.
+    body = first(e for e in Meta.parseall(code).args if e isa Expr && e.head === :module).args[3]
+    tname(e) = (n = e.args[2]; n isa Expr && n.head === :(<:) ? n.args[1] : n)
+    getter_of(e) = e isa Expr && e.head === :function && e.args[1] isa Expr && e.args[1].head === :call &&
+                   e.args[1].args[1] == :(Base.getproperty) && e.args[1].args[2] isa Expr ?
+                   e.args[1].args[2].args[2] : nothing
+    defs = Any[]
+    for e in body.args
+        e isa Expr || continue
+        (e.head === :struct && tname(e) in (:U, :P, :Clip, :Keeps)) && push!(defs, e)
+        getter_of(e) in (:Clip, :Keeps) && push!(defs, e)
+    end
+    @test count(e -> e.head === :struct, defs) == 4
+    @test count(e -> e.head === :function, defs) == 2
+    # Nothing reads through a reference it does not hold.
+    @test !occursin("pointer_from_objref(Ref(", code)
+    M = Module(:CppBlobRead)
+    foreach(e -> Core.eval(M, e), defs)
+    Core.eval(M, :(read_v(c) = c.v))
+    Core.eval(M, :(read_id(c) = c.id))
+    Core.eval(M, :(read_n(k) = k.n))
+    Core.eval(M, :(read_zero(k) = k.zero))
+
+    clip_bytes = (reinterpret(NTuple{8,UInt8}, (1.5f0, -2.25f0))..., 0x2a, 0x00, 0x00, 0x00)
+    c = Base.invokelatest(M.Clip, clip_bytes)
+    v = Base.invokelatest(M.read_v, c)
+    @test (v.px, v.py) === (1.5f0, -2.25f0)
+    @test getfield(Base.invokelatest(M.read_id, c), 1) == (0x2a, 0x00, 0x00, 0x00)
+    k = Base.invokelatest(M.Keeps, (0x07, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00))
+    @test Base.invokelatest(M.read_n, k) === Cint(7)
+    @test getfield(Base.invokelatest(M.read_zero, k), 1) == (0x09, 0x00, 0x00, 0x00)
+    # And at top level, where it always was right.
+    @test Base.invokelatest(getproperty, k, :n) === Cint(7)
+end
