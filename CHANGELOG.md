@@ -4,6 +4,96 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
+## v4.5.3 (2026-11-29)
+
+Version 4.5.2 → 4.5.3; Julia compat `1.12` (the pkg, unit and dev suites ran
+on 1.12.7; on 1.13.4 the pkg suite and the ported tests). A patch release of
+the Julia 1.12 line: the fixes `main` made after 4.5.2 that turn a
+wrong call into a right one or into a stated refusal, each confirmed on 4.5.2
+with Julia 1.12 before it was ported (two exceptions, said where they are: a
+getter whose wrong read was never seen, and the Windows flag, which was
+confirmed on Linux by giving the build what Windows gives it). No working
+call, wrapper name or API changes, except for three things a caller can see:
+
+- `create_std_vector_bool()` is no longer generated for a `std::vector<bool>`
+  listed in `[types] templates`: it stored wrong bits and read a proxy as an
+  address.
+- A C function taking by value a record whose last eight bytes are padding
+  alone is refused in every position. With no integer argument after it such
+  a call gave the right value before (measured: `one_tail(x)` 23 where
+  `tail_then_int(x, 7)` gave 230 for 237).
+- A C++ function taking a `std::function` by value was a refusal and, after
+  a rebuild, takes a pointer to one.
+
+What a package needs to pick this release up:
+
+- **libJLCS built again** for the stack-slot fix (#163). `Pkg.update` builds
+  it in the new package directory; a developed checkout runs
+  `src/mlir/build.sh`. A JIT wrapper is right from then on; a wrapper with a
+  compiled thunks library (`aot_thunks`) needs a re-wrap.
+- **A re-wrap** for the getters (#165, #167), the C refusals (#161) and a
+  `std::vector<bool>` returned by value (#147): its size was in the metadata
+  already, and the wrapper did not ask for it.
+- **A rebuild** (delete `.replibuild_cache/project_hash`) for the rest of
+  #147: `std::unique_ptr<T[]>`, `std::shared_ptr<T[]>`, a class template
+  named with a pointer type, and `std::function` by value. Their facts are
+  written at build time, and until then each is what it was.
+- **On Windows** every source is compiled once more: the compile fingerprint
+  moves with the DWARF version (#154).
+
+Deliberately not ported, and fixed only on the 4.6 line (4.6.1):
+
+- The C++ generator's half of the padding work (#166): a C++ wrapper's
+  `noexcept` function, or its `[wrap.varargs]` function, taking
+  `struct { float a; double b; }` by value is still a wrong call on this line
+  (measured on 4.5.3: 0.0 for 17.5, and a segmentation fault). A function
+  that is not `noexcept` goes through its thunk and is right.
+- Leaving the padding fields out of a C struct so that such a call is right
+  (#164): it changes a struct's field list. On this line the call is a
+  refusal.
+- A thread-local global read from a thread other than the first to read it
+  (#143).
+- A C++ object returned by value is still its bytes, moved, and nothing ends
+  it (#153, ownership).
+- A Julia string at a `char*` that is not `const` (#145), `clean` keeping
+  downloaded sources (#144), a function named like its struct beside the
+  struct's field constructor (#142), a reference to a smart pointer taking
+  the bytes one is returned as (#149), the soname of libJLCS (#150), the
+  parameter-name and identifier rules (#159, #160, the rest of #165), and
+  the rest of the Windows run (#154).
+
+The sections below are one per ported fix, newest first.
+
+### 2026-11-29: a register-class record's stack slot covers the record (#163, ported 2026-11-29)
+
+- **Shipped:** `coercionSlotType` in the dialect's lowering sizes the stack slot a by-value record crosses a thunk through from the record as well as from its registers. A slot that already covered its record is byte for byte what it was. Needs libJLCS built again; a compiled thunks library keeps the old code until its package is wrapped again.
+- **Found:** on x86-64 SysV a record can be longer than its registers, since an eightbyte no member is in has no class: `struct { int a; char b[3]; char c; int : 7; }` is twelve bytes in one register, and a record aligned to 16 holding one `double` is sixteen in one. Confirmed on 4.5.2: the lowered module stored `%tail` (12 bytes) whole into a slot of `i64` three times and `%al` (16 bytes) into a slot of `double` twice, so the store ran past the slot over whatever the backend had put above it. On main it showed as a caller that crashed on one CI cell of four.
+- **Tests:** `test_register_slot_live.jl` (dev), which reads the module's LLVM IR: every record stored whole into a stack slot, or loaded whole from one, fits in it.
+
+### 2026-11-29: C++ getters read through a reference they hold (#165 and #167, ported 2026-11-29)
+
+- **Shipped:** every getter of a C++ byte-blob struct, and a bitfield record's getter for a member that is not a bitfield, binds a `Ref` of the bytes to a local, preserves that local and takes the bytes with `getfield`, as the setters already did. A wrapper gets them on a re-wrap and nothing else in it changes.
+- **Found:** the blob getters read `pointer_from_objref(Ref(x._data))` under `GC.@preserve x`, which preserves nothing the pointer points into, and `x._data` is a call of the same `getproperty`, which infers as a Union once a member is a mutable record. Confirmed on 4.5.2 with the generated getters called from compiled functions: a blob holding a record and a union read `(0.0f0, 0.0f0)` for `(1.5f0, -2.25f0)` and 2987 for 7 on Julia 1.12, and other garbage on 1.13. At top level both were right, which is where every earlier check ran (box2d's `b2ClipVertex.v` is that shape). The bitfield record's getter read `pointer(collect(s._data))`, an array nothing held once `pointer` had returned; no wrong value was read from it on 4.5.2 or on main, and it is ported as the same unsound read.
+- **Tests:** `test_cpp_mutable_records.jl` (unit): two blobs of that shape and a bitfield record with four plain members, their generated getters evaluated in a scratch module and called from compiled functions.
+
+### 2026-11-28: a small record whose padding C passes in another register, or in none, is a refusal (#161, ported 2026-11-29)
+
+- **Shipped:** `_c_padding_misstated` compares the padding the C generator wrote as bytes with the record's eightbyte classes from its DWARF facts; a call that crosses such a record by value is an ABI Safety Trap that says why, on both of GeneratorC's emission paths, on SysV at 16 bytes or less. A named union by value takes a byte blob's verdict. A returned record whose spare eightbyte is padding alone is called as before. The struct's fields do not change. A re-wrap.
+- **Found:** `struct fd { float a; double b; }` is two SSE eightbytes to C. The generator's struct holds the four bytes between the members as `_pad_0::NTuple{4, UInt8}`, and `ccall` classes an eightbyte from every field in it, so the float went in a general register. Confirmed on 4.5.2 through a plain `ccall`, with no error: `take_fd(fd(1.5, 2.5))` gave 5.28e-315 for 17.5, `give_fd(1.5, 2.5)` came back `(-8.86e23, 5.28e-315)`, `take_df` gave 15.0 for 17.5, `take_tail(tail(1), tail(2, 3))` gave 100 for 123 (a record whose last eight bytes no member is in passed one register too many), a `union { float f; double d; }` by value gave 0.0 for 5.0, and the variadic `take_fd_and` was a segmentation fault.
+- **Tests:** `test_padding_class.jl` (unit, the rule and the generator's text under each convention), `test_padding_class_live.jl` (dev, fixture `test/padding_class_test/`, as C and as C++, called from a child).
+
+### 2026-11-28: a Windows compile asks for DWARF 5 (#154's DWARF part, ported 2026-11-29)
+
+- **Shipped:** `ConfigurationManager.dwarf_version_flags` puts `-gdwarf-5` after the project's flags on Windows unless they name a DWARF version, in `get_compile_flags` (so in the compile fingerprint) and in GraphBuild's `_compile_args`. Other hosts keep their default. Nothing else of #154 is ported.
+- **Found:** clang's default for a mingw target is DWARF 4 (measured with clang 23.1.5), which has no `DW_AT_deleted`. No Windows host was available, so the 4.5.2 code was given `-gdwarf-4` on Linux: a deleted constructor was recorded `deleted: false`, and every declaration file came out as `0\t0\t<name>`, because this line reads a version 4 file table as version 5's. The forced unit then skipped every row as a header that does not compile: `test/inline_ctor_test` had 13 functions where the version 5 build has 18, without the four inline constructors and the default-argument entry point. So a Windows build on this line lost 4.5.1's forced inline constructors, member functions and default arguments.
+- **Tests:** `test_dwarf_version_flag.jl` (unit, both spellings of the host). Unit-verified only: the flag has not run on a Windows host on this line.
+
+### 2026-11-23: by-value returns: `std::vector<bool>`'s size, `std::unique_ptr<T[]>`'s hidden pointer (#147, ported 2026-11-29)
+
+- **Shipped:** a container's by-value size is the DWARF's, then the table's (`FunctionGen.stl_value_bytes`), and the table answers 40 for `vector<bool>`. A record is named by what is outside its template arguments (`Compiler._by_value_record_name`), so one with a pointer, reference, array or function type in its arguments keeps its `record_abi` facts. `std::vector<bool>` listed in `[types] templates` gets no `CppVector` factory. A `std::function` taken by value, which its facts now make callable, is spelled as a reference to the record (`_object_address_ctype`): this line has no `JITManager.pointer_arg`, so a `Ptr` or `Ref` of the record passes, as at a `const std::function&`, and anything else is a `MethodError`. Needs a rebuild.
+- **Found:** confirmed on 4.5.2, each case in a child of its own. `std::vector<bool>` returned by value was built 40 bytes long in a 24-byte buffer: two returns in a row, and a by-value parameter, were segmentation faults. `std::unique_ptr<int[]>` had no facts and was returned as eight bytes in a register while the callee wrote through an argument register: `std::bad_alloc`. `std::shared_ptr<int[]>` was a segmentation fault. A class with a destructor named `Holder<int*>`, returned by value, was built over the library's own data (its cells read `(7, 0)` after the call where they held `(5, 6)`), and taken by value it was a segmentation fault. With the name rule alone a `std::function` by value went from a refusal to a segmentation fault (its position took only a value of the empty struct its name is bound to), which is why its spelling is part of this port.
+- **Tests:** `test_template_arg_records.jl` (unit), `test_template_arg_records_live.jl` (dev, fixture `test/tmplarg_records_test/`). One assertion of `test_by_value_crossing.jl` pinned the old name rule.
+
 ## v4.5.2 (2026-11-22)
 
 Version 4.5.1 → 4.5.2; Julia compat `1.12` (tested on 1.12 and 1.13). A patch

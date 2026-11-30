@@ -23,6 +23,65 @@ registered release, which can be older than what is described here;
 - **On Windows**, build the JLCS dialect again: the new version lives in a new
   folder ([Install](install.md#The-JLCS-dialect)).
 
+## v4.5.3 (2026-11-29)
+
+**For Julia 1.12: fixes from the 4.6 line that make a wrong call right, or
+refuse it and say why. Nothing else changes.** Updating on Julia 1.12 installs
+it. Each problem was confirmed on 4.5.2 with Julia 1.12 first, except the
+Windows one, which was confirmed on Linux by compiling the way Windows does.
+
+- **A small C++ struct passed or returned by value could damage its caller's
+  stack.** A struct of 16 bytes or less that is longer than the registers it
+  travels in (twelve bytes with nothing in the last four, or a struct aligned
+  to 16 that holds one `double`) was written past the space its call stub had
+  for it. The call then crashed, or did not, depending on the machine.
+- **Reading a member inside a function could give garbage** for a C++ struct
+  that holds another struct and a union (box2d's `b2ClipVertex` is one). The
+  same read at the prompt was right, which is where it was always checked.
+- **`std::vector<bool>` returned by value crashed.** So did
+  `std::shared_ptr<T[]>`; `std::unique_ptr<T[]>` threw `std::bad_alloc`; and
+  a class template named with a pointer type (`Holder<int*>`) with a
+  destructor was built over the library's own data when returned, and
+  crashed when passed. All are called correctly now.
+- **A `std::vector<bool>` in `[types] templates` no longer gets
+  `create_std_vector_bool()`.** It stores bits, not `bool`s, and the Julia
+  collection made for it stored wrong values.
+- **A function taking a `std::function` by value** was refused. It now takes
+  a pointer to one the library gave you, typed as the wrapper's struct for
+  it (`Ptr{function_int_int}(p)`), like a function taking
+  `const std::function&`. Anything else is a `MethodError`.
+- **A C struct with padding beside a `float` or `double`, by value, gave
+  wrong numbers with no error.** `struct { float a; double b; }` is the
+  shape: `take(s)` returned garbage, and so did a returned one. On Linux
+  x86-64 such a call is now refused with a message that says why and to use
+  the function's pointer variant. The same goes for a union holding a
+  `float` or `double` in eight bytes of its own, and for a struct whose last
+  eight bytes hold no member. The struct's fields are what they were, and
+  everything through a pointer works as before.
+- **On Windows, a build now asks the compiler for version 5 of its debug
+  information (`-gdwarf-5`)** unless your flags name a version. With the
+  compiler's default there, the constructors, member functions and default
+  arguments that 4.5.1 adds for header-only classes were left out. This one
+  was not run on a Windows machine for this release.
+- **After updating:**
+  - The call-stub library (the JLCS dialect) has to be built again for the
+    first fix. `Pkg.update` builds it with the new version; in a developed
+    checkout run `src/mlir/build.sh`. A wrapper whose call stubs are
+    compiled ahead of time (`aot_thunks = true`) is then generated again
+    with `wrap(toml)`.
+  - Run `wrap(toml)` for the member reads, the C refusals and
+    `std::vector<bool>`.
+  - Rebuild and then run `wrap(toml)` for the smart pointers to arrays, the
+    class templates named with a pointer type and `std::function`: delete
+    `.replibuild_cache/project_hash` and run `build(toml)`, or run
+    `build(toml; clean=true)`.
+  - On Windows every source file is compiled once more.
+- **Not in this release.** These are fixed in 4.6.1, which needs Julia 1.13:
+  a C++ function declared `noexcept`, or a variadic one, that takes such a
+  padded struct by value still gets wrong numbers or crashes; a thread-local
+  global read from a second thread; and a C++ object returned by value is
+  still a copy of its bytes that nothing destroys.
+
 ## v4.5.0 (2026-11-14)
 
 **Every C++ wrapper must be generated again, and the project is rebuilt for
