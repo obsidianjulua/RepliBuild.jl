@@ -1479,6 +1479,31 @@ the test named when you touch the area.
   the STL-size fallback in `generate_function_thunks` never measures the
   container behind a reference (`path::native()` returned a stack slot).
   (`test_by_value_crossing.jl`, `test_cpp_return_resolution.jl`.)
+  **The build reads the name the same way** (2026-11-23,
+  `Compiler._by_value_record_name`): it decides which records get
+  `record_abi` facts, and it read the declarator characters over the whole
+  spelling, so `unique_ptr<int[], default_delete<int[]>>`, `vector<Node *>`,
+  `function<int (int)>` and an empty `Tag<int *>` had none. With no `pass`
+  fact a `std::unique_ptr<int[]>` was returned as eight bytes in a register
+  while the callee wrote through the first argument register, and a class
+  with a destructor (`Holder<int *>`) was returned and passed in registers.
+  Needs a rebuild.
+  (`test_template_arg_records.jl`, devtests
+  `test_template_arg_records_live.jl`.)
+- **A record C++ takes by value through the caller's object's address, with
+  no layout here, is spelled as a reference to it** (2026-11-29 on this
+  line, `FunctionGen.takes_object_address`: `:indirect` and no table entry, a
+  `std::function` by value). The thunk's slot holds the object's address, and
+  this line passes a pointer position as it came (there is no
+  `JITManager.pointer_arg` here), so GeneratorCpp spells the position
+  `Ref{<name>}` (`_object_address_ctype`, through the one closure
+  `_object_address_sig` the loop and `_integer_width_overloads`' prediction
+  both ask): a `Ptr` or a `Ref` of the record passes, as at a `const T&`, and
+  anything else is a `MethodError`. Spelled by its own name the position
+  took only a value of the empty struct that name is bound to, and the thunk
+  read an address out of it: once the name rule above gave such a record its
+  facts, that was a crash where 4.5.2 had a refusal. An STL container keeps
+  its own path, and a record with a layout crosses as its bytes.
 - **A toolchain record the library reaches by value keeps its layout**
   (2026-10-29, merged 2026-11-08). The provenance gate keeps a record declared in a
   toolchain header out of `struct_definitions`, so `std::pair<double, double>`
@@ -1552,6 +1577,24 @@ the test named when you touch the area.
   unit defines). A byte-region body crosses as `_byte_blob_type(N)` on the
   packed branch too, as it always did on the other.
   (`test_const_members.jl` "B", devtests `test_const_members_live.jl`.)
+- **A container's by-value size is the DWARF's, then the table's**
+  (2026-11-23, `FunctionGen.stl_value_bytes`). `stl_container_size` keys on
+  the template's name and one name has several sizes: `std::vector<bool>` is
+  40 bytes in libstdc++ where every other `std::vector` is 24, and libc++'s
+  containers are not libstdc++'s. The thunk side already read the size from
+  `record_abi` (`_record_abi_bytes`) while GeneratorCpp sized its return
+  buffer from the table, so a returned `vector<bool>` was built 40 bytes long
+  in a 24-byte buffer. Every place that sizes a container VALUE asks
+  `stl_value_bytes(c_type, record_abi)`; `stl_container_size` alone answers
+  only "is this a container". The table is the fallback for metadata with no
+  fact and must never be smaller than the object (`vector<bool>` is 40
+  there). The `create_std_*` factories still size from the table.
+  **`std::vector<bool>` gets no `CppVector` factory**
+  (`_is_bool_vector_element`, a warning naming it): it is bit-packed, its
+  `operator[]` returns a proxy and `push_back` takes a `bool` by value, so
+  made as a `CppVector{Bool}` `push!` stored wrong bits and indexing read the
+  proxy as an address. (`test_template_arg_records.jl`, devtests
+  `test_template_arg_records_live.jl`.)
 - **A register-class record's stack slot covers the record, not only its
   registers** (2026-11-29, `coercionSlotType` in `JLCSPasses.cpp`). The
   record is stored whole into the slot (an argument) or loaded whole from it
