@@ -1816,6 +1816,18 @@ changes:
 - libc++ ABI tags (`size[abi:…]()`) and `exclude_from_explicit_instantiation` shape the
   STL path. Anchor `basic_string` matches.
 - LLP64: `long` is 4 bytes. Use `C_LONG_MLIR`/`C_WCHAR_MLIR` (`test_llp64_widths.jl`).
+- **A Windows compile asks for DWARF 5** (`ConfigurationManager.dwarf_version_flags`,
+  in `get_compile_flags`, so in the compile fingerprint, and in GraphBuild's
+  `_compile_args`), unless the project names a version. clang's default for a
+  mingw target is 4, which has no `DW_AT_deleted` and no `DW_AT_defaulted`: a
+  deleted constructor looked callable and was planned into the forced unit.
+  This line also reads a version 4 file table as version 5's
+  (`_dwarf_file_tables`), so every declaration file was `0\t0\t<name>` and
+  the forced unit skipped every row; both were measured on Linux with
+  `-gdwarf-4` in the flags (2026-11-29), never on a Windows host. A fact read
+  from DWARF must exist in the version every host emits; other hosts keep
+  their default, since the flag there would only move every fingerprint.
+  (`test_dwarf_version_flag.jl`.)
 - ORC deadlocks on unresolved symbols, so the LTO path has
   `_lto_unresolved_symbols`. There is no `dlsym` in a Windows process.
 - JIT `.pdata` is registered with `RtlAddFunctionTable` in the dialect-owned LLJIT
