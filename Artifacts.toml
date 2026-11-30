@@ -1,22 +1,22 @@
 [[JLCS]]
 arch = "aarch64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "75e8b638052c76ebac0767b713e24dfedcc8f634"
+git-tree-sha1 = "d74e580da2dd351a722896f603a004f41e09ea19"
 lazy = true
 libc = "glibc"
 os = "linux"
 
     [[JLCS.download]]
-    sha256 = "17b82a95a5241c2a88fd5cbcb442dc3744781f2f93ac162afa2ca383fc2d0e4c"
-    url = "https://github.com/obsidianjulua/RepliBuild.jl/releases/download/jlcs-v3.0.1/JLCS.v3.0.1.aarch64-linux-gnu-cxx11.tar.gz"
+    sha256 = "2a0138d6029e965a7b4076702daf68c6d29266bd8227550cdb56eca9271d9229"
+    url = "https://github.com/obsidianjulua/RepliBuild.jl/releases/download/jlcs-v3.0.2/JLCS.v3.0.2.aarch64-linux-gnu-cxx11.tar.gz"
 [[JLCS]]
 arch = "x86_64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "4893c3f33c8f0e70e7054e8884f6ec587e1f9f09"
+git-tree-sha1 = "634228535099b769351c602983ddcecd86bd70fa"
 lazy = true
 libc = "glibc"
 os = "linux"
 
     [[JLCS.download]]
-    sha256 = "f652f06f85173f3b590eefb8a3b3f1a0c7487e6ebfbbbdcb6149ed8c0a4108ae"
-    url = "https://github.com/obsidianjulua/RepliBuild.jl/releases/download/jlcs-v3.0.1/JLCS.v3.0.1.x86_64-linux-gnu-cxx11.tar.gz"
+    sha256 = "27368ecbe024e33c6e04a1868d5456e86b3fae0942e4c913daaf0c06796aaa91"
+    url = "https://github.com/obsidianjulua/RepliBuild.jl/releases/download/jlcs-v3.0.2/JLCS.v3.0.2.x86_64-linux-gnu-cxx11.tar.gz"

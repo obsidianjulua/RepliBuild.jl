@@ -23,6 +23,106 @@ registered release, which can be older than what is described here;
 - **On Windows**, build the JLCS dialect again: the new version lives in a new
   folder ([Set up](install.md#Building-libJLCS-yourself)).
 
+## v4.6.1 (2026-11-29)
+
+**For Julia 1.13 and 1.14. Calls that gave a wrong value with no error are
+now right or refused, a C++ object returned by value is the object itself,
+and no name in a library can stop its wrapper from loading.** After
+upgrading, generate every wrapper again; rebuild a C++ project as well.
+
+- **Calls that were wrong, and are now right or refused:**
+  - **A small C struct with a gap beside a `float` or `double`**, such as
+    `struct { float a; double b; }`, passed or returned by value on Linux
+    x86-64: the function got wrong numbers, with no error. It is passed
+    correctly now. Such a struct loses the `_pad_0` field the wrapper used to
+    write for the gap, so `fd(1.5f0, 2.5)` builds it from its members alone.
+    Where Julia cannot make the gap by itself (a struct that ends in an
+    unnamed bitfield, or one declared with a larger alignment), and for a
+    `union` whose floating-point member decides how it is passed, the call is
+    an error that says why.
+  - **The same struct through a C++ function marked `noexcept`** returned
+    wrong numbers (`0.0` for `17.5`). **A variadic C++ function that takes or
+    returns a struct by value** read its arguments from the wrong places and
+    could crash; it is refused now, with the reason.
+  - **A struct that ends in an unnamed bitfield, or a small struct declared
+    with a larger alignment, passed by value to a C++ function** made the
+    call write past its own stack space. The caller crashed on some machines
+    and not on others.
+  - **Reading a member of a C++ struct that holds a union or bitfields** gave
+    garbage from inside a function, and the right value at the REPL (box2d's
+    `b2ClipVertex.v`).
+  - **`std::vector<bool>` returned by value** overran its buffer, and a
+    **`std::unique_ptr<T[]>` returned by value** came back as garbage.
+  - **A `thread_local` global** was the first calling thread's copy on every
+    thread. Each thread now reads its own. A `thread_local` static member of
+    a class is an error that says so.
+  - **A C++ struct with a member typed by a library struct or enum named like
+    a Julia type** (`NTuple`, `Ptr`) had the wrong size.
+- **A C++ object returned by value is the object.** After a rebuild, a
+  function that returns a `std::vector`, a `std::map`, a smart pointer or a
+  class with a destructor by value gives Julia the object where C++ built it,
+  and its destructor runs when Julia collects it, or at once with
+  `RepliBuild.release!(x)`. It used to give the object's bytes: a `std::map`
+  or `std::list` was not valid in Julia's hands, and nothing was ever freed.
+  `x[]` is the bytes such a call used to return. Passed to a parameter that
+  takes one by value, the object is copied as C++ copies it; one C++ cannot
+  copy is moved, and using it afterwards is an error; `RepliBuild.move(x)`
+  hands it over without a copy
+  ([Objects returned by value](calling.md#Objects-returned-by-value)).
+- **A Julia string is refused where a function may write into it.** A
+  parameter declared `char *` (not `const char *`) no longer takes a
+  `String`, a `SubString`, a `Symbol` or `codeunits(s)`: the function could
+  change a string Julia treats as constant, and `upcase("abc")` changed that
+  literal for every later call. Pass a byte buffer,
+  `buf = Vector{UInt8}("text\0")`, and read it back with
+  `GC.@preserve buf unsafe_string(pointer(buf))`. A `const char *` takes a
+  `String` as before ([Strings](calling.md#Strings)).
+- **Names in a library can no longer break its wrapper.** A parameter named
+  `ccall`, `Base`, `Ptr` or `_`, an enumerator named `ccall` or `Union`, a
+  struct named `Tuple`, an enum named `quote`, a member named `baremodule`:
+  each gave a module that did not load, or a function that failed when
+  called. Such a parameter gets a `_`, such a type `c_` in front, such an
+  enumerator its enum's name in front, and `wrap` prints each move. Wrapper
+  names that change:
+  - A function named like a struct, with as many parameters as the struct
+    has fields, is `name_`, and `name(a, b)` builds the struct. `pair(1, 2)`
+    used to call the function and `pair(Cint(1), Cint(2))` built the struct.
+  - A C enum type takes the name the functions that use it already spelled,
+    and keeps its old one as well. In the Hub's packages that is four types:
+    curl's `__socket_type` is also `_socket_type`, miniaudio's
+    `ma_dr_wav__metadata_parser_stage` and raylib's
+    `drwav__metadata_parser_stage` also exist without the doubled underscore,
+    and sundials' `SUNErrCode_` is also `SUNErrCode`. Their values keep their
+    names.
+- **`clean` keeps what was downloaded.** `clean(toml)` asks before it deletes
+  downloaded sources when you run it at the REPL, and keeps them in a script;
+  `clean(toml; deps=true)` deletes them. `build(toml; clean=true)` always
+  keeps them. Both used to download every dependency again.
+- **A new `libJLCS`.** On Linux it is downloaded the first time it is
+  needed. A wrapper whose call stubs are compiled ahead of time
+  (`aot_thunks = true`, and every Rust crate) must be generated again, and
+  says so when it is loaded before that; `use()` does it by itself. A
+  `libJLCS` you built yourself must be built again.
+- **Windows.** `libJLCS` builds again: 4.6.0's did not compile on Windows, so
+  C++ wrapping did not work there. Run `Pkg.build("RepliBuild")` after
+  updating; every package is then compiled again on its next build. Still
+  missing on Windows: a Julia `String` is not taken where a C++ function
+  takes a `std::string`, a returned `std::string` is the C++ object and not a
+  `String`, and Rust crates are not run.
+- **`long double`** has a section in [Call the wrapper](calling.md#long-double):
+  what a call does today, and how to wrap such a function with a small
+  converting shim.
+- **After updating:**
+  - Generate every wrapper again with `wrap(toml)`. Packages loaded through
+    `use()` do it by themselves.
+  - Rebuild a C++ project (`clean(toml; deps=false)`, `build`, `wrap`) for
+    objects returned by value, the `std::vector<bool>` and
+    `std::unique_ptr<T[]>` returns, and thread-local globals; a C project
+    with thread-local globals too.
+  - Check your callers for: a `String` passed to a `char *` parameter; a
+    struct built with a value for a `_pad_N` field that is gone; a C++
+    by-value return used as bytes (`x[]` now); and the names above.
+
 ## v4.6.0 (2026-11-21)
 
 **Julia 1.13 is the oldest release supported; on Julia 1.12, `Pkg.add` keeps

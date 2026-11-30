@@ -17,7 +17,7 @@ Two numbers, both in `src/mlir`:
   library that reports another. Bump it with any change to what Julia
   generates for the dialect or calls in it (an op, an attribute, a thunk
   convention, a C API signature).
-- `JLCS_VERSION`: the binary's own version (`3.0.1`), independent of RepliBuild's.
+- `JLCS_VERSION`: the binary's own version (`3.0.2`), independent of RepliBuild's.
   Bump it for every published build; a change of `ABI_VERSION` is a new major,
   and the major is always `ABI_VERSION` (CMake refuses anything else).
 

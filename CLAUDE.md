@@ -1544,6 +1544,18 @@ the test named when you touch the area.
   a member's type through the same table (`_as_declared` in GeneratorC, the
   key's sanitized name in GeneratorCpp), and a new emitter that writes a
   member's or a parameter's type does too. (`test_identifier_names.jl`.)
+  **The old spelling stays bound** (2026-11-29, `_legacy_enum_type_aliases`):
+  where GeneratorC declares an enum under another name than the library's
+  spelling, `const <spelling> = <declared>` follows the enum section and is
+  exported (`const SUNErrCode_ = SUNErrCode`), because 4.6.0 declared and
+  exported the type there and `docs/src/support.md` promises that a wrapper
+  name which changes keeps its old name working. Only for a spelling that is
+  a plain identifier Julia binds, that a module which has bound nothing does
+  not know, and that nothing else in the module binds (`__init__`); an enum
+  the name screen moved reaches the generator under its new key and has
+  none, since that name never loaded. **A change that renames what a C
+  wrapper declares keeps the old name as an alias, or says in its pull
+  request why the old name never worked.** (`test_enum_legacy_names.jl`.)
 - Only **ccall type positions** resolve eagerly, so an undeclared type there kills
   the module; `_assert_wrapper_loadable` checks exactly those, and refuses a C
   array spelling (`float[4]`, a vector's DWARF name) there like an undefined
@@ -2876,11 +2888,13 @@ evidence for it is a run on plain calls.
   `PackageRegistry` is included after the Rust modules for this, so
   `RustBuild` takes the generator fingerprint from its caller.
 - **The dialect's ABI version is 3 (2 with `native_call`, 3 with its address
-  form), and the published libJLCS is 3.0.1 at that number** (release
-  `jlcs-v3.0.1`, the one `Artifacts.toml` names; its two tarballs' hashes
-  are the file's). Release `jlcs-v3.0.0` is what registered 4.6.0 downloads
-  and must stay. The next change to the dialect's ABI needs a new release
-  before its branch's CI can be green (`JLCSLibrary` above).
+  form), and the published libJLCS is 3.0.2 at that number** (release
+  `jlcs-v3.0.2`, the one `Artifacts.toml` names; its two tarballs' hashes
+  are the file's). 3.0.2 is 3.0.1 with the register-slot fix; the published
+  3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
+  `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay. The next
+  change to the dialect's ABI needs a new release before its branch's CI can
+  be green (`JLCSLibrary` above).
 - **`RustDWARF` builds a unit's DIE tree only when the unit names a wanted
   symbol**, and resolves after the tree is built, so DIE order cannot matter.
   Types are keyed by SCOPED name (`core::option::Option<i32>::Some`); two
