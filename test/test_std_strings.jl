@@ -293,6 +293,75 @@ end
         code0 = gen(old)
         @test !occursin("string_arg", code0) && !occursin(_SW._STD_STRING_PARAM, code0)
         @test occursin("# std::string `$key` takes its byte stand-in: the metadata predates `string_layout`", code0)
+
+        # What the wrapper cannot build refuses a Julia string (2026-12-01).
+        # The position still takes anything, and `JITManager` passes a string
+        # as the address of its characters, which C++ read as the object
+        # (`str_size("hello")` was 52 on a libc++ host). Under each reason is
+        # one statement that throws before anything is passed.
+        throws = "isa Base.AbstractString && Base.throw(Base.ArgumentError("
+        chunk0(f) = (m = match(Regex("function $f\\(.*?\\nend", "s"), code0); m === nothing ? "" : m.match)
+        @test count(throws, chunk0("str_size_v")) == 1 && count(throws, chunk0("two")) == 2
+        @test count(throws, code0) == 4                   # kind_of's string overload is the fourth
+        @test count(throws, code) == 0                    # a wrapper that builds its strings has none
+        # The statement follows its reason, and comes before the call.
+        c0 = chunk0("two")
+        order = [first(findfirst(s, c0)) for s in ("takes its byte stand-in", "a $throws", "b $throws", "JITManager.invoke(")]
+        @test issorted(order)
+        # Run: the two bodies in a module whose `invoke` records what it was given.
+        host = Module(:StrParamsHost)
+        Core.eval(host, :(module RepliBuild
+                              module JITManager
+                                  invoke(name, args...) = (:called, args)
+                              end
+                          end))
+        for f in ("str_size_v", "two")
+            Core.eval(host, Meta.parse(chunk0(f)))
+        end
+        called(f, args...) = Base.invokelatest(getfield(host, f), args...)
+        made = Ptr{Cvoid}(UInt(0x1234))
+        for (f, args, arg) in ((:str_size_v, ("hello",), "s"), (:str_size_v, (SubString("hello", 1, 2),), "s"),
+                               (:two, ("a", made), "a"), (:two, (made, "b"), "b"))
+            err = try called(f, args...); nothing catch e; e end
+            @test (f, arg, err isa ArgumentError) == (f, arg, true)
+            msg = err === nothing ? "" : sprint(showerror, err)
+            @test occursin("$f: cannot pass a Julia string where C++ takes std::string (`$arg`)", msg)
+            @test occursin("the metadata predates `string_layout`", msg)           # the plan's own reason
+            @test occursin("Pass a pointer to an existing std::string object instead.", msg)
+        end
+        # Everything else reaches the call as it came.
+        @test called(:str_size_v, made)[1] === :called && last(called(:str_size_v, made)[2]) === made
+        @test last(called(:two, made, made)[2]) === made
+        # A string the metadata has no entry for is a string all the same.
+        none = Dict{String,Any}()
+        @test occursin("`$key` takes its byte stand-in: the build recorded no layout for it",
+                       _SW._string_param_plan("const $key&", none))
+        @test occursin("the build recorded no layout", _SW._string_param_plan("std::$key", none))
+        @test _SW._string_param_plan("const basic_string_view<char>&", none) === nothing
+        code2 = gen(none)
+        @test count(throws, code2) == 4 && !occursin("string_arg", code2)
+        @test !any(a -> a isa Expr && a.head in (:incomplete, :error), Meta.parseall(code2).args)
+        # The address of a string (a pointer, an out-parameter) has no plan and
+        # is refused too; nothing that is not a string's is.
+        R(t, plan = _SW._string_param_plan(t, ra)) = _SW._string_param_refusal(t, plan, "x", "f")
+        for t in ("$key*", "const $key*", "$key&", "$key&&", "std::$key&", "$key* const")
+            @test (t, _SW._string_param_plan(t, ra)) == (t, nothing)
+            r = R(t)
+            @test (t, r isa String && startswith(r, "x $throws")) == (t, true)
+            @test (t, occursin("takes the address of a std::string (`x`)", something(r, ""))) == (t, true)
+        end
+        for t in ("int", "const char*", "char*", "basic_string_view<char>", "const basic_string_view<char>&",
+                  "$key**", "vector<$key>&", "const vector<$key>*", "Widget*", "void*")
+            @test (t, R(t)) == (t, nothing)
+        end
+        @test R("const $key&") === nothing && R(key) === nothing      # built: nothing to refuse
+        # The receiver is not refused: a member of the string itself takes `this`.
+        member = fn("size", "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4sizeEv", [("this", "const $key*", "Ptr{Cvoid}")])
+        member["class"] = key; member["is_method"] = true; member["has_object_pointer"] = true
+        res = _SW.generate_introspective_module_cpp(cfg, lib, merge(meta(ra), Dict{String,Any}("functions" => Any[member])),
+                                                    "StrParams", _SW.create_type_registry(cfg), true)
+        @test !occursin(throws, res isa Tuple ? String(first(res)) : String(res))
+
         # Negative check: the plan neutered is the old wrapper, byte for byte.
         @eval _SW _string_param_plan(::AbstractString, record_abi) = nothing
         try

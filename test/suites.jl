@@ -227,6 +227,8 @@ const TESTS = TestFile[
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_arg_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_sret_in_caller_buffer.jl", :dev, [:dialect, :cpp], locks = ["sret_inplace_test"]),
+    # A Julia string at a std::string parameter the wrapper cannot build is refused.
+    T("test_string_param_refusal_live.jl", :dev, [:dialect, :cpp], locks = ["string_param_test"]),
     T("test_template_arg_records_live.jl", :dev, [:build, :dialect, :cpp], locks = ["tmplarg_records_test"]),
     T("test_determinism_fixture.jl", :dev, [:dwarf, :c, :cpp], locks = ["determinism_test"]),
     T("test_conflict_trap_fixture.jl", :dev, [:dwarf, :c, :cpp],

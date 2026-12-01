@@ -28,7 +28,8 @@ registered release, which can be older than what is described here;
 **For Julia 1.12: fixes from the 4.6 line that make a wrong call right, or
 refuse it and say why. Nothing else changes.** Updating on Julia 1.12 installs
 it. Each problem was confirmed on 4.5.2 with Julia 1.12 first, except the
-Windows one, which was confirmed on Linux by compiling the way Windows does.
+Windows debug-information one, which was confirmed on Linux by compiling the
+way Windows does.
 
 - **A small C++ struct passed or returned by value could damage its caller's
   stack.** A struct of 16 bytes or less that is longer than the registers it
@@ -58,19 +59,29 @@ Windows one, which was confirmed on Linux by compiling the way Windows does.
   `float` or `double` in eight bytes of its own, and for a struct whose last
   eight bytes hold no member. The struct's fields are what they were, and
   everything through a pointer works as before.
+- **A Julia string given where C++ takes a `std::string` the wrapper cannot
+  build was read as the C++ object, with no error.** On Windows that was
+  every `const std::string&` and by-value `std::string` parameter: a function
+  returning the string's size gave 52 for `"hello"`. On every system it was a
+  `std::wstring`, a `std::string*` and a non-`const` `std::string&`, which
+  the library then wrote through. These calls are now an `ArgumentError`
+  that names the function and the parameter and says to pass a pointer to an
+  existing string. Where the wrapper builds the string from yours (Linux, a
+  `const std::string&` or a by-value `std::string`) nothing changes.
+  Confirmed on 4.5.2 on Windows.
 - **On Windows, a build now asks the compiler for version 5 of its debug
   information (`-gdwarf-5`)** unless your flags name a version. With the
   compiler's default there, the constructors, member functions and default
-  arguments that 4.5.1 adds for header-only classes were left out. This one
-  was not run on a Windows machine for this release.
+  arguments that 4.5.1 adds for header-only classes were left out. The fix
+  was then run on a Windows machine: all three are wrapped and called there.
 - **After updating:**
   - The call-stub library (the JLCS dialect) has to be built again for the
     first fix. `Pkg.update` builds it with the new version; in a developed
     checkout run `src/mlir/build.sh`. A wrapper whose call stubs are
     compiled ahead of time (`aot_thunks = true`) is then generated again
     with `wrap(toml)`.
-  - Run `wrap(toml)` for the member reads, the C refusals and
-    `std::vector<bool>`.
+  - Run `wrap(toml)` for the member reads, the C refusals, the `std::string`
+    refusals and `std::vector<bool>`.
   - Rebuild and then run `wrap(toml)` for the smart pointers to arrays, the
     class templates named with a pointer type and `std::function`: delete
     `.replibuild_cache/project_hash` and run `build(toml)`, or run
