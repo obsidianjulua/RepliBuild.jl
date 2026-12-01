@@ -373,12 +373,25 @@ end
     _NS._screen_records(sc_c, meta, _NS._sanitize_c_type_name)
     @test "Expr" in [m.from for m in sc_c.moves]
 
-    # Only the names a verdict found move in a later generation.
+    # A later generation moves the names a verdict found, and the ones no text
+    # decides: a record named like a Julia type of plain bits (`Bool`, `Cvoid`,
+    # `Int`), which the generators would measure as that type
+    # (`_record_name_refusal`, 2026-11-30). `Integer` is not one: with no
+    # verdict against it, the library keeps the name.
+    sc3 = _NS._NameScreen(probe = false, judged = Set((:type, n) for n in names))
+    defs3 = _NS._screen_records(sc3, meta, _NS._sanitize_cpp_type_name)["struct_definitions"]
+    @test haskey(defs3, "Integer") && !haskey(defs3, "c_Integer") && haskey(defs3, "Widget")
+    for n in ("Bool", "Cvoid", "UInt8", "Cstring", "Int")
+        @test haskey(defs3, "c_" * n) && !haskey(defs3, n)
+    end
+    @test sort!([m.from for m in sc3.moves]) == ["Bool", "Cstring", "Cvoid", "Int", "UInt8"]
+    @test all(m -> m.why === :scalar_type, sc3.moves)
+
     sc2 = _NS._NameScreen(probe = false, move = Dict((:type, "Bool") => :own_use, (:type, "Integer") => :own_use),
                           judged = Set((:type, n) for n in names))
     moved = _NS._screen_records(sc2, meta, _NS._sanitize_cpp_type_name)
     defs = moved["struct_definitions"]
-    @test haskey(defs, "c_Bool") && haskey(defs, "c_Integer") && haskey(defs, "Cvoid") && haskey(defs, "Int")
+    @test haskey(defs, "c_Bool") && haskey(defs, "c_Integer") && haskey(defs, "c_Cvoid") && haskey(defs, "c_Int")
     by_name = Dict(String(f["name"]) * "/" * String(f["class"]) => f for f in moved["functions"])
     # The record, wherever a C spelling names it; the Julia type follows.
     @test by_name["make_Bool/"]["return_type"] == Dict("c_type" => "c_Bool", "julia_type" => "c_Bool")
@@ -390,14 +403,15 @@ end
     @test by_name["nop/"]["parameters"][1]["julia_type"] == "UInt8"
     # The class, and the constructor and destructor named after it.
     @test haskey(by_name, "c_Bool/c_Bool") && haskey(by_name, "~c_Bool/c_Bool") && haskey(by_name, "get/c_Bool")
-    @test !haskey(by_name, "Bool/Bool") && haskey(by_name, "Cvoid/Cvoid")
+    @test !haskey(by_name, "Bool/Bool") && haskey(by_name, "c_Cvoid/c_Cvoid") && haskey(by_name, "Widget/Widget")
     # A function merely NAMED like the record's maker keeps its name and symbol.
     @test by_name["make_Bool/"]["mangled"] == "_Zmake_Bool" && by_name["get/c_Bool"]["mangled"] == "_ZgetBool"
     # Members, bases and the other tables.
     h = defs["HoldsBool"]
     @test h["members"][1]["c_type"] == "c_Bool" && h["members"][1]["julia_type"] == "c_Bool"
     @test h["members"][2]["julia_type"] == "Ptr{c_Bool}" && h["base_classes"][1]["type"] == "c_Bool"
-    @test defs["HoldsCvoid"]["members"][1]["julia_type"] == "Cvoid"                 # not moved this time
+    @test defs["HoldsCvoid"]["members"][1]["julia_type"] == "c_Cvoid"               # the library's record, not C's `void`
+    @test defs3["HoldsInteger"]["members"][1]["julia_type"] == "Integer"            # not moved: no verdict asked
     @test defs["c_Bool"]["members"][1] == pristine["struct_definitions"]["Bool"]["members"][1]
     @test moved["globals"]["origin"] == Dict("c_type" => "c_Bool", "julia_type" => "c_Bool")
     @test moved["type_registry"]["c_Bool*"]["julia_type"] == "Ptr{c_Bool}"
@@ -618,7 +632,8 @@ end
     # A global's accessor is a function too.
     @test moves[(:function, "Dict")] == ("Dict_", :base_type)
     # Records the text names, and an enumerator.
-    @test moves[(:type, "Integer")] == ("c_Integer", :own_use) && moves[(:type, "Bool")] == ("c_Bool", :own_use)
+    # (`Bool` moved before any text was read: a type of plain bits, `_record_name_refusal`.)
+    @test moves[(:type, "Integer")] == ("c_Integer", :own_use) && moves[(:type, "Bool")] == ("c_Bool", :scalar_type)
     @test moves[(:enumerator, "Symbol")] == ("Kind_Symbol", :own_use)
     # Names the wrapper's text does not use keep the library's spelling. That
     # includes the functions of Base its header calls (`isfile`, `open`,

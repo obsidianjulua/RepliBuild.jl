@@ -199,6 +199,132 @@ end
         @test issorted(report)
     end
 
+    # abi_fuzz identifier seed 38 as C, on Windows (2026-11-30): a library
+    # `struct Float64` kept its name, since the wrapper's text never says
+    # `Float64`, and GeneratorC's layout proof measured every member of that
+    # type as Julia's eight-byte `Float64`. The record holding two of them got
+    # a `_pad_tail` C does not have (48 bytes for 32). On Linux the struct is
+    # 8 bytes, as Julia's is, and nothing showed.
+    @testset "a record or an enum named like a Julia bits type moves in any text" begin
+        # Julia's answer: a type of plain bits, which is what C scalars are spelled with.
+        for n in ("Float64", "Int32", "UInt32", "Int16", "UInt8", "Bool", "Cint", "Clong", "Csize_t",
+                  "Cstring", "Cvoid", "Int128", "ComplexF64")
+            @test (n, _IN_W._record_name_refusal(n)) == (n, :scalar_type)
+        end
+        # Not one: an ordinary name, a function of Base, and types of Base
+        # that are not plain bits (the text's own use of them is the verdict's).
+        for n in ("plain", "length", "Tuple", "NTuple", "Ptr", "String", "Dict", "Integer", "Any", "Float64x")
+            @test (n, _IN_W._record_name_refusal(n)) == (n, nothing)
+        end
+        @test _IN_W._record_name_refusal("ccall") === :unbindable
+        @test occursin("`Float64`", _IN_W._screen_why(:scalar_type, "Float64"))
+
+        # struct Float64 { int a, b, c; };   typedef struct { short s[3]; } UInt32;
+        # enum Int16 { I16_LOW = 1, I16_HIGH = 70000 };
+        # struct scalars { struct Float64 two[2]; UInt32 u; short t; enum Int16 e;
+        #                  struct Float64 one; int tail; uint32_t w; int16_t h; };
+        ints = [_in_member("a", "int", "Cint", "0x0", 4), _in_member("b", "int", "Cint", "0x4", 4),
+                _in_member("c", "int", "Cint", "0x8", 4)]
+        meta = Dict{String,Any}(
+            "functions" => Any[], "globals" => Dict{String,Any}(), "record_abi" => Dict{String,Any}(),
+            "struct_definitions" => Dict{String,Any}(
+                "Float64" => _in_record("struct", "0xc", ints),
+                "plain" => _in_record("struct", "0xc", ints),
+                "UInt32" => _in_record("struct", "0x6", [_in_member("s", "short[3]", "NTuple{3, Cshort}", "0x0", 6)]),
+                "__enum__Int16" => _in_enum("Cuint", ["I16_LOW" => 1, "I16_HIGH" => 70000]),
+                # The shape that was wrong: struct holder { struct Float64 two[2]; };
+                "holder" => _in_record("struct", "0x18", [
+                    _in_member("two", "Float64[2]", "NTuple{2, Float64}", "0x0", 24)]),
+                "scalars" => _in_record("struct", "0x3c", [
+                    _in_member("two", "Float64[2]", "NTuple{2, Float64}", "0x0", 24),
+                    _in_member("u", "UInt32", "UInt32", "0x18", 6),
+                    _in_member("t", "short", "Cshort", "0x1e", 2),
+                    _in_member("e", "Int16", "Int16", "0x20", 4),
+                    _in_member("one", "Float64", "Float64", "0x24", 12),
+                    _in_member("tail", "int", "Cint", "0x30", 4),
+                    # C's own scalars, which the metadata spells the same way.
+                    _in_member("w", "uint32_t", "UInt32", "0x34", 4),
+                    _in_member("h", "int16_t", "Int16", "0x38", 2)]),
+                # The control: the same holder of a type with an ordinary name.
+                "holds_plain" => _in_record("struct", "0x1c", [
+                    _in_member("two", "plain[2]", "NTuple{2, plain}", "0x0", 24),
+                    _in_member("tail", "int", "Cint", "0x18", 4)])))
+
+        # The probe moves them, and so does a generation no verdict told to.
+        for sc in (_IN_W._NameScreen(), _IN_W._NameScreen(probe = false))
+            out = _IN_W._screen_records(sc, meta, _IN_W._sanitize_c_type_name)
+            @test sort!(collect(keys(out["struct_definitions"]))) ==
+                  ["__enum__c_Int16", "c_Float64", "c_UInt32", "holder", "holds_plain", "plain", "scalars"]
+            @test sort!([m.from => m.to for m in sc.moves]) ==
+                  ["Float64" => "c_Float64", "Int16" => "c_Int16", "UInt32" => "c_UInt32"]
+            @test all(m -> m.kind === :type && m.why === :scalar_type, sc.moves)
+            spelled = Dict(m["name"] => (m["c_type"], m["julia_type"]) for m in out["struct_definitions"]["scalars"]["members"])
+            # A member follows its record; C's `uint32_t` and `int16_t` stay Julia's.
+            @test spelled["two"] == ("c_Float64[2]", "NTuple{2, c_Float64}")
+            @test spelled["one"] == ("c_Float64", "c_Float64")
+            @test spelled["u"] == ("c_UInt32", "c_UInt32") && spelled["e"] == ("c_Int16", "c_Int16")
+            @test spelled["w"] == ("uint32_t", "UInt32") && spelled["h"] == ("int16_t", "Int16")
+        end
+        @test sort!(collect(keys(meta["struct_definitions"]))) ==
+              ["Float64", "UInt32", "__enum__Int16", "holder", "holds_plain", "plain", "scalars"]   # the library's own, untouched
+
+        # A wrap: one generation, whose text stands, and whose structs are C's.
+        cfg = _in_config("c")
+        generations = Ref(0)
+        ((code, _), screen, _) = mktemp() do path, io
+            redirect_stdout(io) do
+                _IN_W._screened_generations(meta, _IN_W._sanitize_c_type_name; what = "IdScalars") do md
+                    generations[] += 1
+                    (_IN_W.generate_introspective_module_c(cfg, _in_libref(), md, "IdScalars",
+                                                           _IN_W.create_type_registry(cfg), true; abi = :sysv), nothing)
+                end
+            end
+        end
+        @test generations[] == 1
+        report = _IN_W._screen_report(screen)
+        for n in ("Float64", "Int16", "UInt32")
+            @test count(startswith("type `$n` is bound as `c_$n`: "), report) == 1
+        end
+        @test !any(l -> occursin("`plain`", l) || occursin("`scalars`", l), report)
+        @test _IN_W._assert_wrapper_loadable(code, "IdScalars") === nothing
+        @test _in_lowering_errors(code) == String[]
+        # The module declares no type of Julia's name, and the holder has no
+        # field of one where the library's is meant.
+        @test !occursin(r"^(primitive type|struct|mutable struct|const) (Float64|UInt32|Int16)\b"m, code)
+        @test occursin(r"^struct c_Float64$"m, code) && occursin(r"^struct c_UInt32$"m, code)
+        @test occursin(r"^primitive type c_Int16 <: "m, code)
+        body = match(r"^struct scalars\n(.*?)^end$"ms, code)
+        @test body !== nothing
+        fields = body === nothing ? String[] : String[strip(l) for l in split(body.captures[1], '\n') if !isempty(strip(l))]
+        for f in ("two::NTuple{2, c_Float64}", "u::c_UInt32", "t::Cshort", "e::c_Int16", "one::c_Float64",
+                  "tail::Cint", "w::UInt32", "h::Int16")
+            @test f in fields
+        end
+        # Evaluated, the structs have C's sizes and offsets: no padding stands
+        # where a member was measured as Julia's type. `holds_plain` is the
+        # control, and reads the same.
+        ex = Meta.parseall(code)
+        mod = first(e for e in ex.args if e isa Expr && e.head === :module)
+        host = Module(:IdScalarsHost)
+        Core.eval(host, :(import RepliBuild))
+        for e in mod.args[3].args
+            (e isa Expr && (e.head === :struct || e.head === :primitive ||
+                            (e.head === :macrocall && e.args[end] isa Expr && e.args[end].head === :struct))) || continue
+            Core.eval(host, e)
+        end
+        # (Kept as `Float64`, `holder` was 32 bytes: two of the library's
+        # struct and eight bytes of `_pad_tail`.)
+        @test sizeof(Core.eval(host, :holder)) == 0x18
+        S = Core.eval(host, :scalars)
+        @test sizeof(S) == 0x3c
+        for (m, off) in ((:two, 0), (:u, 24), (:t, 30), (:e, 32), (:one, 36), (:tail, 48), (:w, 52), (:h, 56))
+            @test (m, Int(fieldoffset(S, Base.fieldindex(S, m)))) == (m, off)
+        end
+        @test sizeof(Core.eval(host, :c_Float64)) == 12 && sizeof(Core.eval(host, :c_UInt32)) == 6
+        P = Core.eval(host, :holds_plain)
+        @test sizeof(P) == 0x1c && Int(fieldoffset(P, Base.fieldindex(P, :tail))) == 24
+    end
+
     @testset "reserved words, and a field the generator adds" begin
         @test _IN_W._reserved_word("baremodule") && _IN_W._reserved_word("end") && _IN_W._reserved_word("true")
         for n in ("where", "in", "isa", "ccall", "x", "primitive", "type", "")

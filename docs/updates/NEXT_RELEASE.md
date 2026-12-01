@@ -8,6 +8,12 @@ true before the next one is registered.
 (pull request #168). Everything below is checked except the Windows run
 (section 1), CI on the merge commit, and the registration itself.
 
+**State on 2026-11-30:** the Windows run is done on the release commit
+(section 1). It found one defect, a library struct or enum named like a
+Julia number type, fixed in the pull request that checks section 1's boxes.
+That pull request moves the release commit, so CI (section 5) is read on its
+merge, and its new live fixture has run on Windows only until then.
+
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
 unless John strikes the line. It is a gate, not a roadmap: what waits until
@@ -33,27 +39,40 @@ the unit suite 11,281 of 11,281, the dev suite 84 of 93 jobs, the fuzzer
 with no FAIL on seeds 1 to 60, and the type matrix with no CRASH. What that
 run found is #154 and #155.
 
-**To run on the release branch** (John; `release/4.6.1`, pull request #168),
-before registration. From a CLANG64 shell or from Julia started anywhere:
+**Run on the release commit, `main` at `38b3611` (2026-11-30; Windows 11,
+MSYS2 CLANG64, Julia 1.13.3, system LLVM/MLIR 23.1.4, `libJLCS` built from
+the 3.0.2 sources):** the pkg suite 139 of 139, the unit suite 12,474 of
+12,474, the dev suite 91 of 99 jobs, the fuzzer with no FAIL on seeds 1 to
+60 (2,786 checks, as C and as C++), and the type matrix with no CRASH. The
+eight red jobs are the seven expected ones below and
+`test_identifier_names_live.jl`, whose probe stated an offset for an
+eight-byte `long`.
 
-```
-git fetch origin
-git checkout release/4.6.1
-julia --project=. -e "using Pkg; Pkg.instantiate(); Pkg.build(\"RepliBuild\")"
-julia --project=. -e "using RepliBuild; RepliBuild.check_environment()"
-julia --project=. test/runtests.jl
-julia --project=. test/unit.jl
-julia --project=. test/devtests.jl --processes
-```
+**Identifier stress, run on Windows for the first time** (seeds 1 to 120,
+5,508 checks): four checks failed in one unit, 38 as C. A library `struct
+Float64` held in another struct was measured as Julia's `Float64`, on every
+host; it shows where the struct is not eight bytes. Fixed in the pull
+request that checks these boxes.
 
-- [ ] `libJLCS` built again on the box by `Pkg.build` (the dialect is 3.0.2
-      on this branch), and `check_environment()` reports both tiers live.
-- [ ] `test/runtests.jl`, `test/unit.jl` and `test/devtests.jl` run on the
-      release commit. The release pull request records the Julia and LLVM
-      versions and the three totals.
-- [ ] **Expected red**, each read on the last run and none a wrong call the
-      release claims to make right. Any OTHER red job is new and is read
-      before registration:
+**Run again with that fix:** the pkg suite 139 of 139, the unit suite 12,554
+of 12,554, the dev suite 92 of 99 jobs (the seven expected, each with the
+same failing assertions as on the release commit), identifier stress with no
+FAIL on 5,508 checks, and seeds 1 to 60 unchanged.
+
+- [x] `libJLCS` built again on the box (the dialect is 3.0.2), and
+      `check_environment()` reports both tiers live. (Built with `build.sh`:
+      in a checkout that already holds a 3.0.1 build, `Pkg.build` answers
+      "already built", since it asks for the dialect's ABI number, which did
+      not move. An installed 4.6.1 is a new folder and builds.)
+- [x] `test/runtests.jl`, `test/unit.jl` and `test/devtests.jl` run on the
+      release commit. The totals are above.
+- [x] **Expected red**, each read again on this run, and none a wrong call
+      the release claims to make right. The two cases #154 left to be looked
+      at were called directly: a `std::tuple`, a `std::array`, a
+      `string_view` and an `optional` read the libc++ way hold the library's
+      values, and a `std::function` taken by value takes the value there
+      (`fn_apply(unsafe_load(p), x)` is right; a pointer is a `MethodError`
+      before any call):
   - `test_sret_in_caller_buffer.jl`, `test_tier2_pointer_args_live.jl`: a
     Julia `String` is not taken for a `std::string` parameter under libc++
     (named in the release notes as a limit on Windows);
@@ -61,25 +80,31 @@ julia --project=. test/devtests.jl --processes
     the tests pin libstdc++'s member names and layouts;
   - `test_rust_build_live.jl`, `test_rust_thunks_live.jl`,
     `test_rust_wrap_live.jl`: Rust is not supported on Windows yet.
-- [ ] **Never run on a Windows host**, so read by name whether green or red:
-  - `test_cxx_objects_live.jl` (red on the last run for stating libstdc++'s
-    names and sizes; #156 made it state the invariant, unverified there);
-  - the six live tests added after that run: `test_argument_names_live.jl`,
-    `test_identifier_names_live.jl`, `test_padding_class_live.jl`,
+- [x] **Never run on a Windows host**, so read by name whether green or red:
+  - `test_cxx_objects_live.jl` passes (75 of 75; #156's invariants hold
+    under libc++);
+  - of the six live tests added after that run, five pass:
+    `test_argument_names_live.jl`, `test_padding_class_live.jl`,
     `test_cpp_padding_class_live.jl`, `test_cpp_varargs_byvalue_live.jl`,
-    `test_register_slot_live.jl`.
+    `test_register_slot_live.jl`. `test_identifier_names_live.jl` was red
+    for its probe alone (the offset after `long _anon1[2]`, 8 where `long`
+    is four bytes) and passes with the probe stating `2 * sizeof(Clong)`.
 - [x] The four files this list named to be read on Windows: three pass
       there (`test_tls_globals_live.jl`, `test_type_mapping_live.jl`,
       `test_placeholder_references_live.jl`); the fourth,
       `test_template_arg_records_live.jl`, is in the expected red above.
       (#154.)
 - [ ] The type matrix measured there once, with its table in
-      `CPP_TYPE_MATRIX.md` beside Linux's. Measured on the run above: 161
-      cases, none kills the process. The table is not in the document,
-      because about 28 of its cases measure the probes, which spell types
-      the libstdc++ way (#155). Whether this is a gate or a reading is
-      John's call (below).
-- [ ] Every failure is fixed, or named in the release notes as a limit on
+      `CPP_TYPE_MATRIX.md` beside Linux's. Measured again on the release
+      commit: 161 cases with the verdicts of 2026-11-28 (57 work, 24 opaque,
+      18 not taken, 3 refused, 18 no way, 5 wrong, 28 error, 8 absent), none
+      kills the process. The five "wrong" are the probes' reading: four
+      expect a `String` where a returned `std::string` is the C++ object
+      there (a limit the release notes name), one decodes a tuple in
+      libstdc++'s order. The table is not in the document, because about 28
+      of its cases measure the probes, which spell types the libstdc++ way
+      (#155). Whether this is a gate or a reading is John's call (below).
+- [x] Every failure is fixed, or named in the release notes as a limit on
       Windows. None is left unread.
 
 ## 2. C++ ownership

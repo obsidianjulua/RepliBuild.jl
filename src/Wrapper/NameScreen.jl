@@ -154,6 +154,36 @@ function _function_name_refusal(name::AbstractString)::Union{Nothing,Symbol}
     return nothing
 end
 
+"""
+    _record_name_refusal(name) -> Union{Nothing,Symbol}
+
+Why a library record or enum can never be bound as `name`, whatever the
+wrapper's text says: `:unbindable` (Julia lets no module bind it), or
+`:scalar_type`: in a module that has bound nothing, `name` is a type whose
+values are plain bits (`Float64`, `Int32`, `Cint`, `Bool`, `Cstring`).
+
+That is how the build's metadata spells a C scalar (`julia_type: "Int32"` for
+an `int32_t`), and the generators measure a member by that spelling
+(`_C_PRIM_FIELD_LAYOUT`, `_C_JULIA_SCALAR_BYTES`, the float test of a by-value
+record). A library `struct Float64` kept under its own name was measured as
+eight bytes of `double` wherever another record held one: the holder got a
+`_pad_tail` C does not have and every member after it the wrong offset, and an
+`enum Int16` in an array was two bytes an element. The text of such a wrapper
+never mentions `Float64`, so no verdict on the text moved it (abi_fuzz
+identifier seed 38 as C on Windows, 2026-11-30: the struct is 16 bytes there
+and 8 on Linux, where the two readings agreed by accident).
+
+Asked of Julia, like every other question here: a spelling a later table
+starts to read is a bits type already.
+"""
+function _record_name_refusal(name::AbstractString)::Union{Nothing,Symbol}
+    _bindable_name(name) || return :unbindable
+    b = _fresh_binding(name)
+    b === nothing && return nothing
+    v = something(b)
+    return (v isa DataType && isbitstype(v)) ? :scalar_type : nothing
+end
+
 # The name a refused or colliding function takes: the reserved words' `_`.
 function _function_alternative(name::AbstractString)::String
     to = String(name) * "_"
@@ -167,6 +197,8 @@ _screen_why(why::Symbol, name::AbstractString) =
     why === :syntax       ? "Julia has no function named `$name`" :
     why === :every_module ? "every module binds its own `$name`" :
     why === :unbindable   ? "Julia lets no module bind the name `$name`" :
+    why === :scalar_type  ? "the wrapper spells C types with Julia's own `$name`, and a member of the " *
+                            "library's type of that name would be measured as Julia's" :
     why === :base_type    ? "`$name` is a type of Base or Core, and a function of that name would be a method of it in every module" :
     why === :own_use      ? "the wrapper's own text uses `$name`" :
     why === :own_binding  ? "the wrapper itself binds `$name`" :
@@ -311,8 +343,10 @@ demangled text are untouched, and the thunk side reads the file on disk.
 
 A candidate is a record or enum key that is a plain identifier the sanitizer
 leaves alone (so the names `_sanitize_cpp_type_name` already moves stay its
-own) and that `_fresh_binding` knows. One Julia lets no module bind (`ccall`)
-moves in any text (`_bindable_name`).
+own) and that `_fresh_binding` knows. Two kinds move in any text
+(`_record_name_refusal`): one Julia lets no module bind (`ccall`), and one
+named like a type of plain bits (`Float64`, `Int16`), which the generators
+would measure as that type.
 """
 function _screen_records(sc::_NameScreen, metadata::AbstractDict, sanitize)
     defs = get(metadata, "struct_definitions", nothing)
@@ -331,7 +365,7 @@ function _screen_records(sc::_NameScreen, metadata::AbstractDict, sanitize)
         _plain_identifier(name) || continue
         jl = String(sanitize(name))
         why = if jl == name
-            _screen_decide!(sc, :type, name, _bindable_name(name) ? nothing : :unbindable)
+            _screen_decide!(sc, :type, name, _record_name_refusal(name))
         else
             # The sanitizer's own name for it. It moves only where the verdict
             # on a text asked for that name (`_local_type_shadows`).
@@ -1337,7 +1371,7 @@ function _screen_verdict(sc::_NameScreen, text::AbstractString)::Union{Nothing,_
     end
     moved = Set{Tuple{Symbol,String}}((m.kind, m.from) for m in sc.moves if m.why !== :syntax &&
                                       m.why !== :every_module && m.why !== :base_type &&
-                                      m.why !== :unbindable)
+                                      m.why !== :unbindable && m.why !== :scalar_type)
     # Nothing moved that did not have to, and nothing has to move that this
     # generation was not already told to (a name it was told to move and did
     # not meet is not a reason to generate again).

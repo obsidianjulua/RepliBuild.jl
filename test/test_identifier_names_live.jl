@@ -39,6 +39,13 @@
 #   * `Cint` as an array member's element: the thunk read it as C's `int`,
 #     and `pair_of` crossed with the wrong bytes after its first eight.
 #
+# And identifier seed 38 as C, run on Windows (2026-11-30):
+#
+#   * `struct Float64`, an untagged `UInt32`, `enum Int16`: kept under those
+#     names, since the wrapper's text uses none of them, and every member of
+#     such a type was measured as Julia's. `struct twice { struct Float64
+#     two[2]; }` was 32 bytes for C's 24.
+#
 # This builds it as C and as C++ (one source) in a temporary copy, wraps it,
 # and loads and uses each wrapper in a child. The library-free half is
 # test_identifier_names.jl.
@@ -121,8 +128,13 @@ function identifier_names_check(lang)
             @test "type `Tuple` is bound as `c_Tuple`: the wrapper's own text uses `Tuple`" in reported
             @test "type `x_` is bound as `c_x`: the wrapper's own text uses `x`" in reported
         end
+        # A type named like one Julia spells C scalars with moves whatever the
+        # text says (the reason is the screen's own words: only the move is pinned).
+        for n in ("Float64", "Int16", "UInt32")
+            @test count(startswith("type `$n` is bound as `c_$n`: "), reported) == 1
+        end
         # Nothing else of the library moved.
-        @test !any(l -> occursin(r"`(Kind|padded|holder|keeps|anon|KIND_PLAIN|QUOTE_A|MODE_READ)` is bound", l), reported)
+        @test !any(l -> occursin(r"`(Kind|padded|holder|keeps|anon|twice|scalars|KIND_PLAIN|QUOTE_A|MODE_READ|I16_LOW)` is bound", l), reported)
     end
 
     @testset "the text" begin
@@ -134,6 +146,8 @@ function identifier_names_check(lang)
         end
         @test count(r"^const c_macro = "m, text) == 1
         @test !occursin(r"^(primitive type|struct|mutable struct|const) (quote|macro|__|ccall|cglobal|Tuple|Union)\b"m, text)
+        # ...nor one under the name of a Julia type the text spells C scalars with.
+        @test !occursin(r"^(primitive type|struct|mutable struct|const) (Float64|UInt32|Int16)\b"m, text)
         # No empty stand-in for a type the module declares.
         @test !occursin(r"^(mutable )?struct (c_quote|c_macro|c__) end"m, text)
         # No function of the text has a local where it writes a type.
@@ -147,7 +161,8 @@ function identifier_names_check(lang)
         @test haskey(v, "PROBE_DONE")
         cases = ["enumerators_julia_will_not_bind", "docstrings_keep_tuple_and_union", "enum_types_julia_refuses",
                  "records_named_like_the_wrappers_own", "members_named_like_the_wrappers_fields",
-                 "member_types_as_declared", "a_member_called_anon1", "member_types_named_like_julias"]
+                 "member_types_as_declared", "a_member_called_anon1", "member_types_named_like_julias",
+                 "types_named_like_julias_numbers"]
         for n in cases
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

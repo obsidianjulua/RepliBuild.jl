@@ -1815,6 +1815,25 @@ the test named when you touch the area.
   - **A name Julia lets no module bind** (`_bindable_name`: `ccall`,
     `cglobal`, as a constant, a struct or a primitive type) moves in any
     text: an enumerator to `<enum>_<name>`, a record or enum to `c_<name>`.
+  - **A record or enum named like a Julia type of plain bits moves in any
+    text** (2026-11-30, `_record_name_refusal`, reason `:scalar_type`:
+    `Float64`, `Int32`, `Bool`, `Cint`, `Cstring`). The metadata spells a C
+    scalar by such a name (`julia_type: "Int32"`), and the generators measure
+    a member by the spelling (`_C_PRIM_FIELD_LAYOUT` and the tables like it).
+    A library `struct Float64` kept under its name was eight bytes of
+    `double` wherever another record held one, so the holder got a
+    `_pad_tail` C does not have and every member after it the wrong offset;
+    an `enum Int16` in an array was two bytes an element. The text of such a
+    wrapper never says `Float64`, so no verdict on the text moved it. The
+    question is Julia's (`isbitstype` of what a fresh module binds), so a
+    spelling a new table reads is covered already; a type that is not plain
+    bits (`Tuple`, `String`, `Dict`) is still the verdict's.
+    - **A wrong layout can be right on one host by an accident of sizes.**
+      The fuzzer's `struct Float64` is 8 bytes on Linux, as Julia's is, and
+      16 on Windows (MinGW lays an unnamed `long long` bitfield out the
+      Microsoft way), so identifier seed 38 failed there alone, as C. A
+      fixture for a name collision gives the type a size its Julia namesake
+      does not have.
   - **A docstring on a method names `Tuple`, `Union` and `Any` in the module
     it is in** (`_doc_signature_refs`, read off the expansion of `Core.@doc`):
     no reading of the text shows them, and a library `struct Tuple` or an
@@ -3234,7 +3253,11 @@ Where the time goes was measured on Jolt, the largest Hub package
   names the generators make up). Seeds 1 to 120, as C and as C++: no
   failing check since 2026-11-29 (5,512 checks), where registered 4.6.0
   had 39 of 60 C units and 37 of 60 C++ units of seeds 1 to 60 that did not
-  load. The rules that made it so are under Generators (parameter names;
+  load. On Windows the same seeds are 5,508 checks, first run 2026-11-30:
+  one unit failed (38 as C, a library `struct Float64` measured as
+  Julia's), and none since the name screen's `:scalar_type`. **The same
+  seeds on another host are another batch**: the names are the same and the
+  sizes are not. The rules that made it so are under Generators (parameter names;
   the name screen's questions; the declared name of an enum; the
   generator's own fields; a C++ field's record type) and under the JLCS
   dialect (a record of the library in an array).

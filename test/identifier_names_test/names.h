@@ -19,6 +19,9 @@
  *                         wrapper read the member's `NTuple` as Base's
  *   Cint                  a record named like Julia's spelling of `int`, in
  *                         an array member: the thunk read it as `int`
+ *   Float64, UInt32,      a record or an enum named like a Julia number type,
+ *   Int16                 held by another record: the C wrapper measured the
+ *                         member as Julia's type
  */
 #ifndef IDENTIFIER_NAMES_H
 #define IDENTIFIER_NAMES_H
@@ -86,5 +89,20 @@ struct Cint { long long v; int w; };
 struct pair_of { struct Cint two[2]; };
 struct pair_of pair_make(long long a, long long b);
 long long pair_sum(struct pair_of p);
+
+/* Types named like the Julia types a wrapper spells C scalars with, each of
+ * another size than Julia's: a record of 12 bytes, an untagged record of 6
+ * and an enum of 4, held by value in another record. The wrapper's text never
+ * says `Float64`, so nothing in it moved the record. The sizes are the same
+ * on every host. */
+struct Float64 { int a; int b; int c; };
+typedef struct { short s[3]; } UInt32;
+enum Int16 { I16_LOW = 1, I16_HIGH = 70000 };
+struct twice { struct Float64 two[2]; };
+struct scalars { struct Float64 two[2]; UInt32 u; short t; enum Int16 e; struct Float64 one; int tail; };
+struct twice twice_make(int a);
+int twice_sum(struct twice w);
+struct scalars scalars_make(int a, int t);
+int scalars_sum(struct scalars s);
 
 #endif
