@@ -9,8 +9,9 @@ All notable changes to RepliBuild.jl are documented in this file.
 Version 4.6.0 → 4.6.1; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 1.12 stays on the 4.5 line.
 
-Everything merged since 4.6.0 (#140 to #167), and what the release branch
-adds (#168). It is numbered as a patch release by John's choice. The support
+Everything merged since 4.6.0 (#140 to #167), what the release branch adds
+(#168), and the fix for the one defect the Windows run of the release commit
+found (#170). It is numbered as a patch release by John's choice. The support
 page promises the same of a minor and of a patch release, "add and fix", and
 nothing here changes how RepliBuild is called or what a recipe that worked
 does.
@@ -46,6 +47,15 @@ does.
 - **A Julia string at a `char*` the function writes into** was changed in
   place, a literal included (#145).
 
+**Found by the Windows run of the release commit (#170).** A library struct
+or enum named like one of Julia's number types (`Float64`, `UInt32`, `Int16`)
+kept its name in a C wrapper, and a struct that held one was laid out as if
+the member were Julia's type: the wrong size, and the wrong offset for every
+member after it, with no error. It is `c_Float64` now. The defect is on every
+host and shows where the library's type is not the size of Julia's, which is
+why the same fuzzer seeds were clean on Linux. No Hub package has such a
+type.
+
 **Wrappers that did not load.** A library whose parameters, enumerators,
 enums, records or members are named with Julia's keywords, Base's names, the
 wrapper's own names or the names the generators make up (#159, #160, #165).
@@ -73,12 +83,27 @@ since the 4.3 line (#154, #155). Registered 4.6.0's libJLCS does not compile
 there: `src/mlir/VERSION` is libc++'s `<version>` on a filesystem that folds
 case, so C++ wrapping did not work on Windows in 4.6.0. A Windows compile now
 asks for DWARF 5, which carries the deleted functions DWARF 4 does not.
-The last full run there was on `main` at `67ce2f7` with #155: the pkg suite
+That run was on `main` at `67ce2f7` with #155: the pkg suite
 137 of 137, the unit suite 11,281 of 11,281, the dev suite 84 of 93 jobs with
 eight failures read and named. What was merged after it (#156 to #167) and
-this branch have run on Windows through CI's pkg and unit cells alone; the
-full run on the release branch is John's, and #168 records it before
-registration.
+the release branch ran on Windows through CI's pkg and unit cells alone,
+until the full run on the release commit (#170; `main` at `38b3611`, Julia
+1.13.3, LLVM/MLIR 23.1.4, libJLCS built from the 3.0.2 sources):
+
+| | Release commit | With #170 |
+|:--|:--|:--|
+| pkg | 139 of 139 | 139 of 139 |
+| unit | 12,474 of 12,474 | 12,554 of 12,554 |
+| dev | 91 of 99 jobs | 92 of 99 jobs |
+| `abi_fuzz.jl`, seeds 1 to 60 | 2,786 checks, no FAIL | the same |
+| `abi_fuzz.jl --ident`, seeds 1 to 120 | 4 failing of 5,508 | none of 5,508 |
+
+Seven dev jobs are red there before and after, each read: a Julia `String`
+at a `std::string` parameter under libc++ (two), tests that pin libstdc++'s
+names and layouts (two), and Rust (three). The eighth on the release commit
+was a probe that stated an offset for an eight-byte `long`. Identifier
+stress had not run on Windows before; its four failing checks are #170's
+defect.
 
 **libJLCS.** The library's soname is the dialect's (#150, dialect 3.0.1), and
 3.0.2 is 3.0.1 with #163's fix (#168, release `jlcs-v3.0.2`, the one
@@ -92,8 +117,8 @@ Measured on the release branch before registration (Linux x86-64, Julia
 1.13.4 and 1.14.0-beta1, libJLCS 3.0.2 loaded from the artifact as an
 install has it):
 
-- **The three suites** at `3b3f6898`, the last commit that touches `src/` or
-  `test/`:
+- **The three suites** at `3b3f6898`, the release branch's last commit that
+  touches `src/` or `test/`:
 
   | | Julia 1.13.4 | Julia 1.14.0-beta1 |
   |:--|:--|:--|
@@ -126,6 +151,13 @@ install has it):
   functions as at 4.6.0; C++, 12,754 of 12,799 over the indexed libraries
   without oneDNN (99.65%), with 38 traps and 7 drops, and no thunk in a
   manifest that nothing invokes.
+- **#170 was merged after these runs** and changes `src/` and `test/`. Its
+  head, `34ac144`, passed the same 12 CI cells, the only Linux x86-64 and
+  AArch64 run it has had, and the Windows run above. The local Linux suites,
+  the installed copy, the type matrix, the Hub sweep and the coverage tools
+  were not run again with it. It changes a wrapper only for a library type named
+  like a Julia number type, and none of the 3,846 types in the 31 Hub
+  metadata files on the Windows box has such a name.
 
 What a package needs to pick this release up:
 
@@ -163,6 +195,8 @@ What a package needs to pick this release up:
     has fields, is `name_` (#142). No Hub function moves;
   - a parameter Julia or the wrapper has a use for gets a `_`, an enumerator
     its enum's name, a record or enum `c_` (#159, #160);
+  - a struct or enum named like one of Julia's number types (`Float64`,
+    `Int32`, `Bool`) is `c_Float64` (#170). No Hub package has one;
   - a C enum is declared under the name its uses spell, and keeps the
     spelling 4.6.0 declared it under as an alias: four Hub enum types (curl,
     miniaudio, raylib, sundials) answer to both names (#160, #168);
@@ -186,6 +220,57 @@ Left as it is, and known:
 
 The sections below are compiled from the merged pull requests' `## Changelog`
 headings, newest first.
+
+### 2026-11-30: A record or enum named like a Julia bits type moves in any text (#170)
+
+**What was wrong.** The name screen kept a library record or enum under its own name whenever the wrapper's text did not use that name. For `Float64`, `Int32`, `UInt32`, `Int16`, `Bool` and the like, the text never does, but the metadata does: the build spells a C scalar by Julia's name (`julia_type: "Int32"` for an `int32_t`), and GeneratorC measures a member by that spelling (`_C_PRIM_FIELD_LAYOUT`, `_C_JULIA_SCALAR_BYTES`, the float test of a by-value record) before it asks the records it resolved. With
+
+```c
+struct Float64 { int a; int b; int c; };
+struct holder  { struct Float64 two[2]; };
+```
+
+`holder` was emitted as 32 bytes where C has 24, with a `_pad_tail` C does not have. An untagged `typedef struct { short s[3]; } UInt32` and an `enum Int16` were misread the same way, and every member after such a field had the wrong offset. No error at wrap or at load.
+
+**How it was found.** `abi_fuzz.jl --ident`, seeds 1 to 120, on Windows: 4 failing checks of 5,508, all in seed 38 built as C. The generated `struct Float64` is 16 bytes on Windows and 8 on Linux, where reading it as Julia's `Float64` gives the right size by accident. That is why the same seeds were clean on Linux.
+
+**The fix.** `NameScreen._record_name_refusal`: a record or enum whose name a module that has bound nothing knows as a `DataType` of plain bits moves to `c_<name>` in any text (reason `:scalar_type`), beside the existing `:unbindable` case. It asks Julia and keeps no list, so a spelling a later table starts to read is covered already. `Integer`, `Tuple`, `Ptr`, `String`, `Dict` and `Any` are not bits types and are judged from the text as before. The move is made in the metadata the generators read, so every layout reader sees `c_Float64`; a member's `julia_type` follows only where its `c_type` named the record, so a real `uint32_t` member beside a library `UInt32` keeps Julia's type.
+
+The wrap reports each one: ``type `Float64` is bound as `c_Float64`: the wrapper spells C types with Julia's own `Float64`, and a member of the library's type of that name would be measured as Julia's``.
+
+**What changes for users.** A struct or enum named like a Julia number type has a new name (`docs/src/release-notes.md`, under 4.6.1's "Wrapper names that change"). Under the old name, any struct holding one was wrong. None of the 3,846 types in the 31 Hub metadata files on the Windows box has such a name, so no Hub wrapper changes.
+
+**Also fixed.** `test/identifier_names_test/probe.jl` stated LP64's offset (16) for the member after `long _anon1[2]`. It is `2 * sizeof(Clong)`. This was the one red line of `test_identifier_names_live.jl` on Windows.
+
+**Tests.**
+
+- `test_identifier_names.jl` (unit), new testset:
+  - the predicate's answer for thirteen bits-type names and ten that are not;
+  - `_screen_records` on made-up metadata, in a probe generation and in a final one;
+  - the C generator's structs evaluated in a module and measured: `sizeof(holder) == 0x18`, and the offsets of every member of a struct mixing the three kinds with real scalars.
+- `test_identifier_names_live.jl` (dev): `test/identifier_names_test` gains `struct Float64`, an untagged `UInt32`, `enum Int16` and two structs holding them, by value both ways. A child checks sizes, offsets, values and that the module binds none of the three names itself.
+- Negative check, the predicate's `:scalar_type` answer removed: the unit test reads 32 for `sizeof(holder)`, and the child reports the module binding its own `Float64` and `sizeof(twice) = 32, not 24`.
+- `test_name_screen.jl` now states the new rule: `Cvoid` and `Int` move in a text that does not use them. `test_name_screen_live.jl` pins the move of `Bool`, `Cvoid`, `Int`, `Cstring` and `UInt8` and no longer the reason; the names its wrappers bind are unchanged.
+
+### 2026-11-30: Section 1 of the release gate, run on Windows (#170)
+
+Windows 11, MSYS2 CLANG64, Julia 1.13.3, LLVM/MLIR/clang 23.1.4, libJLCS built from the 3.0.2 sources. `docs/updates/NEXT_RELEASE.md` has the evidence per box.
+
+| | Release commit (38b3611) | With this change |
+|:--|:--|:--|
+| pkg suite | 139 of 139 | 139 of 139 |
+| unit suite | 12,474 of 12,474 | 12,554 of 12,554 |
+| dev suite | 91 of 99 jobs | 92 of 99 jobs |
+| `abi_fuzz.jl`, seeds 1 to 60 | 2,786 checks, none failing | the same |
+| `abi_fuzz.jl --ident`, seeds 1 to 120 | 4 failing of 5,508 | none failing of 5,508 |
+| `cpp_type_matrix.jl` | 161 cases, none crashing | not run again |
+
+- **The seven red dev jobs are the same before and after**, with the same failing expressions, and none is a wrong call the release claims to make right:
+  - `test_sret_in_caller_buffer.jl`, `test_tier2_pointer_args_live.jl`: a Julia `String` is not taken for a `std::string` parameter under libc++, which the release notes name as a limit on Windows. The call is a `MethodError`.
+  - `test_toolchain_byvalue_live.jl`, `test_template_arg_records_live.jl`: the tests pin libstdc++'s member names and layouts. Read the libc++ way, the values are the library's.
+  - `test_rust_build_live.jl`, `test_rust_thunks_live.jl`, `test_rust_wrap_live.jl`: Rust is not supported on Windows.
+- **`Pkg.build` did not rebuild a stale libJLCS.** It reported the dialect "already built and loadable": its check compares the dialect's ABI number and LLVM's version, and the 3.0.2 sources change neither. The library was rebuilt with `src/mlir/build.sh`. Noted in the gate file; not fixed here.
+- **The type-matrix box is left open.** The matrix ran (161 cases, no crash); five cases read `WRONG`, and all five are the probe expecting libstdc++'s layout or a `String` where libc++'s `std::string` is not decoded. Whether a Windows matrix reading is part of the gate is John's call.
 
 ### 2026-11-29: the release branch: dialect 3.0.2, and a C enum keeps the name 4.6.0 declared it under (#168)
 
