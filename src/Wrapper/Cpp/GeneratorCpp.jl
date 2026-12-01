@@ -521,13 +521,22 @@ function _string_param_plan(c_type::AbstractString, record_abi)
     byref && !is_const && return nothing
     core = FG._strip_top_cv(core)
     key = nothing
+    named = nothing
     for cand in FG._scope_suffixes(core)
-        if startswith(cand, "basic_string<") && haskey(record_abi, cand)
+        startswith(cand, "basic_string<") || continue
+        named = cand
+        if haskey(record_abi, cand)
             key = cand
             break
         end
     end
-    key === nothing && return nothing
+    named === nothing && return nothing
+    # A string the metadata has no entry for is still a string: without a
+    # reason here the position took a Julia string like any pointer's, and C++
+    # read its characters as the object (2026-12-01).
+    key === nothing &&
+        return "std::string `$named` takes its byte stand-in: the build recorded no layout for it, " *
+               "which it does for a string some function passes or returns by value"
     facts = record_abi[key]
     layout = get(facts, "string_layout", nothing)
     layout === nothing &&
@@ -550,6 +559,54 @@ function _string_param_plan(c_type::AbstractString, record_abi)
     bytes > 0 || return "std::string `$key` takes its byte stand-in: the metadata records no size for it"
     return (key, bytes, _complete_object_ctor(String(ctor)), get(layout, "constructor_allocator", false) == true,
             replace(String(d), r"D[24]Ev$" => "D1Ev"))
+end
+
+# Whether `c_type` is the address of a `std::basic_string` that
+# `_string_param_plan` leaves alone: `T*`, `const T*`, `T&` (an out-parameter
+# the library writes to), `T&&`. One level only.
+function _addresses_std_string(c_type::AbstractString)
+    FG = JLCSIRGenerator.FunctionGen
+    t = strip(replace(strip(String(c_type)), r"\s*\bconst$" => ""))        # `T* const`
+    (endswith(t, "*") || endswith(t, "&")) || return false
+    core = strip(t[1:prevind(t, end)])
+    endswith(core, "&") && (core = strip(core[1:prevind(core, end)]))       # `T&&`
+    core = FG._strip_top_cv(core)
+    occursin(r"[*&(\[]", FG._outside_template_args(core)) && return false
+    return any(c -> startswith(c, "basic_string<"), FG._scope_suffixes(core))
+end
+
+"""
+    _string_param_refusal(c_type, plan, arg, fname) -> Union{Nothing,String}
+
+The statement a Tier 2 body runs before its call for a `std::basic_string`
+parameter the wrapper does not build (2026-12-01), or `nothing` when there is
+nothing to refuse: the wrapper builds the object (`plan` is a `Tuple`), or the
+parameter is not a string's.
+
+`plan` is `_string_param_plan`'s answer for `c_type`, `arg` the Julia argument
+and `fname` the function. A thunk's slot for such a parameter holds the
+address of the object, and `JITManager` passes any `AbstractString` as the
+address of its characters (right for a `const char*`), so C++ read the
+characters as the `std::string`: a `const std::string&` given `"hello"` had
+size 52 on a libc++ host, where the plan is always a reason, with no error.
+The statement throws an `ArgumentError` naming the function and the argument,
+with the plan's reason. A pointer or a non-`const` reference to a string has
+no plan and is refused the same way: the library may write through it.
+Everything that is not an `AbstractString` (a pointer to an existing object,
+a `CppString`) passes as before.
+"""
+function _string_param_refusal(c_type::AbstractString, plan, arg::AbstractString, fname::AbstractString)
+    plan isa Tuple && return nothing
+    what = if plan isa String
+        "where C++ takes std::string (`$arg`), because this wrapper cannot build one: " *
+        String(last(split(plan, " takes its byte stand-in: "; limit = 2)))
+    elseif _addresses_std_string(c_type)
+        "where C++ takes the address of a std::string (`$arg`)"
+    else
+        return nothing
+    end
+    msg = "$fname: cannot pass a Julia string $what. Pass a pointer to an existing std::string object instead."
+    return "$arg isa Base.AbstractString && Base.throw(Base.ArgumentError($(repr(msg))))"
 end
 
 # The complete-object constructor (`C1`) for a constructor the DWARF spelled
@@ -3778,8 +3835,18 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             string_syms = String[]
             invoke_names = copy(param_names)
             for (si, splan) in enumerate(string_plans)
+                # A string the wrapper does not build refuses a Julia string
+                # before anything is passed (`_string_param_refusal`). The
+                # receiver is not a parameter a caller spells.
+                is_receiver = si == 1 && (this_injected || get(params[si], "name", "") == "this")
+                refusal = is_receiver ? nothing :
+                    _string_param_refusal(String(get(params[si], "c_type", "")), splan,
+                                          param_names[si], julia_name)
                 if splan isa String
                     string_setup *= "# $(splan)\n    "
+                    refusal === nothing || (string_setup *= "$refusal\n    ")
+                elseif refusal !== nothing
+                    string_setup *= "$refusal\n    "
                 elseif splan isa Tuple
                     sym = "_rb_s$(si)"
                     push!(string_syms, sym)

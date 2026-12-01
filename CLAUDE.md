@@ -1327,6 +1327,32 @@ the test named when you touch the area.
   `noexcept`. No constructor on the host is an error naming the function,
   never bytes it did not build. (`test_std_strings.jl`, devtests
   `test_sret_in_caller_buffer.jl`.)
+- **A string parameter the wrapper does not build refuses a Julia string**
+  (2026-12-01, `_string_param_refusal`). The position stays `::Any`, and
+  `_arg_marshal_plan` passes any `AbstractString` as the address of its
+  characters, which is right for a `const char*` and nothing else: C++ read
+  the characters as the object (`str_size("hello")` was 52 on Windows, on
+  registered 4.5.2, with no error), and an out-parameter was written through.
+  So wherever `_string_param_plan` answers a reason, the Tier 2 body throws an
+  `ArgumentError` for an `AbstractString` before anything is passed, with that
+  reason; a pointer or a non-`const` reference to a string
+  (`_addresses_std_string`) has no plan and is refused the same way.
+  - **On a libc++ host the plan is always a reason**: the DWARF declares no
+    constructor from a pointer and a length there. So on Windows every
+    `std::string` parameter refuses a Julia string, and
+    `test_sret_in_caller_buffer.jl`'s string-parameter cases state libstdc++'s
+    answer.
+  - A `const&` or by-value `basic_string` with no `record_abi` entry is a
+    reason too (`the build recorded no layout`), never `nothing`: `nothing`
+    means "not a string's parameter".
+  - The receiver of a string's own member is not refused, and the plain-call
+    path needs nothing: `ccall` at `Ptr{Cvoid}` is a `MethodError` for a
+    string.
+  - A new way a body passes an argument through as it came must ask what a
+    Julia string does there.
+
+  (`test_std_strings.jl`, devtests `test_string_param_refusal_live.jl`, which
+  states the invariant for every host: the right answer or a refusal.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it

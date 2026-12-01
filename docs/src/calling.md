@@ -283,12 +283,27 @@ after the call, whether the call returns or throws. The position is typed
 pointer to an existing `std::string` (one the library handed back), or the
 `CppString` a `[types] templates` entry gives you, passes through untouched. Beside an overload
 taking `const char*`, a Julia string picks the `std::string` one and a
-`Cstring` or byte pointer the other. What the wrapper cannot build keeps the
-byte stand-in, with the reason beside the call: metadata from before the
-constructor was recorded (rebuild), a wide string, a non-`const` reference
-(an out-parameter the library writes to). On a host whose C++ runtime has no
-such constructor the call raises, naming the function; it never passes bytes
-it did not build.
+`Cstring` or byte pointer the other.
+
+What the wrapper cannot build takes a pointer to an existing string and
+nothing else: a Julia string there is an `ArgumentError` that names the
+function and the parameter and says why. The reason is also in a comment
+beside the call in the wrapper. The cases:
+
+- **Every `std::string` parameter on Windows.** The C++ runtime there (libc++)
+  declares no constructor the wrapper can call.
+- A `std::wstring` or other wide string, on every system.
+- Metadata from before the constructor was recorded (rebuild), and a string
+  the build recorded nothing about: it records the layout of a string that
+  some function passes or returns by value.
+- A `std::string*` and a non-`const` `std::string&` (an out-parameter the
+  library writes to). These are the address of a string, and nothing is built
+  for them on any system.
+
+A function declared `noexcept` is a plain call where the wrapper builds
+nothing, and there the refusal is Julia's own `MethodError`. On a host whose
+C++ runtime lacks the constructor the build recorded, the call raises, naming
+the function. A wrapper never passes bytes it did not build.
 
 **Classes returned by value.** A class with a non-trivial copy constructor or
 destructor is returned through a buffer the wrapper owns: C++ constructs it
