@@ -12,9 +12,17 @@ the Julia 1.12 line: the fixes `main` made after 4.5.2 that turn a
 wrong call into a right one or into a stated refusal, each confirmed on 4.5.2
 with Julia 1.12 before it was ported (two exceptions, said where they are: a
 getter whose wrong read was never seen, and the Windows flag, which was
-confirmed on Linux by giving the build what Windows gives it). No working
-call, wrapper name or API changes, except for three things a caller can see:
+confirmed on Linux by giving the build what Windows gives it). One fix is
+this line's own, found by running the release candidate on Windows (#171).
+No working call, wrapper name or API changes, except for four things a
+caller can see:
 
+- A Julia string given where C++ takes a `std::string` the wrapper cannot
+  build is an `ArgumentError`: on Windows every `const std::string&` and
+  by-value `std::string` parameter, and on every host a `std::wstring`, a
+  `std::string*` and a non-`const` `std::string&`. Such a call returned a
+  wrong value before (52 for the size of `"hello"`), so no call that worked
+  changes.
 - `create_std_vector_bool()` is no longer generated for a `std::vector<bool>`
   listed in `[types] templates`: it stored wrong bits and read a proxy as an
   address.
@@ -31,9 +39,10 @@ What a package needs to pick this release up:
   it in the new package directory; a developed checkout runs
   `src/mlir/build.sh`. A JIT wrapper is right from then on; a wrapper with a
   compiled thunks library (`aot_thunks`) needs a re-wrap.
-- **A re-wrap** for the getters (#165, #167), the C refusals (#161) and a
-  `std::vector<bool>` returned by value (#147): its size was in the metadata
-  already, and the wrapper did not ask for it.
+- **A re-wrap** for the getters (#165, #167), the C refusals (#161), the
+  `std::string` refusals (#171) and a `std::vector<bool>` returned by value
+  (#147): its size was in the metadata already, and the wrapper did not ask
+  for it.
 - **A rebuild** (delete `.replibuild_cache/project_hash`) for the rest of
   #147: `std::unique_ptr<T[]>`, `std::shared_ptr<T[]>`, a class template
   named with a pointer type, and `std::function` by value. Their facts are
@@ -62,7 +71,15 @@ Deliberately not ported, and fixed only on the 4.6 line (4.6.1):
   parameter-name and identifier rules (#159, #160, the rest of #165), and
   the rest of the Windows run (#154).
 
-The sections below are one per ported fix, newest first.
+The sections below are one per fix, newest first: this line's own (#171),
+then the ported ones.
+
+### 2026-12-01: a string parameter the wrapper does not build refuses a Julia string (#171)
+
+- **Shipped:** `GeneratorCpp._string_param_refusal` writes one statement per string parameter the wrapper does not build, ahead of the call in every Tier 2 body: `arg isa Base.AbstractString && Base.throw(Base.ArgumentError(…))`. The message names the function and the parameter and says to pass a pointer to an existing string. It covers a `const std::string&` or by-value `std::string` the wrapper has a reason not to build (no constructor recorded: every such parameter on a libc++ host, a wide string on any host, metadata from before the constructor was recorded), one the metadata has no `record_abi` entry for (`_string_param_plan` answers a reason there, no longer `nothing`), and a `T*`, `const T*`, `T&`, `T&&` or `T* const` of a string, which never had a plan (`_addresses_std_string`). The receiver of a string's own member function is not refused. A pointer to a string the library made and a `CppString` reach the call as before, and a wrapper whose strings are all built has no new text. A re-wrap.
+- **Found:** on Windows, running the release candidate. Where the wrapper could not build the string, the position stayed `::Any`, and `JITManager._arg_marshal_plan` passes any `AbstractString` as the address of its characters, which is right for a `const char*` alone. C++ read the characters as the object. Measured on registered 4.5.2 on Windows (MSYS2 CLANG64, libc++, Julia 1.12.7), each with no error: `ref_len("hello")` through a `const std::string&` gave 52 for 5, `val_len_v("hello")` through a by-value `std::string` gave 52, `ptr_len("hello")` through a `const std::string*` gave 52, `ref_two("ab", 3, "wxyz")` gave 300 for 40302, and `wide_len("abc")` through a `const std::wstring&` gave 0 for 3. On this branch with the refusal switched off, `ref_fill("hello", 3)`, a `std::string&` out-parameter, returned and the process died in a later call. A `noexcept` function was never affected where the wrapper builds nothing: it is a plain `ccall` at `Ptr{Cvoid}`, and Julia's own conversion refuses a string there with a `MethodError`. `main` refuses a Julia string at these positions with a `MethodError` (its `pointer_arg`, which this line does not have). What the wide string, the pointer and the out-parameter returned on Linux before this change is reasoned from the code, not measured.
+- **Tests:** `test_std_strings.jl` (unit, 57 new checks): the generator's text for made-up metadata, the emitted bodies evaluated in a module whose `invoke` records its arguments, `_string_param_plan` with no metadata entry, `_string_param_refusal` for six spellings of a string's address and ten types that are not one, and the receiver. `test_string_param_refusal_live.jl` (dev, fixture `test/string_param_test/`): two libraries, one taking strings only by reference and pointer and one passing them by value too, built, wrapped and called from a child. It states the invariant, since which strings a host builds differs: a Julia string at a `const&` or by-value parameter gives the right answer where the wrapper's text builds the string and an `ArgumentError` where it does not; a wide string, a pointer and an out-parameter are refused on every host; the library's own strings pass by address. It passes on CI's five Linux dev cells, x86-64 and AArch64, and on Windows (58 of 58). With `_string_param_refusal` returning `nothing` the unit test fails, and the live test's child (the first commit's version of it) reports 52, 190300, 319 and 0 where the answers are 5, 190302, 40319 and 3, then dies.
+- **Windows suites with this change** (Windows 11, MSYS2 CLANG64, Julia 1.12.7, LLVM/MLIR 23.1.4): pkg 125 of 125, unit 6,462 of 6,462, dev 54 of 66 jobs. The 11 red jobs and the one skipped behind a red fixture are the same without the change, with the same failing expressions: each is a test that states Linux's or libstdc++'s answer (this line does not have `main`'s Windows test fixes) or expects a Julia string to be taken for a `std::string` parameter. In `test_sret_in_caller_buffer.jl` the string-parameter cases report this refusal where they reported wrong values (`str_size short: got 52, want 5`).
 
 ### 2026-11-29: a register-class record's stack slot covers the record (#163, ported 2026-11-29)
 
@@ -86,7 +103,7 @@ The sections below are one per ported fix, newest first.
 
 - **Shipped:** `ConfigurationManager.dwarf_version_flags` puts `-gdwarf-5` after the project's flags on Windows unless they name a DWARF version, in `get_compile_flags` (so in the compile fingerprint) and in GraphBuild's `_compile_args`. Other hosts keep their default. Nothing else of #154 is ported.
 - **Found:** clang's default for a mingw target is DWARF 4 (measured with clang 23.1.5), which has no `DW_AT_deleted`. No Windows host was available, so the 4.5.2 code was given `-gdwarf-4` on Linux: a deleted constructor was recorded `deleted: false`, and every declaration file came out as `0\t0\t<name>`, because this line reads a version 4 file table as version 5's. The forced unit then skipped every row as a header that does not compile: `test/inline_ctor_test` had 13 functions where the version 5 build has 18, without the four inline constructors and the default-argument entry point. So a Windows build on this line lost 4.5.1's forced inline constructors, member functions and default arguments.
-- **Tests:** `test_dwarf_version_flag.jl` (unit, both spellings of the host). Unit-verified only: the flag has not run on a Windows host on this line.
+- **Tests:** `test_dwarf_version_flag.jl` (unit, both spellings of the host). It was unit-verified only when it was ported. It has run on a Windows host since (#171, `release-4.5` at `7ed876f`): `test_default_args_live.jl` passes 63 of 63, and in `test_inline_ctors_live.jl` and `test_inline_methods_live.jl` every check that builds, wraps and calls passes; the three failing lines pin a `.so` file name and a `/` in an include path.
 
 ### 2026-11-23: by-value returns: `std::vector<bool>`'s size, `std::unique_ptr<T[]>`'s hidden pointer (#147, ported 2026-11-29)
 
