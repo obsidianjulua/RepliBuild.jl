@@ -116,7 +116,8 @@ probe("a_member_called_anon1") do p
     same(p, "the nameless member's float", G.get_a(inner), 1.5f0)
     same(p, "the nameless member's bitfield", Int(G.get_b(inner)), 9)
     same(p, "member_offset(:anon, :_anon1)", G.member_offset(:anon, :_anon1), 0)
-    same(p, "member_offset(:anon, :_anon1_)", G.member_offset(:anon, :_anon1_), 16)
+    # After `long _anon1[2]`: 16 where `long` is eight bytes, 8 on Windows (LLP64).
+    same(p, "member_offset(:anon, :_anon1_)", G.member_offset(:anon, :_anon1_), 2 * sizeof(Clong))
 end
 
 probe("member_types_named_like_julias") do p
@@ -146,6 +147,43 @@ probe("member_types_named_like_julias") do p
     same(p, "sizeof(pair_of)", sizeof(typeof(r)), 32)
     same(p, "r.two", [(Int(t.v), Int(t.w)) for t in r.two], [(5, 7), (6, 9)])
     same(p, "pair_sum(pair_make(5, 6))", G.pair_sum(r), 5769)
+end
+
+probe("types_named_like_julias_numbers") do p
+    # The library's `struct Float64`, untagged `UInt32` and `enum Int16`: none
+    # is Julia's, and the module binds no type of its own under those names.
+    for n in (:Float64, :UInt32, :Int16)
+        getfield(G, n) === getfield(Base, n) || push!(p, "the module binds its own `$n`")
+    end
+    # Two of the library's 12-byte `Float64`: 24 bytes, where two of Julia's
+    # and the padding to make up for them were 32.
+    w = G.twice_make(1)
+    same(p, "sizeof(twice)", sizeof(typeof(w)), 24)
+    same(p, "struct_size(:twice)", G.struct_size(:twice), 24)
+    F = eltype(w.two)
+    F === Base.Float64 && push!(p, "twice.two is Julia's Float64")
+    same(p, "sizeof(the library's Float64)", sizeof(F), 12)
+    same(p, "w.two", [(Int(x.a), Int(x.b), Int(x.c)) for x in w.two], [(1, 2, 3), (4, 5, 6)])
+    same(p, "twice_sum(twice_make(1))", G.twice_sum(w), 6431)
+
+    s = G.scalars_make(10, 3)
+    S = typeof(s)
+    same(p, "sizeof(scalars)", sizeof(S), 52)
+    same(p, "struct_size(:scalars)", G.struct_size(:scalars), 52)
+    for (m, off) in ((:two, 0), (:u, 24), (:t, 30), (:e, 32), (:one, 36), (:tail, 48))
+        same(p, "member_offset(:scalars, :$m)", G.member_offset(:scalars, m), off)
+        hasfield(S, m) ? same(p, "fieldoffset of $m", Int(fieldoffset(S, Base.fieldindex(S, m))), off) :
+                         push!(p, "scalars has no field `$m`")
+    end
+    same(p, "s.two", [(Int(x.a), Int(x.b), Int(x.c)) for x in s.two], [(10, 11, 12), (13, 14, 15)])
+    same(p, "s.u.s", Tuple(Int.(s.u.s)), (3, 4, 5))
+    same(p, "s.t", Int(s.t), 6)
+    same(p, "s.e", s.e, G.I16_HIGH)
+    s.e isa Integer && push!(p, "scalars.e is a $(typeof(s.e)), not the library's enum")
+    same(p, "s.one", (Int(s.one.a), Int(s.one.b), Int(s.one.c)), (16, 17, 18))
+    same(p, "s.one read in a function", Int(member_one(s).b), 17)
+    same(p, "s.tail", Int(s.tail), 19)
+    same(p, "scalars_sum(scalars_make(10, 3))", G.scalars_sum(s), 526)
 end
 
 println("PROBE_DONE")

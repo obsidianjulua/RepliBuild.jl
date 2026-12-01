@@ -94,6 +94,10 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
     `drwav__metadata_parser_stage` also exist without the doubled underscore,
     and sundials' `SUNErrCode_` is also `SUNErrCode`. Their values keep their
     names.
+  - A struct or enum named like one of Julia's number types (`Float64`,
+    `Int32`, `Bool`) is `c_Float64`. Under its own name, a struct that held
+    one had the wrong size and its later members the wrong offsets. No Hub
+    package has such a type.
 - **`clean` keeps what was downloaded.** `clean(toml)` asks before it deletes
   downloaded sources when you run it at the REPL, and keeps them in a script;
   `clean(toml; deps=true)` deletes them. `build(toml; clean=true)` always

@@ -120,9 +120,13 @@ if requires("the name screen, live", :libJLCS, :clangxx)
         @test !any(l -> occursin(r"`(length|print|show|isfile|Task|stat|plain)` is bound", l), c)
         x = reported(cpp_said)
         @test issorted(x)
-        for n in ("Bool", "Cvoid", "Int", "Integer", "Cstring", "UInt8")
-            @test "type `$n` is bound as `c_$n`: the wrapper's own text uses `$n`" in x
+        # A type named like a Julia type of plain bits moves whatever the text
+        # says (the reason is the screen's own words, test_identifier_names.jl:
+        # only the move is pinned). `Integer` is one the text itself uses.
+        for n in ("Bool", "Cvoid", "Int", "Cstring", "UInt8")
+            @test count(startswith("type `$n` is bound as `c_$n`: "), x) == 1
         end
+        @test "type `Integer` is bound as `c_Integer`: the wrapper's own text uses `Integer`" in x
         @test "function `String` is bound as `String_`: `String` is a type of Base or Core, and a " *
               "function of that name would be a method of it in every module" in x
         @test "function `Dict` is bound as `Dict_`: `Dict` is a type of Base or Core, and a " *

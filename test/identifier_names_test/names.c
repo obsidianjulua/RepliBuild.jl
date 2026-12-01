@@ -101,3 +101,46 @@ long long pair_sum(struct pair_of p)
 {
     return 1000 * p.two[0].v + 100 * p.two[0].w + 10 * p.two[1].v + p.two[1].w;
 }
+
+struct twice twice_make(int a)
+{
+    struct twice r;
+    int i;
+    memset(&r, 0, sizeof r);
+    for (i = 0; i < 2; i++) {
+        r.two[i].a = a + 3 * i;
+        r.two[i].b = a + 3 * i + 1;
+        r.two[i].c = a + 3 * i + 2;
+    }
+    return r;
+}
+int twice_sum(struct twice w)
+{
+    return w.two[0].a + 10 * w.two[0].c + 100 * w.two[1].a + 1000 * w.two[1].c;
+}
+
+struct scalars scalars_make(int a, int t)
+{
+    struct scalars r;
+    int i;
+    memset(&r, 0, sizeof r);
+    for (i = 0; i < 2; i++) {
+        r.two[i].a = a + 3 * i;
+        r.two[i].b = a + 3 * i + 1;
+        r.two[i].c = a + 3 * i + 2;
+    }
+    for (i = 0; i < 3; i++)
+        r.u.s[i] = (short)(t + i);
+    r.t = (short)(t + 3);
+    r.e = I16_HIGH;
+    r.one.a = a + 6;
+    r.one.b = a + 7;
+    r.one.c = a + 8;
+    r.tail = a + 9;
+    return r;
+}
+int scalars_sum(struct scalars s)
+{
+    return s.two[0].a + 2 * s.two[1].c + 3 * s.u.s[2] + 5 * s.t + 7 * (s.e == I16_HIGH) +
+           11 * s.one.b + 13 * s.tail;
+}
