@@ -41,10 +41,12 @@ function refused(p, what, f, fname, arg)
 end
 
 # The body of `function <name>(` in a wrapper's text, and whether it builds a
-# std::string for a parameter.
+# std::string for a parameter. A function the wrapper does not have is an
+# error here, never "does not build".
 function body(text, name)
     m = match(Regex("\\nfunction $name\\(.*?\\nend", "s"), text)
-    return m === nothing ? "" : String(m.match)
+    m === nothing && error("the wrapper has no function `$name`")
+    return String(m.match)
 end
 builds(text, name) = occursin("RepliBuild.StdStrings.string_arg(", body(text, name))
 
@@ -83,11 +85,12 @@ end
 
 # A wide string is never built from a Julia string, on any host.
 probe("wide_string_refuses_a_julia_string") do p
-    for (text, name) in ((R_TEXT, "wide_len"), (V_TEXT, "wval_len"))
+    for (text, name) in ((R_TEXT, "wide_len"), (V_TEXT, "wval_len"), (V_TEXT, "wval_len_v"))
         builds(text, name) && push!(p, "the wrapper builds a std::wstring from a Julia string in $name")
     end
     refused(p, "wide_len(\"abc\")", () -> R.wide_len("abc"), "wide_len", "s")
     refused(p, "wval_len(\"abc\")", () -> V.wval_len("abc"), "wval_len", "s")
+    refused(p, "wval_len_v(\"abc\")", () -> V.wval_len_v("abc"), "wval_len_v", "s")
 end
 
 # A pointer to a string, and an out-parameter: the address of an object.
@@ -108,6 +111,7 @@ probe("existing_strings_pass_by_address") do p
     same(p, "val_len(val_made())", V.val_len(V.val_made()), 19)
     same(p, "val_len_v(val_made())", V.val_len_v(V.val_made()), 19)
     same(p, "wval_len(wval_made())", V.wval_len(V.wval_made()), 4)
+    same(p, "wval_len_v(wval_made())", V.wval_len_v(V.wval_made()), 4)
 end
 
 # A function that cannot throw is a plain call where the wrapper builds

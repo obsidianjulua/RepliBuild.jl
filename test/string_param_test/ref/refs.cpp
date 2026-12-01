@@ -4,6 +4,10 @@
 // this unit, so the wrapper builds a string for a `const std::string&` here on
 // some hosts and refuses a Julia string on others. See
 // test_string_param_refusal_live.jl.
+//
+// No function here returns a string or a pointer to one: such a function's
+// name carries libstdc++'s ABI tag (`ref_made[abi:cxx11]`) and no tag under
+// libc++, and the probe calls these by name on every host.
 #include <string>
 
 int ref_len(const std::string &s) { return static_cast<int>(s.size()); }
@@ -25,20 +29,20 @@ int ptr_len(const std::string *s) { return s ? static_cast<int>(s->size()) : -1;
 
 void ref_fill(std::string &out, int n) { out.assign(static_cast<std::size_t>(n), 'f'); }
 
-std::string *ref_owned()
+// Strings the library owns, to pass back by address.
+void *ref_owned()
 {
     static std::string s("owned");
     return &s;
 }
 
-// Strings the library owns, to pass back by address.
-const std::string *ref_made()
+const void *ref_made()
 {
     static const std::string s("made by the library");
     return &s;
 }
 
-const std::wstring *wide_made()
+const void *wide_made()
 {
     static const std::wstring s(L"wide");
     return &s;

@@ -87,8 +87,24 @@ if requires("a Julia string at a std::string parameter, live", :libJLCS, :clangx
     ref_wrapper, val_wrapper = wrappers
     @test isfile(ref_wrapper) && isfile(val_wrapper)
     ref_text, val_text = read(ref_wrapper, String), read(val_wrapper, String)
-    body(text, name) = (m = match(Regex("\\nfunction $name\\(.*?\\nend", "s"), text);
-                        m === nothing ? "" : String(m.match))
+    # The body of `function <name>(`. Every name asked for must be there: an
+    # empty body would make "has no refusal" true of a function that does not
+    # exist (a name with libstdc++'s ABI tag on one host and none on another).
+    function body(text, name)
+        m = match(Regex("\\nfunction $name\\(.*?\\nend", "s"), text)
+        @test (name, m !== nothing) == (name, true)
+        return m === nothing ? "" : String(m.match)
+    end
+
+    @testset "the fixture's names are the same on every host" begin
+        for (text, fs) in ((ref_text, ("ref_len", "ref_two", "ref_len_quiet", "wide_len", "ptr_len", "ref_fill",
+                                       "ref_owned", "ref_made", "wide_made")),
+                           (val_text, ("val_len", "val_len_v", "val_made", "wval_len", "wval_len_v", "wval_made")))
+            for f in fs
+                @test (f, occursin("\nfunction $f(", text)) == (f, true)
+            end
+        end
+    end
 
     @testset "the text: every string parameter is built or refuses, one or the other" begin
         refusals(b) = count("isa Base.AbstractString && Base.throw(Base.ArgumentError(", b)
@@ -103,12 +119,13 @@ if requires("a Julia string at a std::string parameter, live", :libJLCS, :clangx
             @test (f, count("takes its byte stand-in: ", b)) == (f, refusals(b))
         end
         # A wide string and the address of a string: refused on every host.
-        for (text, f) in ((ref_text, "wide_len"), (val_text, "wval_len"), (ref_text, "ptr_len"), (ref_text, "ref_fill"))
+        for (text, f) in ((ref_text, "wide_len"), (val_text, "wval_len"), (val_text, "wval_len_v"),
+                          (ref_text, "ptr_len"), (ref_text, "ref_fill"))
             b = body(text, f)
             @test (f, built(b), refusals(b)) == (f, 0, 1)
         end
         # A function with no string parameter has neither.
-        for (text, f) in ((ref_text, "ref_made"), (val_text, "val_make"))
+        for (text, f) in ((ref_text, "ref_made"), (ref_text, "ref_owned"), (val_text, "val_made"))
             @test (f, occursin("AbstractString", body(text, f))) == (f, false)
         end
         RepliBuild.Wrapper._assert_wrapper_loadable(ref_text, "Strref")
