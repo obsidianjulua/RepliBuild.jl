@@ -604,12 +604,18 @@ end
     _SC._mark_string_constructors!(Dict{String,Any}("Plain" => Dict{String,Any}()), names -> (push!(asked, names); nothing))
     @test isempty(asked)
 
-    # The question itself, the way the wrapper asks it at run time: the
+    # The question itself, for what the wrapper finds at run time: the
     # library's own handle, then the C++ runtime. Asked of Julia's own
-    # library, which every host has.
+    # library, which every host has, and answered from its dynamic table: a
+    # host with no tool that reads one answers "could not look".
     lib = Base.Libc.Libdl.dlpath(Base.Libc.Libdl.dlopen(Base.libllvm_path()))
-    @test _SC._resolves_for_wrapper(lib, ["LLVMContextCreate", "_ZN11no_such_type4noneC1EPKcm"]) ==
-          Set(["LLVMContextCreate"])
+    if _SC._runtime_defined_names(lib) === nothing
+        @info "no tool here reads a library's dynamic table: the lookup answers `nothing`"
+        @test _SC._resolves_for_wrapper(lib, ["LLVMContextCreate"]) === nothing
+    else
+        @test _SC._resolves_for_wrapper(lib, ["LLVMContextCreate", "_ZN11no_such_type4noneC1EPKcm"]) ==
+              Set(["LLVMContextCreate"])
+    end
     @test _SC._resolves_for_wrapper(joinpath(mktempdir(), "no_such_library.$(Base.Libc.Libdl.dlext)"), ["x"]) === nothing
 
     # Negative check: the mark neutered (every constructor taken as found) is
@@ -625,6 +631,68 @@ end
     end
     ra = Base.invokelatest(_SC._mark_string_constructors!, fresh(), names -> Set{String}())
     @test ra[_LIBCXX23_KEY]["string_layout"]["constructor_bound"] === false
+end
+
+@testset "the constructor question is answered from tables, never by loading (2026-12-02)" begin
+    # From #174 the build opened the freshly linked library at every metadata
+    # extraction to ask this, right after `create_library`'s own check had
+    # opened and closed the same file. A library's static initializers run
+    # at each load, ggml's refuses a second one, and every build of llama.cpp
+    # aborted. The answer is in the symbol tables.
+
+    # The function names no load of the library it is asked about: the only
+    # thing it opens is a C++ runtime, by name.
+    src = _src_function(joinpath("Builder", "Compiler.jl"), "_resolves_for_wrapper")
+    opened = Any[]
+    walk(ex) = if ex isa Expr
+        if ex.head === :call && !isempty(ex.args) &&
+           (ex.args[1] === :dlopen || (ex.args[1] isa Expr && ex.args[1].head === :. &&
+                                       ex.args[1].args[end] == QuoteNode(:dlopen)))
+            push!(opened, first(a for a in ex.args[2:end] if !(a isa Expr && a.head === :parameters)))
+        end
+        foreach(walk, ex.args)
+    end
+    walk(Meta.parse(src))
+    @test opened == Any[:rt]
+
+    # ELF's dependency list, as GNU readelf prints the dynamic section.
+    dyn = """
+    Dynamic section at offset 0x2de8 contains 28 entries:
+      Tag        Type                         Name/Value
+     0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
+     0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+     0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+     0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+     0x000000000000000e (SONAME)             Library soname: [libpugixml.so]
+     0x000000000000001d (RUNPATH)            Library runpath: [\$ORIGIN]
+    """
+    @test _SC._needed_sonames(dyn) == ["libstdc++.so.6", "libm.so.6", "libgcc_s.so.1", "libc.so.6"]
+    @test isempty(_SC._needed_sonames("readelf: Error: Not an ELF file"))
+    for (soname, runtime) in ("libstdc++.so.6" => true, "libstdc++.so" => true, "libc++.so.1" => true,
+                              "libc++abi.so.1" => true, "libc.so.6" => false, "libm.so.6" => false,
+                              "libgcc_s.so.1" => false, "libstdc++fs.so.1" => false,
+                              "libmyc++.so.1" => false, "libc++.dll" => false)
+        @test (soname, _SC._is_cxx_runtime_soname(soname)) == (soname, runtime)
+    end
+    # A DLL's handle reaches no dependency: nothing is read for one.
+    @test isempty(_SC._needed_cxx_runtimes(joinpath(mktempdir(), "no_such_library.dll"); abi = :win64))
+    @test isempty(_SC._needed_cxx_runtimes(joinpath(mktempdir(), "no_such_library.so"); abi = :sysv))
+
+    # On a real ELF library: a constructor the C++ runtime exports is found
+    # through a library that depends on that runtime, and not through one
+    # that does not, whose handle would not reach it either. Julia's libLLVM
+    # needs libstdc++; the libjulia loader library does not.
+    llvm = Base.Libc.Libdl.dlpath(Base.Libc.Libdl.dlopen(Base.libllvm_path()))
+    loader = Base.Libc.Libdl.dlpath("libjulia")
+    ctor = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1EPKcmRKS3_"
+    if RepliBuild.host_record_abi() !== :win64 && _SC._runtime_defined_names(llvm) !== nothing &&
+       "libstdc++.so.6" in _SC._needed_cxx_runtimes(llvm)
+        @test isempty(_SC._needed_cxx_runtimes(loader))
+        @test ctor in _SC._resolves_for_wrapper(llvm, [ctor])
+        @test _SC._resolves_for_wrapper(loader, [ctor]) == Set{String}()
+    else
+        @info "no ELF library that depends on libstdc++ to ask here: the dependency half is not checked"
+    end
 end
 
 @testset "a constructor no image exports: the build's function builds the string (2026-12-01)" begin

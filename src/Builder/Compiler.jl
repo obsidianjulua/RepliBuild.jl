@@ -11027,41 +11027,82 @@ The `names` a generated wrapper finds when it looks a symbol up at run time
 the way `StdStrings.destructor` does: through `lib_path`'s own handle (which
 on ELF also searches the libraries it depends on), then in the C++ runtimes
 the wrapper names for the host convention `abi`
-(`StdStrings.cxx_runtime_libraries`), asked while the library is open so the
-runtime found by name is the one it loaded. The library is opened
-`RTLD_NOW | RTLD_LOCAL` and closed again (`_resolved_through_library`'s
-discipline): Windows overwrites no DLL a process holds, and the build links
-this one again. `nothing` when the library would not open: "could not look".
+(`StdStrings.cxx_runtime_libraries`).
+
+**Answered from symbol tables; the library is never loaded here.** The build
+loads a freshly linked library once, in `create_library`'s check
+(`_assert_library_resolves`). A second load of the same file in one process
+runs its static initializers a second time, and a library may refuse that:
+ggml's installs a terminate handler and asserts it was not there already, so
+a load here, at every extraction, aborted every build of llama.cpp. So:
+
+- what the library's own handle gives is its dynamic table
+  (`_runtime_defined_names`: `nm -D`, or the PE export directory);
+- what its handle reaches through its dependencies, on ELF, is asked of the
+  C++ runtimes it names as `DT_NEEDED` (`_needed_cxx_runtimes`), opened by
+  soname: the copy already in the process, which is the one the library binds
+  to when a wrapper loads it. A name only some other dependency defines is
+  answered "not found", and the build then compiles its own function for it:
+  never a constructor the wrapper will not find.
+
+`nothing` when the tables cannot be read: "could not look".
 """
 function _resolves_for_wrapper(lib_path::AbstractString, names; abi::Symbol = host_record_abi())
     want = unique(String[String(n) for n in names])
-    handle = try
-        Libdl.dlopen(lib_path, Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
-    catch
-        return nothing
-    end
-    found = Set{String}()
-    try
-        for n in want
-            Libdl.dlsym(handle, n; throw_error = false) === nothing || push!(found, n)
-        end
-        for rt in StdStrings.cxx_runtime_libraries(abi)
-            rest = String[n for n in want if !(n in found)]
-            isempty(rest) && break
-            h = Libdl.dlopen(rt; throw_error = false)
-            h === nothing && continue
-            try
-                for n in rest
-                    Libdl.dlsym(h, n; throw_error = false) === nothing || push!(found, n)
-                end
-            finally
-                Libdl.dlclose(h)
+    defined = _runtime_defined_names(lib_path)
+    defined === nothing && return nothing
+    found = Set{String}(n for n in want if n in defined)
+    for rt in unique(vcat(StdStrings.cxx_runtime_libraries(abi), _needed_cxx_runtimes(lib_path; abi = abi)))
+        rest = String[n for n in want if !(n in found)]
+        isempty(rest) && break
+        h = Libdl.dlopen(rt; throw_error = false)
+        h === nothing && continue
+        try
+            for n in rest
+                Libdl.dlsym(h, n; throw_error = false) === nothing || push!(found, n)
             end
+        finally
+            Libdl.dlclose(h)
         end
-    finally
-        Libdl.dlclose(handle)
     end
     return found
+end
+
+"""
+    _needed_sonames(dynamic_section) -> Vector{String}
+
+The `DT_NEEDED` entries of GNU `readelf -d` output, in the file's order.
+"""
+_needed_sonames(dynamic_section::AbstractString) =
+    String[String(m.captures[1]) for m in
+           eachmatch(r"\(NEEDED\)\s+Shared library:\s*\[([^\]]+)\]", dynamic_section)]
+
+"""
+    _is_cxx_runtime_soname(soname) -> Bool
+
+Whether a dependency is a C++ runtime (`libstdc++.so.6`, `libc++.so.1`,
+`libc++abi.so.1`): the libraries a standard-library member can live in.
+"""
+_is_cxx_runtime_soname(soname::AbstractString) =
+    occursin(r"^lib(?:stdc\+\+|c\+\+|c\+\+abi)\.so(?:\.|$)", soname)
+
+"""
+    _needed_cxx_runtimes(lib_path; abi = host_record_abi()) -> Vector{String}
+
+The C++ runtimes an ELF library names as dependencies, by soname. Empty under
+`:win64` (a DLL's handle reaches no dependency, and
+`StdStrings.cxx_runtime_libraries` names its runtimes) and where the dynamic
+section cannot be read.
+"""
+function _needed_cxx_runtimes(lib_path::AbstractString; abi::Symbol = host_record_abi())
+    abi === :win64 && return String[]
+    (out, code) = try
+        BuildBridge.execute("readelf", ["-d", String(lib_path)])
+    catch
+        return String[]
+    end
+    code == 0 || return String[]
+    return filter(_is_cxx_runtime_soname, _needed_sonames(out))
 end
 
 """

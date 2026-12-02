@@ -295,6 +295,7 @@ const TESTS = TestFile[
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_arg_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_sret_in_caller_buffer.jl", :dev, [:dialect, :cpp], locks = ["sret_inplace_test"]),
+    T("test_single_load_live.jl", :dev, [:build, :cpp], locks = ["single_load_test"]),
     T("test_template_arg_records_live.jl", :dev, [:build, :dialect, :cpp], locks = ["tmplarg_records_test"]),
     T("test_placeholder_references_live.jl", :dev, [:dialect, :cpp], locks = ["placeholder_refs_test"]),
     T("test_byvalue_class_live.jl", :dev, [:dialect, :cpp], locks = ["byvalue_class_test"]),
