@@ -454,6 +454,103 @@ end
     @test collect(keys(_OU.metadata(q, Dict{String,Any}(), Dict{String,Any}())["types"])) == ["spelled::Later"]
 end
 
+# A std::string a function takes as a parameter on a host whose C++ runtime
+# exports no constructor for it (libc++ keeps it out of its ABI): its row also
+# compiles `replibuild_own_string_<n>`, a placement new from characters
+# (2026-12-01). `OwnershipUnit.string_keys` says which; its own testset is in
+# test_std_strings.jl.
+@testset "a string row also builds the string from characters (2026-12-01)" begin
+    key = "basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char> >"
+    spelled = "std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char> >"
+    (structs, abi, vec, _) = _ou_tables()
+    abi[key] = Dict{String,Any}("byte_size" => "0x18", "pass" => "reference", "empty" => false, "scope" => "std::__1")
+    takes_ref = _ou_fn("_Z8str_sizeRKNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE",
+                       "str_size(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char> > const&)",
+                       "int"; params = Any[Dict{String,Any}("name" => "s", "c_type" => "const $key&")])
+    # Taken by `const&` alone: nothing crosses by value, so the type is named by
+    # its own name, with the standard headers that name needs.
+    p = _OU.plan(Any[takes_ref], structs, abi; strings = [key])
+    @test isempty(p["skipped"])
+    @test length(p["candidates"]) == 1
+    r = p["candidates"][1]
+    @test (r["key"], r["expr"], r["string"], r["bytes"]) == (key, spelled, true, 24)
+    @test r["headers"] == ["<memory>", "<string>"]
+    # Not asked for: no row at all, as before.
+    @test isempty(_OU.plan(Any[takes_ref], structs, abi)["candidates"])
+    # Asked for a type that also crosses by value: every candidate of it is a
+    # string row, and the other types' rows are not.
+    takes_val = _ou_fn("_Z10str_size_vNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE",
+                       "str_size_v(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char> >)",
+                       "int"; params = Any[Dict{String,Any}("name" => "s", "c_type" => key)])
+    makes_vec = _ou_fn("_ZN3own4iotaEi", "own::iota(int)", vec; params = Any[Dict{String,Any}("name" => "n", "c_type" => "int")])
+    q = _OU.plan(Any[takes_val, makes_vec], structs, abi; strings = [key])
+    @test all(c -> get(c, "string", false) == (c["key"] == key), q["candidates"])
+    @test count(c -> c["key"] == key, q["candidates"]) >= 1
+    # Without the scope its definition was read in, nothing can name it: said why.
+    delete!(abi[key], "scope")
+    s = _OU.plan(Any[takes_ref], structs, abi; strings = [key])
+    @test isempty(s["candidates"]) && length(s["skipped"]) == 1 && s["skipped"][1]["key"] == key
+    @test occursin("scope its definition was read in is not known", s["skipped"][1]["reason"])
+
+    # The unit: the string preamble once, before the rows, only in a unit with
+    # a string row; each row one line, traced back to its id.
+    rows = Any[Dict{String,Any}("id" => 0, "expr" => "decltype(replibuild_force::own_args<int>::m(&::make_self))",
+                               "from" => "_Z9make_selfi returns it"),
+               Dict{String,Any}("id" => 2, "expr" => spelled, "from" => "its own name", "string" => true)]
+    text = _OU.unit_text(["<memory>", "<string>"], rows)
+    lines = split(text, '\n')
+    @test count(l -> occursin("struct own_string", l), lines) == 1
+    @test findfirst(l -> occursin("struct own_string", l), lines) < findfirst(l -> startswith(l, "RB_OWN_"), lines)
+    @test "RB_OWN_STRING_ROW(2, $spelled)   // its own name" in lines
+    @test sort!(collect(values(_OU.row_of_line(text)))) == [0, 2]
+    @test occursin("replibuild_own_string_##n(void* d, const char* p, std::size_t len)", text)
+    # The constructor call is guarded by the allocator's own question: a type
+    # whose allocator cannot be made by default has no constructor from a
+    # pointer and a length, still compiles, and its row keeps its other three
+    # functions (`is_constructible` of it is a hard error in libc++'s default
+    # argument, measured with clang 23).
+    @test occursin("typedef std::is_default_constructible<typename V::allocator_type> can;", text)
+    @test occursin("static int from(void* d, const char* p, std::size_t n) { return from_(can(), d, p, n); }", text)
+    @test occursin("static int from_(std::false_type, void*, const char*, std::size_t) { return 2; }", text)
+    @test _OU.helper("string", 2) == "replibuild_own_string_2"
+    @test _OU.row_helpers(rows[2]) == ("end", "copy", "move", "string")
+    @test _OU.row_helpers(rows[1]) == ("end", "copy", "move")
+    # A unit with no string row is the text it always was: the string preamble
+    # is apart from the shared one, so no library's debug lines move.
+    plain = _OU.unit_text(["<memory>"], rows[1:1])
+    @test !occursin("own_string", plain) && !occursin("RB_OWN_STRING_ROW", plain) && !occursin("<cstddef>", plain)
+    @test !occursin("own_string", _OU.PREAMBLE)
+
+    # The compiled unit: a string row must define and export its builder too,
+    # and the metadata names it beside the other three.
+    mktempdir() do dir
+        ir = _ou_ir(dir, [(2, 24, 8, 7, 'y', false), (3, 24, 8, 7, 'y', false)])
+        open(ir, "a") do io
+            println(io, "define dso_local i32 @$(_OU.helper("string", 2))(ptr noundef %0, ptr noundef %1, i64 noundef %2) #1 {")
+            println(io, "  ret i32 0\n}")
+        end
+        row(id) = Dict{String,Any}("id" => id, "key" => id == 2 ? key : "$key#$id", "bytes" => 24, "c_type" => key,
+                                   "ret" => false, "expr" => spelled, "headers" => String[], "from" => "its own name",
+                                   "string" => true)
+        p = Dict{String,Any}("rows" => Dict{String,Any}[row(2), row(3)], "skipped" => Dict{String,Any}[])
+        _OU.checked!(p, ir)
+        @test [r["id"] for r in p["rows"]] == [2]
+        @test any(s -> s["key"] == "$key#3" && occursin("does not define its functions", s["reason"]), p["skipped"])
+        # Exported, or nothing could call it.
+        all4 = Set{String}([_OU.helper(k, 2) for k in ("end", "copy", "move", "string")])
+        @test length(_OU.exported!(deepcopy(p), all4)["rows"]) == 1
+        q = _OU.exported!(deepcopy(p), setdiff(all4, [_OU.helper("string", 2)]))
+        @test isempty(q["rows"]) && occursin("does not export", q["skipped"][end]["reason"])
+        m = _OU.metadata(p, structs, abi)
+        @test m["types"][key]["string_symbol"] == "replibuild_own_string_2"
+        @test m["types"][key]["end_symbol"] == "replibuild_own_end_2"
+        # A row that is not a string row names no builder.
+        p2 = deepcopy(p)
+        delete!(p2["rows"][1], "string")
+        @test !haskey(_OU.metadata(p2, structs, abi)["types"][key], "string_symbol")
+    end
+end
+
 @testset "the build keeps the unit's functions out of the library's API" begin
     src = read(joinpath(RepliBuild.SRC_DIR, "Builder", "Compiler.jl"), String)
     # Its three functions per row are never wrapped as functions...

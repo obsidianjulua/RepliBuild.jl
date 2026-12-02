@@ -652,7 +652,8 @@ function _rvalue_shadowed(functions)::Set{String}
     return out
 end
 
-import ..Compiler: _demangle, _param_list_paren, _matching_paren, _split_depth0_commas, _is_vtable_only
+import ..Compiler: _demangle, _param_list_paren, _matching_paren, _split_depth0_commas, _is_vtable_only,
+                   _complete_object_constructor
 
 """
     _structor_variant(func) -> Union{Nothing,Tuple{Symbol,Char}}
@@ -939,38 +940,32 @@ took the position while it was `::Any`).
 const _STD_STRING_PARAM = "Union{AbstractString, Ptr{Cvoid}, RepliBuild.STLWrappers.CppString}"
 
 """
-    _string_param_plan(c_type, record_abi) -> nothing | (key, bytes, ctor, takes_allocator, dtor) | String
+    _string_param_plan(c_type, record_abi; own_types, own_skipped)
+        -> nothing | (key, bytes, ctor, takes_allocator, dtor) | String
 
 What a parameter of C type `c_type` does with a Julia string (2026-11-15).
-`nothing` when it is not a `std::basic_string` taken by `const&` or by value:
-a pointer, a non-`const` reference (an out-parameter the library writes to),
-anything else. A `Tuple` when the wrapper builds the object
-(`StdStrings.string_arg`): the record's key, its size, the complete-object
-constructor (`C1`, from the `C4` the build recorded in `string_layout`, the
-one building from a `const char*` and a length, `Compiler._string_constructor`),
-whether it takes an allocator, and the complete-object destructor. A `String`
-when it cannot, with the reason the wrapper writes beside the call: metadata
-from before the constructor was recorded (rebuild), a wide string, no such
-constructor or destructor declared. The signature then keeps today's spelling.
+`nothing` when it is not a `std::basic_string` taken by `const&` or by value
+(`FunctionGen.string_param_key`): a pointer, a non-`const` reference (an
+out-parameter the library writes to), anything else. A `Tuple` when the
+wrapper builds the object (`StdStrings.string_arg`): the record's key, its
+size, how it is constructed, and the complete-object destructor. It is
+constructed by the complete-object constructor (`C1`, from the `C4` the build
+recorded in `string_layout`, the one building from a `const char*` and a
+length, `Compiler._string_constructor`), with whether it takes an allocator;
+or, where the build found no image that exports that constructor
+(`constructor_bound` is `false`: libc++ keeps it out of its ABI), by the
+function the build compiled into the library for the type (the metadata's
+`ownership`, `string_symbol`), with `nothing` in the allocator's place. A
+`String` when it cannot, with the reason the wrapper writes beside the call:
+metadata from before the constructor was recorded (rebuild), a wide string,
+no such constructor or destructor declared, a constructor no image exports
+and no function compiled in its place (the build's reason, `own_skipped`,
+when it has one). The signature then keeps today's spelling.
 """
-function _string_param_plan(c_type::AbstractString, record_abi)
+function _string_param_plan(c_type::AbstractString, record_abi; own_types = _NO_STRING_OWN,
+                            own_skipped = _NO_STRING_OWN)
     FG = JLCSIRGenerator.FunctionGen
-    t = strip(String(c_type))
-    occursin(r"[*(\[]", FG._outside_template_args(t)) && return nothing
-    byref = endswith(t, "&")
-    byref && endswith(t, "&&") && return nothing
-    core = byref ? strip(t[1:prevind(t, end)]) : t
-    # Only `const T&` builds a temporary; `T&` is written to by the callee.
-    is_const = occursin(r"^const\s", core) || occursin(r"\sconst$", core)
-    byref && !is_const && return nothing
-    core = FG._strip_top_cv(core)
-    key = nothing
-    for cand in FG._scope_suffixes(core)
-        if startswith(cand, "basic_string<") && haskey(record_abi, cand)
-            key = cand
-            break
-        end
-    end
+    key = FG.string_param_key(c_type, record_abi)
     key === nothing && return nothing
     facts = record_abi[key]
     layout = get(facts, "string_layout", nothing)
@@ -992,18 +987,31 @@ function _string_param_plan(c_type::AbstractString, record_abi)
         return "std::string `$key` takes its byte stand-in: the DWARF declares no destructor for it"
     bytes = try FG._parse_byte_size(string(get(facts, "byte_size", "0"))) catch; 0 end
     bytes > 0 || return "std::string `$key` takes its byte stand-in: the metadata records no size for it"
-    return (key, bytes, _complete_object_ctor(String(ctor)), get(layout, "constructor_allocator", false) == true,
-            replace(String(d), r"D[24]Ev$" => "D1Ev"))
+    dtor = replace(String(d), r"D[24]Ev$" => "D1Ev")
+    # No image the wrapper can reach exports the constructor (the build asked,
+    # `Compiler._mark_string_constructors!`): the function the build compiled
+    # into the library for the type builds one instead, or the reason it has
+    # none is written beside the call.
+    if get(layout, "constructor_bound", nothing) === false
+        own = get(own_types, key, nothing)
+        builder = own isa AbstractDict ? get(own, "string_symbol", nothing) : nothing
+        builder isa AbstractString && return (key, bytes, String(builder), nothing, dtor)
+        why = get(own_skipped, key, nothing)
+        return "std::string `$key` takes its byte stand-in: neither the library nor the C++ runtime exports " *
+               "its constructor `$(_complete_object_ctor(String(ctor)))`, and " *
+               (why === nothing ? "this build compiled no function that builds one in its place" :
+                                  "the build could not compile one in its place: $why")
+    end
+    return (key, bytes, _complete_object_ctor(String(ctor)), get(layout, "constructor_allocator", false) == true, dtor)
 end
 
+const _NO_STRING_OWN = Dict{String,Any}()
+
 # The complete-object constructor (`C1`) for a constructor the DWARF spelled
-# unified (`C4`) or as the base-object variant (`C2`): the marker follows the
-# class prefix, which `_dtor_variant_group`'s regex finds the same way.
-function _complete_object_ctor(sym::String)
-    m = match(r"^(.*?)C[24]E", sym)
-    m === nothing && return sym
-    return m.captures[1] * "C1E" * sym[m.offset + length(m.match):end]
-end
+# unified (`C4`) or as the base-object variant (`C2`), ABI tags kept: the
+# build's derivation (`Compiler._complete_object_constructor`), which asks
+# whether the wrapper can find it.
+_complete_object_ctor(sym::AbstractString) = _complete_object_constructor(sym)
 
 _reader_literal(r) = "RepliBuild.StdStrings.Reader($(repr(r.kind)), $(r.ptr), $(r.len), $(r.flag_bit), " *
                      "$(r.short_data), $(r.short_len_bit), $(r.short_len_bits))"
@@ -4339,7 +4347,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                !(String(get(f, "mangled", "")) in structor_skipped)],
         struct_types, _ccall_param_type;
         bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
-        string_param = c -> _string_param_plan(c, record_abi) isa Tuple,
+        string_param = c -> _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple,
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
         value_ref_bytes = (ct, c) -> _value_ref_bytes(ct, c, placeholder_struct_names, record_abi),
         owned_value = _owned_value, owned_ref = _owned_ref, owned_class_ref = _owned_class_ref)
@@ -4383,7 +4391,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # a float or no register goes there too (`pad_ranges`).
         use_mlir_dispatch = !is_ccall_safe(func, dwarf_structs; record_abi=record_abi, pad_ranges=_pad_ranges) ||
                             _crosses_small_blob(func, dwarf_structs, record_abi, _blob_names) ||
-                            any(p -> _string_param_plan(String(get(p, "c_type", "")), record_abi) isa Tuple,
+                            any(p -> _string_param_plan(String(get(p, "c_type", "")), record_abi; own_types, own_skipped) isa Tuple,
                                 func["parameters"])
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
@@ -4610,7 +4618,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # A `std::string` taken by `const&` or by value: a Julia string, or
             # the address of an existing object (`_STD_STRING_PARAM`), the
             # spelling the prediction above used for this position.
-            splan = _string_param_plan(String(get(param, "c_type", "")), record_abi)
+            splan = _string_param_plan(String(get(param, "c_type", "")), record_abi; own_types, own_skipped)
             push!(string_plans, splan)
             # A container taken by value crosses by address: spelled as a
             # pointer (`_by_address_ctype`), as the prediction spelled it.
@@ -4840,6 +4848,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # argument, and `release!` ends it in a `finally` around the call,
             # whether the call returns or throws. A reason (old metadata, a
             # wide string) is written beside the call and the stand-in stays.
+            # Where no image exports the constructor, the object is built by
+            # the function the build compiled for the type
+            # (`StdStrings.Builder`, `nothing` in the plan's allocator place).
             string_setup = ""
             string_syms = String[]
             invoke_names = copy(param_names)
@@ -4849,8 +4860,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 elseif splan isa Tuple
                     sym = "_rb_s$(si)"
                     push!(string_syms, sym)
-                    string_setup *= "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
-                                    "$(repr(splan[3])), $(splan[4]), $(repr(splan[5])), $(repr(julia_name)))\n    "
+                    string_setup *= splan[4] === nothing ?
+                        "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
+                        "RepliBuild.StdStrings.Builder($(repr(splan[3]))), $(repr(splan[5])), $(repr(julia_name)))\n    " :
+                        "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
+                        "$(repr(splan[3])), $(splan[4]), $(repr(splan[5])), $(repr(julia_name)))\n    "
                     invoke_names[si] = "RepliBuild.StdStrings.address($sym)"
                 end
             end

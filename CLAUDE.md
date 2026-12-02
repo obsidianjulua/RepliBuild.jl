@@ -1101,6 +1101,15 @@ the test named when you touch the area.
   (`std::byte`), a toolchain one only where the exported surface names it, and
   such enums skip the member-set dedup. (`test_type_mapping.jl`, devtests
   `test_type_mapping_live.jl`.)
+- **A constructor's marker can carry ABI tags** (2026-12-01):
+  `C4B9nqe230104E…` is a libc++ constructor (`_LIBCPP_HIDE_FROM_ABI` tags
+  every member libc++ keeps out of its ABI with its release). Find a marker
+  with `_structor_marker`, which reads each tag by its length
+  (`_after_abi_tags`), and derive variants with `_constructor_variants` and
+  `_complete_object_constructor`, never with a `C[124]E` regex: that one
+  dropped every libc++ constructor from `record_abi`, `std::string`'s
+  included. Destructor matching still reads `D[124]Ev$`; no tagged
+  destructor has been seen. (`test_std_strings.jl`.)
 - **A base-object variant's VTT is that variant's own parameter** (2026-11-18):
   the definition with one parameter more than its declaration gets an entry
   under its own symbol, the VTT marked `artificial`, and the unified C4/D4 key
@@ -2044,6 +2053,10 @@ the test named when you touch the area.
     relink that fails falls back to the library without it (`refused!`).
     The helpers are not API (`extract_symbols_from_binary`) and are shims
     to `_pe_export_intent`.
+  - **The shared `PREAMBLE` is part of every C++ library**: a change to it
+    moves the unit's debug lines, so every library's bytes and every
+    wrapper's `LIBRARY_SHA`. C++ that only some units need is a block of
+    its own, written only into those (`STRING_PREAMBLE`, 2026-12-01).
   - **A return the facts say `ends` is a `CxxObjects.Owned{T}`**: the
     storage the call built into (`slot`, then `born!` once the call has
     returned, so a call that throws leaves nothing to end), whose finalizer
@@ -2119,8 +2132,21 @@ the test named when you touch the area.
   pointer or a `CppString` passes through unended (stl_test's
   `string_len(CppString)`). Such a function takes Tier 2 even when
   `noexcept`. No constructor on the host is an error naming the function,
-  never bytes it did not build. (`test_std_strings.jl`, devtests
-  `test_sret_in_caller_buffer.jl`.)
+  never bytes it did not build. **Where no image exports that constructor,
+  the build compiles one** (2026-12-01). libc++ keeps `basic_string(const
+  char*, size_type, const allocator&)` out of its ABI
+  (`_LIBCPP_HIDE_FROM_ABI`: inline, ABI-tagged `C4B9nqe230104E…`, in no
+  `libc++.dll`). Every extraction asks whether a wrapper finds its `C1` the
+  way the wrapper asks at run time (`_resolves_for_wrapper`: the library's
+  handle, then `cxx_runtime_libraries`) and records `constructor_bound`;
+  where it is `false`, step 4d's row for the type also compiles
+  `replibuild_own_string_<n>` (a placement new from `(p, n)`, the overload
+  the compiler picks: `OwnershipUnit.string_keys`, `STRING_PREAMBLE`) and the
+  wrapper builds through it (`StdStrings.Builder`), ending the object with
+  the DWARF's `D1` as before. A constructor that is found is never replaced:
+  libstdc++ exports its own, so Linux calls it by symbol and its wrappers do
+  not move. Graph mode has no step 4d and says so beside the call.
+  (`test_std_strings.jl`, devtests `test_sret_in_caller_buffer.jl`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it

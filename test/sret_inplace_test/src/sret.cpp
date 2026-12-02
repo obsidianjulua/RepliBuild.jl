@@ -28,3 +28,6 @@ int str_throw(const std::string &s) {
     return (int)s.size();
 }
 int str_both(const std::string &a, std::string b) { return (int)a.size() * 100 + (int)b.size(); }
+int wstr_size(const std::wstring &s) { return (int)s.size(); }
+int str_ptr_size(const std::string *s) { return s ? (int)s->size() : -1; }
+int str_append(std::string &s, int n) { s.append((size_t)n, 'z'); return (int)s.size(); }

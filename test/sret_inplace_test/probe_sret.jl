@@ -228,6 +228,59 @@ probe("std_string_parameter_ended_on_throw") do p
     check(p, "released after a throw", RepliBuild.StdStrings.RELEASES[] - r0, 2)
 end
 
+# No leak over many calls (2026-12-01): each call builds its object, and
+# `release!` ends it once. A string past the short buffer owns heap memory that
+# only its destructor frees: twenty thousand calls of 8 KiB each would leave
+# about 160 MiB behind. Host-neutral: libstdc++'s exported constructor and
+# libc++'s, built by the function the build compiled, pass the same check.
+probe("std_string_parameter_no_leak") do p
+    big = "q"^8192
+    r0 = RepliBuild.StdStrings.RELEASES[]
+    for _ in 1:200
+        M.str_size(big)
+    end
+    GC.gc(true)
+    rss0 = Sys.maxrss()
+    n = 20_000
+    for i in 1:n
+        M.str_size(big) == Int32(8192) || (push!(p, "call $i"); break)
+    end
+    GC.gc(true)
+    grew = (Int(Sys.maxrss()) - Int(rss0)) / 2^20
+    check(p, "ended once per call", RepliBuild.StdStrings.RELEASES[] - r0, n + 200)
+    grew < 64 || push!(p, "peak memory grew $(round(grew; digits = 1)) MiB over $n calls")
+end
+
+# Positions a Julia string is NOT built for stay refusals (2026-12-01): a wide
+# string (its transcoding is the caller's to choose), a `std::string*` and a
+# non-const `std::string&` (an out-parameter) take an existing object, and a
+# Julia string there is an error before any call, never a call with its bytes.
+# An existing object passes both: the one C++ returned into the caller's buffer.
+probe("std_string_refusals_stay") do p
+    refused(f, args...) = try
+        f(args...)
+        "no error"
+    catch e
+        e isa MethodError ? "refused" : "threw " * first(sprint(showerror, e), 200)
+    end
+    check(p, "a wide string refuses a String", refused(M.wstr_size, "abc"), "refused")
+    check(p, "a pointer refuses a String", refused(M.str_ptr_size, "abc"), "refused")
+    check(p, "a non-const reference refuses a String", refused(M.str_append, "abc", 2), "refused")
+    src = read(wrapper, String)
+    occursin(r"# std::string `basic_string<wchar_t[^`]*` takes its byte stand-in: its character type is `wchar_t`", src) ||
+        push!(p, "no wchar_t reason beside wstr_size's call")
+    f = fn("short_str")
+    name = "_mlir_ciface_" * FG.thunk_symbol(f["mangled"], true)
+    buf = Ref{NTuple{32,UInt8}}()
+    GC.@preserve buf begin
+        addr = Base.unsafe_convert(Ptr{Cvoid}, buf)
+        RepliBuild.JITManager.invoke(name, addr, Int32(4))
+        check(p, "a pointer to an object", M.str_ptr_size(addr), Int32(2))
+        check(p, "written through the reference", M.str_append(addr, 3), Int32(5))
+        check(p, "C++ sees the write", M.str_size(addr), Int32(5))
+    end
+end
+
 # The control: a trivially copyable record takes the wrapper's own call, as
 # it always did.
 probe("trivial_record_unchanged") do p

@@ -25,6 +25,7 @@ import .._read_json
 import ..stl_container_size, .._scope_suffixes, .._outside_template_args, ..INTERNAL_TYPE_BLOCKLIST
 import ..host_record_abi
 import .._glob_matcher
+import ..StdStrings
 
 export compile_to_ir, link_optimize_ir, create_library, create_executable, compile_project,
        ingest_library,
@@ -2973,12 +2974,78 @@ function _demangle(symbol::AbstractString)
     return nothing
 end
 
-"The symbol-table variants of a unified constructor key: `C1`, `C2`, `C3` for `C4`."
+"""
+    _after_abi_tags(sym, i) -> Int
+
+The index in the mangled name `sym` just past the ABI tags that start at `i`,
+or `i` when none does. A tag is `B`, a length, and that many characters
+(`B5cxx11`, `B9nqe230104`), and tags follow one another. libc++ tags every
+member it keeps out of its library's ABI (`_LIBCPP_HIDE_FROM_ABI`, the tag
+naming the libc++ release), constructors included: `basic_string(const char*,
+size_type, const allocator&)` is `…C4B9nqe230104EPKcyRKS4_` in libc++ 23.1.4's
+DWARF. The length is read, not guessed, so a name that only looks like a tag
+(`C4Buffer`) is none. Mangled names are ASCII.
+"""
+function _after_abi_tags(sym::AbstractString, i::Int)::Int
+    s = codeunits(String(sym))
+    n = length(s)
+    while i <= n && s[i] == UInt8('B')
+        j = i + 1
+        len = 0
+        while j <= n && UInt8('0') <= s[j] <= UInt8('9')
+            len = 10len + Int(s[j] - UInt8('0'))
+            j += 1
+        end
+        (j == i + 1 || len == 0 || j + len - 1 > n) && break
+        i = j + len
+    end
+    return i
+end
+
+"""
+    _structor_marker(sym, markers; follow = ('E',)) -> Union{Nothing,UnitRange{Int}}
+
+Where the first constructor or destructor marker of `markers` (`"C1"`, `"C4"`,
+`"D2"`, …) stands in the mangled name `sym`: a marker followed by its ABI tags,
+if any (`_after_abi_tags`), and then by one of `follow` (`E` closing the
+nested name; `I` opening a constructor template's arguments). `nothing` when
+there is none. The first such position, as the regexes it replaces took it.
+"""
+function _structor_marker(sym::AbstractString, markers; follow = ('E',))
+    s = String(sym)
+    n = ncodeunits(s)
+    for i in 1:n-2
+        c = codeunit(s, i)
+        (c == UInt8('C') || c == UInt8('D')) || continue
+        d = codeunit(s, i + 1)
+        # Asked of every member's linkage name the parser reads: no allocation.
+        any(m -> codeunit(m, 1) == c && codeunit(m, 2) == d, markers) || continue
+        k = _after_abi_tags(s, i + 2)
+        (k <= n && Char(codeunit(s, k)) in follow) && return i:i+1
+    end
+    return nothing
+end
+
+"The symbol-table variants of a unified constructor key: `C1`, `C2`, `C3` for `C4`, ABI tags kept."
 function _constructor_variants(c4_key::AbstractString)::Vector{String}
-    m = match(r"C4(?=[EI])", c4_key)
-    m === nothing && return String[]
-    i = m.offset
-    return [c4_key[1:prevind(c4_key, i)] * v * c4_key[i+2:end] for v in ("C1", "C2", "C3")]
+    r = _structor_marker(c4_key, ("C4",); follow = ('E', 'I'))
+    r === nothing && return String[]
+    s = String(c4_key)
+    return [s[1:first(r)-1] * v * s[last(r)+1:end] for v in ("C1", "C2", "C3")]
+end
+
+"""
+    _complete_object_constructor(sym) -> String
+
+The complete-object constructor (`C1`) a wrapper calls for a constructor
+spelled unified (`C4`, as the DWARF writes it) or as the base-object variant
+(`C2`), ABI tags kept; any other symbol as given.
+"""
+function _complete_object_constructor(sym::AbstractString)::String
+    s = String(sym)
+    r = _structor_marker(s, ("C2", "C4"))
+    r === nothing && return s
+    return s[1:first(r)-1] * "C1" * s[last(r)+1:end]
 end
 
 "Split `s` at depth-0 commas (`<>`, `()`, `[]`, `{}` nest), each part stripped."
@@ -5821,14 +5888,22 @@ function compile_project(config::RepliBuildConfig)
     if config.wrap.language == :cpp && config.binary.type != :executable
         Own = _ownership_unit()
         meta_now = _read_json(metadata_path)
+        # ...and, for a `std::string` a function takes as a parameter whose
+        # constructor no image the wrapper can reach exports
+        # (`_mark_string_constructors!`: libc++'s), a function on the type's
+        # row that builds one from characters (`Own.string_keys`).
+        strings = Own.string_keys(get(meta_now, "functions", Any[]), get(meta_now, "record_abi", Dict{String,Any}()))
         oplan = Own.plan(get(meta_now, "functions", Any[]),
                          get(meta_now, "struct_definitions", Dict{String,Any}()),
-                         get(meta_now, "record_abi", Dict{String,Any}()))
+                         get(meta_now, "record_abi", Dict{String,Any}()); strings = strings)
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             (cpp_files_o, oplan) = Own.generate(config, cpp_files, oplan)
             if length(cpp_files_o) > length(cpp_files)
                 println("  ownership: $(length(oplan["rows"])) type(s) returned or taken by value that C++ " *
                         "will not copy bytewise: asking the compiler about each")
+                nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
+                nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
+                                    "neither the library nor the C++ runtime exports: compiling a function that builds one")
                 relinked = try
                     ir_o = compile_to_ir(config, cpp_files_o)
                     Own.checked!(oplan, _ir_output_path(get_build_path(config), _own_unit_path(config)))
@@ -9467,8 +9542,9 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     current_function_parent = nothing
     destructor_of = Dict{String,String}()
     # ...and the constructors declared in it (`constructors_of`, every `C4`/`C1`/
-    # `C2` linkage), for the one `std::string` building from a `const char*`
-    # and a length (`_string_constructor`, 2026-11-15).
+    # `C2` linkage, ABI-tagged or not: `_structor_marker`), for the one
+    # `std::string` building from a `const char*` and a length
+    # (`_string_constructor`, 2026-11-15).
     constructors_of = Dict{String,Vector{String}}()
     # ...and every member function declared in it (`methods_of`), for the
     # inline-method plan (`_inline_method_plan`), which tells a constructor or
@@ -9842,12 +9918,15 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     linkage_by_offset[current_function_offset] = current_function_linkage
                 end
                 # A destructor declared in a record: `D4` is clang's unified
-                # spelling, `D1`/`D2` a variant's.
+                # spelling, `D1`/`D2` a variant's. A constructor's marker may
+                # carry ABI tags before its `E` (`_structor_marker`): every
+                # constructor libc++ keeps out of its ABI does, and its
+                # `std::string` from a pointer and a length was not seen.
                 if current_function_parent !== nothing &&
                    current_function_parent[2] in ("DW_TAG_class_type", "DW_TAG_structure_type")
                     occursin(r"D[124]Ev$", current_function_linkage) &&
                         get!(destructor_of, current_function_parent[1], current_function_linkage)
-                    occursin(r"C[124]E", current_function_linkage) &&
+                    _structor_marker(current_function_linkage, ("C1", "C2", "C4")) === nothing ||
                         push!(get!(() -> String[], constructors_of, current_function_parent[1]), current_function_linkage)
                     push!(get!(() -> String[], methods_of, current_function_parent[1]), current_function_linkage)
                 end
@@ -10912,12 +10991,14 @@ _record_pass_convention(cc) = cc == 5 ? "value" : cc == 4 ? "reference" : nothin
 
 Of a `basic_string`'s declared constructors (their `C4`/`C1`/`C2` linkage
 names), the one that builds from a character pointer and a length:
-`(const CharT*, size_type)` (libc++ declares it), else
-`(const CharT*, size_type, const allocator&)` (libstdc++ declares only this;
-the allocator is an empty class, so the caller passes a byte). `params_of`
-gives a linkage name's parameter C types as the DWARF declares them, `this`
-first, or `nothing`. The symbol as declared (`C4`, the unified spelling the
-DWARF carries, or a variant); the wrapper spells the complete-object `C1`.
+`(const CharT*, size_type)` (some libc++ releases declare it), else
+`(const CharT*, size_type, const allocator&)` (libstdc++ declares only this,
+and so does libc++ 23, ABI-tagged; the allocator is an empty class, so the
+caller passes a byte). `params_of` gives a linkage name's parameter C types as
+the DWARF declares them, `this` first, or `nothing`. The symbol as declared
+(`C4`, the unified spelling the DWARF carries, or a variant); the wrapper
+spells the complete-object `C1` (`_complete_object_constructor`), and whether
+it can find that symbol at all is `_mark_string_constructors!`'s question.
 `(symbol, takes_allocator)`, or `nothing` when the record declares neither.
 """
 function _string_constructor(constructors::AbstractVector, params_of)
@@ -10937,6 +11018,86 @@ function _string_constructor(constructors::AbstractVector, params_of)
         end
     end
     return with_alloc
+end
+
+"""
+    _resolves_for_wrapper(lib_path, names; abi = host_record_abi()) -> Union{Nothing,Set{String}}
+
+The `names` a generated wrapper finds when it looks a symbol up at run time
+the way `StdStrings.destructor` does: through `lib_path`'s own handle (which
+on ELF also searches the libraries it depends on), then in the C++ runtimes
+the wrapper names for the host convention `abi`
+(`StdStrings.cxx_runtime_libraries`), asked while the library is open so the
+runtime found by name is the one it loaded. The library is opened
+`RTLD_NOW | RTLD_LOCAL` and closed again (`_resolved_through_library`'s
+discipline): Windows overwrites no DLL a process holds, and the build links
+this one again. `nothing` when the library would not open: "could not look".
+"""
+function _resolves_for_wrapper(lib_path::AbstractString, names; abi::Symbol = host_record_abi())
+    want = unique(String[String(n) for n in names])
+    handle = try
+        Libdl.dlopen(lib_path, Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
+    catch
+        return nothing
+    end
+    found = Set{String}()
+    try
+        for n in want
+            Libdl.dlsym(handle, n; throw_error = false) === nothing || push!(found, n)
+        end
+        for rt in StdStrings.cxx_runtime_libraries(abi)
+            rest = String[n for n in want if !(n in found)]
+            isempty(rest) && break
+            h = Libdl.dlopen(rt; throw_error = false)
+            h === nothing && continue
+            try
+                for n in rest
+                    Libdl.dlsym(h, n; throw_error = false) === nothing || push!(found, n)
+                end
+            finally
+                Libdl.dlclose(h)
+            end
+        end
+    finally
+        Libdl.dlclose(handle)
+    end
+    return found
+end
+
+"""
+    _mark_string_constructors!(record_abi, resolve) -> record_abi
+
+On every `string_layout` with a recorded constructor, `constructor_bound`:
+whether a generated wrapper finds that constructor's complete-object variant
+(`_complete_object_constructor`), as `resolve(names)` answers
+(`_resolves_for_wrapper`: the library's own handle, then the C++ runtime).
+libstdc++ exports its `basic_string` constructors, so on a libstdc++ host
+this is `true` and the wrapper calls the constructor by its symbol. libc++
+keeps that constructor out of its ABI (`_LIBCPP_HIDE_FROM_ABI`: an inline,
+ABI-tagged member every binary compiles for itself, which `libc++.dll` does
+not export), so there it is `false`, and the build compiles a function that
+builds one into the library (`OwnershipUnit.string_keys`,
+`replibuild_own_string_<n>`). Left out where no constructor is recorded and
+where `resolve` could not look (`nothing`): the wrapper then does what it did.
+"""
+function _mark_string_constructors!(record_abi::AbstractDict, resolve)
+    wanted = Dict{String,String}()          # key => the C1 a wrapper would call
+    for key in sort!(collect(String, keys(record_abi)))
+        entry = record_abi[key]
+        entry isa AbstractDict || continue
+        lay = get(entry, "string_layout", nothing)
+        lay isa AbstractDict || continue
+        c = get(lay, "constructor", nothing)
+        c isa AbstractString || continue
+        wanted[key] = _complete_object_constructor(c)
+    end
+    isempty(wanted) && return record_abi
+    found = resolve(sort!(unique(collect(values(wanted)))))
+    found === nothing && return record_abi
+    for (key, c1) in wanted
+        record_abi[key]["string_layout"]["constructor_bound"] = c1 in found
+    end
+    return record_abi
 end
 
 """
@@ -11746,6 +11907,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
     (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi) =
         extract_dwarf_return_types(binary_path; exported = exported)
+    # Whether the wrapper can find the constructor a `std::string` parameter
+    # is built with (`constructor_bound`), asked of this binary the way the
+    # wrapper asks at run time; where it cannot, step 4d compiles one.
+    _mark_string_constructors!(record_abi, names -> _resolves_for_wrapper(binary_path, names))
 
     # Types are keyed by bare name, so distinct types sharing one (a nested
     # `impl` per class) keep one definition between them; say which names.
