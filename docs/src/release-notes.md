@@ -106,6 +106,11 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
   downloaded sources when you run it at the REPL, and keeps them in a script;
   `clean(toml; deps=true)` deletes them. `build(toml; clean=true)` always
   keeps them. Both used to download every dependency again.
+- **A build no longer loads your library into the session.** `build` used
+  to load the library it had just linked, to check that every symbol
+  resolves, and using the wrapper in the same session loaded it again. A
+  library whose start-up code refuses to run twice could end the session
+  there; llama.cpp is one. The check now runs in a separate process.
 - **A new `libJLCS`.** On Linux it is downloaded the first time it is
   needed. A wrapper whose call stubs are compiled ahead of time
   (`aot_thunks = true`, and every Rust crate) must be generated again, and

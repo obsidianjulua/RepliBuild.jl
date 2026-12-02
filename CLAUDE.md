@@ -800,35 +800,46 @@ the test named when you touch the area.
   (Tier 1 section). `LD_DEBUG=bindings` says which file a reference bound to.
   (`test_codegen_flags.jl`, `test_tier1_alias_binding.jl`.)
 
-- **The build loads a freshly linked library once per link, and asks
-  everything else of its tables** (2026-12-02). A load runs the library's
-  static initializers, and a library may refuse a second one: ggml's installs
-  a terminate handler and asserts it was not its own already, which fails
-  when one file is unloaded and loaded again at the same address.
-  `create_library`'s check (`_assert_library_resolves`) is the one load.
-  #174 added a second at every metadata extraction (it opened the library to
-  ask whether a wrapper finds `std::string`'s constructor), and every build
-  of llama.cpp ended in `abort()`. Twelve CI cells and a Windows run were
-  green: no fixture had such an initializer, and the Hub rebuilds that
-  change got did not include llama.cpp.
-  - A question about a built library is answered from
-    `_runtime_defined_names` (what its own handle gives) and, for what a
-    handle reaches through its dependencies on ELF, from the runtimes it
-    names (`_needed_cxx_runtimes`, opened by soname: the copy the process
-    has). A name only another dependency defines is "not found", and the
-    build then compiles its own function for it. Never `dlopen` of the
-    library in the build process.
-  - **A change to what the build does to a C++ library is run on llama.cpp
-    and one small package before it merges** (`hub_sweep.jl --only
-    llamacpp,pugixml` on a copy): it is the Hub's largest library and the
-    one with initializers that object.
-  - Still there, and older: `_resolved_through_library` opens the library
-    for the STL table's undefined members (`[types] templates` packages
-    only), and a session that builds a library and then loads its wrapper
-    loads the final file a second time (Open problems).
+- **The build does not load the library it built** (2026-12-02). A load
+  runs the library's static initializers, and a library may refuse a second
+  one in a process: ggml's installs a terminate handler and asserts it was
+  not its own already, which fails when one file is unloaded and loaded
+  again at the same address. The session that builds a library goes on to
+  load its wrapper, so any load by the build is that first one.
+  - **The check that every symbol resolves loads in a child process**
+    (`_assert_library_resolves`, `_load_check_verdict`): a plain Julia that
+    opens the `preload` list and then the library `RTLD_NOW | RTLD_LOCAL`
+    and prints one verdict line, which is what the build reads, not how the
+    child ended. It sets the Windows error mode itself (a file that is not
+    an image is a modal box otherwise) and has a time limit. A library
+    whose initializer ends the process is a build error with its output. No
+    child to start: the check is skipped with a warning, never made in
+    process.
+  - **A question about a built library is read from symbol tables**
+    (`_reached_through_handle`): its dynamic table
+    (`_runtime_defined_names`) for what its own handle gives, and on ELF,
+    where a handle also searches dependencies, the C++ runtimes it names as
+    `DT_NEEDED` (`_needed_cxx_runtimes`, opened by soname: the copy the
+    process has). The STL table's undefined members
+    (`_resolved_through_library`) and `std::string`'s constructor
+    (`_resolves_for_wrapper`) both ask it. A name only another dependency
+    defines is "not found", and the build then compiles its own function or
+    binds nothing: never a symbol the wrapper will not find.
+  - How it was found: #174 asked the constructor question by opening the
+    library at every metadata extraction, right after the check had closed
+    the same file, and every build of llama.cpp ended in `abort()`. Twelve
+    CI cells and a Windows run were green: no fixture had such an
+    initializer, and the Hub packages rebuilt for that change were not
+    llama.cpp. **A change to what the build does to a C++ library is run on
+    llama.cpp and one small package before it merges** (`hub_sweep.jl
+    --only llamacpp,pugixml` on a copy).
+  - Still a load in the wrapping process: Tier 1's pre-flight
+    (`Tier1C.jl`, the quarantined tier), so a session that wraps a
+    `[wrap.tier1] enable` package and then loads it loads that file twice.
 
-  (`test_std_strings.jl`, devtests `test_single_load_live.jl`, whose fixture
-  ends a process that loads one file of it twice.)
+  (`test_load_check.jl`, `test_std_strings.jl`, devtests
+  `test_single_load_live.jl`, whose fixture ends a process that loads one
+  file of it twice and which builds, wraps and calls in one process.)
 
 ### DWARF extraction
 
@@ -3444,18 +3455,6 @@ Where the time goes was measured on Jolt, the largest Hub package
   package holds RepliBuild back. The fix is a General PR (outward-facing, John
   opens it): split the entry into `["3 - 3.1"]` at `"9 - 10"` and `["3.2 - 4.1"]`
   at `"9"`, which changes exactly the nine versions 3.2.0 to 4.1.1.
-
-- **Building a library and loading its wrapper in one session loads the
-  final file twice** (found 2026-12-02, in 4.6.0 and before): once in
-  `create_library`'s check, which closes it, and once when the wrapper
-  opens it. A library that refuses a second load ends the process there.
-  `test/single_load_test` does (`build`, `wrap` and a call in one process:
-  `abort()`); llama.cpp's ggml does only when the second mapping lands at
-  the first one's address, and `GGML_NO_BACKTRACE=1` turns its check off.
-  The Hub's tests build and use in separate processes, so no sweep shows
-  it. Keeping the check's handle open would make the second open a count,
-  but Windows overwrites no DLL a process holds and the build links again;
-  running the check in a child is the other way. John's call.
 
 ### Confirmed defects — 2026-09-26 audit
 

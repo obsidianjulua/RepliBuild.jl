@@ -11,8 +11,9 @@ Version 4.6.0 → 4.6.1; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 
 Everything merged since 4.6.0 (#140 to #167), what the release branch adds
 (#168), the fix for the one defect the Windows run of the release commit
-found (#170), `std::string` under libc++, which is Windows (#174), and the
-fix for what #174 broke on Linux before any release had it (#175). It is
+found (#170), `std::string` under libc++, which is Windows (#174), and a
+build that no longer loads the library it built (#175), which is the fix for
+what #174 broke on Linux before any release had it. It is
 numbered as a patch release by John's choice. The support
 page promises the same of a minor and of a patch release, "add and fix", and
 nothing here changes how RepliBuild is called or what a recipe that worked
@@ -181,16 +182,22 @@ install has it):
     libraries the same bytes as on 2026-11-29; seven wrappers differ in
     their generation stamp alone, and bullet3's in the `Int128` names
     listed below. **llama.cpp's build ended in `abort()`**, which is #175.
-- **With #175** (`36f2bab`): llama.cpp builds on the copy, its library the
-  same bytes as on 2026-11-29, its wrapper the same apart from the stamp,
-  its deep test 33 of 33. The suites: pkg green on both Julias; unit 12,672
-  of 12,672 and dev 7,634 of 7,634 on Julia 1.13.4; unit 12,674 of 12,674
-  and dev 7,633 of 7,633 on 1.14.0-beta1. CI's 12 cells are green. The
-  fuzzer, the matrix, the installed copy and the coverage tools were not run
-  again with it: it changes how one question is answered, and on the nine
-  libraries the answer is the one a load gives, symbol for symbol.
-  **It has not run on a Windows box**, where #174's two tests are what it
-  could move.
+- **With #175** (`5b709ef`, the last commit that touches `src/` or `test/`):
+  - the suites: pkg green, unit 12,709 of 12,709 and dev 7,641 of 7,641, on
+    Julia 1.13.4 and on 1.14.0-beta1;
+  - CI's 12 cells green;
+  - llama.cpp, pugixml, stl and clipper2 rebuilt on the copy (the package
+    that aborted, and three whose tables the changed questions fill): all
+    clean, their libraries the same bytes as before and their wrappers the
+    same apart from the generation stamp, llama.cpp's deep test 33 of 33;
+  - the fuzzer, the matrix, the installed copy, the coverage tools and the
+    other Hub packages were not run again with it. What it changes is where
+    the load check runs and how two questions are answered, and on the nine
+    libraries the answer is the one a load gives, symbol for symbol.
+
+  **It has not run on a Windows box**, where every build now starts the
+  check's child process and #174's two tests are what the questions could
+  move.
 
 What a package needs to pick this release up:
 
@@ -263,34 +270,37 @@ Left as it is, and known:
 - A C++ wrapper still writes the padding fields a C wrapper now leaves out,
   so the two wrappers of one header differ in a struct's field list; every
   call is right either way.
-- A session that builds a library and then loads its wrapper loads the
-  final file twice: once in the build's own check, once for the wrapper. A
-  library that refuses a second load ends the process there. llama.cpp's
-  ggml can (`GGML_NO_BACKTRACE=1` turns its check off). In 4.6.0 and
-  before; building and using in separate sessions avoids it (#175 found it
-  and did not change it).
 
 The sections below are compiled from the merged pull requests' `## Changelog`
 headings, newest first.
 
-### 2026-12-02: the build loads a freshly linked library once; llama.cpp builds again (#175)
+### 2026-12-02: the build does not load the library it built; llama.cpp builds again (#175)
 
-**What was wrong.** #174 made every metadata extraction ask whether a wrapper finds the constructor a `std::string` is built with, and asked by opening the freshly linked library in the build process (`Compiler._resolves_for_wrapper`), right after `create_library`'s check had opened and closed the same file. A library's static initializers run at each load. ggml's installs a terminate handler and asserts the handler was not its own already, which fails when one file is unloaded and loaded again at the same address, so every build of the Hub's llama.cpp ended in `abort()` on Linux. It was on `main` for a day and in no release.
+**What was wrong.** Two things, one new and one old.
 
-**How it was found.** The Linux checks were made again on the release commit after #170 and #174 (`main` at `ed7d8438`). A rebuild of the nine Hub C++ packages that record a `std::string` layout, on a copy, left eight clean and llama.cpp dead, with the stack in `_mark_string_constructors!`. #174's twelve CI cells and its Windows run were green: no fixture has such an initializer, and the Hub packages rebuilt for it were pugixml and fmt.
+- #174 made every metadata extraction ask whether a wrapper finds the constructor a `std::string` is built with, and asked by opening the freshly linked library in the build process (`Compiler._resolves_for_wrapper`), right after `create_library`'s check had opened and closed the same file. A library's static initializers run at each load. ggml's installs a terminate handler and asserts the handler was not its own already, which fails when one file is unloaded and loaded again at the same address, so every build of the Hub's llama.cpp ended in `abort()` on Linux. It was on `main` for a day and in no release.
+- The check itself (`_assert_library_resolves`, once per link) and the STL table's question about undefined members (`_resolved_through_library`) were loads in the building process too, in 4.6.0 and before. A session that built a library and then loaded its wrapper loaded the final file twice, and a library that refuses that ended the session.
 
-**The fix.** The question is answered from symbol tables, and the library is not loaded: its dynamic table (`_runtime_defined_names`: `nm -D`, or the PE export directory) for what its own handle gives, then the C++ runtimes a wrapper names (`StdStrings.cxx_runtime_libraries`), then on ELF the C++ runtimes the library names as `DT_NEEDED` (`_needed_cxx_runtimes`, from `readelf -d`), opened by soname, which is the copy the process already has. A name only some other dependency defines is answered "not found", and the build then compiles its own function for the string: never a constructor the wrapper will not find.
+**How it was found.** The Linux checks were made again on the release commit after #170 and #174 (`main` at `ed7d8438`). A rebuild of the nine Hub C++ packages that record a `std::string` layout, on a copy, left eight clean and llama.cpp dead, with the stack in `_mark_string_constructors!`. #174's twelve CI cells and its Windows run were green: no fixture has such an initializer, and the Hub packages rebuilt for it were pugixml and fmt. The fixture written for the fix then died in a session that built and used it, which is the older case; John asked for that to be fixed here too (2026-12-02).
 
-**The same answers.** On the nine Hub libraries, the table answer against one real load of each in a fresh process: 14 of 14 symbols agree. llama.cpp rebuilt with the fix has the library bytes of 2026-11-29.
+**The fix.** The building process no longer loads the library.
+
+- **The check runs in a child process** (`_load_check_verdict`): a plain Julia opens the link-directory libraries and then the library, `RTLD_NOW | RTLD_LOCAL`, and prints one verdict line. The build reads that line, not how the child ended. The child sets the Windows error mode (a file that is not an image is a modal box otherwise) and has a time limit. A library whose initializer ends the process is now a build error with what the process printed. Where no child can be started the check is skipped with a warning. About a quarter of a second per link.
+- **The two questions are read from symbol tables** (`_reached_through_handle`): the library's dynamic table (`_runtime_defined_names`: `nm -D`, or the PE export directory) for what its own handle gives, and on ELF, where a handle also searches dependencies, the C++ runtimes it names as `DT_NEEDED` (`_needed_cxx_runtimes`, from `readelf -d`), opened by soname, which is the copy the process already has. The `std::string` question then asks the runtimes a wrapper names (`StdStrings.cxx_runtime_libraries`). A name only some other dependency defines is answered "not found", and the build then compiles its own function or binds nothing: never a symbol the wrapper will not find.
+
+**The same answers.** On the nine Hub libraries, the table answer for the string constructors against one real load of each in a fresh process: 14 of 14 symbols agree.
+
+**Still a load.** Tier 1's pre-flight opens the library when a `[wrap.tier1] enable` package is wrapped. That tier is outside the stable claim and was left.
 
 **Also corrected here.** #170's notes said no Hub package has a type named like a Julia number type, from the 31 metadata files on the Windows box. bullet3 has `btConvexHullInternal::Int128`: on a re-wrap eight top-level names move with it and `Rational128` becomes a struct of fields. bullet3's tests pass (80 of 80, 45 of 45). John accepted the rename without aliases (2026-12-02); the release notes and this section's head say what moves.
 
-**Found and left.** A session that builds a library and then loads its wrapper loads the final file twice (the build's check, then the wrapper). The new fixture dies on it; it is in 4.6.0 and before, and is written into `CLAUDE.md`'s open problems.
-
 **Tests.**
 
-- `test_std_strings.jl` (unit, 212): the function's source names no load of the library it is asked about; the `DT_NEEDED` reading on a vendored `readelf -d`; which sonames are C++ runtimes; and on a real ELF library, a constructor libstdc++ exports is found through a library that needs libstdc++ and not through one that does not.
-- `test_single_load_live.jl` (dev, 15): `test/single_load_test/once.cpp` ends a process that loads one file of it twice. Its build runs in a child and must survive, having linked more than once and loaded each file once; a second child wraps it and passes and returns strings. With the old lookup the build child dies and 14 of 15 fail. The fixture's Windows half (`GetModuleFileName`, `GetFileAttributesEx`) has not been compiled.
+- `test_load_check.jl` (unit, 36): no function that asks about a built library has a `dlopen` in it, read off the parsed source; the reading of the child's output, a dead child and a timed-out one included; the check on a library every host has, on a file that is not a library, and with a preload that will not load; and what a handle reaches, on a real ELF library, through a dependency on libstdc++ and without one.
+- `test_std_strings.jl` (unit, 211): the `DT_NEEDED` reading on a vendored `readelf -d`, which sonames are C++ runtimes, and the constructor question on a real library.
+- `test_single_load_live.jl` (dev, 23): `test/single_load_test/once.cpp` ends a process that loads one file of it twice, and counts its loads in the process's environment. A child builds it: more than one link, no load. A second child wraps it and passes and returns strings. A third builds, wraps, loads and calls in one process: one load, the wrapper's.
+- Negative checks: on `main` (`ed7d8438`) the build child dies and 14 of the first 15 checks fail; on the first commit of this pull request, which fixed #174's load alone, 7 of 23 fail and the one-session child dies.
+- The fixture's Windows half (`GetModuleFileName`, `GetFileAttributesEx`) has not been compiled.
 
 ### 2026-12-01: a returned std::string is read where libc++ 23 keeps its short-string bits (#174)
 
