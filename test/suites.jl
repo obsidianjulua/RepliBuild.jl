@@ -117,6 +117,7 @@ const TESTS = TestFile[
     T("test_default_args.jl", :unit, [:build, :cpp]),
     T("test_visible_records.jl", :unit, [:build, :cpp]),
     T("test_std_strings.jl", :unit, [:dwarf, :cpp]),
+    T("test_load_check.jl", :unit, [:build, :cpp]),
     T("test_record_scope.jl", :unit, [:dwarf, :cpp]),
     T("test_integer_width_overloads.jl", :unit, [:cpp]),
     T("test_tier2_typed_dispatch.jl", :unit, [:cpp]),

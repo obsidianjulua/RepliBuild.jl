@@ -2262,28 +2262,116 @@ Found on llama.cpp, where excluding `ggml-backend-dl.cpp` (its name implies a
 success line.
 
 `RTLD_NOW` binds everything eagerly, so the loader itself does the check and
-names the first offending symbol. `RTLD_LOCAL` + `dlclose` keeps the probe from
-leaking the library into this process's namespace — the same scoping discipline
-the Tier-1 slice pre-flight uses.
+names the first offending symbol.
+
+**The load is made in a process of its own** (2026-12-02,
+`_load_check_verdict`), never in the one that builds. A load runs the
+library's static initializers, and the session that builds a library goes on
+to load its wrapper: the same file a second time, which a library may refuse
+(ggml's initializer asserts that its terminate handler was not installed
+already; `test/single_load_test` ends the process). A child also turns a
+library whose initializer crashes into a build error with the loader's
+output, where it used to end the build.
+
+Where no child can be started the check is skipped with a warning: it is an
+early diagnosis, and a library it would have refused fails at the wrapper's
+first use instead.
 """
-function _assert_library_resolves(lib_path::AbstractString; preload::Vector{String}=String[])
+function _assert_library_resolves(lib_path::AbstractString; preload::Vector{String}=String[],
+                                  timeout::Real = 300)
     # `preload`: the link-dir DLLs a wrapper opens first on Windows
     # (`_link_dir_dlls`); the probe has to see the process the wrapper will.
-    deps = Ptr{Cvoid}[]
-    try
-        for p in preload
-            push!(deps, Libdl.dlopen(p, Libdl.RTLD_NOW | Libdl.RTLD_GLOBAL))
-        end
-        handle = try
-            Libdl.dlopen(lib_path, Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
-        catch e
-            error(_load_failure_message(lib_path, sprint(showerror, e)))
-        end
-        Libdl.dlclose(handle)
-    finally
-        foreach(Libdl.dlclose, deps)
+    (verdict, detail) = _load_check_verdict(lib_path, preload; timeout = timeout)
+    verdict === :ok && return nothing
+    if verdict === :not_run
+        @warn "link: the load check of $(basename(lib_path)) could not run, so unresolved symbols " *
+              "would show at the wrapper's first use" reason = detail
+        return nothing
     end
-    return nothing
+    verdict === :preload && error("link: a library $(basename(lib_path)) needs loaded first would not load: $detail")
+    verdict === :refused && error(_load_failure_message(lib_path, detail))
+    # :died or :timed_out: the loader never answered.
+    error("""
+    link: loading $(basename(lib_path)) $(verdict === :timed_out ?
+        "did not finish in $(round(Int, timeout)) s" : "ended the process that loaded it")
+      $(lib_path)
+    A static initializer of the library, or of a library it depends on, did
+    this: the loader had resolved the file and was running its start-up code.
+    A wrapper would meet the same at `using`.
+    $(isempty(strip(detail)) ? "" : "What the process printed:\n" * detail)""")
+end
+
+# What the child runs: plain Julia, nothing of RepliBuild's. On Windows the
+# loader shows a modal box for a file that is not an image, and a process
+# Julia started waits behind it; the error mode makes that an error the open
+# returns (`JLCSLibrary.dlopen_quiet`'s reason, set for the whole process).
+const _LOAD_CHECK_SCRIPT = raw"""
+const Libdl = Base.Libc.Libdl
+Sys.iswindows() && ccall((:SetErrorMode, "kernel32"), UInt32, (UInt32,), 0x8001)
+say(tag, text) = (println("RB_LOAD_CHECK ", tag); print(text); println(); flush(stdout))
+for p in ARGS[2:end]
+    try
+        Libdl.dlopen(p, Libdl.RTLD_NOW | Libdl.RTLD_GLOBAL)
+    catch e
+        say("preload", p * ": " * sprint(showerror, e))
+        exit(0)
+    end
+end
+try
+    Libdl.dlopen(ARGS[1], Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
+catch e
+    say("refused", sprint(showerror, e))
+    exit(0)
+end
+say("ok", "")
+"""
+
+"""
+    _load_check_verdict(lib_path, preload; timeout) -> (Symbol, String)
+
+Load `lib_path` (`RTLD_NOW | RTLD_LOCAL`, after `preload` opened globally) in
+a child process, and what came of it:
+
+- `:ok`: it loaded;
+- `:refused`: the loader refused it, with the loader's message;
+- `:preload`: one of `preload` would not load, with its message;
+- `:died`: the process ended before the loader answered, with its output;
+- `:timed_out`: it was still loading after `timeout` seconds;
+- `:not_run`: no child process could be started, with the reason.
+
+The verdict is the line the child prints, not how it ended: a library whose
+destructors fail at exit did load.
+"""
+function _load_check_verdict(lib_path::AbstractString, preload::Vector{String}=String[]; timeout::Real = 300)
+    out = tempname()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --history-file=no -e $(_LOAD_CHECK_SCRIPT) $(String(lib_path)) $preload`
+    proc = try
+        open(out, "w") do io
+            run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = io, stderr = io); wait = false)
+        end
+    catch e
+        rm(out; force = true)
+        return (:not_run, sprint(showerror, e))
+    end
+    timed_out = timedwait(() -> process_exited(proc), float(timeout); pollint = 0.05) === :timed_out
+    timed_out && kill(proc, Base.SIGKILL)
+    wait(proc)
+    text = try
+        read(out, String)
+    catch
+        ""
+    finally
+        rm(out; force = true)
+    end
+    return _load_check_reading(text, timed_out)
+end
+
+"What the load check's child said: its verdict line and what follows it, or that it never gave one."
+function _load_check_reading(text::AbstractString, timed_out::Bool)
+    m = match(r"^RB_LOAD_CHECK (ok|refused|preload)\r?\n"m, text)
+    m === nothing && return (timed_out ? :timed_out : :died, String(strip(text)))
+    detail = String(strip(text[(m.offset + ncodeunits(m.match)):end]))
+    return (Symbol(m.captures[1]), detail)
 end
 
 """
@@ -5488,29 +5576,19 @@ end
 """
     _resolved_through_library(lib_path, names) -> Set{String}
 
-The `names` that `dlsym` resolves through `lib_path`'s OWN handle: the library
-is opened `RTLD_NOW | RTLD_LOCAL`, asked, and closed again, the Tier 1
-pre-flight's discipline (`_tier1_preflight!`), never `RTLD_DEFAULT`, whose
-answer could be another copy of the runtime (Julia's own libstdc++: the zlib
-lesson). An empty set when the library will not open; the caller then has
-today's table.
+The `names` that `dlsym` resolves through `lib_path`'s OWN handle, never
+`RTLD_DEFAULT`, whose answer could be another copy of the runtime (Julia's
+own libstdc++: the zlib lesson). Read from symbol tables
+(`_reached_through_handle`): the build does not load the library it built. An
+empty set when the tables cannot be read; the caller then has today's table.
 """
 function _resolved_through_library(lib_path::AbstractString, names)::Set{String}
-    out = Set{String}()
-    handle = try
-        Libdl.dlopen(lib_path, Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
-    catch e
-        @warn "STL: could not open $(basename(lib_path)) to probe its runtime symbols" exception = e
-        return out
+    found = _reached_through_handle(lib_path, names)
+    if found === nothing
+        @warn "STL: could not read $(basename(lib_path))'s dynamic table to probe its runtime symbols"
+        return Set{String}()
     end
-    try
-        for n in names
-            Libdl.dlsym(handle, n; throw_error = false) === nothing || push!(out, String(n))
-        end
-    finally
-        Libdl.dlclose(handle)
-    end
-    return out
+    return found
 end
 
 """
@@ -11048,11 +11126,32 @@ a load here, at every extraction, aborted every build of llama.cpp. So:
 `nothing` when the tables cannot be read: "could not look".
 """
 function _resolves_for_wrapper(lib_path::AbstractString, names; abi::Symbol = host_record_abi())
+    found = _reached_through_handle(lib_path, names; abi = abi)
+    found === nothing && return nothing
+    want = unique(String[String(n) for n in names])
+    return _found_in_runtimes!(found, want, StdStrings.cxx_runtime_libraries(abi))
+end
+
+"""
+    _reached_through_handle(lib_path, names; abi = host_record_abi()) -> Union{Nothing,Set{String}}
+
+The `names` a `dlsym` through `lib_path`'s own handle finds, read from symbol
+tables with the library not loaded: what its dynamic table defines
+(`_runtime_defined_names`), and on ELF, where a handle also searches the
+libraries it depends on, what the C++ runtimes it names as `DT_NEEDED` define
+(`_needed_cxx_runtimes`). `nothing` when the table cannot be read.
+"""
+function _reached_through_handle(lib_path::AbstractString, names; abi::Symbol = host_record_abi())
     want = unique(String[String(n) for n in names])
     defined = _runtime_defined_names(lib_path)
     defined === nothing && return nothing
     found = Set{String}(n for n in want if n in defined)
-    for rt in unique(vcat(StdStrings.cxx_runtime_libraries(abi), _needed_cxx_runtimes(lib_path; abi = abi)))
+    return _found_in_runtimes!(found, want, _needed_cxx_runtimes(lib_path; abi = abi))
+end
+
+"Add to `found` the names of `want` a runtime library of `runtimes`, opened by name, defines."
+function _found_in_runtimes!(found::Set{String}, want::Vector{String}, runtimes)
+    for rt in runtimes
         rest = String[n for n in want if !(n in found)]
         isempty(rest) && break
         h = Libdl.dlopen(rt; throw_error = false)

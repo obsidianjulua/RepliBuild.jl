@@ -1,5 +1,5 @@
 # =============================================================================
-# The build loads a freshly linked library once, live (2026-12-02)
+# The build does not load the library it built, live (2026-12-02)
 #
 # A library's static initializers run each time its file is loaded into a
 # process, and a library may refuse a second time. llama.cpp's ggml does: it
@@ -10,11 +10,17 @@
 # every build of the Hub's llama.cpp ended in `abort()`. No fixture had such
 # an initializer, so 12 CI cells and a full Windows run were green.
 #
+# And the check itself was a load in the building process, so a session that
+# built a library and then loaded its wrapper loaded the final file twice
+# (4.6.0 and before). The build now loads nothing: the check runs in a
+# process of its own, and the questions are read from symbol tables.
+#
 # test/single_load_test/once.cpp ends the process that loads one file of it
 # twice. It takes and returns std::string, so the build records the string's
 # constructor (the question that was asked by loading) and links more than
 # once. The build runs in a child, since the failure is a dead process; a
-# second child wraps the library and calls it.
+# second child wraps the library and calls it; a third builds, wraps and
+# calls in one process, as a session at the REPL does.
 #
 # Needs the C++ toolchain and libJLCS.
 # =============================================================================
@@ -68,8 +74,8 @@ function sl_toml()
     return toml_path
 end
 
-if requires("the build loads a freshly linked library once, live", :libJLCS, :clangxx)
-@testset "The build loads a freshly linked library once, live" begin
+if requires("the build does not load the library it built, live", :libJLCS, :clangxx)
+@testset "The build does not load the library it built, live" begin
     toml = sl_toml()
     # The children must not inherit a record of loads from this process.
     env = ("REPLIBUILD_JULIA_ENV" => "none", "REPLIBUILD_ONCE_LOADED" => nothing)
@@ -86,13 +92,13 @@ if requires("the build loads a freshly linked library once, live", :libJLCS, :cl
     end
 
     @testset "and it was the build this is about" begin
-        # The library was linked more than once, and each file of it was
-        # loaded exactly once: the fixture counts its loads, the build prints
-        # a line per link.
+        # The library was linked more than once, and the building process
+        # loaded none of those files: the fixture counts its loads in the
+        # process's environment, the build prints a line per link.
         links = count(l -> occursin(r"^\s*link: .*single_load", l), split(built.output, '\n'))
         loads = tryparse(Int, get(bv, "loads", ""))
         @test links >= 2
-        @test loads == links
+        @test loads == 0
         # The question was asked: the string's constructor is recorded, with
         # an answer. Without one the old build would have opened nothing and
         # this file would prove nothing.
@@ -116,6 +122,23 @@ if requires("the build loads a freshly linked library once, live", :libJLCS, :cl
         for name in ("guarded", "string_parameter_and_return", "string_built_by_the_library", "string_parameter")
             @test (name, get(v, name, "no PROBE line")) == (name, "PASS")
         end
+    end
+
+    @testset "one session builds the library, then loads its wrapper and calls it" begin
+        toml2 = sl_toml()                      # from nothing again: this session links
+        r = withenv(env...) do
+            run_isolated(`$(joinpath(SL_DIR, "session.jl")) $toml2`; timeout = 900)
+        end
+        v = probe_verdicts(r.output)
+        @test r.ok
+        @test !occursin("loaded twice in one process", r.output)
+        @test haskey(v, "PROBE_DONE")
+        @test count(l -> occursin(r"^\s*link: .*single_load", l), split(r.output, '\n')) >= 2
+        @test get(v, "built", "no PROBE line") == "PASS"
+        @test get(v, "called", "no PROBE line") == "PASS"
+        # The wrapper's own load is the session's only one.
+        @test get(v, "loads_before_wrapper", "") == "0"
+        @test get(v, "loads", "") == "1"
     end
 end
 end # requires

@@ -640,20 +640,8 @@ end
     # at each load, ggml's refuses a second one, and every build of llama.cpp
     # aborted. The answer is in the symbol tables.
 
-    # The function names no load of the library it is asked about: the only
-    # thing it opens is a C++ runtime, by name.
-    src = _src_function(joinpath("Builder", "Compiler.jl"), "_resolves_for_wrapper")
-    opened = Any[]
-    walk(ex) = if ex isa Expr
-        if ex.head === :call && !isempty(ex.args) &&
-           (ex.args[1] === :dlopen || (ex.args[1] isa Expr && ex.args[1].head === :. &&
-                                       ex.args[1].args[end] == QuoteNode(:dlopen)))
-            push!(opened, first(a for a in ex.args[2:end] if !(a isa Expr && a.head === :parameters)))
-        end
-        foreach(walk, ex.args)
-    end
-    walk(Meta.parse(src))
-    @test opened == Any[:rt]
+    # That no function asking about a built library opens it is
+    # test_load_check.jl's, which reads every one of them.
 
     # ELF's dependency list, as GNU readelf prints the dynamic section.
     dyn = """

@@ -9,7 +9,7 @@ probe(name, ok, detail = "") = (println("PROBE ", name, ": ", ok ? "PASS" : "FAI
 RepliBuild.build(ARGS[1])
 probe("build", true)
 # What the library recorded in this process's environment: one entry per file
-# of it that was loaded, each once.
+# of it this process loaded. The build loads none.
 loaded = count(!isempty, split(get(ENV, "REPLIBUILD_ONCE_LOADED", ""), '|'))
 println("PROBE loads: ", loaded)
 println("PROBE_DONE")
