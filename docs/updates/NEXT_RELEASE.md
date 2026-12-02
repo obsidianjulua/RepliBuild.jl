@@ -14,6 +14,13 @@ Julia number type, fixed in the pull request that checks section 1's boxes.
 That pull request moves the release commit, so CI (section 5) is read on its
 merge, and its new live fixture has run on Windows only until then.
 
+**State on 2026-12-01:** that pull request is #170, merged as `404ff02`, the
+same files as its head `34ac144`. The head passed CI's 12 cells, so its live
+fixture has now run on Linux x86-64 and AArch64 too. `CHANGELOG.md` has
+#170's two entries, added by the pull request that adds this paragraph. Open:
+the type-matrix box (section 1), CI on the release commit (section 5), and
+the registration.
+
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
 unless John strikes the line. It is a gate, not a roadmap: what waits until
@@ -243,14 +250,17 @@ to 120.
       and passes on 3.0.2; CI's Linux and AArch64 cells download it.)
 - [x] `CHANGELOG.md`'s section is compiled from the merged pull requests'
       `## Changelog` headings, after the sweep's own fixes have landed.
-      (#168; the sweep asked for no fix.)
+      (#168; the sweep asked for no fix. #170 was merged after that, and its
+      two entries were added on 2026-12-01.)
 - [x] The version number is chosen (John) and `Project.toml` carries it.
       (4.6.1, 2026-11-29.)
 - [ ] CI is green on the release commit: Tests on all three hosts, Tier 2 on
-      LLVM 22, LLVM 23 and AArch64, and Docs. (On #168 at `3b3f6898`, the
-      last commit that touches `src/` or `test/`: 12 of 12 green,
-      2026-11-29. The box is checked on the merge commit on `main`, where
-      Tests run on the push and Tier 2 is dispatched by hand.)
+      LLVM 22, LLVM 23 and AArch64, and Docs. (On #168 at `3b3f6898`: 12 of
+      12 green, 2026-11-29. On #170 at `34ac144`, since then the last commit
+      that touches `src/` or `test/`: 12 of 12 green, and its merge,
+      `404ff02`, has the same files. The box is checked on the merge commit
+      on `main`, where Tests run on the push and Tier 2 is dispatched by
+      hand.)
 - [x] The installed copy works: `Pkg.add` from the repository at the release
       commit into a throwaway environment, then build, wrap and use a small
       C, C++ and Rust project. (2026-11-29, the release branch, no local
