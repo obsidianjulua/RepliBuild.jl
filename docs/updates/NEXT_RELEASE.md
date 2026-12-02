@@ -21,6 +21,15 @@ fixture has now run on Linux x86-64 and AArch64 too. `CHANGELOG.md` has
 the type-matrix box (section 1), CI on the release commit (section 5), and
 the registration.
 
+**State on 2026-12-02:** #174 (`std::string` under libc++) was merged, as
+`ed7d8438`, and the Linux checks were made again there. Everything was green
+but one: a rebuild of the Hub's llama.cpp aborted, because #174 loads the
+freshly linked library a second time in the build process. That is fixed in
+#175, which also carries #174's changelog entries and the release notes it
+made stale. #175's merge is the release commit. Open: #175 on the Windows box
+and the type-matrix box (section 1), CI on the release commit (section 5),
+and the registration.
+
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
 unless John strikes the line. It is a gate, not a roadmap: what waits until
@@ -82,7 +91,9 @@ FAIL on 5,508 checks, and seeds 1 to 60 unchanged.
       before any call):
   - `test_sret_in_caller_buffer.jl`, `test_tier2_pointer_args_live.jl`: a
     Julia `String` is not taken for a `std::string` parameter under libc++
-    (named in the release notes as a limit on Windows);
+    (named in the release notes as a limit on Windows). Both pass since
+    #174 (2026-12-01), which builds the string: measured on its branch on
+    the same box, the dev suite is 94 of 99 jobs;
   - `test_toolchain_byvalue_live.jl`, `test_template_arg_records_live.jl`:
     the tests pin libstdc++'s member names and layouts;
   - `test_rust_build_live.jl`, `test_rust_thunks_live.jl`,
@@ -111,6 +122,14 @@ FAIL on 5,508 checks, and seeds 1 to 60 unchanged.
       libstdc++'s order. The table is not in the document, because about 28
       of its cases measure the probes, which spell types the libstdc++ way
       (#155). Whether this is a gate or a reading is John's call (below).
+- [ ] #175 on the Windows box. It changes how the build answers a question
+      #174 asks there, and nothing of it has run on a Windows host beyond
+      CI's pkg and unit cells:
+  - `test_sret_in_caller_buffer.jl` and `test_tier2_pointer_args_live.jl`,
+    which #174 made pass;
+  - `test_single_load_live.jl`, whose fixture's Windows half has never been
+    compiled;
+  - the Hub's llama.cpp built once, which no Windows run with #174 did.
 - [x] Every failure is fixed, or named in the release notes as a limit on
       Windows. None is left unread.
 
@@ -222,7 +241,11 @@ to 120.
       export-table check is red, 8 of 9, as at 4.6.0; its decision is still
       John's, below. The Hub checkout itself is not rebuilt: when it is,
       bullet3's and jolt's `test.jl` need their count of compiled sources
-      moved by one, for `replibuild_own.cpp`.)
+      moved by one, for `replibuild_own.cpp`. After #170 and #174,
+      2026-12-02: the nine C++ packages that record a `std::string` layout
+      rebuilt on the same copy. Eight clean at `ed7d8438`, with the library
+      bytes of 2026-11-29; llama.cpp aborted there and is clean with #175,
+      with the same bytes. The other 37 packages were not rebuilt again.)
 - [x] **The release notes say what a user upgrading must do**
       (`docs/src/release-notes.md`, "v4.6.1"):
   - a package with compiled thunks is wrapped again, because the library's
@@ -258,14 +281,19 @@ to 120.
       LLVM 22, LLVM 23 and AArch64, and Docs. (On #168 at `3b3f6898`: 12 of
       12 green, 2026-11-29. On #170 at `34ac144`, since then the last commit
       that touches `src/` or `test/`: 12 of 12 green, and its merge,
-      `404ff02`, has the same files. The box is checked on the merge commit
-      on `main`, where Tests run on the push and Tier 2 is dispatched by
-      hand.)
+      `404ff02`, has the same files. On `main` at `ed7d8438`, #174's merge,
+      2026-12-02: Tests 6 of 6 on the push, Docs, and Tier 2 dispatched by
+      hand, 5 of 5; but that commit cannot build llama.cpp and is not the
+      release commit. On #175 at `36f2bab`, the last commit that touches
+      `src/` or `test/`: 12 of 12 green. The box is checked on #175's merge
+      commit on `main`, where Tests run on the push and Tier 2 is dispatched
+      by hand.)
 - [x] The installed copy works: `Pkg.add` from the repository at the release
       commit into a throwaway environment, then build, wrap and use a small
       C, C++ and Rust project. (2026-11-29, the release branch, no local
       libJLCS: `Pkg.test` passes, and 35 of 35 checks pass on Julia 1.13.4
-      and on 1.14.0-beta1.)
+      and on 1.14.0-beta1. Again on `main` at `ed7d8438`, 2026-12-02: the
+      same on both.)
 - [x] The docs site is being served before the tag is made. (`stable/` and
       `dev/` both answer, 2026-11-29; check again on the day.)
 - [ ] Registration, on John's go.
@@ -285,6 +313,11 @@ to 120.
 - boostmath's export-table check: the engine keeps hidden records out of the
   generated unit, or the recipe excludes them.
 - Whether the Windows matrix measurement is a gate or only a reading.
+- ~~Whether bullet3's old `Int128` names stay as aliases.~~ They do not
+  (2026-12-02, "Accept rename"). #170 binds
+  `btConvexHullInternal::Int128` as `c_Int128`, and eight top-level names
+  of the Hub's bullet3 wrapper move with it. The bare name cannot be kept:
+  a library struct bound as `Int128` inside the module is the defect.
 - ~~Whether a 4.5.3 follows.~~ It does (2026-11-29): pull request #169
   against `release-4.5`, five fixes ported. Three things in it a caller can
   see are his to accept: listed in that pull request.
