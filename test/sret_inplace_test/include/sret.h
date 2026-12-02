@@ -44,6 +44,12 @@ int kind_of(const std::string &s);                    // 1: the overload pair a 
 int kind_of(const char *s);                           // 2: and a Cstring tell apart
 int str_throw(const std::string &s);                  // throws when s == "boom", else s.size()
 int str_both(const std::string &a, std::string b);    // a.size() * 100 + b.size()
+// Positions a Julia string is NOT built for (2026-12-01): a wide string (no
+// transcoding is chosen for the caller), a pointer, and a non-const reference
+// (an out-parameter the callee writes to). Each takes an existing object only.
+int wstr_size(const std::wstring &s);
+int str_ptr_size(const std::string *s);
+int str_append(std::string &s, int n);                // appends n 'z's, returns the new size
 
 // Control: trivially copyable, returned by value the way it always was.
 struct Plain { int a, b, c; };

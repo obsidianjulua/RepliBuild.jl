@@ -26,6 +26,17 @@
 # by value is spelled from the demangled parameter list. Up to three
 # candidates per type are tried; the first that compiles is the type's row.
 #
+# A `std::string` a wrapped function takes as a parameter, on a host whose C++
+# runtime exports no constructor to build one with (libc++ keeps
+# `basic_string(const char*, size_type)` out of its ABI: an inline, ABI-tagged
+# member every binary compiles for itself), gets a fourth function on its row
+# (`string_keys`):
+#
+#     replibuild_own_string_<n>(d, p, len)  construct at d from len chars at p
+#
+# A placement new of the type from `(p, len)`: the overload is the build's
+# compiler's to pick, and the constructor its C++ runtime's own.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -59,6 +70,40 @@ const BITWISE   = 0x08   # trivially copyable: its bytes are the object
 const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
+
+"The kinds of function a row compiles: the three every row has, and the string builder a `string` row adds."
+row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") : ("end", "copy", "move")
+
+"""
+    string_keys(functions, record_abi) -> Vector{String}
+
+The `std::basic_string<char>` types whose row also compiles a function that
+builds one from characters (`replibuild_own_string_<n>`), sorted: a type a
+function of `functions` takes as a `std::string` parameter
+(`FunctionGen.string_param_key`: by `const&` or by value, the positions a
+wrapper builds one for), whose recorded constructor no image the wrapper can
+reach exports (`string_layout`'s `constructor_bound` is `false`, which
+`Compiler._mark_string_constructors!` asks of the library and the C++
+runtime). Where the constructor is found (libstdc++ exports its own), where
+the build could not look, and for a wide string, nothing.
+"""
+function string_keys(functions, record_abi)
+    out = Set{String}()
+    for f in functions
+        f isa AbstractDict || continue
+        for p in get(f, "parameters", Any[])
+            p isa AbstractDict || continue
+            key = FG.string_param_key(String(get(p, "c_type", "")), record_abi)
+            key === nothing && continue
+            entry = record_abi[key]
+            lay = entry isa AbstractDict ? get(entry, "string_layout", nothing) : nothing
+            (lay isa AbstractDict && get(lay, "char_type", nothing) == "char" &&
+             get(lay, "constructor_bound", nothing) === false) || continue
+            push!(out, String(key))
+        end
+    end
+    return sort!(collect(out))
+end
 
 """
     function_spelling(demangled) -> Union{Nothing,NamedTuple}
@@ -240,8 +285,13 @@ Passed over: a pure virtual row (no definition to name), a constructor or
 destructor (no return), and for the return route a default-argument entry
 point, whose name is the member's with fewer parameters than any overload
 takes.
+
+`strings` (`string_keys`): the keys whose rows also build a string from
+characters. Every candidate of such a key is marked `string`, and a key no
+function crosses by value (a `std::string` taken by `const&` alone) is named
+the fourth way, by its own name; one that cannot be is skipped with why.
 """
-function plan(functions, structs, record_abi; demangle = Compiler._demangle)
+function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
     # A declared member's symbol => the record that declares it.
     owner = Dict{String,String}()
     for name in sort!(collect(String, keys(record_abi)))
@@ -345,11 +395,19 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle)
     end
 
     # The type's own name, for every key: the headers are its own where the
-    # project declares it in one, and what its spelling names.
-    for key in sort!(unique(vcat(collect(String, keys(found)), collect(String, keys(unnamed)))))
+    # project declares it in one, and what its spelling names. A string a
+    # function takes only by `const&` crosses nothing by value, and is named
+    # here alone.
+    string_set = Set{String}(String(k) for k in strings)
+    for key in sort!(unique(vcat(collect(String, keys(found)), collect(String, keys(unnamed)),
+                                 collect(String, string_set))))
         c_type = haskey(found, key) ? String(found[key][1]["c_type"]) : key
         named = own_name(key, c_type, structs, record_abi)
-        named === nothing && continue
+        if named === nothing
+            (key in string_set && !haskey(found, key)) &&
+                get!(unnamed, key, "no line can name it: the scope its definition was read in is not known")
+            continue
+        end
         (spelled, toolchain) = named
         hs = toolchain ? String[] : headers_of(key)
         add!(key, c_type, haskey(found, key) ? found[key][1]["ret"] : true, OWN_NAME_RANK, spelled,
@@ -378,6 +436,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle)
             w["rank"] == OWN_NAME_RANK || (kept += 1)
             w["id"] = length(candidates)
             w["bytes"] = bytes[key]
+            key in string_set && (w["string"] = true)
             push!(candidates, w)
         end
     end
@@ -455,11 +514,55 @@ void own_facts() {}
 """
 
 """
+The C++ a unit with a `string` row (`string_keys`) adds after the preamble,
+and only such a unit: the function that builds a string type from characters,
+and the row that compiles it beside the other three. Written apart so that
+every other unit's text, and with it the library's debug information, is what
+it was.
+"""
+const STRING_PREAMBLE = raw"""
+// ── Building a std::string from characters (see OwnershipUnit.string_keys) ──
+// For a string type whose C++ runtime exports no constructor a wrapper could
+// call (libc++ keeps `basic_string(const char*, size_type)` out of its ABI).
+// A placement new of the type from (p, n): the overload is the compiler's to
+// pick. `V(p, n)` makes the string's allocator by default (`basic_string(const
+// CharT*, size_type, const Allocator& = Allocator())`), and a type whose
+// allocator cannot be made so has no such constructor to call: asking
+// `is_constructible` of it instantiates that default argument, a hard error,
+// so the question asked is the allocator's. 0 when the object was built; 1
+// when its constructor threw; 2 when it has no such constructor. Nothing was
+// built unless 0, and the row compiles either way, so the type keeps its other
+// three functions.
+#include <cstddef>
+
+namespace replibuild_force {
+
+template <class T> struct own_string {
+    typedef typename std::remove_cv<T>::type V;
+    typedef std::is_default_constructible<typename V::allocator_type> can;
+    static int from_(std::true_type, void* d, const char* p, std::size_t n) {
+        RB_OWN_TRY { ::new (d) V(p, n); return 0; } RB_OWN_CATCH
+    }
+    static int from_(std::false_type, void*, const char*, std::size_t) { return 2; }
+    static int from(void* d, const char* p, std::size_t n) { return from_(can(), d, p, n); }
+};
+
+}  // namespace replibuild_force
+
+#define RB_OWN_STRING_ROW(n, ...) \
+    RB_OWN_ROW(n, __VA_ARGS__) \
+    extern "C" { \
+    RB_OWN_EXPORT int replibuild_own_string_##n(void* d, const char* p, std::size_t len) { \
+        return replibuild_force::own_string<__VA_ARGS__>::from(d, p, len); } }
+"""
+
+"""
     unit_text(headers, rows) -> String
 
 The unit: one `#include` per header, the preamble, and one `RB_OWN_ROW` line
-per row. Every row is exactly one line, which is how a compiler diagnostic is
-traced back to its row (`row_of_line`).
+per row, `RB_OWN_STRING_ROW` for a `string` row (after `STRING_PREAMBLE`,
+which only a unit with one has). Every row is exactly one line, which is how a
+compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
     io = IOBuffer()
@@ -473,9 +576,14 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
     println(io)
     print(io, PREAMBLE)
     println(io)
+    if any(r -> get(r, "string", false) == true, rows)
+        print(io, STRING_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
-        println(io, "RB_OWN_ROW($(Int(r["id"])), $(r["expr"]))   // $from")
+        row = get(r, "string", false) == true ? "RB_OWN_STRING_ROW" : "RB_OWN_ROW"
+        println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
     return String(take!(io))
 end
@@ -484,7 +592,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -711,9 +819,10 @@ end
 
 Each row takes the facts the compiled unit at `ir_path` states for it (`size`,
 `align`, `flags`). A row moves to `skipped` when the unit states none or does
-not define its three functions, when the line named a reference, or when the
-compiler's size is not the one DWARF gives the type the row is filed under:
-the line then named some other type, and its helpers are not this one's.
+not define its functions (`row_helpers`: three, four for a `string` row), when
+the line named a reference, or when the compiler's size is not the one DWARF
+gives the type the row is filed under: the line then named some other type,
+and its helpers are not this one's.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString)
     stated = facts(ir_path)
@@ -722,7 +831,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString)
         id = Int(r["id"])
         f = get(stated, id, nothing)
         f === nothing && return "the compiled unit states nothing for it"
-        all(k -> helper(k, id) in defined, ("end", "copy", "move")) ||
+        all(k -> helper(k, id) in defined, row_helpers(r)) ||
             return "the compiled unit does not define its functions"
         (f.flags & REFERENCE) != 0 && return "its line named a reference, not an object"
         want = get(r, "bytes", nothing)
@@ -742,13 +851,13 @@ refused!(plan::AbstractDict, why::AbstractString) =
 """
     exported!(plan, runtime) -> plan
 
-A row whose three functions are not among the library's runtime symbol names
-(`runtime`; `nothing` is "could not look" and refuses none) moves to
-`skipped`: nothing could call them.
+A row whose functions (`row_helpers`) are not all among the library's runtime
+symbol names (`runtime`; `nothing` is "could not look" and refuses none) moves
+to `skipped`: nothing could call them.
 """
 function exported!(plan::AbstractDict, runtime)
     runtime === nothing && return plan
-    return _refuse!(plan, r -> all(k -> helper(k, Int(r["id"])) in runtime, ("end", "copy", "move")) ? nothing :
+    return _refuse!(plan, r -> all(k -> helper(k, Int(r["id"])) in runtime, row_helpers(r)) ? nothing :
                                "the library does not export its functions")
 end
 
@@ -757,7 +866,9 @@ end
 
 The metadata's `ownership`: `types`, the compiler's answer per key (`size`,
 `align`, `ends`, `copy`, `move`, `bitwise`, and the three functions' names,
-`end_symbol`, `copy_symbol`, `move_symbol`), and `skipped`, sorted by key.
+`end_symbol`, `copy_symbol`, `move_symbol`; a `string` row's builder as
+`string_symbol`, which GeneratorCpp's `_string_param_plan` reads), and
+`skipped`, sorted by key.
 
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
@@ -781,6 +892,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
             "move" => (flags & MOVABLE) != 0, "bitwise" => (flags & BITWISE) != 0,
             "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
             "move_symbol" => helper("move", id), "from" => String(r["from"]))
+        get(r, "string", false) == true && (types[key]["string_symbol"] = helper("string", id))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
                                      if !haskey(types, String(s["key"]))];

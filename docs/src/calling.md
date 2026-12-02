@@ -488,6 +488,11 @@ covers constructors and member functions.
 No TOML entry is needed for either. Functions returning a string carry a
 suffix on Linux: `shapes_Shape_name_abi_cxx11`. Rename them if you like.
 
+Where the C++ runtime exports no constructor to build a string with (libc++,
+which the Windows toolchain uses), the build compiles one into your library,
+and the parameter takes a Julia `String` the same way. A library built by an
+earlier RepliBuild gets this on a rebuild, not on a re-wrap.
+
 Wide strings (`std::wstring` and the like) are not converted. A non-`const`
 `std::string&`, which the function writes into, is not converted either: pass
 a pointer to a string object the library gave you.

@@ -61,6 +61,11 @@ Reader(kind::Symbol, ptr::Int, len::Int) = Reader(kind, ptr, len, -1, -1, -1, 0)
 
 _last(path) = (i = findlast('.', path); i === nothing ? path : path[i+1:end])
 _ends(path, suffix) = path == suffix || endswith(path, "." * suffix)
+# A path without the build's names for nameless members (`_anon1`, and the
+# same with a `_` after it where the record has a member of that name): C++
+# reaches the members of an anonymous struct or union as the enclosing
+# record's own, so `__s._anon1.__is_long_` is `__s.__is_long_`.
+_named(path) = join((c for c in split(String(path), '.') if !occursin(r"^_anon\d+_*$", c)), '.')
 _is_pointer(ct) = endswith(strip(String(ct)), "*")
 function _is_alloc_hider(ct)
     t = strip(replace(String(ct), r"^(?:(?:const|volatile)\s+)+" => ""))
@@ -80,7 +85,9 @@ older releases, as a member in newer ones):
 
 - libstdc++: a pointer leaf named `_M_p` and a leaf named `_M_string_length`.
 - libc++: the `__l` arm's `__data_` (a pointer) and `__size_`, the `__s` arm's
-  `__data_` (an array) and its `__size_` and `__is_long_` bitfields. A libc++
+  `__data_` (an array) and its `__size_` and `__is_long_` bitfields, whether
+  the bitfields are `__s`'s own members or sit in an anonymous struct inside
+  it (LLVM 23). A libc++
   without the `__is_long_` bit (before LLVM 19 the flag was folded into the
   capacity or the size, differently per layout) is refused, not guessed.
 """
@@ -125,11 +132,16 @@ function string_reader(layout::AbstractDict)::Union{Reader,String}
         end
     end
 
-    ld = find(l -> _ends(path(l), "__l.__data_") && _is_pointer(get(l, "c_type", "")) && byte(l) !== nothing)
-    ln = find(l -> _ends(path(l), "__l.__size_") && byte(l) !== nothing)
-    sd = find(l -> _ends(path(l), "__s.__data_") && byte(l) !== nothing)
-    sn = find(l -> _ends(path(l), "__s.__size_") && haskey(l, "data_bit_offset"))
-    sf = find(l -> _ends(path(l), "__s.__is_long_") && haskey(l, "data_bit_offset") &&
+    # Where libc++ keeps the two bitfields moved between releases: directly in
+    # `__short` (LLVM 19), or in an anonymous struct inside it (LLVM 23, read
+    # off MSYS2 CLANG64's libc++: `__s._anon1.__is_long_`). Both are the same
+    # members to C++, so the nameless levels are taken out before matching.
+    named(l) = _named(path(l))
+    ld = find(l -> _ends(named(l), "__l.__data_") && _is_pointer(get(l, "c_type", "")) && byte(l) !== nothing)
+    ln = find(l -> _ends(named(l), "__l.__size_") && byte(l) !== nothing)
+    sd = find(l -> _ends(named(l), "__s.__data_") && byte(l) !== nothing)
+    sn = find(l -> _ends(named(l), "__s.__size_") && haskey(l, "data_bit_offset"))
+    sf = find(l -> _ends(named(l), "__s.__is_long_") && haskey(l, "data_bit_offset") &&
                    Int(get(l, "bit_size", 0)) == 1)
     if ld !== nothing && ln !== nothing && sd !== nothing && sn !== nothing && sf !== nothing
         return Reader(:short_long, Int(byte(ld)), Int(byte(ln)), Int(sf["data_bit_offset"]),
@@ -305,6 +317,76 @@ function string_arg(x::AbstractString, bytes::Int, lib::AbstractString, ctor::Ab
         end
     end
     return StringArg(slot, pointer(slot), d, nothing)
+end
+
+"""
+    Builder(symbol)
+
+A function the build compiled into the wrapped library that constructs a
+`std::string` from characters, for a host whose C++ runtime exports no
+constructor to call (`Compiler._mark_string_constructors!`): libc++ keeps
+`basic_string(const char*, size_type)` out of its ABI, as an inline member every
+binary compiles for itself, so `libc++.dll` has none. Its C signature is
+`int symbol(void* slot, const char* p, size_t n)` (`OwnershipUnit`,
+`replibuild_own_string_<n>`): a placement new of the type from `(p, n)`, the
+overload the build's compiler picked; 0 when the object was built, 1 when the
+constructor threw, 2 when the type has no constructor from a pointer and a
+length. Nothing was built when it is not 0.
+"""
+struct Builder
+    symbol::String
+end
+
+"""
+    string_arg(x, bytes, lib, builder::Builder, dtor, fname) -> StringArg
+
+`string_arg` where the object is built by `builder`, the function the build
+compiled into `lib`, found per host at first use through `lib`'s handle. A
+pointer and a `CppString` pass through as with a constructor. The object is
+ended by the complete-object destructor `dtor`, found like the constructor's
+(`destructor`), in `release!`. With no builder in `lib` (a wrapper and a
+library from different builds) or no destructor on this host the string is not
+passed: an error naming the function and the symbol.
+"""
+string_arg(x::Ptr, bytes::Int, lib, builder::Builder, dtor, fname) =
+    StringArg(nothing, Ptr{Cvoid}(x), C_NULL, nothing)
+string_arg(x, bytes::Int, lib, builder::Builder, dtor, fname) =
+    StringArg(nothing, Base.unsafe_convert(Ptr{Cvoid}, x), C_NULL, x)
+function string_arg(x::AbstractString, bytes::Int, lib::AbstractString, builder::Builder,
+                    dtor::AbstractString, fname::AbstractString)
+    c = destructor(lib, builder.symbol)
+    c == C_NULL &&
+        error("$fname: `$lib` has no `$(builder.symbol)`, the function its wrapper builds a std::string " *
+              "with. The wrapper and the library are not from the same build: run RepliBuild.build and " *
+              "RepliBuild.wrap again.")
+    d = destructor(lib, dtor)
+    d == C_NULL &&
+        error("$fname: cannot pass a Julia string where C++ takes std::string, because this host " *
+              "has no `$dtor` in $lib or the C++ runtime. Pass a pointer to an existing " *
+              "std::string object instead.")
+    return build_string(x, bytes, c, d, fname)
+end
+
+"""
+    build_string(x, bytes, builder, dtor, fname) -> StringArg
+
+The object for the Julia string `x`, built in a fresh slot of `bytes` bytes by
+the function at `builder` (`Builder`'s C signature), under `GC.@preserve` of the
+string; ended by the destructor at `dtor` in `release!`. A nonzero status (the
+C++ constructor threw, or the type has no constructor from a pointer and a
+length) built nothing, so nothing is ended: an error naming `fname` and why.
+"""
+function build_string(x::AbstractString, bytes::Int, builder::Ptr{Cvoid}, dtor::Ptr{Cvoid}, fname::AbstractString)
+    s = String(x)
+    slot = Vector{UInt8}(undef, max(bytes, 1))
+    status = GC.@preserve s slot ccall(builder, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t),
+                                       pointer(slot), pointer(s), sizeof(s))
+    status == 0 && return StringArg(slot, pointer(slot), dtor, nothing)
+    status == 2 &&
+        error("$fname: cannot pass a Julia string where C++ takes this std::string: the type has no " *
+              "constructor from a pointer and a length. Pass a pointer to an existing std::string object instead.")
+    error("$fname: the C++ std::string constructor threw while building the argument from a Julia " *
+          "string of $(sizeof(s)) bytes; nothing was built and the function was not called.")
 end
 
 """

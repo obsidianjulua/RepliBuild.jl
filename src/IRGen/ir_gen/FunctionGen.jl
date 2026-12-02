@@ -710,6 +710,33 @@ function owned_key(c_type::AbstractString, structs, record_abi;
 end
 
 """
+    string_param_key(c_type, record_abi) -> Union{Nothing,String}
+
+The `record_abi` key of the `std::basic_string` a parameter of C type `c_type`
+takes by `const&` or by value: the two positions where a wrapper builds one
+from a Julia string (`StdStrings.string_arg`). `nothing` for anything else: a
+pointer, a non-`const` reference (an out-parameter the library writes to), an
+rvalue reference, any other type. The build asks it which strings need a
+function that builds one (`OwnershipUnit.string_keys`), and GeneratorCpp which
+parameters it builds (`_string_param_plan`), so the two agree on the positions.
+"""
+function string_param_key(c_type::AbstractString, record_abi)
+    t = strip(String(c_type))
+    occursin(r"[*(\[]", _outside_template_args(t)) && return nothing
+    byref = endswith(t, "&")
+    byref && endswith(t, "&&") && return nothing
+    core = byref ? strip(t[1:prevind(t, end)]) : t
+    # Only `const T&` builds a temporary; `T&` is written to by the callee.
+    is_const = occursin(r"^const\s", core) || occursin(r"\sconst$", core)
+    byref && !is_const && return nothing
+    core = _strip_top_cv(core)
+    for cand in _scope_suffixes(core)
+        (startswith(cand, "basic_string<") && haskey(record_abi, cand)) && return cand
+    end
+    return nothing
+end
+
+"""
     takes_object_address(c_type, structs, record_abi) -> Bool
 
 Whether a by-value parameter of `c_type` reaches its thunk as an ADDRESS the

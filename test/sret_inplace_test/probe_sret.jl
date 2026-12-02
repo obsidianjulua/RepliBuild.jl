@@ -23,6 +23,20 @@ function probe(f, name)
     println("PROBE $name: ", verdict)
 end
 check(p, what, got, want) = got == want || push!(p, "$what: got $got, want $want")
+
+# A function whose return type is a std::string has libstdc++'s ABI tag in its
+# name (`short_str[abi:cxx11]`, `short_str_abi_cxx11` in the wrapper) and no
+# tag under libc++ (`short_str`). The probe calls the one the wrapper has, and
+# a wrapper with neither is an error here, never a skipped case.
+function returns_string(base)
+    for name in (Symbol(base, "_abi_cxx11"), Symbol(base))
+        isdefined(M, name) && return getfield(M, name)
+    end
+    error("the wrapper has neither `$(base)_abi_cxx11` nor `$base`")
+end
+const short_str = returns_string("short_str")
+const long_str = returns_string("long_str")
+const wide_str = returns_string("wide_str")
 fn(name) = MD["functions"][something(findfirst(f -> get(f, "name", "") == name, MD["functions"]),
                                      findfirst(f -> occursin(string(length(name), name), get(f, "mangled", "")), MD["functions"]))]
 
@@ -79,11 +93,11 @@ end
 # short string's destructor freed a stack address; a thousand calls of each
 # size run the destructor on both of its branches.
 probe("std_string_is_a_julia_string") do p
-    check(p, "short", M.short_str_abi_cxx11(2), "cc")
-    check(p, "heap", M.long_str_abi_cxx11(100), "x"^100 * "100")
+    check(p, "short", short_str(2), "cc")
+    check(p, "heap", long_str(100), "x"^100 * "100")
     for i in 1:1000
-        M.short_str_abi_cxx11(i % 20) == string(Char('a' + i % 20))^2 || (push!(p, "short call $i"); break)
-        M.long_str_abi_cxx11(40 + i % 50) == "x"^(40 + i % 50) * string(40 + i % 50) || (push!(p, "heap call $i"); break)
+        short_str(i % 20) == string(Char('a' + i % 20))^2 || (push!(p, "short call $i"); break)
+        long_str(40 + i % 50) == "x"^(40 + i % 50) * string(40 + i % 50) || (push!(p, "heap call $i"); break)
     end
     # On a miss, say WHY the generator kept the bytes: the reason it wrote beside
     # the call, and the layout the build recorded (the four gates of
@@ -113,12 +127,12 @@ probe("wstring_is_held_not_decoded") do p
     # Its size is the C++ runtime's (32 bytes in libstdc++, 24 in libc++): read off the build.
     wkey = only(k for k in keys(RA) if startswith(k, "basic_string<wchar_t"))
     wbytes = Int(RepliBuild.JLCSIRGenerator.FunctionGen._parse_num(RA[wkey]["byte_size"]))
-    check(p, "wide_str type", typeof(M.wide_str_abi_cxx11(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
+    check(p, "wide_str type", typeof(wide_str(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
     src = read(wrapper, String)
     occursin(r"# std::string `basic_string<wchar_t[^`]*` returned as the C\+\+ object, not read into a String: its character type is `wchar_t`", src) ||
         push!(p, "no wchar_t reason beside wide_str's call")
     for i in 1:1000
-        w = M.wide_str_abi_cxx11(i % 40)
+        w = wide_str(i % 40)
         isodd(i) && RepliBuild.release!(w)
     end
     GC.gc(true)
@@ -212,6 +226,59 @@ probe("std_string_parameter_ended_on_throw") do p
     end
     check(p, "the C++ exception reached Julia", threw, true)
     check(p, "released after a throw", RepliBuild.StdStrings.RELEASES[] - r0, 2)
+end
+
+# No leak over many calls (2026-12-01): each call builds its object, and
+# `release!` ends it once. A string past the short buffer owns heap memory that
+# only its destructor frees: twenty thousand calls of 8 KiB each would leave
+# about 160 MiB behind. Host-neutral: libstdc++'s exported constructor and
+# libc++'s, built by the function the build compiled, pass the same check.
+probe("std_string_parameter_no_leak") do p
+    big = "q"^8192
+    r0 = RepliBuild.StdStrings.RELEASES[]
+    for _ in 1:200
+        M.str_size(big)
+    end
+    GC.gc(true)
+    rss0 = Sys.maxrss()
+    n = 20_000
+    for i in 1:n
+        M.str_size(big) == Int32(8192) || (push!(p, "call $i"); break)
+    end
+    GC.gc(true)
+    grew = (Int(Sys.maxrss()) - Int(rss0)) / 2^20
+    check(p, "ended once per call", RepliBuild.StdStrings.RELEASES[] - r0, n + 200)
+    grew < 64 || push!(p, "peak memory grew $(round(grew; digits = 1)) MiB over $n calls")
+end
+
+# Positions a Julia string is NOT built for stay refusals (2026-12-01): a wide
+# string (its transcoding is the caller's to choose), a `std::string*` and a
+# non-const `std::string&` (an out-parameter) take an existing object, and a
+# Julia string there is an error before any call, never a call with its bytes.
+# An existing object passes both: the one C++ returned into the caller's buffer.
+probe("std_string_refusals_stay") do p
+    refused(f, args...) = try
+        f(args...)
+        "no error"
+    catch e
+        e isa MethodError ? "refused" : "threw " * first(sprint(showerror, e), 200)
+    end
+    check(p, "a wide string refuses a String", refused(M.wstr_size, "abc"), "refused")
+    check(p, "a pointer refuses a String", refused(M.str_ptr_size, "abc"), "refused")
+    check(p, "a non-const reference refuses a String", refused(M.str_append, "abc", 2), "refused")
+    src = read(wrapper, String)
+    occursin(r"# std::string `basic_string<wchar_t[^`]*` takes its byte stand-in: its character type is `wchar_t`", src) ||
+        push!(p, "no wchar_t reason beside wstr_size's call")
+    f = fn("short_str")
+    name = "_mlir_ciface_" * FG.thunk_symbol(f["mangled"], true)
+    buf = Ref{NTuple{32,UInt8}}()
+    GC.@preserve buf begin
+        addr = Base.unsafe_convert(Ptr{Cvoid}, buf)
+        RepliBuild.JITManager.invoke(name, addr, Int32(4))
+        check(p, "a pointer to an object", M.str_ptr_size(addr), Int32(2))
+        check(p, "written through the reference", M.str_append(addr, 3), Int32(5))
+        check(p, "C++ sees the write", M.str_size(addr), Int32(5))
+    end
 end
 
 # The control: a trivially copyable record takes the wrapper's own call, as
