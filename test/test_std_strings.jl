@@ -36,8 +36,60 @@ const _LIBCXX = Dict{String,Any}("char_type" => "char", "destructor" => "_ZNSt3_
                     _bits("__rep_._anon1.__s.__is_long_", "unsigned char", 0, 1),
                     _bits("__rep_._anon1.__s.__size_", "unsigned char", 1, 7),
                     _leaf("__rep_._anon1.__s.__data_", "char[23]", 1; size = 23)])
+# libc++ 23, as the build records it on Windows (MSYS2 CLANG64, read off
+# test/sret_inplace_test's metadata, 2026-12-01): the same bits and bytes, but
+# `__short` and `__long` keep their bitfields in an anonymous struct, so the
+# flag is `__s._anon1.__is_long_`. The reader took that for a string with no
+# flag, and every returned std::string stayed the C++ object on Windows.
+const _LIBCXX23 = Dict{String,Any}("char_type" => "char",
+    "destructor" => "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEED4Ev",
+    "leaves" => Any[_bits("_anon1.__rep_.__s._anon1.__is_long_", "unsigned char", 0, 1),
+                    _bits("_anon1.__rep_.__s._anon1.__size_", "unsigned char", 1, 7),
+                    _leaf("_anon1.__rep_.__s.__padding_", "__padding<0ULL>", 0; size = 1),
+                    _leaf("_anon1.__rep_.__s.__data_", "char[23]", 1; size = 23),
+                    _bits("_anon1.__rep_.__l._anon1.__is_long_", "size_t", 0, 1),
+                    _bits("_anon1.__rep_.__l._anon1.__cap_", "size_t", 1, 63),
+                    _leaf("_anon1.__rep_.__l.__size_", "size_t", 8),
+                    _leaf("_anon1.__rep_.__l.__data_", "char*", 16),
+                    _leaf("_anon1.__padding1_890_", "__compressed_pair_padding<__rep, true>", 0; size = 1),
+                    _leaf("_anon1.__alloc_", "allocator<char>", 0; size = 1),
+                    _leaf("_anon1.__padding2_890_", "__compressed_pair_padding<std::__1::allocator<char>, true>", 0; size = 1)])
 
 @testset "std::string returned by value is a Julia String" begin
+
+@testset "libc++ 23: the short string's bits are one nameless struct deeper" begin
+    r = _SS.string_reader(_LIBCXX23)
+    @test r isa _SS.Reader
+    @test r isa _SS.Reader &&
+          (r.kind, r.ptr, r.len, r.flag_bit, r.short_data, r.short_len_bit, r.short_len_bits) ==
+          (:short_long, 16, 8, 0, 1, 1, 7)
+    # The names of the nameless levels are the build's, and are not members:
+    # one, several, and the spelling beside a real member called `_anon1`.
+    @test _SS._named("_anon1.__rep_.__s._anon1.__is_long_") == "__rep_.__s.__is_long_"
+    @test _SS._named("__rep_._anon1.__s._anon2._anon1_.__size_") == "__rep_.__s.__size_"
+    @test _SS._named("__s.__data_") == "__s.__data_"
+    # A member that only looks like one stays: `_anon`, `_anonymous`, `x_anon1`.
+    @test _SS._named("_anon.__s._anonymous.x_anon1.__size_") == "_anon.__s._anonymous.x_anon1.__size_"
+    # The flag must still be `__s`'s: one in `__l` alone is the old refusal.
+    no_short_flag = merge(_LIBCXX23, Dict{String,Any}("leaves" =>
+        filter(l -> l["path"] != "_anon1.__rep_.__s._anon1.__is_long_", _LIBCXX23["leaves"])))
+    @test occursin("without the `__is_long_` bit", _SS.string_reader(no_short_flag))
+    # Bytes as libc++ lays them out, read through that reader.
+    if r isa _SS.Reader
+        sobj = zeros(UInt8, 24)
+        sobj[1] = UInt8(22 << 1)                       # the longest short string
+        copyto!(sobj, 2, codeunits("x"^22), 1, 22)
+        GC.@preserve sobj @test _SS.read_string(pointer(sobj), r) == "x"^22
+        heap = Vector{UInt8}(codeunits("y"^23))        # the shortest long one
+        lobj = zeros(UInt8, 24)
+        GC.@preserve heap lobj begin
+            unsafe_store!(Ptr{Csize_t}(pointer(lobj)), (Csize_t(31) << 1) | 0x01)   # flag, then capacity
+            unsafe_store!(Ptr{Csize_t}(pointer(lobj) + 8), length(heap))
+            unsafe_store!(Ptr{Ptr{UInt8}}(pointer(lobj) + 16), pointer(heap))
+            @test _SS.read_string(pointer(lobj), r) == "y"^23
+        end
+    end
+end
 
 @testset "the layout reader: two layouts, refusals that say why" begin
     r = _SS.string_reader(_LIBSTDCXX)

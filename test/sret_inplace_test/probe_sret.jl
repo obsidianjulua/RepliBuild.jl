@@ -23,6 +23,20 @@ function probe(f, name)
     println("PROBE $name: ", verdict)
 end
 check(p, what, got, want) = got == want || push!(p, "$what: got $got, want $want")
+
+# A function whose return type is a std::string has libstdc++'s ABI tag in its
+# name (`short_str[abi:cxx11]`, `short_str_abi_cxx11` in the wrapper) and no
+# tag under libc++ (`short_str`). The probe calls the one the wrapper has, and
+# a wrapper with neither is an error here, never a skipped case.
+function returns_string(base)
+    for name in (Symbol(base, "_abi_cxx11"), Symbol(base))
+        isdefined(M, name) && return getfield(M, name)
+    end
+    error("the wrapper has neither `$(base)_abi_cxx11` nor `$base`")
+end
+const short_str = returns_string("short_str")
+const long_str = returns_string("long_str")
+const wide_str = returns_string("wide_str")
 fn(name) = MD["functions"][something(findfirst(f -> get(f, "name", "") == name, MD["functions"]),
                                      findfirst(f -> occursin(string(length(name), name), get(f, "mangled", "")), MD["functions"]))]
 
@@ -79,11 +93,11 @@ end
 # short string's destructor freed a stack address; a thousand calls of each
 # size run the destructor on both of its branches.
 probe("std_string_is_a_julia_string") do p
-    check(p, "short", M.short_str_abi_cxx11(2), "cc")
-    check(p, "heap", M.long_str_abi_cxx11(100), "x"^100 * "100")
+    check(p, "short", short_str(2), "cc")
+    check(p, "heap", long_str(100), "x"^100 * "100")
     for i in 1:1000
-        M.short_str_abi_cxx11(i % 20) == string(Char('a' + i % 20))^2 || (push!(p, "short call $i"); break)
-        M.long_str_abi_cxx11(40 + i % 50) == "x"^(40 + i % 50) * string(40 + i % 50) || (push!(p, "heap call $i"); break)
+        short_str(i % 20) == string(Char('a' + i % 20))^2 || (push!(p, "short call $i"); break)
+        long_str(40 + i % 50) == "x"^(40 + i % 50) * string(40 + i % 50) || (push!(p, "heap call $i"); break)
     end
     # On a miss, say WHY the generator kept the bytes: the reason it wrote beside
     # the call, and the layout the build recorded (the four gates of
@@ -113,12 +127,12 @@ probe("wstring_is_held_not_decoded") do p
     # Its size is the C++ runtime's (32 bytes in libstdc++, 24 in libc++): read off the build.
     wkey = only(k for k in keys(RA) if startswith(k, "basic_string<wchar_t"))
     wbytes = Int(RepliBuild.JLCSIRGenerator.FunctionGen._parse_num(RA[wkey]["byte_size"]))
-    check(p, "wide_str type", typeof(M.wide_str_abi_cxx11(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
+    check(p, "wide_str type", typeof(wide_str(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
     src = read(wrapper, String)
     occursin(r"# std::string `basic_string<wchar_t[^`]*` returned as the C\+\+ object, not read into a String: its character type is `wchar_t`", src) ||
         push!(p, "no wchar_t reason beside wide_str's call")
     for i in 1:1000
-        w = M.wide_str_abi_cxx11(i % 40)
+        w = wide_str(i % 40)
         isodd(i) && RepliBuild.release!(w)
     end
     GC.gc(true)

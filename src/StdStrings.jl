@@ -61,6 +61,11 @@ Reader(kind::Symbol, ptr::Int, len::Int) = Reader(kind, ptr, len, -1, -1, -1, 0)
 
 _last(path) = (i = findlast('.', path); i === nothing ? path : path[i+1:end])
 _ends(path, suffix) = path == suffix || endswith(path, "." * suffix)
+# A path without the build's names for nameless members (`_anon1`, and the
+# same with a `_` after it where the record has a member of that name): C++
+# reaches the members of an anonymous struct or union as the enclosing
+# record's own, so `__s._anon1.__is_long_` is `__s.__is_long_`.
+_named(path) = join((c for c in split(String(path), '.') if !occursin(r"^_anon\d+_*$", c)), '.')
 _is_pointer(ct) = endswith(strip(String(ct)), "*")
 function _is_alloc_hider(ct)
     t = strip(replace(String(ct), r"^(?:(?:const|volatile)\s+)+" => ""))
@@ -80,7 +85,9 @@ older releases, as a member in newer ones):
 
 - libstdc++: a pointer leaf named `_M_p` and a leaf named `_M_string_length`.
 - libc++: the `__l` arm's `__data_` (a pointer) and `__size_`, the `__s` arm's
-  `__data_` (an array) and its `__size_` and `__is_long_` bitfields. A libc++
+  `__data_` (an array) and its `__size_` and `__is_long_` bitfields, whether
+  the bitfields are `__s`'s own members or sit in an anonymous struct inside
+  it (LLVM 23). A libc++
   without the `__is_long_` bit (before LLVM 19 the flag was folded into the
   capacity or the size, differently per layout) is refused, not guessed.
 """
@@ -125,11 +132,16 @@ function string_reader(layout::AbstractDict)::Union{Reader,String}
         end
     end
 
-    ld = find(l -> _ends(path(l), "__l.__data_") && _is_pointer(get(l, "c_type", "")) && byte(l) !== nothing)
-    ln = find(l -> _ends(path(l), "__l.__size_") && byte(l) !== nothing)
-    sd = find(l -> _ends(path(l), "__s.__data_") && byte(l) !== nothing)
-    sn = find(l -> _ends(path(l), "__s.__size_") && haskey(l, "data_bit_offset"))
-    sf = find(l -> _ends(path(l), "__s.__is_long_") && haskey(l, "data_bit_offset") &&
+    # Where libc++ keeps the two bitfields moved between releases: directly in
+    # `__short` (LLVM 19), or in an anonymous struct inside it (LLVM 23, read
+    # off MSYS2 CLANG64's libc++: `__s._anon1.__is_long_`). Both are the same
+    # members to C++, so the nameless levels are taken out before matching.
+    named(l) = _named(path(l))
+    ld = find(l -> _ends(named(l), "__l.__data_") && _is_pointer(get(l, "c_type", "")) && byte(l) !== nothing)
+    ln = find(l -> _ends(named(l), "__l.__size_") && byte(l) !== nothing)
+    sd = find(l -> _ends(named(l), "__s.__data_") && byte(l) !== nothing)
+    sn = find(l -> _ends(named(l), "__s.__size_") && haskey(l, "data_bit_offset"))
+    sf = find(l -> _ends(named(l), "__s.__is_long_") && haskey(l, "data_bit_offset") &&
                    Int(get(l, "bit_size", 0)) == 1)
     if ld !== nothing && ln !== nothing && sd !== nothing && sn !== nothing && sf !== nothing
         return Reader(:short_long, Int(byte(ld)), Int(byte(ln)), Int(sf["data_bit_offset"]),
