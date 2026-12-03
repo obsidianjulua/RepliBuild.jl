@@ -345,7 +345,8 @@ by kind id): the C function a made one calls (`_rb_fn_entry_<id>`, a plain
 function taking the holder first: no closure is made a C function), the
 function that answers its address at run time, the `CxxFunctions.Signature`
 constant, and, where the type has a placeholder struct `P` (`placeholders`),
-`P(f)`, which makes one from a Julia function.
+`P(f)`, which makes one from a Julia function, and call syntax on a `Ptr{P}`
+the library returned.
 """
 function _std_function_chunk(plans::AbstractDict, placeholders)
     isempty(plans) && return ""
@@ -378,10 +379,11 @@ function _std_function_chunk(plans::AbstractDict, placeholders)
             println(io, "    $(jn)(f)")
             println(io)
             println(io, "A C++ `$(replace(p.key, r"[\r\n]" => " "))` that calls the Julia function `f` as `$(sig)`, held by Julia: pass it")
-            println(io, "wherever the type is taken. `f` stays alive for as long as this object or any")
+            println(io, "wherever the type is taken, or call it. `f` stays alive for as long as this object or any")
             println(io, "copy C++ made of it does.")
             println(io, "\"\"\"")
             println(io, "$(jn)(f) = RepliBuild.CxxFunctions.make(NTuple{$(p.kind.size), UInt8}, _RB_FN_$(id), f)")
+            println(io, "(f::Ptr{$(jn)})(args...) = RepliBuild.CxxFunctions.call(_RB_FN_$(id), Ptr{Cvoid}(f), nothing, args...)")
         end
         println(io)
     end
@@ -5035,6 +5037,35 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     continue
                 end
             end
+            # A `std::function` returned by value is built in the caller's
+            # buffer (`returned_std_function_bytes`), and only held there:
+            # copied out by its bytes it may point into the buffer it left
+            # (libc++ keeps a small callable inside the object), and nothing
+            # would end it. Where the build did not describe the type, the
+            # call is refused, with what would make it callable.
+            let fn_bytes = JLCSIRGenerator.FunctionGen.returned_std_function_bytes(
+                    String(get(return_type, "c_type", "void")), record_abi)
+                if fn_bytes > 0
+                    ret_c = String(get(return_type, "c_type", "void"))
+                    k = _own_kind(ret_c; ret = true)
+                    if k === nothing || !k.ends || _holder_type("NTuple{$fn_bytes, UInt8}", k) === nothing
+                        key = something(JLCSIRGenerator.FunctionGen.owned_key(ret_c, dwarf_structs, record_abi; ret = true), ret_c)
+                        why = k !== nothing ? "its size or alignment is not one the wrapper holds an object at" :
+                              !ownership_asked ? "the library was built before RepliBuild asked its compiler about such " *
+                                                 "types. Build it again (delete .replibuild_cache/project_hash) and wrap" :
+                              get(own_skipped, key, "the build did not ask its compiler about the type")
+                        push!(func_chunks, """
+                        $doc_comment
+                        function $julia_name($param_sig)
+                            Base.error($(repr("ABI Safety Trap: cannot call '$julia_name' ($demangled). It returns `$ret_c` " *
+                                              "by value, an object the wrapper holds where C++ built it, and cannot here: " * why * ".")))
+                        end
+                        """)
+                        push!(exports, julia_name)
+                        continue
+                    end
+                end
+            end
             # An empty record returned by value. The thunk is void on both
             # ABIs (SysV's callee is void; Win64's returns iN and the thunk
             # discards it), and the value is the type's only instance.
@@ -5119,6 +5150,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                   emitted_enum_base, invoke_pointer_types), ", ")
             jit_ret_type = return_type["julia_type"]
             jit_c_ret = get(return_type, "c_type", "void")
+
+            # A `std::function` by value: the bytes of the buffer C++ builds
+            # it in, at the DWARF's size (`returned_std_function_bytes`),
+            # whatever the metadata spelled the return as.
+            let fn_size = JLCSIRGenerator.FunctionGen.returned_std_function_bytes(String(jit_c_ret), record_abi)
+                fn_size > 0 && (jit_ret_type = "NTuple{$fn_size, UInt8}")
+            end
 
             # Resolve "Any" return type to the Julia struct if we have a DWARF definition
             # This is critical: invoke(name, Any, ...) creates Ref{Any}() which corrupts

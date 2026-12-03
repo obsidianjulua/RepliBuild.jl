@@ -165,6 +165,8 @@ mutable struct Signature
                   "RepliBuild follows $CONVENTION. Run RepliBuild.build and RepliBuild.wrap again.")
         sig = new(kind, ret, Type[t for t in args], String(make_symbol), String(call_symbol), throws, entry,
                   String(library), C_NULL, C_NULL, C_NULL, UInt(0))
+        # A held object of this kind is callable (`(o::Owned)(args...)`).
+        setfield!(kind, :call, sig)
         return sig
     end
 end
@@ -512,6 +514,79 @@ function settle!(a::FunctionArg)
     a.temp === nothing || CxxObjects._end(a.temp)
     CxxObjects._spend(a.spend)
     return nothing
+end
+
+# ── Calling one from Julia ───────────────────────────────────────────────────
+
+@noinline _refuse_arity(sig::Signature, n::Int) =
+    throw(ArgumentError("a C++ `$(sig.kind.name)` is called with $(length(sig.args)) argument(s): (" *
+                        join(sig.args, ", ") * "); $n were given."))
+
+"""
+    call(sig, target, keep, args...) -> result
+
+Call the C++ `std::function` at `target` (which `keep` holds alive) with
+`args`, each converted to the C type the compiler stated for its position as
+`ccall` converts an argument. The result is the call's, as that C type.
+
+An empty function throws `std::bad_function_call` in C++; here it is a
+`JITManager.CxxException` saying so, and so is any C++ exception the function
+throws. A Julia function C++ holds, called this way, throws its own error.
+"""
+function call(sig::Signature, target::Ptr{Cvoid}, keep, args...)
+    resolve!(sig)
+    n = length(sig.args)
+    length(args) == n || _refuse_arity(sig, length(args))
+    target == C_NULL && throw(ArgumentError("a null pointer was called as a C++ `$(sig.kind.name)`."))
+    converted = Vector{Any}(undef, n)
+    boxes = Vector{Any}(undef, n)
+    slots = Vector{Ptr{Cvoid}}(undef, n)
+    for i in 1:n
+        (converted[i], boxes[i]) = _boxed(sig.args[i], args[i])
+    end
+    R = sig.ret
+    ret = R === Cvoid ? nothing : Ref{R}()
+    err = zeros(UInt8, 512)
+    status = GC.@preserve keep converted boxes ret begin
+        for i in 1:n
+            slots[i] = Base.unsafe_convert(Ptr{Cvoid}, boxes[i])
+        end
+        _call(sig.caller, target, ret === nothing ? C_NULL : Base.unsafe_convert(Ptr{Cvoid}, ret), slots, err)
+    end
+    status == 0 && return ret === nothing ? nothing : ret[]
+    status == 2 && throw(JITManager.CxxException("bad_function_call: the C++ `$(sig.kind.name)` is empty"))
+    status == 1 && JITManager.throw_cxx(unsafe_string(pointer(err)))
+    error("RepliBuild: `$(sig.call_symbol)` does not call a C++ `$(sig.kind.name)`. The wrapper and the library " *
+          "are not from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+end
+
+# One argument as the C type `T`: what `ccall` would make of it, and the
+# storage C++ reads it from.
+function _boxed(::Type{T}, x) where {T}
+    c = Base.cconvert(T, x)
+    return (c, Ref{T}(Base.unsafe_convert(T, c)))
+end
+
+# The function may call back into Julia from another thread while this one
+# waits in it, so the call is always collection-safe: everything it reads is
+# preserved by the caller.
+_call(caller::Ptr{Cvoid}, target::Ptr{Cvoid}, ret::Ptr{Cvoid}, slots::Vector{Ptr{Cvoid}}, err::Vector{UInt8}) =
+    @ccall gc_safe = true $caller(target::Ptr{Cvoid}, ret::Ptr{Cvoid}, slots::Ptr{Ptr{Cvoid}}, err::Ptr{UInt8},
+                                  length(err)::Csize_t)::Cint
+
+@noinline _refuse_call(o::Owned) =
+    throw(ArgumentError("a C++ `$(CxxObjects._kind(o).name)` is not a function: it cannot be called."))
+
+"""
+    (f::Owned)(args...)
+
+Call a C++ `std::function` Julia holds, as C++ would. An error for any other
+held object.
+"""
+function (o::Owned)(args...)
+    sig = getfield(CxxObjects._kind(o), :call)
+    sig isa Signature || _refuse_call(o)
+    return call(sig, CxxObjects.address(o), o, args...)
 end
 
 end # module CxxFunctions

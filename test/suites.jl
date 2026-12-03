@@ -172,6 +172,7 @@ const TESTS = TestFile[
     T("test_ownership_unit.jl", :unit, [:build, :cpp, :dialect]),
     T("test_cxx_objects.jl", :unit, [:cpp, :dialect]),
     T("test_std_function.jl", :unit, [:build, :cpp, :dialect]),
+    T("test_std_function_calls.jl", :unit, [:cpp, :dialect]),
     T("test_argument_names.jl", :unit, [:c, :cpp]),
     T("test_identifier_names.jl", :unit, [:c, :cpp]),
     T("test_enum_legacy_names.jl", :unit, [:c]),

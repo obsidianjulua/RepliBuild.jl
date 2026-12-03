@@ -15,7 +15,10 @@
 #     comes back as the error it was; where C++ cannot throw (`noexcept`, a
 #     thread Julia did not start) it is kept and thrown when the call returns,
 #     or printed when no call is left to throw it;
-#   * a signature the wrapper does not carry is refused by name.
+#   * a signature the wrapper does not carry is refused by name;
+#   * a `std::function` the library returns by value is held where C++ built
+#     it and ended once; that one, and one behind a pointer, are called from
+#     Julia, and an empty one is an exception, not the end of the process.
 #
 # Needs clang++ and libJLCS.
 # =============================================================================
@@ -136,6 +139,17 @@ if requires("std::function, live", :libJLCS, :clangxx)
         @test count(r"^_rb_fn_pointer_\d+\(\) = @cfunction\(_rb_fn_entry_\d+, "m, code) == 10
         @test count(r"^const _RB_FN_\d+ = RepliBuild\.CxxFunctions\.Signature\("m, code) == 10
         @test !occursin(r"@cfunction\(\s*\$", code)
+        # Returned by value: built in storage the wrapper holds, never copied
+        # out; behind a pointer: the typed pointer, which is callable.
+        for f in ("fnl_adder", "fnl_empty", "fnl_kept_copy", "fnl_thrower")
+            b = only(body(f))
+            @test (f, occursin(Regex("_rb_ret = RepliBuild\\.CxxObjects\\.slot\\(NTuple\\{$n, UInt8\\}, _RB_OWN_\\d+, LIBRARY_PATH\\)"), b)) == (f, true)
+            @test (f, occursin("_thunk_inplace\", RepliBuild.JITManager.slot_address(_rb_ret)", b)) == (f, true)
+            @test (f, occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", b)) == (f, true)
+            @test (f, occursin("slot_value", b) || occursin("Base.error", b)) == (f, false)
+        end
+        @test occursin("_thunk\", Ptr{function_int_int})", only(body("fnl_twice")))
+        @test count(r"^\(f::Ptr\{function_\w+\}\)\(args\.\.\.\) = RepliBuild\.CxxFunctions\.call\(_RB_FN_\d+, "m, code) == 10
     end
 
     @testset "a Julia function, called from Julia" begin
@@ -157,6 +171,22 @@ if requires("std::function, live", :libJLCS, :clangxx)
         # The error no Julia call was waiting for: printed, with the error.
         @test occursin("threw, and no Julia call is waiting that could throw the error", r.output)
         @test occursin("Boom(4242)", r.output)
+    end
+
+    @testset "a std::function Julia holds, and calls" begin
+        r = run_isolated(`$(joinpath(SFL_DIR, "probe_calls.jl")) $wrapper`; timeout = 900)
+        v = probe_verdicts(r.output)
+        @test r.ok
+        @test haskey(v, "PROBE_DONE")
+        names = ["returned_by_value_is_held", "ended_when_julia_collects_it", "an_empty_one_is_a_julia_exception",
+                 "a_cpp_exception_in_it_is_a_julia_exception", "the_librarys_own_behind_a_pointer",
+                 "a_julia_function_cpp_holds_called_from_julia", "arguments_are_checked",
+                 "made_from_julia_then_called_from_julia", "nothing_left"]
+        for n in names
+            @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
+        end
+        @test count(n -> haskey(v, n), names) == length(names)
+        @test count(k -> k != "PROBE_DONE", keys(v)) == length(names)
     end
 end
 end # requires
