@@ -107,6 +107,9 @@ and answer the number that exception carries. Never 0.
 """
 function keep_julia_error(@nospecialize(e))::UInt64
     id = Threads.atomic_add!(_JULIA_ERROR_COUNTER, UInt64(1)) + UInt64(1)
+    # No finalizer runs on this thread while the lock is held: one that
+    # reached `throw_cxx` would wait for it forever.
+    GC.enable_finalizers(false)
     lock(_JULIA_ERRORS_LOCK)
     try
         if length(_JULIA_ERRORS) >= _JULIA_ERRORS_KEPT
@@ -115,6 +118,7 @@ function keep_julia_error(@nospecialize(e))::UInt64
         _JULIA_ERRORS[id] = e
     finally
         unlock(_JULIA_ERRORS_LOCK)
+        GC.enable_finalizers(true)
     end
     return id
 end
@@ -135,11 +139,13 @@ stands for, when its text carries the number of one still kept
 @noinline function throw_cxx(msg::AbstractString)
     id = thrown_id(msg)
     if id !== nothing
+        GC.enable_finalizers(false)
         lock(_JULIA_ERRORS_LOCK)
         e = try
             pop!(_JULIA_ERRORS, id, nothing)
         finally
             unlock(_JULIA_ERRORS_LOCK)
+            GC.enable_finalizers(true)
         end
         e === nothing || throw(e)
     end
