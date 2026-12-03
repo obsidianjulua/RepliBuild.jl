@@ -11,11 +11,12 @@ How depends on how the header delivers its code.
 | The header has | Add | Section |
 |:---------------|:----|:--------|
 | An implementation behind a macro (the stb style) | `[wrap] shim_defines` | [An implementation section](#An-implementation-section) |
+| Functions defined in a header no source file includes | `[compile] header_sources` | [A header that defines functions](#A-header-that-defines-functions) |
 | `static inline` C functions | `[wrap.macros]` entries | [static inline functions](#static-inline-functions) |
 | C `inline` functions that are not `static` | One declaration in a `.c` file | [C inline functions](#C-inline-functions) |
 | C++ class templates | `[types] templates` | [C++ templates](#C-templates) |
 | C++ constructors and methods written inside a class | `-fstandalone-debug` | [C++ classes](#C-classes) |
-| C++ free functions, operators, function templates | A keep file | [C++: a keep file](#C:-a-keep-file) |
+| C++ free functions, operators, function templates | `[types] instantiate` | [C++ functions](#C-functions) |
 
 ## Starting a header-only project
 
@@ -77,6 +78,23 @@ This brings in the functions of the implementation section. The header's
 `static inline` functions and macros are still missing, and nothing reports
 them: see the next section.
 
+## A header that defines functions
+
+Some libraries write part of their API as ordinary (not `inline`) function
+definitions in a header that is meant to be compiled by one file, and none of
+the library's own files is that file. List the header in `[compile]
+header_sources`, after any header it needs:
+
+```toml
+[compile]
+header_sources = ["geo/geo.h", "geo/geo_api.h"]   # geo.h first: geo_api.h uses it
+```
+
+RepliBuild writes one source file including them in that order and compiles
+it with the rest of the library. The header is then included by nothing
+else RepliBuild generates, so its functions are defined once. It cannot also
+be in `[wrap] shim_headers` or `[types] template_headers`.
+
 ## static inline functions
 
 A `static inline` function never becomes part of the library. Declare it under
@@ -125,7 +143,8 @@ template_headers = ["hol.hpp"]
 Every member of each listed instantiation is compiled, constructors included.
 For a header-only template library this can be the whole recipe.
 [C++ templates and containers](toml.md#C-templates-and-containers) has the
-rules. A function template cannot be listed here; use a keep file.
+rules. A function template cannot be listed here; list it in
+[`[types] instantiate`](#C-functions).
 
 ## C++ classes
 
@@ -146,31 +165,38 @@ Two things are not covered:
 
 - A class that **no** source file in the build mentions. Name it in
   [`[types] records`](toml.md#Types-declared-only-in-headers).
-- Free functions and operators outside any class. Use a keep file.
+- Free functions, operators, function templates, and member functions of a
+  class template's instances. Name them in `[types] instantiate` (next
+  section).
 
-## C++: a keep file
+## C++ functions
 
-A keep file is a source file of your own whose only job is to use things from
-the headers so that they are compiled. Nothing calls it.
+A function template, a member of a class template's instance, or an inline
+function outside a class is compiled only where something uses it. Name the
+ones you want, as C++ spells them, without the return type:
 
-```cpp
-// hol_keep.cpp
-#include "hol.hpp"
-
-// A free function or operator: taking its address compiles it.
-[[gnu::used]] static auto keep_twice = &hol::twice;
-
-// A function template: instantiate it explicitly.
-template double hol::biggest<double>(double, double);
+```toml
+[types]
+template_headers = ["hol.hpp"]
+instantiate = [
+    "hol::twice",                             # an inline function nothing calls
+    "hol::biggest<double>(double, double)",   # one of two overloads: its parameter list
+    "hol::Meter::as<int>",                    # a member function template
+]
 ```
 
-`[[gnu::used]]` stops the optimizer from removing the reference.
-
 The functions appear in the wrapper under their own names, like any other C++
-function: `hol_twice`, `hol_biggest_double`.
+function: `hol_twice`, `hol_biggest_double`, `hol_Meter_as_int`.
 
-When the library comes from git, the keep file is yours and lives beside the
-TOML. List it in `source_files`; it is compiled along with the dependency:
+A name that is several functions needs the parameter list of the one meant,
+as the header declares it, and `const` after it for a `const` member
+function. [C++ functions only the headers define](toml.md#C-functions-only-the-headers-define)
+has the rules. An entry that does not compile against the headers stops the
+build with an error naming it.
+
+The library may have no source file at all: a header-only library from git is
+the dependency, its headers listed in `template_headers`, its functions
+listed in `instantiate`:
 
 ```toml
 [dependencies.hol]
@@ -181,17 +207,23 @@ commit  = "…"                                  # the full commit
 exclude = ["tests/", "examples/"]
 
 [compile]
-flags        = ["-O2", "-fPIC", "-std=c++17", "-fstandalone-debug"]
-source_files = ["shim/hol_keep.cpp"]
+flags = ["-O2", "-fPIC", "-std=c++17", "-fstandalone-debug"]
 
 [wrap]
 language = "cpp"
+
+[types]
+template_headers = ["hol/hol.hpp"]
+instantiate      = ["hol::twice", "hol::biggest<double>(double, double)"]
 ```
 
 A header-only repository's tests and examples are often its only `.cpp` files,
-and they would all be compiled, so exclude them. The keep file includes the
-library as a user would (`#include "hol/hol.hpp"`): the dependency's top
-folder, `include/` and `src/` are already searched.
+and they would all be compiled, so exclude them. The headers are included as
+a user would include them (`hol/hol.hpp`): the dependency's top folder,
+`include/` and `src/` are already searched.
+
+What an entry cannot say: a define the headers must see differently from the
+library's own files. The functions are compiled with `[compile]`'s flags.
 
 ## Boost and other large template libraries
 
@@ -213,9 +245,11 @@ Then two things from the library's own `CMakeLists.txt`:
 A Boost library that can stand alone is simpler as its own dependency:
 `boostorg/math` with `-DBOOST_MATH_STANDALONE`.
 
-Most of a Boost library's public API is inline, so it needs a keep file. Under
-the library's own `*_SOURCE` define the headers hide that inline API; `#undef`
-the define in the keep file before the first include.
+Most of a Boost library's public API is inline: list it in
+[`[types] instantiate`](#C-functions). Under the library's own `*_SOURCE`
+define the headers hide that inline API, and the functions are compiled with
+`[compile]`'s flags, so such an API needs a source file of your own that
+`#undef`s the define before the first include.
 
 **Template names get long.** A template instantiation's Julia name includes
 its arguments, defaults too. Boost.Math's `pdf` comes out over 500 characters.
@@ -256,5 +290,7 @@ Each `use` after an edit rebuilds in a few seconds and returns a fresh module
 
 The source files RepliBuild writes for these recipes are in
 `.replibuild_cache/` inside the project: `replibuild_shims.c` (or `.cpp`) for
-`[wrap.macros]` and `shim_defines`, and `replibuild_templates.cpp` for
-`[types] templates`. Open them to see exactly what was compiled.
+`[wrap.macros]` and `shim_defines`, `replibuild_templates.cpp` for
+`[types] templates`, `replibuild_instantiate.cpp` for `[types]
+instantiate`, and `replibuild_header_sources.c` (or `.cpp`) for `[compile]
+header_sources`. Open them to see exactly what was compiled.

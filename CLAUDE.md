@@ -1058,6 +1058,20 @@ the test named when you touch the area.
 
   (`test_forced_unit_definitions.jl`, devtests
   `test_defining_headers_live.jl`.)
+- **A header `[compile] header_sources` names is compiled once, by itself,
+  and included by no other generated unit** (2026-12-02,
+  `generate_header_sources`). Such a header defines functions with external
+  linkage (Clipper2's `clipper.export.h`); the build writes
+  `replibuild_header_sources.<c|cpp>` including the entries in order and
+  compiles it in the first pass with the project's flags. Known up front, so
+  the after-the-fact repair above never has to find it: `[wrap]
+  shim_headers` and `[types] template_headers` may not list one (by
+  spelling at load, `_check_header_sources`; by file at build,
+  `_header_source_overlap`), and the forced and ownership units take it out of
+  every row's headers (`_is_header_source`), a forced row left with none
+  skipped with that reason. A new generated unit that includes a record's
+  `decl_files` filters them the same way. (`test_header_sources.jl`, devtests
+  `test_header_sources_live.jl`.)
 - **A call that leaves default arguments out is a function the forced unit
   compiles** (2026-11-15, `_default_argument_plan`). A default exists only in
   the header (no `DW_AT_default_value` from clang, and the mangled name
@@ -1109,6 +1123,22 @@ the test named when you touch the area.
   which is invalid for a non-template and is why `[types] templates` could
   not do this. (`test_visible_records.jl`, devtests
   `test_visible_records_live.jl`.)
+- **`[types] instantiate` makes the build emit a function the headers
+  define** (2026-12-02, `generate_instantiated_functions`): a function
+  template's instance, a member of a class template's instance, an inline
+  function nothing calls. One line per entry in `replibuild_instantiate.cpp`
+  (`[wrap] shim_headers`, then `[types] template_headers`), compiled in the
+  FIRST pass: the function's address in a `used` internal constant
+  (`replibuild_instance_<k>`), through `replibuild_force::instance<A...>`
+  when the entry has a parameter list, so the return type is never written.
+  The symbol each row names is read off the unit's IR (`_instance_symbols`)
+  and written beside it, and `create_library` makes those definitions
+  exportable with the forced unit's (`_instantiated_symbols`): they are
+  inline and hidden under `-fvisibility=hidden`. A new link site unions
+  them the same way. Everything wrong with an entry is a BUILD ERROR naming
+  it (it is the recipe's own line, as for `records`), never a skipped row;
+  C, Rust and graph projects refuse the key at load (`_check_instantiate`).
+  (`test_instantiate.jl`, devtests `test_instantiate_live.jl`.)
 - Anonymous structs/unions get synthesized names (`Parent_u`, `Parent_anonN`), which
   must be pre-sanitized. They are deduplicated across CUs and emitted as aligned
   opaque regions; C11 anonymous members are injected as fields. One named after a

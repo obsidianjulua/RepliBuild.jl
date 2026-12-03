@@ -28,6 +28,7 @@ folder holding `replibuild.toml` unless they are absolute.
 | `defines` | none | A table: `NAME = "value"` becomes `-DNAME=value`. For a define with no value, put `-DNAME` in `flags`. |
 | `include_dirs` | written by `discover` | Folders to search for headers. Added automatically: a git or archive dependency's top folder, `include/` and `src/`; a local dependency's folder and `include/`. |
 | `source_files` | written by `discover` | The project's own files to compile, one by one. `build` does not search the project folder: a file not listed is not compiled. A dependency's files are **added** to these. Each listed file must exist. |
+| `header_sources` | none | Headers that **define** functions of the library and are meant to be compiled by exactly one file, which none of the library's own files is: an API written in a header (`"clipper2/clipper.export.h"`). Written as in an `#include`, in include order: a header they need goes first. The build compiles them once, together, with these flags. A header listed here may not also be in `[wrap] shim_headers` or `[types] template_headers`, and one that does not compile in its place stops the build naming it. Not in graph mode, where it is an error. |
 | `visibility` | `"default"` | `"hidden"` wraps only the functions the library marks as public. Check with the probe first: [Leaving things out](toml.md#Leaving-things-out). Any other value is an error. |
 | `parallel` | `true` | Compile files in parallel. |
 | `aot_thunks` | `false` | C++: have `wrap` compile the wrapper's C++ call stubs into a second library, `lib<name>_thunks.so`, instead of compiling them each time the wrapper loads. Faster loading; one more file to ship. |
@@ -123,6 +124,7 @@ be a Julia type.
 | `templates` | none | C++ template instantiations to compile in: `"std::vector<double>"`. |
 | `template_headers` | none | Headers those need, beyond the standard ones found automatically. `"<fmt/format.h>"` for a system-style include, `"mylib.h"` for a quoted one. |
 | `records` | none | C++ classes that no source file of the library uses, to make them appear in the wrapper. Spelled as in C++ (`ns::Class`). Not for templates. |
+| `instantiate` | none | C++ functions to compile from the headers into the library, so that they are in the wrapper: an instance of a function template (`"ns::f<double>"`), a member of a class template's instance (`"ns::Box<int>::size"`), an inline function nothing in the library calls (`"ns::init"`). Spelled as in C++, without the return type. Where the name is several overloads, add the parameter list of the one meant, as declared: `"ns::f<double>(double)"`, `"ns::C::get() const"`. The headers are `[wrap] shim_headers`, then `template_headers`. An entry that cannot be compiled from them is an error naming it. C++ only, and not in graph mode: either is an error. |
 | `custom` | none | A table mapping a C type name to a Julia type, for a type the wrapper cannot map: `MyHandle = "Ptr{Cvoid}"`. |
 | `strictness` | `"warn"` | What to do with a type that has no exact Julia equivalent: `"strict"` fails, `"warn"` reports and continues, `"permissive"` continues silently. |
 | `allow_unknown_structs` | `true` | Treat an unknown struct as an opaque pointer instead of failing. |
@@ -170,7 +172,9 @@ from CMake.
 
 An unknown key or a wrong type in `[graph]` is an error. In a graph project
 `[compile]`, `[types]` and the `[wrap]` keys other than `module_name` do not
-apply: flags come from CMake.
+apply: flags come from CMake. `[types] instantiate` and `[compile]
+header_sources` are an error there: the libraries are what CMake builds, and
+nothing is added to them.
 
 ## `[rust]`
 

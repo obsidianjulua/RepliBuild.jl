@@ -2072,6 +2072,11 @@ function create_library(config::RepliBuildConfig, ir_files::Union{String,Vector{
     # export intent is read BEFORE the rewrite adds our own `dllexport`, so a
     # library that relied on auto-export keeps it (below).
     forced = _forced_constructor_symbols(config)
+    # ...and so are the functions `[types] instantiate` names
+    # (`generate_instantiated_functions`): inline definitions, hidden under
+    # `-fvisibility=hidden` like the forced ones, made exportable the same way
+    # and asking for the same export terms on PE.
+    union!(forced, _instantiated_symbols(config))
     # The thread-local accessor unit (step 4c) is in this link when its file
     # exists: `compile_project` removes it before the first.
     tls_unit = isfile(_tls_unit_path(config))
@@ -2942,6 +2947,572 @@ function _report_invisible_records(config::RepliBuildConfig, metadata_path::Abst
         to [compile] flags.
         """
     return missing_defs
+end
+
+# =============================================================================
+# FUNCTIONS THE RECIPE NAMES (`[types] instantiate`)
+# -----------------------------------------------------------------------------
+# A function template has no code until something names a specialization of
+# it, and an inline function none until something calls it. A library made of
+# headers (Boost.Math) or a function the library's own sources never call
+# (Jolt's `JPH::RegisterTypes()`) is therefore absent from the library: no
+# symbol, no DWARF. The Hub compiled a hand-written file per such package
+# (`template RB_API double boost::math::tgamma<double>(double);`, 36 lines in
+# boostmath's). `[types] instantiate` names the functions instead, one C++
+# spelling per entry, with an optional parameter list to pick one overload:
+#
+#     instantiate = ["boost::math::tgamma<double>",
+#                    "boost::math::pdf<double, Pol>(const D&, const double&)",
+#                    "boost::math::normal_distribution<double, Pol>::mean() const",
+#                    "JPH::RegisterTypes"]
+#
+# A generated unit (`replibuild_instantiate.cpp`) includes `[wrap]
+# shim_headers` then `[types] template_headers` and holds one line per entry:
+# the function's ADDRESS in a `used` constant, which odr-uses it, so clang
+# emits its definition and debug info into the unit under the function's own
+# mangled name, and the ordinary extraction wraps it like any function. The
+# return type is never written: with no parameter list `&NAME` is the one
+# function the name identifies; with one, `replibuild_force::instance<A...>`
+# picks the overload taking exactly (A...), its return type deduced, as the
+# forced unit's `args<A...>` does for inline members. A `const` after the
+# list asks for the const member function.
+#
+# The unit is compiled in the FIRST pass, beside the templates and records
+# units, so the first extraction sees the functions. Its definitions are
+# inline (`linkonce_odr`) and hidden under `-fvisibility=hidden` like every
+# inline function, so the symbols its rows name are written beside it
+# (`_instantiated_symbols`) and made exportable at link with the forced
+# unit's (`_forced_exportable_ir`). Every helper the unit writes is internal
+# (`replibuild_instance_<k>`) or under `replibuild_force::`, which
+# `extract_symbols_from_binary` keeps out of the API.
+#
+# An entry is the recipe's own line, so anything wrong with it is a BUILD
+# ERROR naming it, never a skipped row: a spelling that does not compile, a
+# name that is several overloads (add the parameter list), a parameter list
+# no overload takes, a virtual member (no address to take: its definition
+# comes with the class's virtual table), a function the headers only
+# declare (the library's sources define it, or nothing does), a constructor
+# or destructor (no address; the build defines a visible class's inline
+# constructors itself). The include block is compiled alone first, and a
+# unit whose headers define a function with external linkage is refused:
+# linked beside the library's own unit it would define it twice.
+#
+# C++ only: a C project, a Rust project and a graph-mode project refuse the
+# key at load (`ConfigurationManager._check_instantiate`). Graph mode runs
+# none of the generated units; its libraries are what the project's own
+# build system compiles.
+# =============================================================================
+
+"Generated unit emitting the functions `[types] instantiate` names."
+_is_instantiate_tu(cpp_file::AbstractString)::Bool =
+    basename(cpp_file) == "replibuild_instantiate.cpp"
+
+"The unit `generate_instantiated_functions` writes."
+_instantiate_unit_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_instantiate.cpp")
+
+"The sidecar naming the symbols the unit's rows define, read at link time (`_instantiated_symbols`)."
+_instantiate_symbols_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_instantiate.json")
+
+"""
+    _parse_instance_entry(entry) -> NamedTuple or String
+
+One `[types] instantiate` entry read as `(name, params, isconst)`: the
+function's qualified name as written, its parameter list's text (`nothing`
+when the entry has none, `""` for `()` and `(void)`), and whether `const`
+follows the list. A trailing `noexcept` is dropped: it does not pick an
+overload. The parameter list is the last parenthesised group at the end of
+the entry, unless it closes an operator's name (`C::operator()` has none,
+`C::operator()(int)` has `(int)`). A `String` says what is wrong with the
+entry.
+"""
+function _parse_instance_entry(entry::AbstractString)
+    s = String(strip(entry))
+    isempty(s) && return "an empty entry"
+    occursin('\n', s) && return "an entry spans more than one line"
+    s = String(rstrip(replace(s, r"\s+noexcept\s*$" => "")))
+    isconst = false
+    m = match(r"\)\s*const\s*$", s)
+    if m !== nothing
+        isconst = true
+        s = String(rstrip(s[1:m.offset]))
+    end
+    if !endswith(s, ")")
+        (isconst || occursin(r"\sconst$", s)) && return "`const` follows no parameter list"
+        return (name = s, params = nothing, isconst = false)
+    end
+    depth = 0
+    open_at = 0
+    i = lastindex(s)
+    while i >= firstindex(s)
+        c = s[i]
+        if c == ')'
+            depth += 1
+        elseif c == '('
+            depth -= 1
+            if depth == 0
+                open_at = i
+                break
+            end
+        end
+        i = prevind(s, i)
+    end
+    open_at == 0 && return "its parentheses do not balance"
+    head = String(rstrip(s[1:prevind(s, open_at)]))
+    if endswith(head, "operator")
+        # `operator()`: the group is the operator's name, not a parameter list.
+        isconst && return "`const` follows no parameter list"
+        return (name = s, params = nothing, isconst = false)
+    end
+    isempty(head) && return "no function name before the parameter list"
+    params = String(strip(s[nextind(s, open_at):prevind(s, lastindex(s))]))
+    params == "void" && (params = "")
+    return (name = head, params = params, isconst = isconst)
+end
+
+"The C++ preamble of the instantiate unit: the overload-selecting address helper."
+const _INSTANTIATE_PREAMBLE = raw"""
+// ── Functions [types] instantiate names (see generate_instantiated_functions) ─
+// Never called. `instance<A...>::m(&f)` picks, out of `f`'s overload set, the
+// function or member taking exactly (A...) (a static member through the plain
+// function pointer overload) and `mc` the `const` member, with the return
+// type deduced. Taking the address odr-uses the function, so clang emits its
+// definition into this unit, and the `used` constant holding the address
+// keeps that definition through every optimisation.
+namespace replibuild_force {
+
+template <class... A> struct instance {
+    template <class R, class C>
+    static constexpr auto m(R (C::*f)(A...)) -> R (C::*)(A...) { return f; }
+    template <class R>
+    static constexpr auto m(R (*f)(A...)) -> R (*)(A...) { return f; }
+    template <class R, class C>
+    static constexpr auto mc(R (C::*f)(A...) const) -> R (C::*)(A...) const { return f; }
+};
+
+}  // namespace replibuild_force
+#define RB_INSTANCE __attribute__((used)) static const auto
+"""
+
+"One entry's line in the unit: the function's address, held by a `used` constant."
+function _instance_line(k::Integer, entry::AbstractString, p)::String
+    target = if p.params === nothing
+        "&$(p.name)"
+    else
+        "replibuild_force::instance<$(p.params)>::$(p.isconst ? "mc" : "m")(&$(p.name))"
+    end
+    return "RB_INSTANCE replibuild_instance_$(k) = $(target);   // $(entry)"
+end
+
+"""
+    _instantiate_unit_text(headers, entries) -> String
+
+The unit: one `#include` per header (a name in `<…>` or quotes as is,
+anything else quoted), the preamble, and one line per `(entry, parsed)` pair,
+numbered from 0 in order. Every row is exactly one line, which is how a
+compiler diagnostic is traced back to its entry (`_instance_row_of_line`).
+"""
+function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector)::String
+    io = IOBuffer()
+    println(io, "// Auto-generated by RepliBuild: the functions [types] instantiate names, each emitted with its definition")
+    for h in headers
+        hs = String(h)
+        println(io, (startswith(hs, "<") || startswith(hs, "\"")) ? "#include $hs" : "#include \"$hs\"")
+    end
+    println(io)
+    print(io, _INSTANTIATE_PREAMBLE)
+    println(io)
+    for (k, (entry, p)) in enumerate(entries)
+        println(io, _instance_line(k - 1, entry, p))
+    end
+    return String(take!(io))
+end
+
+"The row (0-based) each line of the unit states: line number => row."
+function _instance_row_of_line(text::AbstractString)::Dict{Int,Int}
+    rows = Dict{Int,Int}()
+    for (i, line) in enumerate(split(text, '\n'))
+        m = match(r"^RB_INSTANCE replibuild_instance_(\d+) = ", line)
+        m === nothing || (rows[i] = parse(Int, m.captures[1]))
+    end
+    return rows
+end
+
+"""
+    _instance_symbols(ir_path) -> Dict{Int,Vector{String}}
+
+What each row's constant holds, read off the unit's IR: row => the symbols
+its initializer names. A function pointer names its function; a member
+pointer to a non-virtual member names it inside a `ptrtoint`; a member
+pointer to a virtual one is a vtable offset and names nothing.
+"""
+function _instance_symbols(ir_path::AbstractString)::Dict{Int,Vector{String}}
+    out = Dict{Int,Vector{String}}()
+    sym = r"@((?:[\w\.\$]|\\[0-9a-fA-F]{2})+|\"[^\"]*\")"
+    for line in eachline(ir_path)
+        m = match(r"^@_ZL\d+replibuild_instance_(\d+) = [^=]*?(?:constant|global) (.*)$", line)
+        m === nothing && continue
+        names = String[String(strip(x.captures[1], '"')) for x in eachmatch(sym, m.captures[2])]
+        out[parse(Int, m.captures[1])] = unique!(names)
+    end
+    return out
+end
+
+"""
+    _instance_row_error(entry, p, err) -> String
+
+What to tell the recipe's author about an entry the compiler refused, from
+its error (`err`): what is wrong and, where it is the usual case, what to
+add.
+"""
+function _instance_row_error(entry::AbstractString, p, err::AbstractString)::String
+    e = String(err)
+    if occursin("<overloaded function type>", e) || occursin("is ambiguous", e) ||
+       occursin("address of overloaded function", e)
+        return p.params === nothing ?
+            "names more than one overload: add the parameter list of the one meant, as C++ declares it " *
+            "(`$(p.name)(…)`, with `const` after it for a const member function)" :
+            "more than one overload takes exactly ($(p.params))$(p.isconst ? " const" : ""): spell the template arguments out"
+    elseif p.params !== nothing && occursin(r"no matching function for call to '(m|mc)'", e)
+        return "no overload of `$(p.name)` takes exactly ($(p.params))$(p.isconst ? " const" : "")" *
+               (p.isconst ? "" : "; a const member function is written with `const` after its parameter list") *
+               ", and the parameter types are spelled as declared (`const double&`, not `double`)"
+    elseif occursin("constructor name", e) || occursin("address of a constructor", e)
+        return "is a constructor, which has no address: the build defines a class's inline constructors itself " *
+               "once the class is in the debug info ([types] records makes a class no source uses visible)"
+    elseif occursin("address of a destructor", e)
+        return "is a destructor, which has no address"
+    end
+    return "does not compile: $e"
+end
+
+"""
+    generate_instantiated_functions(config, cpp_files) -> cpp_files
+
+Write the `[types] instantiate` unit under the build cache, append it to
+`cpp_files`, and write beside it the symbols its rows define, for the link
+(`_instantiated_symbols`). Every way an entry can fail is a build error that
+names it: the entry does not parse, the include block does not compile (each
+header is then checked alone and named), an entry does not compile or names
+several overloads (`_instance_row_error`), its member is virtual, its
+function has no body in the headers, or the headers define a function with
+external linkage. Nothing listed returns `cpp_files` as given and removes a
+stale unit and sidecar.
+"""
+function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
+    unit_path = _instantiate_unit_path(config)
+    symbols_path = _instantiate_symbols_path(config)
+    entries = unique(String[String(strip(e)) for e in config.types.instantiate])
+    if isempty(entries)
+        rm(unit_path; force = true)
+        rm(symbols_path; force = true)
+        return cpp_files
+    end
+    config.wrap.language == :cpp ||
+        error("[types] instantiate names C++ functions, and this project's [wrap] language is " *
+              "$(repr(string(config.wrap.language))).")
+    rm(symbols_path; force = true)
+    cache_dir = get_cache_path(config)
+    mkpath(cache_dir)
+    headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
+                          String[String(h) for h in config.types.template_headers]))
+    header_list = isempty(headers) ? "none listed" : join(headers, ", ")
+    fail(lines) = error("[types] instantiate: $(length(lines)) entr$(length(lines) == 1 ? "y" : "ies") " *
+                        "cannot be emitted:\n" * join(lines, "\n") *
+                        "\nAn entry is a function as C++ spells it (`ns::f<double>`, `ns::C::g`), " *
+                        "with its parameter list where the name is several overloads (`ns::f<double>(double)`), " *
+                        "declared in the headers of [wrap] shim_headers and [types] template_headers ($(header_list)).")
+
+    parsed = Any[]
+    bad = String[]
+    for e in entries
+        p = _parse_instance_entry(e)
+        p isa String ? push!(bad, "  $e: $p") : push!(parsed, (e, p))
+    end
+    isempty(bad) || fail(bad)
+
+    probe = joinpath(cache_dir, "replibuild_instantiate_probe.cpp")
+    probe_ir = joinpath(cache_dir, "replibuild_instantiate_probe.ll")
+    first_error(out) = (lines = split(out, '\n'); k = findfirst(l -> occursin("error", l), lines);
+                        k === nothing ? String(strip(first(out, 200))) : String(strip(lines[k])))
+    cleanup() = (rm(probe; force = true); rm(probe_ir; force = true))
+
+    # The include block alone first: a header that does not compile puts its
+    # errors on the lines of entries that are fine.
+    (inc_ok, inc_out) = _unit_probe(config, probe, _instantiate_unit_text(headers, Any[]))
+    if !inc_ok
+        hbad = String[]
+        for (i, h) in enumerate(headers)
+            p = joinpath(cache_dir, "replibuild_instantiate_probe_h$(i).cpp")
+            (hok, hout) = _unit_probe(config, p, _instantiate_unit_text([h], Any[]))
+            rm(p; force = true)
+            hok || push!(hbad, "  $h: $(first_error(hout))")
+        end
+        cleanup()
+        error("[types] instantiate: the headers the unit includes ([wrap] shim_headers, then [types] " *
+              "template_headers) do not compile" *
+              (isempty(hbad) ? " together: $(first_error(inc_out))" : ":\n" * join(hbad, "\n")))
+    end
+
+    text = _instantiate_unit_text(headers, parsed)
+    (ok, out) = _unit_probe(config, probe, text)
+    if !ok
+        rows = _instance_row_of_line(text)
+        named = Dict{Int,String}()
+        for (line, why) in _unit_bad_lines(out, probe)
+            r = get(rows, line, nothing)
+            r === nothing || get!(named, r, why)
+        end
+        cleanup()
+        isempty(named) && error("[types] instantiate: the generated unit does not compile: $(first_error(out))")
+        fail(String["  $(parsed[r + 1][1]): $(_instance_row_error(parsed[r + 1][1], parsed[r + 1][2], named[r]))"
+                    for r in sort!(collect(keys(named)))])
+    end
+
+    # What each row names, from the unit's IR.
+    (irok, irout) = _unit_probe(config, probe, text; ir = probe_ir)
+    if !(irok && isfile(probe_ir))
+        cleanup()
+        error("[types] instantiate: the generated unit did not compile to IR: $(first_error(irout))")
+    end
+    held = _instance_symbols(probe_ir)
+    (defined, _) = _ir_defined_declared(probe_ir)
+    foreign = _strong_definitions(probe_ir)
+    cleanup()
+    if !isempty(foreign)
+        error("[types] instantiate: the headers the unit includes define $(length(foreign)) function(s) or " *
+              "variable(s) with external linkage ($(_demangle(first(foreign)))$(length(foreign) > 1 ? ", …" : "")). " *
+              "Such a header is an implementation file for one translation unit: list it in [compile] " *
+              "header_sources, which compiles it once by itself, and leave it out of [wrap] shim_headers and " *
+              "[types] template_headers.")
+    end
+    symbols = String[]
+    bad = String[]
+    for (k, (e, p)) in enumerate(parsed)
+        names = get(held, k - 1, String[])
+        if isempty(names)
+            push!(bad, "  $e: is a virtual member function, which has no address of its own: " *
+                       "its definition comes with its class's virtual table")
+        elseif !any(in(defined), names)
+            push!(bad, "  $e: has no body in the headers ($(_demangle(first(names)))): the library's own " *
+                       "sources define it or nothing does, and an entry names a function template's " *
+                       "specialization or an inline function")
+        else
+            append!(symbols, filter(in(defined), names))
+        end
+    end
+    isempty(bad) || fail(bad)
+
+    _write_if_changed(unit_path, text)
+    sort!(unique!(symbols))
+    open(symbols_path, "w") do io
+        JSON.print(io, symbols)
+    end
+    println("  instantiate: $(length(symbols)) function(s) [types] instantiate names, compiled from the headers")
+    return vcat(cpp_files, [unit_path])
+end
+
+"The symbols the current build's `[types] instantiate` unit defines, or none."
+function _instantiated_symbols(config::RepliBuildConfig)::Set{String}
+    path = _instantiate_symbols_path(config)
+    isfile(path) || return Set{String}()
+    names = try
+        _read_json(path)
+    catch
+        return Set{String}()
+    end
+    return names isa AbstractVector ? Set{String}(String(n) for n in names) : Set{String}()
+end
+
+# =============================================================================
+# HEADERS COMPILED AS A UNIT OF THEIR OWN (`[compile] header_sources`)
+# -----------------------------------------------------------------------------
+# Some headers DEFINE functions with external linkage and are meant to be
+# compiled by exactly one translation unit: an implementation file in header
+# form. Clipper2's `clipper.export.h` is its C API (`BooleanOp64`,
+# `InflatePaths64`, `Version`, `DisposeArray64`), defined in the header and
+# included by none of the library's own sources; the Hub compiled a
+# two-line file of its own (`src/export_tu.cpp`) to get it into the library.
+# `[compile] header_sources` lists such headers, in include order, and the
+# build writes that file: one generated source (`replibuild_header_sources.c`
+# or `.cpp`, by `[wrap] language`) that includes them, compiled with the
+# project's flags beside the library's own sources.
+#
+# Compiled exactly once. Every other generated unit includes headers too (the
+# forced unit, the ownership unit, the macro-shim, templates, records and
+# instantiate units), and one that included such a header defined each of
+# its functions a second time: the link failed with "multiple definition of"
+# (fmt and clipper2 on the 4.6.0 release sweep), and `drop_defining_headers!`
+# is the repair that finds such a header after the fact. A header source is
+# known up front instead: `[wrap] shim_headers` and `[types]
+# template_headers` may not list one (`ConfigurationManager._check_header_sources`
+# at load, `_header_source_overlap` here by resolved path), and the forced and
+# ownership units leave it out of every row's include list
+# (`_is_header_source`).
+#
+# A header that does not compile is a build error naming the entry: the
+# entries are compiled as prefixes, and the first prefix that fails names
+# the header that broke it (a header that needs another listed before it
+# fails on its own line). Graph mode refuses the key at load: a graph's
+# libraries are what the project's own build system compiles.
+# =============================================================================
+
+"The generated unit `[compile] header_sources` compiles: one source including the listed headers, in order."
+_header_sources_path(config::RepliBuildConfig) =
+    joinpath(get_cache_path(config), "replibuild_header_sources.$(config.wrap.language == :c ? "c" : "cpp")")
+
+"""
+    _header_sources_text(headers) -> String
+
+The unit: a comment and one `#include` per header, in the order given (a
+name in `<…>` or quotes as is, anything else quoted).
+"""
+function _header_sources_text(headers::AbstractVector)::String
+    io = IOBuffer()
+    println(io, "// Auto-generated by RepliBuild: [compile] header_sources, headers that define functions, compiled once as a unit of their own")
+    for h in headers
+        hs = String(h)
+        println(io, (startswith(hs, "<") || startswith(hs, "\"")) ? "#include $hs" : "#include \"$hs\"")
+    end
+    return String(take!(io))
+end
+
+"An include spelling with its `<…>` or quotes taken off."
+_bare_include(h::AbstractString) = String(strip(String(h), ['<', '>', '"', ' ']))
+
+"""
+    _resolve_include(config, h) -> Union{String,Nothing}
+
+The file the include spelling `h` names: itself when absolute, else the
+first `[compile] include_dirs` entry holding it, as a canonical real path
+(`_canon_path`). `nothing` when no include folder has it.
+"""
+function _resolve_include(config::RepliBuildConfig, h::AbstractString)
+    b = _bare_include(h)
+    cands = isabspath(b) ? [b] : [joinpath(d, b) for d in get_include_dirs(config)]
+    for c in cands
+        isfile(c) && return _canon_path(realpath(c))
+    end
+    return nothing
+end
+
+"The real paths of the `[compile] header_sources` an include folder resolves."
+function _header_source_paths(config::RepliBuildConfig)::Set{String}
+    out = Set{String}()
+    for h in config.compile.header_sources
+        p = _resolve_include(config, h)
+        p === nothing || push!(out, p)
+    end
+    return out
+end
+
+"""
+    _is_header_source(units, h) -> Bool
+
+Whether the header `h` (an absolute path, as a record's `decl_files` give
+it, or an include spelling) is one of `units` (`_header_source_paths`).
+"""
+function _is_header_source(units::AbstractSet{String}, h::AbstractString)::Bool
+    isempty(units) && return false
+    b = _bare_include(h)
+    isabspath(b) && isfile(b) || return false
+    return _canon_path(realpath(b)) in units
+end
+
+"""
+    _header_source_overlap(config) -> Vector{String}
+
+The `[wrap] shim_headers` and `[types] template_headers` entries that
+resolve to a `[compile] header_sources` file under another spelling (the same
+spelling is refused at load).
+"""
+function _header_source_overlap(config::RepliBuildConfig)::Vector{String}
+    units = _header_source_paths(config)
+    isempty(units) && return String[]
+    out = String[]
+    for h in vcat(config.wrap.shim_headers, config.types.template_headers)
+        p = _resolve_include(config, h)
+        (p !== nothing && p in units) && push!(out, String(h))
+    end
+    return out
+end
+
+"""
+    _header_sources_probe(config, path, text) -> (ok, output)
+
+`text`, written to `path`, compiled `-fsyntax-only` the way the build will
+compile the unit: the C bucket's compiler and no C++ standard flag for a C
+project, `clang++` otherwise, the project's flags, include folders and
+defines.
+"""
+function _header_sources_probe(config::RepliBuildConfig, path::String, text::String)
+    write(path, text)
+    lang = config.wrap.language == :c ? :c : :cpp
+    probe = _probe_compiler(lang)
+    flags = get_compile_flags(config)
+    lang === :c && (flags = filter(f -> !startswith(f, "-std=c++") && !startswith(f, "-std=gnu++"), flags))
+    incs  = ["-I$dir" for dir in get_include_dirs(config)]
+    defs  = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
+    errbuf = IOBuffer()
+    try
+        p = run(pipeline(ignorestatus(`$probe -fsyntax-only $flags $incs $defs $path`),
+                         stdout = devnull, stderr = errbuf))
+        return (p.exitcode == 0, String(take!(errbuf)))
+    catch e
+        return (false, "probe compiler unavailable: $e")
+    end
+end
+
+"""
+    generate_header_sources(config, cpp_files) -> cpp_files
+
+Write the `[compile] header_sources` unit under the build cache and append it
+to `cpp_files`. A header `[wrap] shim_headers` or `[types] template_headers`
+also names under another spelling is a build error (the same spelling is one
+at load), and so is a header that does not compile: the entries are compiled
+as prefixes and the first that fails is named with the compiler's first
+error. Nothing listed returns `cpp_files` as given and removes a stale unit.
+"""
+function generate_header_sources(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
+    cache_dir = get_cache_path(config)
+    path = _header_sources_path(config)
+    for ext in ("c", "cpp")
+        p = joinpath(cache_dir, "replibuild_header_sources.$ext")
+        p == path || rm(p; force = true)
+    end
+    headers = unique(String[String(strip(h)) for h in config.compile.header_sources])
+    if isempty(headers)
+        rm(path; force = true)
+        return cpp_files
+    end
+    mkpath(cache_dir)
+    both = _header_source_overlap(config)
+    isempty(both) ||
+        error("[compile] header_sources: $(join(both, ", ")) is also included by every generated unit " *
+              "([wrap] shim_headers or [types] template_headers) under another spelling. A header source " *
+              "defines its functions and is compiled once, by itself: list it in one place only.")
+    probe = joinpath(cache_dir, "replibuild_header_sources_probe.$(config.wrap.language == :c ? "c" : "cpp")")
+    first_error(out) = (lines = split(out, '\n'); k = findfirst(l -> occursin("error", l), lines);
+                        k === nothing ? String(strip(first(out, 200))) : String(strip(lines[k])))
+    text = _header_sources_text(headers)
+    (ok, out) = _header_sources_probe(config, probe, text)
+    if !ok
+        for k in eachindex(headers)
+            (pok, pout) = _header_sources_probe(config, probe, _header_sources_text(headers[1:k]))
+            pok && continue
+            rm(probe; force = true)
+            error("[compile] header_sources: `$(headers[k])` does not compile" *
+                  (k == 1 ? "" : " after $(join(("`$h`" for h in headers[1:k-1]), ", "))") *
+                  ": $(first_error(pout))\nThe headers are included in the order listed, with " *
+                  "[compile]'s flags and include folders: list first a header that declares what " *
+                  "a later one uses.")
+        end
+        rm(probe; force = true)
+        error("[compile] header_sources: the unit does not compile: $(first_error(out))")
+    end
+    rm(probe; force = true)
+    _write_if_changed(path, text)
+    println("  header sources: $(length(headers)) header(s) compiled once, as a unit of their own")
+    return vcat(cpp_files, [path])
 end
 
 # =============================================================================
@@ -4379,6 +4950,25 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced))
         return true
     end
+    # A header source (`[compile] header_sources`) is compiled once, by itself: no
+    # row includes it, and a row whose every header was one is skipped with
+    # that reason. Known up front, where `drop_defining_headers!` below finds
+    # such a header only after the unit has defined its functions again.
+    units = _header_source_paths(config)
+    if !isempty(units)
+        for f in vcat(forced, mforced, dforced)
+            hs = String[String(h) for h in f["headers"]]
+            keep = String[h for h in hs if !_is_header_source(units, h)]
+            (isempty(keep) && !isempty(hs)) && (f["header_source"] = first(hs))
+            f["headers"] = keep
+        end
+        in_unit(_, f) = haskey(f, "header_source") ?
+            "its header is in [compile] header_sources ($(basename(String(f["header_source"])))), which is " *
+            "compiled once, by itself, and included by no other unit" : nothing
+        forced = drop!(forced, skipped, in_unit)
+        mforced = drop!(mforced, mskipped, in_unit)
+        dforced = Dict{String,Any}[f for f in dforced if !haskey(f, "header_source")]
+    end
     # The include block by itself, before any row is judged: a header that
     # is half of a pair (Jolt's `WrapShaderBegin.h` opens namespaces its
     # partner closes) leaves every header after it inside its scope, and the
@@ -5812,11 +6402,20 @@ function compile_project(config::RepliBuildConfig)
     # Get source files (from config or discovery)
     cpp_files = get_source_files(config)
 
+    # ...and the headers `[compile] header_sources` names, compiled once as a
+    # unit of their own beside them.
+    cpp_files = generate_header_sources(config, cpp_files)
+
     # Generate template instantiations
     cpp_files = generate_template_instantiations(config, cpp_files)
 
     # ...and the unit that makes `[types] records` visible to the DWARF.
     cpp_files = generate_visible_records(config, cpp_files)
+
+    # ...and the unit emitting the functions `[types] instantiate` names, in
+    # this first pass so the first extraction sees them. It writes its
+    # symbols beside it for every link of this build (`create_library`).
+    cpp_files = generate_instantiated_functions(config, cpp_files)
 
     # The forced-constructor sidecar belongs to THIS build's second link (step
     # 4b); a stale one must not shape the first. So does the thread-local
