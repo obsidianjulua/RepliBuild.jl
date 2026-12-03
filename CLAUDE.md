@@ -2149,6 +2149,21 @@ the test named when you touch the area.
     (`CxxFunctions.c_type`). Never read a signature off a spelling, and
     never the type's layout. A caller acts on the `function` facts filed
     under the key (`_std_function_plan`), never on the key alone.
+  - **A key is a spelling, and the compiler says which keys are one type**
+    (2026-12-03). A function whose parameters the DWARF did not give is
+    described from its demangled name, which writes `std::function<int
+    (int)>` where the DWARF writes `function<int (int)>`, and inside the
+    arguments puts `const` and names a string differently: no cut of the
+    name makes the two equal. Each `function` row states its type in an
+    instantiation's name (`fn_type<n, T>`, read by `OwnershipUnit.fn_types`);
+    `merged` keeps one row per type, the key a DWARF signature spells before
+    one only a demangled name spells, and the metadata files the other keys
+    with that row's answers and `same_as`. A reader of `ownership.types`
+    takes the type's name from `same_as` (`_kind_from_facts`,
+    `_std_function_facts`), so one C++ type is one type of the wrapper on
+    every compiler. Only CI's LLVM 22 cells showed the second key (the
+    open problem on lambdas below), as two rows and two C functions for
+    `int(int)`; a count in a live test prints what it counted.
   - **`OwnershipUnit.FN_VERSION` and `CxxFunctions.CONVENTION` are one
     number**: what `fnmake` and `fncall` take, the context's three words,
     the C function's signature, what a code means. Change one of those and
@@ -3537,6 +3552,20 @@ Where the time goes was measured on Jolt, the largest Hub package
   package holds RepliBuild back. The fix is a General PR (outward-facing, John
   opens it): split the entry into `["3 - 3.1"]` at `"9 - 10"` and `["3.2 - 4.1"]`
   at `"9"`, which changes exactly the nine versions 3.2.0 to 4.1.1.
+
+- **A function with a lambda in it loses its DWARF parameters on clang 21
+  and 22** (found 2026-12-03 on CI's LLVM 22 cells; read on a clang 21
+  dump). Those compilers write the closure class's DIE in front of the
+  enclosing function's formal parameters. The class's `operator()` is a
+  subprogram DIE, and `parse_dwarf_dump` has one open function at a time:
+  the nested subprogram ends the enclosing one, and the parameters after it
+  belong to nothing. The function is then `parameters_source: inferred`:
+  called right, from its demangled name, with `arg1`, `arg2` for names and
+  the demangler's spelling of each type, so its wrapper differs from the one
+  clang 23 gives (which writes the parameters first). `fnl::apply_thread` and
+  `fnl::call_kept_detached` in `test/std_function_test` are two. A fix keeps
+  the enclosing function open across a nested subprogram, and is tested with
+  both DIE orders (`test_dwarf_attribution.jl`).
 
 ### Confirmed defects — 2026-09-26 audit
 

@@ -149,6 +149,28 @@ end
         # No `std::function` anywhere: the plan is what it was.
         plain = _SF_OWN.plan(Any[fns[end]], Dict{String,Any}(), ra; demangle = identity)
         @test isempty(plain["candidates"]) && isempty(plain["skipped"])
+        # Nothing here is described from a demangled name.
+        @test !any(r -> haskey(r, "inferred"), rows)
+
+        # A function whose parameters the DWARF did not give (clang 21 and 22
+        # put a lambda's class in front of them, and the parser reads none) is
+        # described from its demangled name, which spells the type its own
+        # way: a second key for one type, marked as the spelling no DWARF
+        # signature has. The compiler says they are one type (`merged`).
+        named = merge(fn("_Z6threadRKSt8functionIFiiEEi", "thread(std::function<int (int)> const&, int)", "int",
+                         ["std::function<int (int)> const&", "int"]),
+                      Dict{String,Any}("parameters_source" => "inferred", "return_type_source" => "dwarf"))
+        rows2 = _SF_OWN.plan(vcat(fns, Any[named]), Dict{String,Any}(), ra; demangle = identity)["candidates"]
+        Q = "std::function<int (int)>"
+        @test sort!(unique(String[r["key"] for r in rows2])) ==
+              ["function<double (double, double)>", _SF_F, "function<void (int)>", Q]
+        @test all(r -> get(r, "inferred", false) == (r["key"] == Q), rows2)
+        @test all(r -> r["function"] == true && r["c_type"] == r["key"], rows2)
+        @test "std::function<int (int)> const&" in String[r["expr"] for r in rows2 if r["key"] == Q]
+        # The same spelling in a signature the DWARF gave is no inference.
+        seen = merge(named, Dict{String,Any}("parameters_source" => "dwarf"))
+        @test !any(r -> haskey(r, "inferred"),
+                   _SF_OWN.plan(vcat(fns, Any[seen]), Dict{String,Any}(), ra; demangle = identity)["candidates"])
     end
 
     @testset "the unit: its own preamble, and only where a row needs it" begin
@@ -174,6 +196,9 @@ end
         end
         @test occursin("convention $(_SF_OWN.FN_VERSION))", _SF_OWN.FN_PREAMBLE)
         @test occursin("fn_facts<n, $(_SF_OWN.FN_VERSION), ", _SF_OWN.FN_PREAMBLE)
+        # Each row states the type its line named, the declarator cut.
+        @test occursin("template void replibuild_force::fn_type<n, replibuild_force::fn_of<__VA_ARGS__>::type>();",
+                       _SF_OWN.FN_PREAMBLE)
         @test _SF_OWN.FN_VERSION == _SF_CF.CONVENTION
     end
 
@@ -237,6 +262,96 @@ end
         _SF_OWN.exported!(plan, Set(["replibuild_own_end_0", "replibuild_own_copy_0", "replibuild_own_move_0",
                                      "replibuild_own_fnmake_0"]))
         @test isempty(plan["rows"])
+    end
+
+    @testset "one type, one row, whatever a signature spells it" begin
+        dir = mktempdir()
+        ir = joinpath(dir, "own.ll")
+        II = "St8functionIFiiEE"                       # std::function<int(int)>
+        VI = "St8functionIFviEE"                       # std::function<void(int)>
+        DI = "St8functionIFdRKN3fnl4ItemEPS1_EE"       # std::function<double(const fnl::Item&, fnl::Item*)>
+        ty(n, t; quoted = false) = "define weak_odr dso_local void @" * (quoted ? "\"" : "") *
+                                   "_ZN16replibuild_force7fn_typeILy$(n)E$(t)EEvv" * (quoted ? "\"" : "") * "() #0 comdat {"
+        write(ir, join([ty(0, II), ty(3, VI), ty(12, DI; quoted = true), ty(26, II),
+                        # Not a row's statement: a declaration, another helper, a call inside a body.
+                        "declare void @_ZN16replibuild_force7fn_typeILy40E$(II)EEvv()",
+                        "define weak_odr void @_ZN16replibuild_force9own_factsILy41ELy32ELy8ELy7EEEvv() {",
+                        "  call void @_ZN16replibuild_force7fn_typeILy42E$(II)EEvv()"], "\n") * "\n")
+        types = _SF_OWN.fn_types(ir)
+        @test types == Dict(0 => II, 3 => VI, 12 => DI, 26 => II)
+        @test isempty(_SF_OWN.fn_types(joinpath(dir, "absent.ll")))
+
+        Q = "std::function<int (int)>"
+        V = "function<void (int)>"
+        row(id, key; inferred = false, only = false, ret = false, fnrow = true) = merge(
+            Dict{String,Any}("id" => id, "key" => key, "c_type" => key, "from" => "t", "expr" => key,
+                             "bytes" => nothing, "ret" => ret),
+            fnrow ? Dict{String,Any}("function" => true) : Dict{String,Any}(),
+            inferred ? Dict{String,Any}("inferred" => true) : Dict{String,Any}(),
+            only ? Dict{String,Any}("function_only" => true) : Dict{String,Any}())
+        keys_of(rows) = String[r["key"] for r in rows]
+
+        # The key the DWARF spells is kept, in either order of the rows.
+        for order in ([1, 2, 3], [3, 2, 1], [2, 3, 1])
+            rows = Any[row(0, _SF_F), row(3, V; only = true), row(26, Q; inferred = true, only = true)][order]
+            (kept, same) = _SF_OWN.merged(rows, types)
+            @test sort!(keys_of(kept)) == [_SF_F, V]
+            @test same == [Dict{String,Any}("key" => Q, "c_type" => Q, "ret" => false, "as" => _SF_F)]
+            # The rows left are in the order they came in.
+            @test keys_of(kept) == filter(!=(Q), keys_of(rows))
+        end
+        # ...even where its name sorts after the other's.
+        let (kept, same) = _SF_OWN.merged(Any[row(0, "a::function<int (int)>"; inferred = true), row(26, Q)], types)
+            @test keys_of(kept) == [Q] && same[1]["key"] == "a::function<int (int)>" && same[1]["as"] == Q
+        end
+        # Two spellings of one kind: the smallest key.
+        let (kept, same) = _SF_OWN.merged(Any[row(26, Q; inferred = true), row(0, "b"; inferred = true)], types)
+            @test keys_of(kept) == ["b"] && same[1]["as"] == "b"
+        end
+        # The row kept is more than its two functions when either key is
+        # crossed by value.
+        let (kept, _) = _SF_OWN.merged(Any[row(0, _SF_F; only = true), row(26, Q; inferred = true)], types)
+            @test keys_of(kept) == [_SF_F] && !haskey(kept[1], "function_only")
+        end
+        let (kept, _) = _SF_OWN.merged(Any[row(0, _SF_F; only = true), row(26, Q; inferred = true, only = true)], types)
+            @test kept[1]["function_only"] == true
+        end
+        # Nothing to merge: the rows as they were. A row the unit states no
+        # type for, and a row that is no `function` row, are never merged.
+        let rows = Any[row(0, _SF_F), row(3, V), row(12, "function<double (const fnl::Item &, fnl::Item *)>")]
+            (kept, same) = _SF_OWN.merged(rows, types)
+            @test kept === rows && isempty(same)
+        end
+        let rows = Any[row(0, _SF_F), row(7, Q; inferred = true), row(26, "vector<int>"; fnrow = false)]
+            (kept, same) = _SF_OWN.merged(rows, types)
+            @test kept === rows && isempty(same)
+        end
+        @test _SF_OWN.merged(Any[row(0, _SF_F), row(26, Q)], Dict{Int,String}()) == (Any[row(0, _SF_F), row(26, Q)], Dict{String,Any}[])
+
+        # The metadata: the key that left has the kept row's answers and
+        # functions, and says whose they are.
+        facts(n) = "define weak_odr void @_ZN16replibuild_force9own_factsILy$(n)ELy32ELy8ELy7EEEvv() {"
+        fnf(n) = "define weak_odr void @_ZN16replibuild_force8fn_factsILy$(n)ELy1ELy3ENS_8fn_codesIJLy516ELy0ELy516ELy0EEEEEEvv() {"
+        helpers(n) = join(("define dso_local i32 @replibuild_own_$(k)_$(n)(ptr %0) {"
+                           for k in ("end", "copy", "move", "fnmake", "fncall")), "\n")
+        write(ir, join([facts(0), fnf(0), helpers(0), ty(0, II)], "\n") * "\n")
+        (kept, same) = _SF_OWN.merged(Any[row(0, _SF_F), row(26, Q; inferred = true, only = true)], types)
+        plan = Dict{String,Any}("rows" => kept, "skipped" => Any[], "same" => same)
+        _SF_OWN.checked!(plan, ir)
+        meta = _SF_OWN.metadata(plan, Dict{String,Any}(), Dict{String,Any}())["types"]
+        @test sort!(collect(keys(meta))) == [_SF_F, Q]
+        @test !haskey(meta[_SF_F], "same_as") && meta[Q]["same_as"] == _SF_F
+        @test delete!(copy(meta[Q]), "same_as") == meta[_SF_F]
+        @test meta[Q]["function"]["make_symbol"] == "replibuild_own_fnmake_0"
+        # A plan with no `same` (every plan before this) is what it was.
+        @test _SF_OWN.metadata(Dict{String,Any}("rows" => kept, "skipped" => Any[]), Dict{String,Any}(),
+                               Dict{String,Any}())["types"] == Dict{String,Any}(_SF_F => meta[_SF_F])
+        # The kept row refused: no entry for it, and none for its other key.
+        write(ir, join([facts(0), helpers(0)[1:0]], "\n") * "\n")
+        (kept, same) = _SF_OWN.merged(Any[row(0, _SF_F; only = true), row(26, Q; inferred = true, only = true)], types)
+        plan = Dict{String,Any}("rows" => kept, "skipped" => Any[], "same" => same)
+        _SF_OWN.checked!(plan, ir)
+        @test isempty(_SF_OWN.metadata(plan, Dict{String,Any}(), Dict{String,Any}())["types"])
     end
 
     @testset "what the compiler's numbers mean" begin
@@ -494,8 +609,8 @@ end
         """)
         cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
         lib = abspath(first(filter(p -> occursin("libjulia", basename(p)), Base.Libc.Libdl.dllist())))
-        gen(ownership) = (res = Base.invokelatest(_SF_W.generate_introspective_module_cpp, cfg, lib,
-                     merge(Dict{String,Any}("functions" => deepcopy(fns), "globals" => Dict{String,Any}(),
+        gen(ownership; functions = fns) = (res = Base.invokelatest(_SF_W.generate_introspective_module_cpp, cfg, lib,
+                     merge(Dict{String,Any}("functions" => deepcopy(functions), "globals" => Dict{String,Any}(),
                                             "struct_definitions" => Dict{String,Any}(), "record_abi" => deepcopy(ra)),
                            ownership === nothing ? Dict{String,Any}() :
                            Dict{String,Any}("ownership" => Dict{String,Any}("types" => deepcopy(ownership), "skipped" => Any[]))),
@@ -573,6 +688,38 @@ end
         @test (ok.key, ok.ret, ok.args, ok.throws, ok.kind.id) == (_SF_F, "Int32", ["Int32"], true, 0)
         @test _SF_W._std_function_plan("int", own, Dict{String,Any}(), ra) === nothing
         @test _SF_W._std_function_plan("const function<bool ()>&", own, Dict{String,Any}(), ra) === nothing
+
+        # One C++ type is one type in the wrapper, whichever spelling a
+        # signature gave it. A function described from its demangled name
+        # (clang 21 and 22: `fnl::apply_thread`) writes `std::function<int
+        # (int)>`; the build files that key as the other's (`same_as`), and
+        # the wrapper names what the other functions name.
+        Q = "std::function<int (int)>"
+        named = merge(fn("threaded", "_Z8threadedRKSt8functionIFiiEEi", "int", "Cint",
+                         [("arg1", "$Q const&", "Ref{Any}"), ("arg2", "int", "Cint")]),
+                      Dict{String,Any}("parameters_source" => "inferred"))
+        taken = fn("taken", "_Z5takenSt8functionIFiiEE", "int", "Cint", [("arg1", Q, "Any")])
+        own2 = merge(own, Dict{String,Any}(Q => merge(deepcopy(own[_SF_F]), Dict{String,Any}("same_as" => _SF_F))))
+        text2 = gen(own2; functions = vcat(fns, Any[named, taken]))
+        @test occursin("function threaded(arg1::Any, arg2::Integer)", body(text2, "threaded"))
+        @test occursin("_rb_f1 = RepliBuild.CxxFunctions.function_arg(NTuple{32, UInt8}, _RB_FN_0, " *
+                       "Ptr{function_int_int}, false, false, arg1)", body(text2, "threaded"))
+        @test occursin("_RB_FN_0, Ptr{function_int_int}, true, false, arg1)", body(text2, "taken"))
+        section(t) = String[m.match for m in eachmatch(r"^(?:function _rb_fn_entry_|_rb_fn_pointer_|const _RB_FN_|const _RB_OWN_)[^\n]*"m, t)]
+        @test section(text2) == section(text) && length(section(text)) == 8
+        @test !occursin("std_function_int_int", text2) && !occursin("`$Q`", text2)
+        @test body(text2, "apply_ref") == body(text, "apply_ref")
+        alias = _SF_W._std_function_plan("$Q const&", own2, Dict{String,Any}(), ra)
+        @test alias == ok
+        @test _SF_W._ownership_kind(Q, own2, Dict{String,Any}(), ra) == _SF_W._ownership_kind(_SF_F, own2, Dict{String,Any}(), ra)
+        @test _SF_W._ownership_kind(Q, own2, Dict{String,Any}(), ra).key == _SF_F
+        # Without the entry the spelling names nothing the build described.
+        @test _SF_W._std_function_plan("$Q const&", own, Dict{String,Any}(), ra) === nothing
+        # A refused signature spelled both ways is one refusal, under one name.
+        RQ = "std::function<int (Item)>"
+        own3 = merge(own2, Dict{String,Any}(RQ => merge(deepcopy(own[R]), Dict{String,Any}("same_as" => R))))
+        @test _SF_W._std_function_plan("$RQ const&", own3, Dict{String,Any}(), ra) == plan
+        @test _SF_W._std_function_facts("$RQ const&", own3, Dict{String,Any}(), ra)[1] == R
 
         # Metadata with no `function` facts (built before they were asked
         # for), and metadata with no `ownership` at all: the wrapper it was.

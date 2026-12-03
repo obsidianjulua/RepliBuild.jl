@@ -320,7 +320,12 @@ A `std::function` (`FunctionGen.std_function_key`) has a key in EVERY
 position, not only by value: taken by reference, returned behind a pointer.
 Its candidates are named the same ways, the declarator left on (the row cuts
 it, `fn_of`), and marked `function`; one nothing else names is written
-`std::` and its DWARF name, which the compile judges like any other line.
+`std::` and its DWARF name, which the compile judges like any other line. A
+key is a SPELLING, and one type can have two: a function whose parameters the
+DWARF did not give is described from its demangled name, which writes
+`std::function<int (int)>` where the DWARF writes `function<int (int)>`. A
+candidate of a key no DWARF signature spells is marked `inferred`, and the
+compiler says which keys are one type (`merged`).
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
     # A declared member's symbol => the record that declares it.
@@ -372,6 +377,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     unnamed = Dict{String,String}()      # key => why no line could name it
     fn_set = Set{String}()               # the keys that name a std::function, in any position
     by_value = Set{String}()             # the keys some function crosses by value
+    # The keys a signature read from the DWARF spells. One only a demangled
+    # name spells (`parameters_source: inferred`) is that name's spelling of a
+    # type the DWARF may spell another way: `std::function<int (int)>` beside
+    # `function<int (int)>` (`merged`).
+    dwarf_spelled = Set{String}()
 
     rows = Any[f for f in functions if f isa AbstractDict]
     sort!(rows; by = f -> String(get(f, "mangled", "")))
@@ -407,6 +417,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             end
         end
         if rkey !== nothing
+            String(get(f, "return_type_source", "dwarf")) == "inferred" || push!(dwarf_spelled, rkey)
             shim = haskey(f, "default_arguments")
             if sp !== nothing && !sp.structor && !shim
                 args = join(sp.parameters, ", ")
@@ -435,6 +446,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 end
             end
             pkey === nothing && continue
+            String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
                 add!(pkey, pc, false, isempty(headers) ? 2 : 1, String(dparams[i]),
                      unique(vcat(headers, named_headers(String(dparams[i])))), "parameter $i of $mangled")
@@ -499,6 +511,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # Named only as a std::function: with no by-value crossing,
                 # the row exists for its two functions alone (`checked!`).
                 key in by_value || (w["function_only"] = true)
+                key in dwarf_spelled || (w["inferred"] = true)
             end
             push!(candidates, w)
         end
@@ -754,6 +767,9 @@ template <class T> struct fn_target {
 
 template <unsigned long long...> struct fn_codes {};
 template <unsigned long long N, unsigned long long Version, unsigned long long Flags, class Codes> void fn_facts() {}
+// The type a row named, in the name of an instantiation: two rows whose lines
+// spell one type two ways state the same type here (`OwnershipUnit.merged`).
+template <unsigned long long N, class T> void fn_type() {}
 
 template <class R, class... A> struct fn_julia {
     typedef typename fn_pass<R>::type CR;
@@ -853,6 +869,7 @@ template <class T> struct fn_of {
     RB_OWN_ROW(n, replibuild_force::fn_of<__VA_ARGS__>::type) \
     template void replibuild_force::fn_facts<n, 1, replibuild_force::fn_flags + replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::is, \
                                              replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::codes>(); \
+    template void replibuild_force::fn_type<n, replibuild_force::fn_of<__VA_ARGS__>::type>(); \
     extern "C" { \
     RB_OWN_EXPORT int replibuild_own_fnmake_##n(void* d, void* call, void* ctx) { \
         return replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::make(d, call, ctx); } \
@@ -952,6 +969,72 @@ function fn_facts(ir_path::AbstractString)
     return out
 end
 
+"""
+    fn_types(ir_path) -> Dict{Int,String}
+
+The type each `function` row id named, as the compiler knows it: the mangled
+type in the name of the `replibuild_force::fn_type<n, T>` instantiation the
+compiled unit defines. Two rows state the same text exactly when their lines
+named one type, however each spelled it: the text after the row's number is a
+function of the type alone (a number is no substitution candidate, so every
+row's type is mangled in the same context).
+"""
+function fn_types(ir_path::AbstractString)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force7fn_typeI[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        m = match(r"^_ZN16replibuild_force7fn_typeIL[a-z](\d+)E(.+)EEvv$", s.captures[1])
+        m === nothing && continue
+        out[parse(Int, m.captures[1])] = String(m.captures[2])
+    end
+    return out
+end
+
+"""
+    merged(rows, types) -> (rows, same)
+
+One row per TYPE. `rows` has one row per key (`winners`), and a key is a
+spelling: where the compiler says two `function` rows named one type (`types`,
+from `fn_types`), one row is kept and the other keys are `same`: `key`,
+`c_type` and `ret` of the row that left, and `as`, the key of the row kept.
+`metadata` files the kept row's answers under those keys too.
+
+Kept: the key a signature read from the DWARF spells, before one only a
+demangled name spells (`inferred`); then the smallest key. So the same
+library has the same rows and the same keys whether or not its compiler's
+DWARF gave every function its parameters: clang 21 and 22 put a lambda's
+class in front of the enclosing function's parameters, the parser then reads
+none, and that function alone is described from its demangled name. The row
+kept exists for more than its two functions when any of the keys is crossed
+by value. A row whose type the unit does not state is left as it is.
+"""
+function merged(rows::AbstractVector, types::AbstractDict)
+    groups = Dict{String,Vector{Any}}()
+    for r in rows
+        get(r, "function", false) == true || continue
+        t = get(types, Int(r["id"]), nothing)
+        t === nothing || push!(get!(() -> Any[], groups, String(t)), r)
+    end
+    kept_for = Dict{String,String}()     # a key that leaves => the key kept for its type
+    for t in sort!(collect(keys(groups)))
+        g = sort(groups[t]; by = r -> (get(r, "inferred", false) == true, String(r["key"])))
+        length(g) > 1 || continue
+        keep = g[1]
+        for r in g[2:end]
+            kept_for[String(r["key"])] = String(keep["key"])
+            get(r, "function_only", false) == true || delete!(keep, "function_only")
+        end
+    end
+    isempty(kept_for) && return (rows, Dict{String,Any}[])
+    same = Dict{String,Any}[Dict{String,Any}("key" => String(r["key"]), "c_type" => String(get(r, "c_type", r["key"])),
+                                             "ret" => get(r, "ret", false) == true, "as" => kept_for[String(r["key"])])
+                            for r in rows if haskey(kept_for, String(r["key"]))]
+    return (Dict{String,Any}[r for r in rows if !haskey(kept_for, String(r["key"]))], same)
+end
+
 # What a `function` row's `flags` say (`fn_flags`, `fn<T>::is` in `FN_PREAMBLE`).
 const FN_THROWS = 0x01   # the unit was compiled with exceptions: a made function can throw
 const FN_IS     = 0x02   # the row's type is a specialization of `std::function`
@@ -972,7 +1055,9 @@ end
 Write the unit for the plan's candidates under the build cache and append it
 to `cpp_files`. The plan comes back with `rows` (one per type: the first
 candidate that compiles) and `skipped` (a type none of whose candidates
-compiled, with the compiler's reason).
+compiled, with the compiler's reason), and with `same`: the keys that are
+another key's type spelled another way, which have no row of their own
+(`merged`).
 
 The unit is compiled whole. A row a diagnostic names is dropped and the unit
 compiled again; when no row is named, the include block is checked header by
@@ -989,7 +1074,8 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
     cache_dir = Compiler.get_cache_path(config)
     mkpath(cache_dir)
     path = Compiler._own_unit_path(config)
-    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped))
+    same = Dict{String,Any}[]            # the keys that are another key's type (`merged`)
+    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped, "same" => same))
     if isempty(rows) || config.wrap.language != :cpp
         rm(path; force = true)
         empty!(rows)
@@ -1104,10 +1190,12 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
         isempty(left) ||
             drop!((_, _) -> "the unit would define a function the library's own unit defines ($(Compiler._demangle(first(left))))")
     end
+    # The type each `function` row named, before the IR that says so goes.
+    types = (ok && isfile(probe_ir)) ? fn_types(probe_ir) : Dict{Int,String}()
     rm(probe; force = true)
     rm(probe_ir; force = true)
 
-    # One row per type: its best candidate that compiled. A type with none
+    # One row per key: its best candidate that compiled. A key with none
     # left is skipped with the reason its last candidate was dropped for.
     best = winners(rows)
     have = Set{String}(String(r["key"]) for r in best)
@@ -1119,7 +1207,9 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
     # function's return named beside the type's own header), and the block
     # of the winners alone would leave that header out.
     judged_with = headers()
-    rows = best
+    # ...and one row per type: two keys the compiler says are one type are
+    # two spellings of it, and the unit asks about it once.
+    (rows, same) = merged(best, types)
     if isempty(rows)
         rm(path; force = true)
         return done(cpp_files)
@@ -1226,7 +1316,9 @@ The metadata's `ownership`: `types`, the compiler's answer per key (`size`,
 row's `function`: the convention's `version`, whether a made function can
 throw (`throws`), the call's `ret` and `args` as `[code, target]` pairs
 (`FN_PREAMBLE`), and `make_symbol` and `call_symbol`), and `skipped`, sorted by
-key.
+key. A key the plan's `same` says is another key's type has that key's entry
+and `same_as`, its name: one type has one row, under every spelling a
+signature gives it.
 
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
@@ -1236,6 +1328,7 @@ its key then changes from its spelling to its table entry.
 """
 function metadata(plan::AbstractDict, structs, record_abi)
     types = Dict{String,Any}()
+    filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
         id = Int(r["id"])
@@ -1243,6 +1336,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
+        get!(filed, String(r["key"]), key)
         haskey(types, key) && continue
         types[key] = Dict{String,Any}(
             "size" => Int(r["size"]), "align" => Int(r["align"]),
@@ -1261,6 +1355,18 @@ function metadata(plan::AbstractDict, structs, record_abi)
                 "args" => Vector{Int}[Int[codes[2 + i], codes[2 + n + i]] for i in 1:n],
                 "make_symbol" => helper("fnmake", id), "call_symbol" => helper("fncall", id))
         end
+    end
+    # A key that is another key's type spelled another way (`merged`): the
+    # same answers and the same functions, and `same_as`, the key they are
+    # the answers of, which is the one name a wrapper uses for the type.
+    for s in sort!(Any[s for s in get(plan, "same", Any[]) if s isa AbstractDict]; by = s -> String(s["key"]))
+        target = get(filed, String(s["as"]), nothing)
+        (target === nothing || !haskey(types, target)) && continue
+        key = something(FG.owned_key(String(get(s, "c_type", "")), structs, record_abi;
+                                     ret = get(s, "ret", false) == true),
+                        String(s["key"]))
+        haskey(types, key) && continue
+        types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
                                      if !haskey(types, String(s["key"]))];

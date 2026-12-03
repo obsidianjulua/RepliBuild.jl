@@ -238,15 +238,44 @@ function _ownership_kind(c_type::AbstractString, own_types, structs, record_abi;
 end
 
 # The kind the metadata's `ownership` entry `facts`, filed under `key`, describes.
+# An entry that is another key's type spelled another way (`same_as`,
+# `OwnershipUnit.merged`) is that key's kind, under that key's name: one type
+# has one name in a wrapper, whichever spelling a signature gave it.
 function _kind_from_facts(key::AbstractString, facts::AbstractDict)
     m = match(r"_(\d+)$", String(get(facts, "end_symbol", "")))
     m === nothing && return nothing
+    key = String(get(facts, "same_as", key))
     return (id = parse(Int, m.captures[1]), key = String(key),
             size = Int(get(facts, "size", 0)), align = Int(get(facts, "align", 0)),
             ends = get(facts, "ends", false) == true, copies = get(facts, "copy", false) == true,
             moves = get(facts, "move", false) == true,
             end_symbol = String(get(facts, "end_symbol", "")), copy_symbol = String(get(facts, "copy_symbol", "")),
             move_symbol = String(get(facts, "move_symbol", "")))
+end
+
+"""
+    _std_function_facts(c_type, own_types, structs, record_abi) -> nothing | (key, facts)
+
+The metadata's `ownership` entry for the `std::function` a C type names in any
+position, and the key the type is known by. The entry is filed under the key
+a by-value crossing has in this extraction, which is the type's own spelling
+unless the build gave it a layout. A spelling that is another key's type
+(`same_as`: a signature described from a demangled name writes
+`std::function<int (int)>` where the DWARF writes `function<int (int)>`) is
+known by that key, so one C++ type is one type in the wrapper.
+"""
+function _std_function_facts(c_type::AbstractString, own_types, structs, record_abi)
+    isempty(own_types) && return nothing
+    FG = JLCSIRGenerator.FunctionGen
+    key = FG.std_function_key(String(c_type))
+    key === nothing && return nothing
+    for k in (FG.owned_key(key, structs, record_abi), FG.owned_key(key, structs, record_abi; ret = true), key)
+        k === nothing && continue
+        f = get(own_types, k, nothing)
+        f isa AbstractDict || continue
+        return (String(get(f, "same_as", k)), f)
+    end
+    return nothing
 end
 
 """
@@ -268,21 +297,9 @@ first cut does not carry it (a class by value, `long double`): the reason,
 which names the type and is written beside the call.
 """
 function _std_function_plan(c_type::AbstractString, own_types, structs, record_abi)
-    isempty(own_types) && return nothing
-    FG = JLCSIRGenerator.FunctionGen
-    key = FG.std_function_key(String(c_type))
-    key === nothing && return nothing
-    facts = nothing
-    # Filed under the key a by-value crossing has in this extraction, which
-    # is the type's own spelling unless the build gave it a layout.
-    for k in (FG.owned_key(key, structs, record_abi), FG.owned_key(key, structs, record_abi; ret = true), key)
-        k === nothing && continue
-        f = get(own_types, k, nothing)
-        f isa AbstractDict || continue
-        (facts, key) = (f, String(k))
-        break
-    end
-    facts === nothing && return nothing
+    found = _std_function_facts(c_type, own_types, structs, record_abi)
+    found === nothing && return nothing
+    (key, facts) = found
     fn = get(facts, "function", nothing)
     fn isa AbstractDict || return nothing
     kind = _kind_from_facts(key, facts)
@@ -4479,7 +4496,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     for c in sort!(unique(_function_types))
         fp = _std_function_plan(c, own_types, dwarf_structs, record_abi)
         fp isa NamedTuple && (function_plans[fp.kind.id] = fp)
-        fp isa String && (function_refusals[JLCSIRGenerator.FunctionGen.std_function_key(c)] = fp)
+        fp isa String && (function_refusals[_std_function_facts(c, own_types, dwarf_structs, record_abi)[1]] = fp)
     end
     # The pointer a reference position is checked against: the placeholder's
     # typed pointer where the module has one.

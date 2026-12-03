@@ -5985,6 +5985,10 @@ function compile_project(config::RepliBuildConfig)
                 nfn = count(r -> get(r, "function", false) == true, oplan["rows"])
                 nfn > 0 && println("  ownership: $(nfn) std::function type(s): compiling a function that makes one ",
                                    "from a Julia function, and one that calls it")
+                for s in get(oplan, "same", Any[])
+                    println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
+                            "are one type): one row for both")
+                end
                 relinked = try
                     ir_o = compile_to_ir(config, cpp_files_o)
                     Own.checked!(oplan, _ir_output_path(get_build_path(config), _own_unit_path(config)))
