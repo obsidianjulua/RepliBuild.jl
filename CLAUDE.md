@@ -2175,7 +2175,8 @@ the test named when you touch the area.
     function to call for a release, and never a libuv handle to signal: one
     used after Julia's exit hooks aborts the process.
   - **A Julia error never unwinds through C++, and the Julia side decides
-    which of two things happens** (`CxxFunctions._failed`). THROW: the
+    which of two things happens** (`CxxFunctions._failed`; John confirmed
+    this over always keeping the error, 2026-12-02: "Yes, keep it"). THROW: the
     error is kept under a number (`JITManager.keep_julia_error`), the
     callable throws a C++ exception whose text carries it, and the frame
     that catches (`_check_pending_exception`, `CxxFunctions.call`) throws
