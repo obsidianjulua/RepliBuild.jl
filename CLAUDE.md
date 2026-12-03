@@ -1058,6 +1058,20 @@ the test named when you touch the area.
 
   (`test_forced_unit_definitions.jl`, devtests
   `test_defining_headers_live.jl`.)
+- **A header `[compile] header_sources` names is compiled once, by itself,
+  and included by no other generated unit** (2026-12-02,
+  `generate_header_sources`). Such a header defines functions with external
+  linkage (Clipper2's `clipper.export.h`); the build writes
+  `replibuild_header_sources.<c|cpp>` including the entries in order and
+  compiles it in the first pass with the project's flags. Known up front, so
+  the after-the-fact repair above never has to find it: `[wrap]
+  shim_headers` and `[types] template_headers` may not list one (by
+  spelling at load, `_check_header_sources`; by file at build,
+  `_header_source_overlap`), and the forced and ownership units take it out of
+  every row's headers (`_is_header_source`), a forced row left with none
+  skipped with that reason. A new generated unit that includes a record's
+  `decl_files` filters them the same way. (`test_header_sources.jl`, devtests
+  `test_header_sources_live.jl`.)
 - **A call that leaves default arguments out is a function the forced unit
   compiles** (2026-11-15, `_default_argument_plan`). A default exists only in
   the header (no `DW_AT_default_value` from clang, and the mangled name
@@ -1109,6 +1123,22 @@ the test named when you touch the area.
   which is invalid for a non-template and is why `[types] templates` could
   not do this. (`test_visible_records.jl`, devtests
   `test_visible_records_live.jl`.)
+- **`[types] instantiate` makes the build emit a function the headers
+  define** (2026-12-02, `generate_instantiated_functions`): a function
+  template's instance, a member of a class template's instance, an inline
+  function nothing calls. One line per entry in `replibuild_instantiate.cpp`
+  (`[wrap] shim_headers`, then `[types] template_headers`), compiled in the
+  FIRST pass: the function's address in a `used` internal constant
+  (`replibuild_instance_<k>`), through `replibuild_force::instance<A...>`
+  when the entry has a parameter list, so the return type is never written.
+  The symbol each row names is read off the unit's IR (`_instance_symbols`)
+  and written beside it, and `create_library` makes those definitions
+  exportable with the forced unit's (`_instantiated_symbols`): they are
+  inline and hidden under `-fvisibility=hidden`. A new link site unions
+  them the same way. Everything wrong with an entry is a BUILD ERROR naming
+  it (it is the recipe's own line, as for `records`), never a skipped row;
+  C, Rust and graph projects refuse the key at load (`_check_instantiate`).
+  (`test_instantiate.jl`, devtests `test_instantiate_live.jl`.)
 - Anonymous structs/unions get synthesized names (`Parent_u`, `Parent_anonN`), which
   must be pre-sanitized. They are deduplicated across CUs and emitted as aligned
   opaque regions; C11 anonymous members are injected as fields. One named after a
@@ -2185,9 +2215,12 @@ the test named when you touch the area.
     with that row's answers and `same_as`. A reader of `ownership.types`
     takes the type's name from `same_as` (`_kind_from_facts`,
     `_std_function_facts`), so one C++ type is one type of the wrapper on
-    every compiler. Only CI's LLVM 22 cells showed the second key (the
-    open problem on lambdas below), as two rows and two C functions for
-    `int(int)`; a count in a live test prints what it counted.
+    every compiler. Only CI's LLVM 22 cells showed the second key, as two
+    rows and two C functions for `int(int)`: a function with a lambda in it
+    had lost its DWARF parameters there (fixed since in the parser, the
+    DWARF-extraction rule on nested subprograms; any other function with no
+    DWARF parameters still takes this path). A count in a live test prints
+    what it counted.
   - **`OwnershipUnit.FN_VERSION` and `CxxFunctions.CONVENTION` are one
     number**: what `fnmake` and `fncall` take, the context's three words,
     the C function's signature, what a code means. Change one of those and
@@ -3576,20 +3609,6 @@ Where the time goes was measured on Jolt, the largest Hub package
   package holds RepliBuild back. The fix is a General PR (outward-facing, John
   opens it): split the entry into `["3 - 3.1"]` at `"9 - 10"` and `["3.2 - 4.1"]`
   at `"9"`, which changes exactly the nine versions 3.2.0 to 4.1.1.
-
-- **A function with a lambda in it loses its DWARF parameters on clang 21
-  and 22** (found 2026-12-03 on CI's LLVM 22 cells; read on a clang 21
-  dump). Those compilers write the closure class's DIE in front of the
-  enclosing function's formal parameters. The class's `operator()` is a
-  subprogram DIE, and `parse_dwarf_dump` has one open function at a time:
-  the nested subprogram ends the enclosing one, and the parameters after it
-  belong to nothing. The function is then `parameters_source: inferred`:
-  called right, from its demangled name, with `arg1`, `arg2` for names and
-  the demangler's spelling of each type, so its wrapper differs from the one
-  clang 23 gives (which writes the parameters first). `fnl::apply_thread` and
-  `fnl::call_kept_detached` in `test/std_function_test` are two. A fix keeps
-  the enclosing function open across a nested subprogram, and is tested with
-  both DIE orders (`test_dwarf_attribution.jl`).
 
 ### Confirmed defects — 2026-09-26 audit
 

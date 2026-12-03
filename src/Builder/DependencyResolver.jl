@@ -802,7 +802,8 @@ function resolve_dependencies(config::RepliBuildConfig)::RepliBuildConfig
         config.compile.defines,
         config.compile.parallel,
         config.compile.aot_thunks,
-        config.compile.visibility
+        config.compile.visibility,
+        config.compile.header_sources
     )
     
     new_link = ConfigurationManager.LinkConfig(

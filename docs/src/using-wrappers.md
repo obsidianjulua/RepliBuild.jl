@@ -204,7 +204,8 @@ written in your code does not.
 
 **Missing inline functions.** A small function defined in a header outside any
 class (`b2Dot(a, b)`) may not be in the wrapper. Either get it compiled in
-([Header-only libraries](header-only.md#C:-a-keep-file)) or write it in Julia
+(C++: [`[types] instantiate`](header-only.md#C-functions); C's `static inline`:
+[`[wrap.macros]`](header-only.md#static-inline-functions)) or write it in Julia
 against the struct's fields.
 
 ## Testing

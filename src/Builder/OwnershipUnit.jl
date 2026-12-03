@@ -1082,6 +1082,12 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
         return done(cpp_files)
     end
 
+    # A header source (`[compile] header_sources`) is compiled once, by itself:
+    # no row's line includes it.
+    units = Compiler._header_source_paths(config)
+    isempty(units) || for r in rows
+        r["headers"] = String[String(h) for h in r["headers"] if !Compiler._is_header_source(units, String(h))]
+    end
     probe = joinpath(cache_dir, "replibuild_own_probe.cpp")
     probe_ir = joinpath(cache_dir, "replibuild_own_probe.ll")
     shim_headers = String[String(h) for h in config.wrap.shim_headers]

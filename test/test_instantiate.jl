@@ -1,0 +1,178 @@
+# =============================================================================
+# Functions the recipe names: `[types] instantiate` (2026-12-02)
+#
+# A function template has no code until something names a specialization of
+# it, and an inline function none until something calls it, so a library of
+# headers (Boost.Math) or a function nothing of the library calls (Jolt's
+# `JPH::RegisterTypes()`) was wrapped through a hand-written file of explicit
+# instantiations. `[types] instantiate` names the functions; a generated unit
+# takes each one's address (Compiler.generate_instantiated_functions).
+#
+# Toolchain-free: the key's way through the config (load, save, the default,
+# forced re-discovery, the projects that refuse it), how an entry is read,
+# the unit's text, which row a line is, what each row's constant names in
+# IR, and the error text for a refused entry. test_instantiate_live.jl
+# builds test/instantiate_test.
+# =============================================================================
+
+using Test
+using RepliBuild
+using TOML
+
+const _IN = RepliBuild.Compiler
+const _INC = RepliBuild.ConfigurationManager
+
+@testset "[types] instantiate" begin
+
+    @testset "the key loads, saves, defaults to empty and survives discover(force=true)" begin
+        mktempdir() do dir
+            toml = joinpath(dir, "replibuild.toml")
+            write(toml, """
+            [project]
+            name = "inst"
+
+            [wrap]
+            language = "cpp"
+
+            [types]
+            instantiate = ["ns::f<double>", " ns::C::g(int) const "]
+            """)
+            cfg = _INC.load_config(toml)
+            @test cfg.types.instantiate == ["ns::f<double>", "ns::C::g(int) const"]
+            _INC.save_config(cfg)
+            @test TOML.parsefile(toml)["types"]["instantiate"] == ["ns::f<double>", "ns::C::g(int) const"]
+            @test _INC.load_config(toml).types.instantiate == ["ns::f<double>", "ns::C::g(int) const"]
+            write(toml, "[project]\nname = \"inst\"\n")
+            cfg0 = _INC.load_config(toml)
+            @test cfg0.types.instantiate == String[]
+            _INC.save_config(cfg0)
+            @test !haskey(get(TOML.parsefile(toml), "types", Dict()), "instantiate")
+        end
+        @test ("types", "instantiate") in RepliBuild.Discovery.PRESERVED_TOML_KEYS
+    end
+
+    @testset "a project that compiles no generated unit refuses the key at load" begin
+        mktempdir() do dir
+            toml = joinpath(dir, "replibuild.toml")
+            write(toml, """
+            [project]
+            name = "inst"
+
+            [wrap]
+            language = "c"
+
+            [types]
+            instantiate = ["f"]
+            """)
+            err = try _INC.load_config(toml); nothing catch e; sprint(showerror, e) end
+            @test err !== nothing && occursin("[types] instantiate names C++ functions", err) &&
+                  occursin("\"c\"", err)
+        end
+        mk(lang) = _INC.WrapConfig(true, :clang, lang, "", true, Dict{String,Vector{Vector{String}}}(), "",
+                                   Dict{String,Dict{String,Any}}(), String[], String[], String[], false,
+                                   String[], String[], Dict{String,String}(),
+                                   _INC.Tier1Config(false, String[], 64, false), Dict{String,String}())
+        types(entries) = _INC.TypesConfig(:warn, true, false, true, Dict{String,String}(),
+                                          String[], String[], String[], entries)
+        # A Rust project lists its generic functions in [rust] instantiate.
+        err = try _INC._check_instantiate(types(["f"]), mk(:rust), nothing, "r.toml"); nothing
+              catch e; sprint(showerror, e) end
+        @test err !== nothing && occursin("[rust] instantiate", err)
+        # Graph mode runs no generated unit.
+        err = try _INC._check_instantiate(types(["f"]), mk(:cpp), :a_graph, "g.toml"); nothing
+              catch e; sprint(showerror, e) end
+        @test err !== nothing && occursin("not applied in graph mode", err)
+        # Nothing listed: every project takes it, the config unchanged.
+        t0 = types(String[])
+        @test _INC._check_instantiate(t0, mk(:c), :a_graph, "x.toml") === t0
+        t1 = types(["f"])
+        @test _INC._check_instantiate(t1, mk(:cpp), nothing, "x.toml") === t1
+    end
+
+    @testset "an entry: the name, the parameter list, const" begin
+        p(e) = _IN._parse_instance_entry(e)
+        @test p("boost::math::tgamma<double>") == (name = "boost::math::tgamma<double>", params = nothing, isconst = false)
+        @test p("boost::math::tgamma<double>(double)") == (name = "boost::math::tgamma<double>", params = "double", isconst = false)
+        @test p("ns::C::get() const") == (name = "ns::C::get", params = "", isconst = true)
+        @test p("f(void)") == (name = "f", params = "", isconst = false)
+        # noexcept picks nothing and is dropped.
+        @test p("ns::bump(int) noexcept") == (name = "ns::bump", params = "int", isconst = false)
+        @test p("ns::C::g(int) const noexcept") == (name = "ns::C::g", params = "int", isconst = true)
+        # Parentheses inside template arguments are not a parameter list.
+        @test p("ns::Quad<double, 15>::integrate<double (*)(double)>") ==
+              (name = "ns::Quad<double, 15>::integrate<double (*)(double)>", params = nothing, isconst = false)
+        # ...and a parameter list holding a function pointer is read whole.
+        @test p("ns::Quad<double, 15>::integrate<double (*)(double)>(double (*)(double), double, double)") ==
+              (name = "ns::Quad<double, 15>::integrate<double (*)(double)>",
+               params = "double (*)(double), double, double", isconst = false)
+        # An operator's own parentheses are its name.
+        @test p("ns::C::operator()") == (name = "ns::C::operator()", params = nothing, isconst = false)
+        @test p("ns::C::operator()(int) const") == (name = "ns::C::operator()", params = "int", isconst = true)
+        # What is wrong with an entry, said.
+        @test p("   ") == "an empty entry"
+        @test p("f) const") isa String
+        @test occursin("balance", p("f(int))"))
+        @test occursin("no parameter list", p("ns::f const"))
+        @test occursin("no function name", p("(int)"))
+    end
+
+    @testset "the unit: the headers, the helper, one row per entry on its own line" begin
+        entries = Any[(e, _IN._parse_instance_entry(e)) for e in
+                      ["ns::f<double>", "ns::f<int>(int, int)", "ns::C::get() const"]]
+        text = _IN._instantiate_unit_text(["lib.hpp", "<vector>", "\"q.h\""], entries)
+        @test occursin("#include \"lib.hpp\"\n#include <vector>\n#include \"q.h\"\n", text)
+        @test occursin("template <class... A> struct instance {", text)
+        @test occursin("\nRB_INSTANCE replibuild_instance_0 = &ns::f<double>;   // ns::f<double>\n", text)
+        @test occursin("\nRB_INSTANCE replibuild_instance_1 = replibuild_force::instance<int, int>::m(&ns::f<int>);   // ns::f<int>(int, int)\n", text)
+        @test occursin("\nRB_INSTANCE replibuild_instance_2 = replibuild_force::instance<>::mc(&ns::C::get);   // ns::C::get() const\n", text)
+        rows = _IN._instance_row_of_line(text)
+        @test sort!(collect(values(rows))) == [0, 1, 2]
+        lines = split(text, '\n')
+        for (line, r) in rows
+            @test startswith(lines[line], "RB_INSTANCE replibuild_instance_$(r) = ")
+        end
+        # Nothing listed: the include block alone, which is what is compiled first.
+        @test isempty(_IN._instance_row_of_line(_IN._instantiate_unit_text(["lib.hpp"], Any[])))
+    end
+
+    @testset "what each row's constant holds, read off the IR" begin
+        mktempdir() do dir
+            ir = joinpath(dir, "u.ll")
+            write(ir, """
+            @_ZL21replibuild_instance_0 = internal constant ptr @_ZN4inst5twiceIdEET_S1_, align 8
+            @_ZL21replibuild_instance_1 = internal constant { i64, i64 } { i64 ptrtoint (ptr @_ZNK4inst3Acc5applyIPFddEEEdT_d to i64), i64 0 }, align 8
+            @_ZL21replibuild_instance_2 = internal constant { i64, i64 } { i64 1, i64 0 }, align 8
+            @_ZL22replibuild_instance_10 = internal constant ptr @"_ZN4inst9outoflineEi", align 8
+            @llvm.compiler.used = appending global [2 x ptr] [ptr @_ZL21replibuild_instance_0, ptr @_ZL21replibuild_instance_1], section "llvm.metadata"
+            define linkonce_odr hidden noundef double @_ZN4inst5twiceIdEET_S1_(double noundef %0) #0 comdat {
+            """)
+            held = _IN._instance_symbols(ir)
+            @test held[0] == ["_ZN4inst5twiceIdEET_S1_"]
+            @test held[1] == ["_ZNK4inst3Acc5applyIPFddEEEdT_d"]
+            @test held[2] == String[]                       # a virtual member: a vtable offset
+            @test held[10] == ["_ZN4inst9outoflineEi"]
+            @test length(held) == 4
+        end
+    end
+
+    @testset "a refused entry is told what is wrong and what to add" begin
+        msg(e, err) = _IN._instance_row_error(e, _IN._parse_instance_entry(e), err)
+        m = msg("ns::f<double>", "variable 'replibuild_instance_0' with type 'const auto' has incompatible initializer of type '<overloaded function type>'")
+        @test occursin("names more than one overload: add the parameter list", m) && occursin("`ns::f<double>(…)`", m)
+        m = msg("ns::C::get()", "no matching function for call to 'm'")
+        @test occursin("no overload of `ns::C::get` takes exactly ()", m) && occursin("`const` after its parameter list", m)
+        m = msg("ns::C::get() const", "no matching function for call to 'mc'")
+        @test occursin("takes exactly () const", m) && !occursin("`const` after", m)
+        m = msg("ns::C::C", "qualified reference to 'C' is a constructor name rather than a type in this context")
+        @test occursin("is a constructor", m) && occursin("[types] records", m)
+        @test occursin("is a destructor", msg("ns::C::~C", "taking the address of a destructor"))
+        m = msg("ns::nosuch", "no member named 'nosuch' in namespace 'ns'")
+        @test m == "does not compile: no member named 'nosuch' in namespace 'ns'"
+    end
+
+    @testset "the unit is not a force TU: no -fno-inline, the fingerprint unchanged" begin
+        @test _IN._is_instantiate_tu("/x/.replibuild_cache/replibuild_instantiate.cpp")
+        @test !_IN._is_generated_force_tu("/x/.replibuild_cache/replibuild_instantiate.cpp")
+        @test isempty(_IN._template_tu_compile_flags("/x/.replibuild_cache/replibuild_instantiate.cpp"))
+    end
+end
