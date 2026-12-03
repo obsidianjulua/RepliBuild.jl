@@ -65,6 +65,12 @@ struct CompileConfig
     parallel::Bool
     aot_thunks::Bool
     visibility::Symbol            # :default | :hidden
+    # Headers that DEFINE functions with external linkage and are meant for one
+    # translation unit (`[compile] header_sources`), in include order: the build
+    # compiles them, in that order, as one generated unit of their own
+    # (`Compiler.generate_header_sources`), and no other generated unit includes
+    # one. Include spellings, resolved through `include_dirs`; never rooted.
+    header_sources::Vector{String}
 end
 
 """Nested struct for [link] section"""
@@ -491,6 +497,49 @@ function load_config(toml_path::String="replibuild.toml")::RepliBuildConfig
         now()
     )
 
+    return _check_header_sources(config)
+end
+
+"""
+    _check_header_sources(config) -> config
+
+`[compile] header_sources` names headers that define functions and are
+compiled once, as a unit of their own (`Compiler.generate_header_sources`).
+Refused here: a header listed twice; a header `[wrap] shim_headers` or
+`[types] template_headers` also lists, since every generated unit includes
+those and would define its functions a second time (the same file under
+another spelling is caught at build, where the include folders are known);
+a Rust project, which cargo builds; and a graph-mode project, whose
+libraries are what its own build system compiles.
+"""
+function _check_header_sources(config::RepliBuildConfig)::RepliBuildConfig
+    units = config.compile.header_sources
+    isempty(units) && return config
+    toml = config.config_file
+    config.wrap.language === :rust &&
+        error("$toml: [compile] header_sources are C or C++ headers, and a Rust project is one crate cargo builds.")
+    config.graph === nothing ||
+        error("$toml: [compile] header_sources is not applied in graph mode: a [graph] project's libraries are " *
+              "what its own build system compiles, and RepliBuild adds no generated unit to them.")
+    spelling(h) = replace(String(strip(String(h), ['<', '>', '"', ' '])), '\\' => '/')
+    seen = Set{String}()
+    for h in units
+        n = spelling(h)
+        n in seen && error("$toml: [compile] header_sources lists `$h` twice.")
+        push!(seen, n)
+    end
+    both = String[]
+    for (key, list) in (("[wrap] shim_headers", config.wrap.shim_headers),
+                        ("[types] template_headers", config.types.template_headers))
+        for h in list
+            spelling(h) in seen && push!(both, "`$h` (also in $key)")
+        end
+    end
+    isempty(both) ||
+        error("$toml: [compile] header_sources: $(join(both, ", ")). A header source defines its functions " *
+              "and is compiled once, by itself; every generated unit includes the headers of [wrap] " *
+              "shim_headers and [types] template_headers, and would define them a second time. List it " *
+              "in [compile] header_sources only.")
     return config
 end
 
@@ -534,7 +583,7 @@ directory during `build`, and that is the root only while `root = "."`.
 function _rooted_compile_paths(c::CompileConfig, root::AbstractString)::CompileConfig
     rooted(p) = isabspath(p) ? p : normpath(joinpath(root, p))
     return CompileConfig(map(rooted, c.source_files), map(rooted, c.include_dirs),
-                         c.flags, c.defines, c.parallel, c.aot_thunks, c.visibility)
+                         c.flags, c.defines, c.parallel, c.aot_thunks, c.visibility, c.header_sources)
 end
 
 """The `[platform.<name>]` key for the running host, or `nothing` for any other OS."""
@@ -689,7 +738,8 @@ function parse_compile_config(data::Dict)::CompileConfig
         get(compile, "defines", Dict{String,String}()),
         get(compile, "parallel", true),
         get(compile, "aot_thunks", false),
-        vis
+        vis,
+        String[String(strip(h)) for h in get(compile, "header_sources", String[])]
     )
 end
 
@@ -1500,7 +1550,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         ProjectConfig(project_name, project_root, uuid4()),
         PathsConfig("src", "include", "julia", "build", ".replibuild_cache"),
         DiscoveryConfig(true, true, 10, ["build", ".git", ".cache"], true),
-        CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default),
+        CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[]),
         LinkConfig("2", false, String[], String[], false, true),
         BinaryConfig(:shared, "", false),
         WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}()),
@@ -1599,6 +1649,9 @@ function save_config(config::RepliBuildConfig)
     end
     if !isempty(config.compile.defines)
         compile_dict["defines"] = config.compile.defines
+    end
+    if !isempty(config.compile.header_sources)
+        compile_dict["header_sources"] = config.compile.header_sources
     end
     data["compile"] = compile_dict
 
@@ -1817,7 +1870,8 @@ function merge_compile_flags(config::RepliBuildConfig, additional_flags::Vector{
         config.compile.defines,
         config.compile.parallel,
         config.compile.aot_thunks,
-        config.compile.visibility
+        config.compile.visibility,
+        config.compile.header_sources
     )
 
     return RepliBuildConfig(
@@ -1841,7 +1895,8 @@ function with_source_files(config::RepliBuildConfig, source_files::Vector{String
         config.compile.defines,
         config.compile.parallel,
         config.compile.aot_thunks,
-        config.compile.visibility
+        config.compile.visibility,
+        config.compile.header_sources
     )
 
     return RepliBuildConfig(
@@ -1869,7 +1924,8 @@ function with_aot_thunks(config::RepliBuildConfig, enabled::Bool)::RepliBuildCon
         config.compile.defines,
         config.compile.parallel,
         enabled,
-        config.compile.visibility
+        config.compile.visibility,
+        config.compile.header_sources
     )
     return RepliBuildConfig(
         config.project, config.paths, config.discovery,
@@ -1889,7 +1945,8 @@ function with_include_dirs(config::RepliBuildConfig, include_dirs::Vector{String
         config.compile.defines,
         config.compile.parallel,
         config.compile.aot_thunks,
-        config.compile.visibility
+        config.compile.visibility,
+        config.compile.header_sources
     )
 
     return RepliBuildConfig(
@@ -1915,7 +1972,8 @@ function with_discovery_results(config::RepliBuildConfig;
         config.compile.defines,
         config.compile.parallel,
         config.compile.aot_thunks,
-        config.compile.visibility
+        config.compile.visibility,
+        config.compile.header_sources
     )
 
     return RepliBuildConfig(

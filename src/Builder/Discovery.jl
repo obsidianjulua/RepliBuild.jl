@@ -98,6 +98,11 @@ const PRESERVED_TOML_KEYS = [
     # re-discovery would otherwise silently reset the package's API surface to the
     # historical default — the stl_test `[types].templates` class exactly.
     ("compile", "visibility"),
+    # Headers that define the library's functions and are compiled once, by
+    # themselves. A scan finds the header, not that it is an implementation
+    # file nothing of the library compiles: lost, its functions leave the
+    # library.
+    ("compile", "header_sources"),
     # Per-host overrides (ConfigurationManager.apply_platform_overlay). A scan
     # runs on one host and cannot know what the other one needs.
     ("platform", "linux"),
@@ -675,7 +680,8 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         Dict{String,String}(),                   # defines
         true,                                    # parallel
         false,                                   # aot_thunks
-        :default                                 # visibility
+        :default,                                # visibility
+        String[]                                 # header_sources
     )
 
     link_config = ConfigurationManager.LinkConfig(

@@ -46,7 +46,7 @@
 module VisibilityProbe
 
 using ..ConfigurationManager
-using ..Compiler: _clang_for_c_bucket, generate_macro_shims, _is_vtable_only
+using ..Compiler: _clang_for_c_bucket, generate_macro_shims, generate_header_sources, _is_vtable_only
 using ..DependencyResolver
 import .._read_json
 
@@ -179,7 +179,10 @@ function visibility_probe(toml_path::AbstractString; metadata::Union{Nothing,Str
         # `[wrap.macros]` constants survive a hidden build. Probe the same source set
         # the build compiles or every shim reads as a function the flag would drop,
         # which is a false positive in the one list a human is meant to act on.
-        sources = generate_macro_shims(config, ConfigurationManager.get_source_files(config))
+        # The same holds for the `[compile] header_sources` unit: its functions are
+        # the library's, compiled under the same visibility.
+        sources = generate_macro_shims(config, generate_header_sources(config,
+                                                                     ConfigurationManager.get_source_files(config)))
         sources = filter(sources) do s
             endswith(s, ".c") || endswith(s, ".cpp") ||
                 endswith(s, ".cc") || endswith(s, ".cxx")

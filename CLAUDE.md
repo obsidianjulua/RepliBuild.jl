@@ -1034,6 +1034,20 @@ the test named when you touch the area.
 
   (`test_forced_unit_definitions.jl`, devtests
   `test_defining_headers_live.jl`.)
+- **A header `[compile] header_sources` names is compiled once, by itself,
+  and included by no other generated unit** (2026-12-02,
+  `generate_header_sources`). Such a header defines functions with external
+  linkage (Clipper2's `clipper.export.h`); the build writes
+  `replibuild_header_sources.<c|cpp>` including the entries in order and
+  compiles it in the first pass with the project's flags. Known up front, so
+  the after-the-fact repair above never has to find it: `[wrap]
+  shim_headers` and `[types] template_headers` may not list one (by
+  spelling at load, `_check_header_sources`; by file at build,
+  `_header_source_overlap`), and the forced and ownership units take it out of
+  every row's headers (`_is_header_source`), a forced row left with none
+  skipped with that reason. A new generated unit that includes a record's
+  `decl_files` filters them the same way. (`test_header_sources.jl`, devtests
+  `test_header_sources_live.jl`.)
 - **A call that leaves default arguments out is a function the forced unit
   compiles** (2026-11-15, `_default_argument_plan`). A default exists only in
   the header (no `DW_AT_default_value` from clang, and the mangled name

@@ -28,6 +28,7 @@ folder holding `replibuild.toml` unless they are absolute.
 | `defines` | none | A table: `NAME = "value"` becomes `-DNAME=value`. For a define with no value, put `-DNAME` in `flags`. |
 | `include_dirs` | written by `discover` | Folders to search for headers. Added automatically: a git or archive dependency's top folder, `include/` and `src/`; a local dependency's folder and `include/`. |
 | `source_files` | written by `discover` | The project's own files to compile, one by one. `build` does not search the project folder: a file not listed is not compiled. A dependency's files are **added** to these. Each listed file must exist. |
+| `header_sources` | none | Headers that **define** functions of the library and are meant to be compiled by exactly one file, which none of the library's own files is: an API written in a header (`"clipper2/clipper.export.h"`). Written as in an `#include`, in include order: a header they need goes first. The build compiles them once, together, with these flags. A header listed here may not also be in `[wrap] shim_headers` or `[types] template_headers`, and one that does not compile in its place stops the build naming it. Not in graph mode, where it is an error. |
 | `visibility` | `"default"` | `"hidden"` wraps only the functions the library marks as public. Check with the probe first: [Leaving things out](toml.md#Leaving-things-out). Any other value is an error. |
 | `parallel` | `true` | Compile files in parallel. |
 | `aot_thunks` | `false` | C++: have `wrap` compile the wrapper's C++ call stubs into a second library, `lib<name>_thunks.so`, instead of compiling them each time the wrapper loads. Faster loading; one more file to ship. |
@@ -171,8 +172,9 @@ from CMake.
 
 An unknown key or a wrong type in `[graph]` is an error. In a graph project
 `[compile]`, `[types]` and the `[wrap]` keys other than `module_name` do not
-apply: flags come from CMake. `[types] instantiate` is an error there: the
-libraries are what CMake builds, and nothing is added to them.
+apply: flags come from CMake. `[types] instantiate` and `[compile]
+header_sources` are an error there: the libraries are what CMake builds, and
+nothing is added to them.
 
 ## `[rust]`
 

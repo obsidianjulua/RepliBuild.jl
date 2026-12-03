@@ -50,6 +50,7 @@ Read the library's public headers and its build files (`CMakeLists.txt`,
 | Does it use `sin`, threads, `dlopen`, or another library? | `[link]` | [Libraries it links](#Libraries-it-links) |
 | Is part of the API `#define`d? | `[wrap.macros]` | [Macros](#Macros) |
 | Are there `static inline` functions, or is it a single-header library? | `[wrap.macros]`, `shim_defines` | [Code that lives in headers](#Code-that-lives-in-headers) |
+| Does a header define functions that none of the library's files includes? | `[compile] header_sources` | [Code that lives in headers](#Code-that-lives-in-headers) |
 | Are there functions ending in `...`? | `[wrap.varargs]` | [Variadic functions](#Variadic-functions) |
 | Does a function return a `char*` the caller must free? | `[wrap.cstring_owned]` | [Strings the caller must free](#Strings-the-caller-must-free) |
 | Do structs or classes come out empty? | `-fstandalone-debug` | [Types declared only in headers](#Types-declared-only-in-headers) |
@@ -340,7 +341,7 @@ ret = "int"
 
 ## Code that lives in headers
 
-Three cases, in rising order of work. [Header-only libraries](header-only.md)
+Four cases, in rising order of work. [Header-only libraries](header-only.md)
 covers all of them in full.
 
 **A single-header library** in the stb style, whose implementation is compiled
@@ -362,6 +363,30 @@ implementation is compiled more than once, and the link fails.
 **C++ functions defined inside a class** need nothing. RepliBuild compiles them
 in itself, provided the class is fully described
 ([Types declared only in headers](#Types-declared-only-in-headers)).
+
+**A header that defines functions**, not `inline`, and that none of the
+library's own files includes: an API written in a header, meant to be
+compiled by one file. List it, after any header it needs:
+
+```toml
+[compile]
+header_sources = ["geo/geo.h", "geo/geo_api.h"]   # geo.h first: geo_api.h uses it
+```
+
+```julia
+Geo.geo_dist(Geo.geo_pt(0, 0), Geo.geo_pt(3, 4))   # 5.0
+```
+
+The build compiles the listed headers once, in that order, as one file of
+their own, with the project's flags. A header listed here cannot also be in
+`[wrap] shim_headers` or `[types] template_headers`: those are included by
+the files RepliBuild generates, and the functions would be defined twice. A
+header that does not compile in its place stops the build:
+
+```
+[compile] header_sources: `geo/geo_api.h` does not compile: …/geo_api.h:2:17: error: unknown type name 'geo_pt'
+The headers are included in the order listed, with [compile]'s flags and include folders: list first a header that declares what a later one uses.
+```
 
 ## Variadic functions
 
@@ -695,7 +720,7 @@ other name is an error.
 
 | Needs `build`, then `wrap` | Needs only `wrap` |
 |:---------------------------|:------------------|
-| `[compile]`: flags, defines, include folders, `visibility`, `source_files` | `[wrap] exclude_symbols` |
+| `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
 | `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
 | `[dependencies]` | `[wrap.varargs]` |
 | `[types] templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |

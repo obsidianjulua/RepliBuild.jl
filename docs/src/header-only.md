@@ -11,6 +11,7 @@ How depends on how the header delivers its code.
 | The header has | Add | Section |
 |:---------------|:----|:--------|
 | An implementation behind a macro (the stb style) | `[wrap] shim_defines` | [An implementation section](#An-implementation-section) |
+| Functions defined in a header no source file includes | `[compile] header_sources` | [A header that defines functions](#A-header-that-defines-functions) |
 | `static inline` C functions | `[wrap.macros]` entries | [static inline functions](#static-inline-functions) |
 | C `inline` functions that are not `static` | One declaration in a `.c` file | [C inline functions](#C-inline-functions) |
 | C++ class templates | `[types] templates` | [C++ templates](#C-templates) |
@@ -76,6 +77,23 @@ A file of your own does the same job, if you prefer one:
 This brings in the functions of the implementation section. The header's
 `static inline` functions and macros are still missing, and nothing reports
 them: see the next section.
+
+## A header that defines functions
+
+Some libraries write part of their API as ordinary (not `inline`) function
+definitions in a header that is meant to be compiled by one file, and none of
+the library's own files is that file. List the header in `[compile]
+header_sources`, after any header it needs:
+
+```toml
+[compile]
+header_sources = ["geo/geo.h", "geo/geo_api.h"]   # geo.h first: geo_api.h uses it
+```
+
+RepliBuild writes one source file including them in that order and compiles
+it with the rest of the library. The header is then included by nothing
+else RepliBuild generates, so its functions are defined once. It cannot also
+be in `[wrap] shim_headers` or `[types] template_headers`.
 
 ## static inline functions
 
@@ -273,5 +291,6 @@ Each `use` after an edit rebuilds in a few seconds and returns a fresh module
 The source files RepliBuild writes for these recipes are in
 `.replibuild_cache/` inside the project: `replibuild_shims.c` (or `.cpp`) for
 `[wrap.macros]` and `shim_defines`, `replibuild_templates.cpp` for
-`[types] templates`, and `replibuild_instantiate.cpp` for `[types]
-instantiate`. Open them to see exactly what was compiled.
+`[types] templates`, `replibuild_instantiate.cpp` for `[types]
+instantiate`, and `replibuild_header_sources.c` (or `.cpp`) for `[compile]
+header_sources`. Open them to see exactly what was compiled.
