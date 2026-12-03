@@ -1260,4 +1260,317 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
         @test mk["c_type"] == "int" && st["c_type"] == "int"
     end
 
+
+    @testset "a function keeps its parameters around a nested subprogram" begin
+        # A function's DIE can hold another subprogram: the `operator()` of a
+        # lambda's closure class, a member of a local class. Where the local
+        # type sits among the function's children is the compiler's choice.
+        # For one that is a template argument (a lambda handed to
+        # `std::thread`, a local class in `Holder<Local>`), clang 21 and 22
+        # write it in FRONT of the formal parameters and clang 23 after them:
+        #
+        #   namespace lam {
+        #   double local_in_template(const Item &item, double bias) {
+        #       struct Local { double b; double go(const Item &) const; };
+        #       Holder<Local> h{Local{bias}}; ... }
+        #   int Box::apply(int x, int y) const {
+        #       std::thread t([this] { ... }); ... } }
+        #
+        # The parser had one function open at a time, so the nested subprogram
+        # ended the enclosing one, and parameters after it belonged to
+        # nothing: the function was then described from its demangled name
+        # (CI's LLVM 22 cells, 2026-12-03). The shapes below are cut from
+        # `readelf --debug-dump=info` of that source built with clang 21.1.8
+        # and 23.1.5; every case is parsed in both orders and must not differ.
+        local_class = """
+         <3><35>: Abbrev Number: 4 (DW_TAG_structure_type)
+            <36>   DW_AT_calling_convention: 5	(pass by value)
+            <37>   DW_AT_name        : Local
+            <38>   DW_AT_byte_size   : 8
+         <4><3b>: Abbrev Number: 5 (DW_TAG_member)
+            <3c>   DW_AT_name        : b
+            <3d>   DW_AT_type        : <0x1f2>
+            <43>   DW_AT_data_member_location: 0
+         <4><44>: Abbrev Number: 6 (DW_TAG_subprogram)
+            <45>   DW_AT_name        : go
+            <48>   DW_AT_type        : <0x1f2>
+            <4c>   DW_AT_declaration : 1
+         <5><4c>: Abbrev Number: 7 (DW_TAG_formal_parameter)
+            <4d>   DW_AT_type        : <0x1f6>
+            <51>   DW_AT_artificial  : 1
+         <5><51>: Abbrev Number: 8 (DW_TAG_formal_parameter)
+            <52>   DW_AT_type        : <0x200>
+         <5><56>: Abbrev Number: 0
+         <4><57>: Abbrev Number: 0
+        """
+        item_param = """
+         <3><58>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <59>   DW_AT_location    : 2 byte block: 91 78 	(DW_OP_fbreg: -8)
+            <5c>   DW_AT_name        : item
+            <5f>   DW_AT_type        : <0x200>
+        """
+        bias_param = """
+         <3><63>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <64>   DW_AT_location    : 2 byte block: 91 70 	(DW_OP_fbreg: -16)
+            <67>   DW_AT_name        : bias
+            <6a>   DW_AT_type        : <0x1f2>
+        """
+        # A second local type, so parameters can sit between two of them.
+        closure = """
+         <3><a0>: Abbrev Number: 11 (DW_TAG_class_type)
+            <a1>   DW_AT_calling_convention: 5	(pass by value)
+            <a2>   DW_AT_byte_size   : 8
+         <4><a4>: Abbrev Number: 5 (DW_TAG_member)
+            <a5>   DW_AT_name        : bias
+            <a6>   DW_AT_type        : <0x1f2>
+            <a7>   DW_AT_data_member_location: 0
+         <4><a8>: Abbrev Number: 12 (DW_TAG_subprogram)
+            <a9>   DW_AT_name        : operator()
+            <aa>   DW_AT_type        : <0x1ee>
+            <ab>   DW_AT_declaration : 1
+         <5><ac>: Abbrev Number: 7 (DW_TAG_formal_parameter)
+            <ad>   DW_AT_type        : <0x1f6>
+            <ae>   DW_AT_artificial  : 1
+         <5><af>: Abbrev Number: 8 (DW_TAG_formal_parameter)
+            <b0>   DW_AT_type        : <0x1ee>
+         <5><b1>: Abbrev Number: 8 (DW_TAG_formal_parameter)
+            <b2>   DW_AT_type        : <0x1ee>
+         <5><b3>: Abbrev Number: 0
+         <4><b4>: Abbrev Number: 0
+        """
+        varargs = """
+         <3><6c>: Abbrev Number: 13 (DW_TAG_unspecified_parameters)
+        """
+        types = """
+         <2><7a>: Abbrev Number: 4 (DW_TAG_structure_type)
+            <7c>   DW_AT_name        : Item
+            <7d>   DW_AT_byte_size   : 16
+         <3><80>: Abbrev Number: 5 (DW_TAG_member)
+            <81>   DW_AT_name        : id
+            <82>   DW_AT_type        : <0x1ee>
+            <83>   DW_AT_data_member_location: 0
+         <3><89>: Abbrev Number: 5 (DW_TAG_member)
+            <8a>   DW_AT_name        : w
+            <8b>   DW_AT_type        : <0x1f2>
+            <8c>   DW_AT_data_member_location: 8
+         <3><92>: Abbrev Number: 0
+         <2><93>: Abbrev Number: 0
+         <1><1ee>: Abbrev Number: 15 (DW_TAG_base_type)
+            <1ef>   DW_AT_name        : int
+            <1f0>   DW_AT_encoding    : 5	(signed)
+            <1f1>   DW_AT_byte_size   : 4
+         <1><1f2>: Abbrev Number: 15 (DW_TAG_base_type)
+            <1f3>   DW_AT_name        : double
+            <1f4>   DW_AT_encoding    : 4	(float)
+            <1f5>   DW_AT_byte_size   : 8
+         <1><1f6>: Abbrev Number: 16 (DW_TAG_pointer_type)
+            <1f7>   DW_AT_type        : <0x1fb>
+         <1><1fb>: Abbrev Number: 17 (DW_TAG_const_type)
+            <1fc>   DW_AT_type        : <0x35>
+         <1><200>: Abbrev Number: 18 (DW_TAG_reference_type)
+            <201>   DW_AT_type        : <0x205>
+         <1><205>: Abbrev Number: 17 (DW_TAG_const_type)
+            <206>   DW_AT_type        : <0x7a>
+         <1><20a>: Abbrev Number: 0
+        """
+        # `children` is the function's child DIEs in the order a compiler
+        # wrote them; `closed = false` ends the dump inside the function.
+        function free_function(children...; closed = true)
+            head = """
+             <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)
+                <c>   DW_AT_producer    : clang version 21.1.8
+             <1><23>: Abbrev Number: 2 (DW_TAG_namespace)
+                <24>   DW_AT_name        : lam
+             <2><25>: Abbrev Number: 3 (DW_TAG_subprogram)
+                <26>   DW_AT_low_pc      : 0x1160
+                <27>   DW_AT_high_pc     : 0x49
+                <2d>   DW_AT_linkage_name: _ZN3lam17local_in_templateERKNS_4ItemEd
+                <2e>   DW_AT_name        : local_in_template
+                <31>   DW_AT_type        : <0x1f2>
+                <35>   DW_AT_external    : 1
+            """
+            tail = """
+             <3><6e>: Abbrev Number: 10 (DW_TAG_variable)
+                <72>   DW_AT_name        : h
+                <75>   DW_AT_type        : <0x1f2>
+             <3><79>: Abbrev Number: 0
+            """
+            return closed ? string(head, children..., tail, types) : string(head, children...)
+        end
+        key = "_ZN3lam17local_in_templateERKNS_4ItemEd"
+        named(rt, k) = [(p["name"], p["c_type"], p["position"]) for p in rt[k]["parameters"]]
+        want = [("item", "const Item&", 0), ("bias", "double", 1)]
+
+        # The order clang 23 writes is what the parser always read right.
+        after = DWARF_COMPILER.parse_dwarf_dump(free_function(item_param, bias_param, local_class))
+        @test named(after[1], key) == want
+        @test after[1][key]["c_type"] == "double"
+
+        # Every position of the local types among the parameters. A function
+        # is named with the parameters in its symbol's order, whatever came
+        # between them.
+        orders = ("local class first" => (local_class, item_param, bias_param),
+                  "local class between" => (item_param, local_class, bias_param),
+                  "two local types first" => (closure, local_class, item_param, bias_param),
+                  "a local type around each" => (closure, item_param, local_class, bias_param))
+        checked = 0
+        for (label, children) in orders
+            tables = DWARF_COMPILER.parse_dwarf_dump(free_function(children...))
+            rt = tables[1]
+            @test (label, named(rt, key)) == (label, want)
+            # The function is the same entry whichever order it was read in...
+            @test (label, rt[key]) == (label, after[1][key])
+            # ...and the nested member is still read as its own function: the
+            # receiver and one parameter, none of the enclosing function's.
+            @test (label, [p["name"] for p in rt["go"]["parameters"]]) == (label, ["this", "arg1"])
+            @test (label, rt["go"]["c_type"]) == (label, "double")
+            # The local type's own members stay its own.
+            @test (label, [m["name"] for m in tables[2]["Local"]["members"]]) == (label, ["b"])
+            checked += 1
+        end
+        @test checked == length(orders)
+        # A second nested member does not take the first one's parameters.
+        both = DWARF_COMPILER.parse_dwarf_dump(free_function(closure, item_param, local_class, bias_param))[1]
+        @test [p["name"] for p in both["operator()"]["parameters"]] == ["this", "arg1", "arg2"]
+
+        # `...` written after a local type still marks the enclosing function.
+        va = DWARF_COMPILER.parse_dwarf_dump(free_function(local_class, item_param, bias_param, varargs))[1]
+        @test named(va, key) == want
+        @test get(va[key], "is_vararg", false) == true
+        @test get(va["go"], "is_vararg", false) == false
+
+        # A dump that ends inside the nested member closes both functions.
+        cut = DWARF_COMPILER.parse_dwarf_dump(free_function(item_param, bias_param, local_class; closed = false))[1]
+        @test [p["name"] for p in cut[key]["parameters"]] == ["item", "bias"]
+        @test haskey(cut, "go")
+
+        # A member function's definition: `this` and the object pointer are
+        # the definition's own facts, read on either side of the closure.
+        function member_definition(children...)
+            return string("""
+             <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)
+                <c>   DW_AT_producer    : clang version 21.1.8
+             <1><23>: Abbrev Number: 2 (DW_TAG_namespace)
+                <24>   DW_AT_name        : lam
+             <2><300>: Abbrev Number: 4 (DW_TAG_structure_type)
+                <301>   DW_AT_name        : Box
+                <302>   DW_AT_byte_size   : 4
+             <3><304>: Abbrev Number: 5 (DW_TAG_member)
+                <305>   DW_AT_name        : v
+                <306>   DW_AT_type        : <0x1ee>
+                <307>   DW_AT_data_member_location: 0
+             <3><310>: Abbrev Number: 14 (DW_TAG_subprogram)
+                <311>   DW_AT_linkage_name: _ZNK3lam3Box5applyEii
+                <312>   DW_AT_name        : apply
+                <313>   DW_AT_type        : <0x1ee>
+                <314>   DW_AT_declaration : 1
+                <315>   DW_AT_external    : 1
+             <4><318>: Abbrev Number: 7 (DW_TAG_formal_parameter)
+                <319>   DW_AT_type        : <0x330>
+                <31a>   DW_AT_artificial  : 1
+             <4><31b>: Abbrev Number: 8 (DW_TAG_formal_parameter)
+                <31c>   DW_AT_type        : <0x1ee>
+             <4><31d>: Abbrev Number: 8 (DW_TAG_formal_parameter)
+                <31e>   DW_AT_type        : <0x1ee>
+             <4><31f>: Abbrev Number: 0
+             <3><320>: Abbrev Number: 0
+             <2><321>: Abbrev Number: 0
+             <1><330>: Abbrev Number: 16 (DW_TAG_pointer_type)
+                <331>   DW_AT_type        : <0x300>
+             <1><340>: Abbrev Number: 21 (DW_TAG_subprogram)
+                <341>   DW_AT_low_pc      : 0x1200
+                <342>   DW_AT_high_pc     : 0x40
+                <343>   DW_AT_object_pointer: <0x350>
+                <344>   DW_AT_specification: <0x310>
+            """, children..., """
+             <2><370>: Abbrev Number: 0
+            """, types)
+        end
+        this_param = """
+         <2><350>: Abbrev Number: 20 (DW_TAG_formal_parameter)
+            <351>   DW_AT_name        : this
+            <352>   DW_AT_type        : <0x330>
+            <353>   DW_AT_artificial  : 1
+        """
+        xy_params = """
+         <2><358>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <359>   DW_AT_name        : x
+            <35a>   DW_AT_type        : <0x1ee>
+         <2><360>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <361>   DW_AT_name        : y
+            <362>   DW_AT_type        : <0x1ee>
+        """
+        # The closure one level up, as a child of a depth-1 definition.
+        member_closure = replace(closure, r"<5><" => "<4><", r"<4><" => "<3><", r"<3><" => "<2><")
+        @test occursin("<2><a0>", member_closure) && occursin("<4><ac>", member_closure)
+        mkey = "_ZNK3lam3Box5applyEii"
+        member_orders = ("closure last" => (this_param, xy_params, member_closure),
+                         "closure first" => (member_closure, this_param, xy_params),
+                         "closure after this" => (this_param, member_closure, xy_params))
+        mchecked = 0
+        for (label, children) in member_orders
+            rt = DWARF_COMPILER.parse_dwarf_dump(member_definition(children...))[1]
+            @test (label, [p["name"] for p in rt[mkey]["parameters"]]) == (label, ["this", "x", "y"])
+            @test (label, get(rt[mkey], "has_object_pointer", :absent)) == (label, true)
+            @test (label, rt[mkey]["c_type"]) == (label, "int")
+            mchecked += 1
+        end
+        @test mchecked == length(member_orders)
+
+        # Nesting two deep: each function gets the parameters at its own depth.
+        deep = """
+         <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)
+            <c>   DW_AT_producer    : clang version 21.1.8
+         <1><20>: Abbrev Number: 3 (DW_TAG_subprogram)
+            <21>   DW_AT_low_pc      : 0x1000
+            <22>   DW_AT_linkage_name: outer_fn
+            <23>   DW_AT_name        : outer_fn
+            <24>   DW_AT_type        : <0x1ee>
+         <2><30>: Abbrev Number: 11 (DW_TAG_class_type)
+            <31>   DW_AT_byte_size   : 1
+         <3><34>: Abbrev Number: 12 (DW_TAG_subprogram)
+            <35>   DW_AT_linkage_name: middle_fn
+            <36>   DW_AT_name        : middle_fn
+            <37>   DW_AT_type        : <0x1ee>
+            <38>   DW_AT_declaration : 1
+         <4><40>: Abbrev Number: 11 (DW_TAG_class_type)
+            <41>   DW_AT_byte_size   : 1
+         <5><44>: Abbrev Number: 12 (DW_TAG_subprogram)
+            <45>   DW_AT_linkage_name: inner_fn
+            <46>   DW_AT_name        : inner_fn
+            <47>   DW_AT_declaration : 1
+         <6><50>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <51>   DW_AT_name        : i1
+            <52>   DW_AT_type        : <0x1ee>
+         <6><54>: Abbrev Number: 0
+         <5><55>: Abbrev Number: 0
+         <4><58>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <59>   DW_AT_name        : m1
+            <5a>   DW_AT_type        : <0x1f2>
+         <4><5c>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <5d>   DW_AT_name        : m2
+            <5e>   DW_AT_type        : <0x1ee>
+         <4><60>: Abbrev Number: 0
+         <3><61>: Abbrev Number: 0
+         <2><64>: Abbrev Number: 9 (DW_TAG_formal_parameter)
+            <65>   DW_AT_name        : o1
+            <66>   DW_AT_type        : <0x1f2>
+         <2><68>: Abbrev Number: 0
+         <1><1ee>: Abbrev Number: 15 (DW_TAG_base_type)
+            <1ef>   DW_AT_name        : int
+            <1f0>   DW_AT_encoding    : 5	(signed)
+            <1f1>   DW_AT_byte_size   : 4
+         <1><1f2>: Abbrev Number: 15 (DW_TAG_base_type)
+            <1f3>   DW_AT_name        : double
+            <1f4>   DW_AT_encoding    : 4	(float)
+            <1f5>   DW_AT_byte_size   : 8
+         <1><20a>: Abbrev Number: 0
+        """
+        rt = DWARF_COMPILER.parse_dwarf_dump(deep)[1]
+        @test named(rt, "inner_fn") == [("i1", "int", 0)]
+        @test named(rt, "middle_fn") == [("m1", "double", 0), ("m2", "int", 1)]
+        @test named(rt, "outer_fn") == [("o1", "double", 0)]
+        @test rt["inner_fn"]["c_type"] == "void" && rt["outer_fn"]["c_type"] == "int"
+    end
+
 end
