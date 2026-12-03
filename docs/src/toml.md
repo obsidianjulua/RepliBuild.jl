@@ -54,6 +54,7 @@ Read the library's public headers and its build files (`CMakeLists.txt`,
 | Does a function return a `char*` the caller must free? | `[wrap.cstring_owned]` | [Strings the caller must free](#Strings-the-caller-must-free) |
 | Do structs or classes come out empty? | `-fstandalone-debug` | [Types declared only in headers](#Types-declared-only-in-headers) |
 | C++: do you want `std::vector`, `std::map`, or a library template? | `[types] templates` | [C++ templates and containers](#C-templates-and-containers) |
+| C++: are function templates, or inline functions nothing calls, missing? | `[types] instantiate` | [C++ functions only the headers define](#C-functions-only-the-headers-define) |
 | Does the wrapper carry internal functions or types? | `visibility`, `exclude_symbols`, `surface_types_only` | [Leaving things out](#Leaving-things-out) |
 | Is a name unusable? | `[wrap.rename]` | [Names](#Names) |
 | Must one recipe work on Linux and Windows? | `[platform.*]` | [Linux and Windows in one file](#Linux-and-Windows-in-one-file) |
@@ -491,8 +492,8 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   collections ([Call the wrapper](calling.md#Containers)). Any other template
   is compiled so its type exists in the wrapper, with no constructor.
   `std::vector<bool>` is one of those: it stores bits, not `bool`s.
-- A function template cannot be listed here
-  ([Header-only libraries](header-only.md#C:-a-keep-file)).
+- A function template cannot be listed here: it goes in
+  [`[types] instantiate`](#C-functions-only-the-headers-define).
 
 A library whose API uses no templates needs none of this. Functions that take
 or return `std::string` work without an entry.
@@ -500,6 +501,54 @@ or return `std::string` work without an entry.
 **If you leave it out.** The type is missing, or there is no way to create one
 from Julia. An entry that produces nothing is reported by `build` as a warning
 naming it.
+
+## C++ functions only the headers define
+
+**How to tell.** A function you can see in a header is not in the wrapper,
+and it is a function template (`biggest<T>`), a member function template, a
+member of a class template, or an inline function that nothing in the library
+calls. Such a function is compiled only where something uses it, and in a
+header-only library nothing does.
+
+Name each one, as C++ spells it, without the return type:
+
+```toml
+[types]
+template_headers = ["hol.hpp"]
+instantiate = [
+    "hol::twice",                             # an inline function nothing calls
+    "hol::biggest<double>(double, double)",   # one of two overloads: its parameter list
+    "hol::Meter::as<int>",                    # a member function template
+]
+```
+
+```julia
+Hol.hol_twice(21)                         # 42
+Hol.hol_biggest_double(1.5, 2.5)          # 2.5
+Hol.hol_Meter_as_int(Ref(Hol.Meter(7.9))) # 7
+```
+
+- The headers come from `[wrap] shim_headers`, then `template_headers`, in
+  that order.
+- Where the name is several functions (overloads, or a template with more
+  than one form), add the parameter list of the one you mean, written as the
+  header declares it: `const double&`, not `double`. A `const` member function
+  has `const` after the list: `"hol::Meter::get() const"`. The names `nm -C`
+  prints for a library are this spelling, minus the return type.
+- The functions are in the library even under
+  `visibility = "hidden"` ([Leaving things out](#Leaving-things-out)).
+- Constructors are not entries. A class's constructors written in the header
+  are compiled for you once the class is fully described
+  ([Types declared only in headers](#Types-declared-only-in-headers)).
+
+**If you leave it out.** The function is missing from the wrapper, with no
+message. An entry the build cannot compile from those headers stops the build
+with an error naming it and saying what is wrong:
+
+```
+[types] instantiate: 1 entry cannot be emitted:
+  hol::biggest<double>: names more than one overload: add the parameter list of the one meant, as C++ declares it (`hol::biggest<double>(…)`, with `const` after it for a const member function)
+```
 
 ## Leaving things out
 
@@ -649,7 +698,7 @@ other name is an error.
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files` | `[wrap] exclude_symbols` |
 | `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
 | `[dependencies]` | `[wrap.varargs]` |
-| `[types] templates`, `template_headers`, `records` | `[wrap.cstring_owned]` |
+| `[types] templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |
 
 Running `build` when nothing it reads has changed costs almost nothing, so when

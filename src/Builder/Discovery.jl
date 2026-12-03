@@ -59,6 +59,10 @@ const PRESERVED_TOML_KEYS = [
     ("types", "templates"),
     ("types", "template_headers"),
     ("types", "records"),
+    # Which functions the build emits from the headers: a judgement about the
+    # API (a template's instantiation, an inline function nothing calls) that
+    # no scan of the sources can make. Lost, the functions leave the wrapper.
+    ("types", "instantiate"),
     ("wrap", "varargs"),
     ("wrap", "macros"),
     ("wrap", "shim_headers"),
@@ -731,7 +735,8 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         Dict{String,String}(),                   # custom_mappings
         String[],                                # templates
         String[],                                # template_headers
-        String[]                                 # records
+        String[],                                # records
+        String[]                                 # instantiate
     )
 
     dependencies_config = ConfigurationManager.DependenciesConfig(

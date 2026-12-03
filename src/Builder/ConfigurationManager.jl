@@ -372,6 +372,7 @@ struct TypesConfig
     templates::Vector{String}             # C++ templates to explicitly instantiate
     template_headers::Vector{String}      # Headers required to instantiate the templates
     records::Vector{String}               # Header-only classes no library source mentions, to make visible
+    instantiate::Vector{String}           # Functions the build emits from the headers (`Compiler.generate_instantiated_functions`)
 end
 
 """
@@ -482,7 +483,7 @@ function load_config(toml_path::String="replibuild.toml")::RepliBuildConfig
         parse_workflow_config(data),
         parse_cache_config(data),
         dependencies_config,
-        parse_types_config(data),
+        _check_instantiate(parse_types_config(data), wrap_config, graph_config, toml_path),
         ingest_config,
         graph_config,
         rust_config,
@@ -491,6 +492,30 @@ function load_config(toml_path::String="replibuild.toml")::RepliBuildConfig
     )
 
     return config
+end
+
+"""
+    _check_instantiate(types, wrap, graph, toml_path) -> types
+
+`[types] instantiate` names C++ functions a generated unit emits
+(`Compiler.generate_instantiated_functions`), so a project that compiles no
+such unit refuses it here instead of ignoring it: a C project, a Rust
+project (its generic functions are listed in `[rust] instantiate`), and a
+graph-mode project, whose libraries are what the project's own build system
+compiles and which runs none of the generated units.
+"""
+function _check_instantiate(types::TypesConfig, wrap::WrapConfig, graph, toml_path::AbstractString)::TypesConfig
+    isempty(types.instantiate) && return types
+    wrap.language === :rust &&
+        error("$toml_path: [types] instantiate names C++ functions. A Rust project lists the generic " *
+              "functions to wrap in [rust] instantiate.")
+    wrap.language === :cpp ||
+        error("$toml_path: [types] instantiate names C++ functions, and [wrap] language is " *
+              "$(repr(string(wrap.language))).")
+    graph === nothing ||
+        error("$toml_path: [types] instantiate is not applied in graph mode: a [graph] project's libraries " *
+              "are what its own build system compiles, and RepliBuild adds no generated unit to them.")
+    return types
 end
 
 """
@@ -1109,7 +1134,8 @@ function parse_types_config(data::Dict)::TypesConfig
         custom_mappings,
         templates,
         template_headers,
-        String[String(r) for r in get(types, "records", String[])]
+        String[String(r) for r in get(types, "records", String[])],
+        String[String(strip(f)) for f in get(types, "instantiate", String[])]
     )
 end
 
@@ -1482,7 +1508,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         WorkflowConfig([:discover, :compile, :link, :binary, :wrap]),
         CacheConfig(true, ".replibuild_cache"),
         DependenciesConfig(Dict{String, DependencyItem}()),
-        TypesConfig(:warn, true, false, true, Dict{String,String}(), String[], String[], String[]),
+        TypesConfig(:warn, true, false, true, Dict{String,String}(), String[], String[], String[], String[]),
         nothing,  # ingest: source-build mode by default
         nothing,  # graph: one library by default
         nothing,  # rust: a C or C++ project by default
@@ -1719,6 +1745,9 @@ function save_config(config::RepliBuildConfig)
     end
     if !isempty(config.types.records)
         types_dict["records"] = config.types.records
+    end
+    if !isempty(config.types.instantiate)
+        types_dict["instantiate"] = config.types.instantiate
     end
     data["types"] = types_dict
 

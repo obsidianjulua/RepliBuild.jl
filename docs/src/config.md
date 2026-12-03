@@ -123,6 +123,7 @@ be a Julia type.
 | `templates` | none | C++ template instantiations to compile in: `"std::vector<double>"`. |
 | `template_headers` | none | Headers those need, beyond the standard ones found automatically. `"<fmt/format.h>"` for a system-style include, `"mylib.h"` for a quoted one. |
 | `records` | none | C++ classes that no source file of the library uses, to make them appear in the wrapper. Spelled as in C++ (`ns::Class`). Not for templates. |
+| `instantiate` | none | C++ functions to compile from the headers into the library, so that they are in the wrapper: an instance of a function template (`"ns::f<double>"`), a member of a class template's instance (`"ns::Box<int>::size"`), an inline function nothing in the library calls (`"ns::init"`). Spelled as in C++, without the return type. Where the name is several overloads, add the parameter list of the one meant, as declared: `"ns::f<double>(double)"`, `"ns::C::get() const"`. The headers are `[wrap] shim_headers`, then `template_headers`. An entry that cannot be compiled from them is an error naming it. C++ only, and not in graph mode: either is an error. |
 | `custom` | none | A table mapping a C type name to a Julia type, for a type the wrapper cannot map: `MyHandle = "Ptr{Cvoid}"`. |
 | `strictness` | `"warn"` | What to do with a type that has no exact Julia equivalent: `"strict"` fails, `"warn"` reports and continues, `"permissive"` continues silently. |
 | `allow_unknown_structs` | `true` | Treat an unknown struct as an opaque pointer instead of failing. |
@@ -170,7 +171,8 @@ from CMake.
 
 An unknown key or a wrong type in `[graph]` is an error. In a graph project
 `[compile]`, `[types]` and the `[wrap]` keys other than `module_name` do not
-apply: flags come from CMake.
+apply: flags come from CMake. `[types] instantiate` is an error there: the
+libraries are what CMake builds, and nothing is added to them.
 
 ## `[rust]`
 
