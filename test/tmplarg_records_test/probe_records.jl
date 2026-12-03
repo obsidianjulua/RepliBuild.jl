@@ -119,9 +119,12 @@ probe("std_function_by_value_takes_a_pointer") do p
     check(p, "fn_apply", (M.fn_apply(f, 21), M.fn_apply(f, 4)), (42, 8))
 end
 
-# Nothing but a pointer to one: a Julia function is refused before any C++ runs.
-probe("std_function_by_value_refuses_a_julia_function") do p
-    for (what, arg) in (("a Julia function", x -> 2x), ("an integer", 7), ("a tuple", (1, 2)))
+# A Julia function is taken since 2026-12-02 (test_std_function_live.jl): the
+# wrapper makes a std::function that calls it. What is neither a function nor
+# an object of the type is still refused before any C++ runs.
+probe("std_function_by_value_takes_a_julia_function") do p
+    check(p, "a Julia function", M.fn_apply(x -> 2x, 21), 42)
+    for (what, arg) in (("an integer", 7), ("a tuple", (1, 2)))
         err = try M.fn_apply(arg, 21); nothing catch e; e end
         err isa MethodError || push!(p, "$what: " * (err === nothing ? "the call was made" : "threw a $(typeof(err))"))
     end

@@ -93,9 +93,10 @@ if requires("Records named with a declarator in their template arguments, live",
         @test occursin("CxxObjects.slot(NTuple{$n, UInt8}, ", match(r"function vb_make\(.*?\nend"s, code).match)
         @test occursin("CxxObjects.byvalue(NTuple{$n, UInt8}, ", match(r"function vb_count_val\(.*?\nend"s, code).match)
     end
-    # std::function by value: converted like any pointer (inside `byvalue`,
-    # which asks `pointer_arg`), never passed as it came.
-    @test occursin(r"RepliBuild\.CxxObjects\.byvalue\(NTuple\{\d+, UInt8\}, _RB_OWN_\d+, LIBRARY_PATH, f\)",
+    # std::function by value: a Julia function is made one, and an existing
+    # object is converted like any pointer (inside `function_arg`, which asks
+    # `byvalue` and so `pointer_arg`), never passed as it came.
+    @test occursin(r"RepliBuild\.CxxFunctions\.function_arg\(NTuple\{\d+, UInt8\}, _RB_FN_\d+, Ptr\{function_int_int\}, true, false, f\)",
                    match(r"function fn_apply\(.*?\nend"s, code).match)
     @test !occursin(r"invoke\([^\n]*, f, ", match(r"function fn_apply\(.*?\nend"s, code).match)
 
@@ -106,7 +107,7 @@ if requires("Records named with a declarator in their template arguments, live",
     names = ["unique_ptr_array_return", "shared_ptr_array_return", "vector_of_pointers_return",
              "vector_bool_size", "vector_bool_return", "vector_bool_by_value",
              "empty_record_is_dropped", "class_with_destructor_return", "class_with_destructor_by_value",
-             "std_function_by_value_takes_a_pointer", "std_function_by_value_refuses_a_julia_function"]
+             "std_function_by_value_takes_a_pointer", "std_function_by_value_takes_a_julia_function"]
     for n in names
         @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
     end
