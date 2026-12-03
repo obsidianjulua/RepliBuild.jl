@@ -262,7 +262,9 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
         gpos = [something(findfirst("function $g()", code), 0:0)[1] for g in ("dt_g_alpha", "dt_g_mid", "dt_g_zeta")]
         @test all(>(0), gpos)
         @test issorted(gpos)
-        @test !occursin("lambda", code)
+        # The wrapper bakes its library's path, and a checkout's own folder
+        # name is not a closure: a worktree named `…-lambda-…` failed this.
+        @test !occursin("lambda", replace(code, DT_DIR => "", repr(DT_DIR)[2:end-1] => ""))
         @test occursin("struct dt_hooks_u", code)
     end
 

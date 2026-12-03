@@ -9612,6 +9612,60 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         formal_params_in_die = 0
     end
 
+    # The functions a nested subprogram DIE interrupted, innermost last. A
+    # function's subtree can hold another subprogram: the `operator()` of a
+    # lambda's closure class, a local class's member. The nested one is read
+    # as a function of its own, and when its DIE closes the enclosing one is
+    # open again, with everything it had collected. Where in the subtree the
+    # nested DIE sits is the compiler's choice: clang 21 and 22 write a local
+    # type that is a template argument (a lambda handed to `std::thread`, a
+    # local class in `Holder<Local>`) in FRONT of the function's formal
+    # parameters, clang 23 after them. With one function open at a time the
+    # nested subprogram ended the enclosing one, the parameters that followed
+    # belonged to nothing, and the function was described from its demangled
+    # name (`parameters_source: inferred`, `arg1`, the demangler's spelling of
+    # each type), on those compilers only (CI's LLVM 22 cells, 2026-12-03).
+    enclosing_functions = Any[]
+    function suspend_current_function!()
+        push!(enclosing_functions, (
+            offset = current_function_offset, name = current_function_name,
+            linkage = current_function_linkage, own_linkage = current_function_own_linkage,
+            level = current_function_level, parent = current_function_parent,
+            processed = function_processed, params = params_for_this_function,
+            formal_params = formal_params_in_die,
+            is_declaration = current_fn_is_declaration, has_code = current_fn_has_code,
+            saw_object_pointer = current_fn_saw_object_pointer,
+            is_inline = current_fn_is_inline, is_concrete = current_fn_is_concrete,
+            is_artificial = current_fn_is_artificial, is_deleted = current_fn_is_deleted,
+            accessibility = current_fn_accessibility, is_virtual = current_fn_is_virtual,
+            is_pure = current_fn_is_pure, vtable_slot = current_fn_vtable_slot))
+        return nothing
+    end
+    function resume_enclosing_function!()
+        f = pop!(enclosing_functions)
+        current_function_offset = f.offset
+        current_function_name = f.name
+        current_function_linkage = f.linkage
+        current_function_own_linkage = f.own_linkage
+        current_function_level = f.level
+        current_function_parent = f.parent
+        function_processed = f.processed
+        params_for_this_function = f.params
+        formal_params_in_die = f.formal_params
+        current_fn_is_declaration = f.is_declaration
+        current_fn_has_code = f.has_code
+        current_fn_saw_object_pointer = f.saw_object_pointer
+        current_fn_is_inline = f.is_inline
+        current_fn_is_concrete = f.is_concrete
+        current_fn_is_artificial = f.is_artificial
+        current_fn_is_deleted = f.is_deleted
+        current_fn_accessibility = f.accessibility
+        current_fn_is_virtual = f.is_virtual
+        current_fn_is_pure = f.is_pure
+        current_fn_vtable_slot = f.vtable_slot
+        return nothing
+    end
+
     # The DIE open at each depth, as (offset, tag): a subprogram's parent is the
     # one a level up. Read for one fact, the record a destructor is declared in
     # (`destructor_of`, keyed by the record's DIE offset), which the record loop
@@ -9691,8 +9745,12 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 current_param_offset = nothing
                 current_param_level = nothing
             end
-            if !isnothing(current_function_level) && die_level <= current_function_level
+            # A function this header closes, and then each enclosing function
+            # it closes too. One it does not close is open again: this header
+            # is in its subtree (`enclosing_functions`).
+            while !isnothing(current_function_level) && die_level <= current_function_level
                 finalize_current_function!()
+                isempty(enclosing_functions) || resume_enclosing_function!()
             end
         end
 
@@ -9747,10 +9805,12 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         if contains(line, "DW_TAG_subprogram")
             offset_match = match(r"<\d+><([^>]+)>", line)
             if !isnothing(offset_match)
-                # A subprogram nested inside another subprogram (local class,
-                # lambda body) does not trip the depth-close above, so flush the
-                # enclosing function here rather than dropping its parameters.
-                finalize_current_function!()
+                # A function still open here was not closed by this header's
+                # depth, so this subprogram is inside it (a local class's
+                # member, a lambda's `operator()`). The enclosing function is
+                # set aside, never ended: its formal parameters may come after
+                # this DIE (`enclosing_functions`).
+                isnothing(current_function_offset) || suspend_current_function!()
 
                 current_function_offset = "0x" * offset_match.captures[1]
                 current_function_level = current_level
@@ -10251,8 +10311,12 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     end
 
     # Close the last function — a dump that ends without a terminator at the
-    # subprogram's depth leaves it open.
+    # subprogram's depth leaves it open, and every function around it.
     finalize_current_function!()
+    while !isempty(enclosing_functions)
+        resume_enclosing_function!()
+        finalize_current_function!()
+    end
 
     if isempty(return_types)
         @warn "No DWARF return type info found (compile with -g flag)"
