@@ -599,6 +599,30 @@ the test named when you touch the area.
   cells were the ones that showed it (2026-11-15). Any other fact a
   definition DIE records outside that `Dict(...)` needs the same carry.
   (`test_dwarf_attribution.jl`, both link orders vendored.)
+- **A function stays open across a subprogram nested in it** (2026-12-03).
+  A function's DIE can hold another subprogram: the `operator()` of a
+  lambda's closure class, a member of a local class. Where that local type
+  sits among the function's children is the compiler's choice: clang 21 and
+  22 write one that is a template argument (a lambda handed to
+  `std::thread`) in front of the formal parameters, and clang 23 does the
+  same for other shapes. The walk had one function open at a time, so the
+  nested subprogram ended the enclosing one and the parameters after it
+  belonged to nothing: the function was described from its demangled name
+  (`parameters_source: inferred`, `arg1`, a by-value record typed `Any`),
+  or a member's definition was dropped and its declaration's unnamed
+  parameters stood. A nested subprogram now sets the enclosing function
+  aside (`enclosing_functions`) and its close opens it again.
+  - **A new piece of per-function state in the walk is saved and restored
+    there** (`suspend_current_function!`, `resume_enclosing_function!`), or
+    a nested subprogram resets it for the function around it.
+  - It was not one compiler's defect: read on the Hub's libraries built
+    with clang 23, the old walk had lost parameters there too. A DIE-order
+    assumption found on one LLVM is checked against dumps from the others
+    before it is called theirs.
+  - Needs a rebuild.
+
+  (`test_dwarf_attribution.jl`: every position of a local type among the
+  parameters, a member's definition, two levels of nesting.)
 - **A type's parts are collected in pass 1, before pass 2 resolves any signature.**
   That includes a subroutine type's parameters (its direct-child formal parameters,
   then `...` for `DW_TAG_unspecified_parameters`): clang emits a type after the
