@@ -78,8 +78,92 @@ Called after every JIT invoke to propagate C++ exceptions to Julia.
     if MLIRNative.has_pending_exception()
         msg = MLIRNative.get_pending_exception()
         MLIRNative.clear_pending_exception()
-        throw(CxxException(msg))
+        throw_cxx(msg)
     end
+end
+
+# =============================================================================
+# A Julia error on its way through C++
+#
+# A Julia function C++ called (a `std::function` made from one,
+# `CxxFunctions`) must not let its error unwind through C++ frames. The error
+# is kept here under a number, C++ throws an exception whose text carries the
+# number (`OwnershipUnit.FN_PREAMBLE`'s `julia_error`), and the frame that
+# catches it (a thunk's, or `CxxFunctions.call`) asks here for the error back.
+# =============================================================================
+
+const _JULIA_ERRORS = Dict{UInt64,Any}()
+const _JULIA_ERRORS_LOCK = Base.Threads.SpinLock()
+const _JULIA_ERROR_COUNTER = Threads.Atomic{UInt64}(0)
+# An exception C++ swallowed never comes back for its error; the oldest are
+# let go of past this many.
+const _JULIA_ERRORS_KEPT = 64
+
+"""
+    keep_julia_error(e) -> UInt64
+
+Keep the Julia error `e` until the C++ exception that stands for it is caught,
+and answer the number that exception carries. Never 0.
+"""
+function keep_julia_error(@nospecialize(e))::UInt64
+    id = Threads.atomic_add!(_JULIA_ERROR_COUNTER, UInt64(1)) + UInt64(1)
+    lock(_JULIA_ERRORS_LOCK)
+    try
+        if length(_JULIA_ERRORS) >= _JULIA_ERRORS_KEPT
+            delete!(_JULIA_ERRORS, minimum(keys(_JULIA_ERRORS)))
+        end
+        _JULIA_ERRORS[id] = e
+    finally
+        unlock(_JULIA_ERRORS_LOCK)
+    end
+    return id
+end
+
+"The number a C++ exception's message carries for a Julia error, or `nothing`."
+function thrown_id(msg::AbstractString)
+    m = match(r"^RepliBuild: Julia error #(\d+),", msg)
+    return m === nothing ? nothing : tryparse(UInt64, m.captures[1])
+end
+
+"""
+    throw_cxx(msg)
+
+Throw what a caught C++ exception with message `msg` means: the Julia error it
+stands for, when its text carries the number of one still kept
+(`keep_julia_error`); else a `CxxException` with the message.
+"""
+@noinline function throw_cxx(msg::AbstractString)
+    id = thrown_id(msg)
+    if id !== nothing
+        lock(_JULIA_ERRORS_LOCK)
+        e = try
+            pop!(_JULIA_ERRORS, id, nothing)
+        finally
+            unlock(_JULIA_ERRORS_LOCK)
+        end
+        e === nothing || throw(e)
+    end
+    throw(CxxException(String(msg)))
+end
+
+"""
+How many Julia functions C++ holds as a `std::function` (`CxxFunctions`). While
+it is not 0, every thunk call is made collection-safe (`_invoke_call`,
+`_invoke_void`): a library may call such a function from a thread of its own
+while the Julia thread that called into it waits there, and a thread waiting
+in C++ that the collector cannot stop stalls every collection. Measured on
+Julia 1.13 and 1.14: the callback's first allocation that needs a collection
+never returns. At 0 the call is the plain one it always was.
+"""
+const SAFE_CALLS = Threads.Atomic{Int}(0)
+
+# `ccall(fptr, T, (types...), args...)`, made collection-safe: the thread says
+# it is in foreign code for the length of the call, and a Julia function called
+# back on it says it is not. The arguments are preserved by the caller.
+function _safe_ccall(ret, types, args)
+    typed = [Expr(:(::), a, t) for (a, t) in zip(args, types)]
+    return Expr(:macrocall, Symbol("@ccall"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), :(gc_safe = true),
+                Expr(:(::), Expr(:call, Expr(:$, :fptr), typed...), ret))
 end
 
 # =============================================================================
@@ -285,7 +369,8 @@ at compile time (ccall requires a concrete type, not a TypeVar).
             return :(ccall(($(QuoteNode(g)), $lib), $T,
                            (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, inner_ptrs))
         end
-        return :(ccall(fptr, $T, (Ptr{Ptr{Cvoid}},), inner_ptrs))
+        safe = _safe_ccall(T, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
+        return :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, $T, (Ptr{Ptr{Cvoid}},), inner_ptrs))
     else
         # Struct return: void ciface(T* sret, void** args_ptr) — sret convention
         if ismutabletype(T)
@@ -306,7 +391,8 @@ at compile time (ccall requires a concrete type, not a TypeVar).
                 :(ccall((:jlcs_guard_sret, $lib), Cvoid,
                         (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, p, inner_ptrs))
             else
-                :(ccall(fptr, Cvoid, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), p, inner_ptrs))
+                safe = _safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:p, :inner_ptrs))
+                :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, Cvoid, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), p, inner_ptrs))
             end
             return quote
                 ret_obj = ccall(:jl_new_struct_uninit, Any, (Any,), $T)::$T
@@ -330,10 +416,16 @@ at compile time (ccall requires a concrete type, not a TypeVar).
                 ret_buf[]
             end
         end
+        safe = _safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:ret_ptr, :inner_ptrs))
         return quote
             ret_buf = Ref{$T}()
             GC.@preserve ret_buf begin
-                ccall(fptr, Cvoid, (Ptr{$T}, Ptr{Ptr{Cvoid}}), ret_buf, inner_ptrs)
+                if SAFE_CALLS[] > 0
+                    ret_ptr = Base.unsafe_convert(Ptr{Cvoid}, ret_buf)
+                    $safe
+                else
+                    ccall(fptr, Cvoid, (Ptr{$T}, Ptr{Ptr{Cvoid}}), ret_buf, inner_ptrs)
+                end
             end
             ret_buf[]
         end
@@ -362,7 +454,8 @@ throw (`test_aot_thunks.jl`, probe `throw_void`).
         return :(ccall((:jlcs_guard_void, $lib), Cvoid,
                        (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, inner_ptrs))
     end
-    return :(ccall(fptr, Cvoid, (Ptr{Ptr{Cvoid}},), inner_ptrs))
+    safe = _safe_ccall(:Cvoid, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
+    return :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, Cvoid, (Ptr{Ptr{Cvoid}},), inner_ptrs))
 end
 
 # =============================================================================

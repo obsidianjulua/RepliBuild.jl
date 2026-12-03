@@ -234,6 +234,11 @@ function _ownership_kind(c_type::AbstractString, own_types, structs, record_abi;
     key === nothing && return nothing
     facts = get(own_types, key, nothing)
     facts isa AbstractDict || return nothing
+    return _kind_from_facts(key, facts)
+end
+
+# The kind the metadata's `ownership` entry `facts`, filed under `key`, describes.
+function _kind_from_facts(key::AbstractString, facts::AbstractDict)
     m = match(r"_(\d+)$", String(get(facts, "end_symbol", "")))
     m === nothing && return nothing
     return (id = parse(Int, m.captures[1]), key = String(key),
@@ -242,6 +247,145 @@ function _ownership_kind(c_type::AbstractString, own_types, structs, record_abi;
             moves = get(facts, "move", false) == true,
             end_symbol = String(get(facts, "end_symbol", "")), copy_symbol = String(get(facts, "copy_symbol", "")),
             move_symbol = String(get(facts, "move_symbol", "")))
+end
+
+"""
+    _std_function_plan(c_type, own_types, structs, record_abi) -> nothing | NamedTuple | String
+
+What the build's compiler said about the `std::function` a parameter or return
+of C type `c_type` names, in any position (`FunctionGen.std_function_key`): by
+value, by reference, behind a pointer.
+
+`nothing` when it names none, or the metadata has no `function` facts for it
+(built before they were asked for, a graph library, a `function<…>` template
+of the library's own, which the compiler said is not the standard one): the
+wrapper then does what it did. A `NamedTuple` when a wrapper can make one from
+a Julia function and call one (`CxxFunctions`): the ownership `kind`, the C
+types the call returns and takes as wrapper text (`ret`, `args`, from
+`CxxFunctions.c_type`), whether a made function can throw, and the two
+functions' names. A `String` when the compiler described the call and the
+first cut does not carry it (a class by value, `long double`): the reason,
+which names the type and is written beside the call.
+"""
+function _std_function_plan(c_type::AbstractString, own_types, structs, record_abi)
+    isempty(own_types) && return nothing
+    FG = JLCSIRGenerator.FunctionGen
+    key = FG.std_function_key(String(c_type))
+    key === nothing && return nothing
+    facts = nothing
+    # Filed under the key a by-value crossing has in this extraction, which
+    # is the type's own spelling unless the build gave it a layout.
+    for k in (FG.owned_key(key, structs, record_abi), FG.owned_key(key, structs, record_abi; ret = true), key)
+        k === nothing && continue
+        f = get(own_types, k, nothing)
+        f isa AbstractDict || continue
+        (facts, key) = (f, String(k))
+        break
+    end
+    facts === nothing && return nothing
+    fn = get(facts, "function", nothing)
+    fn isa AbstractDict || return nothing
+    kind = _kind_from_facts(key, facts)
+    (kind === nothing || kind.size <= 0 || kind.align > 16) && return nothing
+    pair(x) = (Int(x[1]), Int(x[2]))
+    ret = pair(get(fn, "ret", Any[0, 0]))
+    args = Tuple{Int,Int}[pair(a) for a in get(fn, "args", Any[])]
+    R = CxxFunctions.c_type(ret...)
+    A = Union{Nothing,String}[CxxFunctions.c_type(a...) for a in args]
+    bad = String[]
+    R === nothing && push!(bad, "returns $(CxxFunctions.refusal(ret...))")
+    for (i, a) in enumerate(A)
+        a === nothing && push!(bad, "takes $(CxxFunctions.refusal(args[i]...)) as argument $i")
+    end
+    isempty(bad) ||
+        return "C++ `$key` is not made from a Julia function, nor called from Julia: its call " * join(bad, " and ")
+    return (key = key, kind = kind, ret = String(R), args = String[String(a) for a in A],
+            throws = get(fn, "throws", false) == true, version = Int(get(fn, "version", 0)),
+            make_symbol = String(get(fn, "make_symbol", "")), call_symbol = String(get(fn, "call_symbol", "")))
+end
+
+"""
+    _report_std_functions(plans, refusals)
+
+The wrap's line for `std::function`: how many types a Julia function is taken
+for and can be called, and each type the build described whose call the
+wrapper does not carry, with why. Silent for a library with neither.
+"""
+function _report_std_functions(plans::AbstractDict, refusals::AbstractDict)
+    isempty(plans) ||
+        println("  wrap: $(length(plans)) std::function type(s) are made from a Julia function and called from Julia: ",
+                join(first(sort!(String[p.key for p in values(plans)]), 6), ", "), length(plans) > 6 ? ", …" : "")
+    for key in sort!(collect(keys(refusals)))
+        println("  wrap: ", refusals[key])
+    end
+    return
+end
+
+"The wrapper's constant for a `std::function` type (`_std_function_chunk` defines them)."
+_function_const(kind) = "_RB_FN_$(kind.id)"
+
+"""
+    _std_function_strict(pointer_type, size) -> String
+
+The Julia type a `std::function` parameter takes at a position an overload set
+disagrees on: a Julia function, a pointer to the type (`pointer_type`, the
+wrapper's typed pointer where the type has a placeholder struct), or the
+object the wrapper holds one as, by its bytes' size. Anywhere else the
+position is `::Any`, and anything callable passes.
+"""
+_std_function_strict(pointer_type::AbstractString, size::Integer) =
+    "Union{Function, $(pointer_type), $(_OWNED){NTuple{$(size), UInt8}}, $(_MOVED){NTuple{$(size), UInt8}}, " *
+    "Base.RefValue{$(_OWNED){NTuple{$(size), UInt8}}}}"
+
+"""
+    _std_function_chunk(plans, placeholders) -> String
+
+What the wrapper defines per `std::function` type the build described (`plans`,
+by kind id): the C function a made one calls (`_rb_fn_entry_<id>`, a plain
+function taking the holder first: no closure is made a C function), the
+function that answers its address at run time, the `CxxFunctions.Signature`
+constant, and, where the type has a placeholder struct `P` (`placeholders`),
+`P(f)`, which makes one from a Julia function.
+"""
+function _std_function_chunk(plans::AbstractDict, placeholders)
+    isempty(plans) && return ""
+    io = IOBuffer()
+    println(io, "# =============================================================================")
+    println(io, "# std::function: a Julia function where C++ takes one, and one called from Julia")
+    println(io, "# =============================================================================")
+    println(io, "# Per type: the C function a std::function made from a Julia function calls (it")
+    println(io, "# takes what holds the Julia function first), and what the build's compiler said")
+    println(io, "# its call takes and returns. Addresses are found when first used, never baked.")
+    println(io)
+    for id in sort!(collect(keys(plans)))
+        p = plans[id]
+        names = ["a$(i)" for i in eachindex(p.args)]
+        params = join(vcat(["holder::Ptr{Cvoid}", "thrown::Ptr{Culonglong}"],
+                           ["$(n)::$(t)" for (n, t) in zip(names, p.args)]), ", ")
+        types = join(vcat(["Ptr{Cvoid}", "Ptr{Culonglong}"], p.args), ", ")
+        println(io, "# C++ `$(replace(p.key, r"[\r\n]" => " "))`")
+        println(io, "function _rb_fn_entry_$(id)($(params))::$(p.ret)")
+        println(io, "    return RepliBuild.CxxFunctions.callback(", join(vcat([p.ret, "holder", "thrown"], names), ", "), ")")
+        println(io, "end")
+        println(io, "_rb_fn_pointer_$(id)() = @cfunction(_rb_fn_entry_$(id), $(p.ret), ($(types),))")
+        println(io, "const _RB_FN_$(id) = RepliBuild.CxxFunctions.Signature($(_ownership_const(p.kind)), $(p.version), ",
+                "$(p.ret), ($(join(p.args, ", "))$(length(p.args) == 1 ? "," : "")), $(repr(p.make_symbol)), ",
+                "$(repr(p.call_symbol)), $(p.throws), _rb_fn_pointer_$(id), LIBRARY_PATH)")
+        jn = _sanitize_cpp_type_name(p.key)
+        if jn in placeholders
+            sig = "(" * join(p.args, ", ") * ") -> " * p.ret
+            println(io, "\"\"\"")
+            println(io, "    $(jn)(f)")
+            println(io)
+            println(io, "A C++ `$(replace(p.key, r"[\r\n]" => " "))` that calls the Julia function `f` as `$(sig)`, held by Julia: pass it")
+            println(io, "wherever the type is taken. `f` stays alive for as long as this object or any")
+            println(io, "copy C++ made of it does.")
+            println(io, "\"\"\"")
+            println(io, "$(jn)(f) = RepliBuild.CxxFunctions.make(NTuple{$(p.kind.size), UInt8}, _RB_FN_$(id), f)")
+        end
+        println(io)
+    end
+    return String(take!(io))
 end
 
 "The wrapper's constant for an ownership kind (`_ownership_kind_chunk` defines the ones its text names)."
@@ -559,7 +703,8 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   owners = _ -> String[], is_enum = _ -> false,
                                   string_param = _ -> false, object_address = _ -> false,
                                   value_ref_bytes = (_, _) -> 0, owned_value = (_, _) -> false,
-                                  owned_ref = _ -> false, owned_class_ref = _ -> false)
+                                  owned_ref = _ -> false, owned_class_ref = _ -> false,
+                                  function_param = (_, _) -> nothing)
     groups = Dict{String,Vector{Tuple{String,Vector{String}}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
@@ -589,6 +734,15 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         # loop, so a `const char*` sibling is another kind and its own method.
         kinds = [string_param(String(get(raw[i], "c_type", ""))) ? _STD_STRING_PARAM :
                  _relaxed_param_kind(ctypes[i], bound) for i in eachindex(ctypes)]
+        # A `std::function` parameter a Julia function is taken for
+        # (`_std_function_plan`) is `::Any` here as in the loop, and where the
+        # set disagrees on it, the spelling the loop gives it there.
+        for i in eachindex(ctypes)
+            fp = function_param(ccall_param_type(String(get(raw[i], "julia_type", "Any")), String(get(raw[i], "c_type", ""))),
+                                String(get(raw[i], "c_type", "")))
+            fp === nothing && continue
+            (ctypes[i], kinds[i]) = (fp, "Any")
+        end
         injects && pushfirst!(kinds, "Any")
         # A receiver DWARF supplied is position 1 of `ctypes`; it is never a
         # strict position (below), so it is recorded as such.
@@ -4306,6 +4460,37 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
         out
     end
+    # A `std::function` parameter a Julia function is taken for: by value, by
+    # `const&` or by `&&`, of a type whose call the build described and the
+    # wrapper carries (`_std_function_plan`). A non-`const` reference is an
+    # object the function may write to, and a pointer names one: both keep
+    # what they took. `function_plans` is every such type by kind id, for the
+    # section that defines what the call sites name (`_std_function_chunk`);
+    # `function_refusals` the types described and not carried, with why.
+    function_plans = Dict{Int,Any}()
+    function_refusals = Dict{String,String}()
+    _function_types = String[]
+    for f in functions, c in Iterators.flatten(((String(get(get(f, "return_type", Dict()), "c_type", "")),),
+                                                (String(get(q, "c_type", "")) for q in get(f, "parameters", Any[]))))
+        JLCSIRGenerator.FunctionGen.std_function_key(c) === nothing || push!(_function_types, c)
+    end
+    for c in sort!(unique(_function_types))
+        fp = _std_function_plan(c, own_types, dwarf_structs, record_abi)
+        fp isa NamedTuple && (function_plans[fp.kind.id] = fp)
+        fp isa String && (function_refusals[JLCSIRGenerator.FunctionGen.std_function_key(c)] = fp)
+    end
+    # The pointer a reference position is checked against: the placeholder's
+    # typed pointer where the module has one.
+    _function_pointer_type(fp) = (jn = _sanitize_cpp_type_name(fp.key);
+        jn in placeholder_struct_names ? "Ptr{$jn}" : "Ptr{RepliBuild.JITManager.Opaque}")
+    _function_param(c) = begin
+        isempty(function_plans) && return nothing
+        FG = JLCSIRGenerator.FunctionGen
+        FG.std_function_key(String(c)) === nothing && return nothing
+        FG.std_function_position(String(c)) in (:value, :const_ref, :rvalue_ref) || return nothing
+        fp = _std_function_plan(String(c), own_types, dwarf_structs, record_abi)
+        fp isa NamedTuple ? fp : nothing
+    end
     # An rvalue-reference overload beside its lvalue twin is not emitted at
     # all (`_rvalue_shadowed`), so it takes no part in the prediction either.
     rvalue_shadowed = _rvalue_shadowed(functions)
@@ -4350,7 +4535,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         string_param = c -> _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple,
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
         value_ref_bytes = (ct, c) -> _value_ref_bytes(ct, c, placeholder_struct_names, record_abi),
-        owned_value = _owned_value, owned_ref = _owned_ref, owned_class_ref = _owned_class_ref)
+        owned_value = _owned_value, owned_ref = _owned_ref, owned_class_ref = _owned_class_ref,
+        function_param = (_, c) -> (fp = _function_param(c);
+                                    fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)))
 
     # What a pointer or reference return may be typed with (`_typed_pointer_return`).
     typed_return_names = _typed_return_names(join(struct_chunks))
@@ -4393,6 +4580,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                             _crosses_small_blob(func, dwarf_structs, record_abi, _blob_names) ||
                             any(p -> _string_param_plan(String(get(p, "c_type", "")), record_abi; own_types, own_skipped) isa Tuple,
                                 func["parameters"])
+        # A `std::function` the wrapper makes from a Julia function is built
+        # before the call and ended after it in the Tier 2 body, like a string.
+        use_mlir_dispatch = use_mlir_dispatch ||
+                            any(p -> _function_param(String(get(p, "c_type", ""))) !== nothing, func["parameters"])
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -4582,6 +4773,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         cstring_args = Union{Nothing,String}[]    # per parameter: the `ccall` path's string conversion (`_cstring_param_arg`)
         value_ref_params = Bool[]                 # per parameter: also takes a `Ref` of a value's bytes (`_value_ref_bytes`)
         own_plans = Any[]                         # per parameter: nothing, or (:address | :lend, kind) for a by-value object
+        function_params = Any[]                   # per parameter: nothing, or the plan of a `std::function` a Julia function is taken for
 
         # The types this module emits that the function's own signature
         # names: its body is written with them (`pointer_arg(Ptr{state}, …)`,
@@ -4637,7 +4829,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # (`CxxObjects.byvalue`); `:lend`, the thunk makes the temporary
             # and the wrapper lends it the caller's value or object
             # (`CxxObjects.lend`).
-            let c = String(get(param, "c_type", "")), kind = splan isa Tuple ? nothing : _own_kind(c)
+            # A `std::function` a Julia function is taken for: the body makes
+            # the object (`CxxFunctions.function_arg`), which also takes an
+            # existing one as the position always did.
+            fparam = _function_param(String(get(param, "c_type", "")))
+            push!(function_params, fparam)
+            let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
                 push!(own_plans,
                       kind === nothing || kind.align > 16 || kind.size <= 0 ? nothing :
@@ -4651,6 +4848,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                            owned_class_ref = _owned_class_ref(actual_c_type))
             push!(julia_param_types,
                   splan isa Tuple ? _STD_STRING_PARAM :
+                  fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                   strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
                                                   owners = _sig_owners, is_enum = _sig_is_enum) :
                            _relaxed_param_kind(sig_c_type, _sig_type_bound))
@@ -4892,10 +5090,31 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     invoke_names[vi] = "$sym.arg"
                 end
             end
-            _with_strings(call) = (isempty(string_syms) && isempty(own_syms)) ? call :
-                "(try GC.@preserve $(join(vcat(string_syms, own_syms), " ")) $call finally " *
+            # A `std::function` parameter (`function_params`): `_rb_fN` is the
+            # object the call is given, made from a Julia function or naming
+            # an existing one (`CxxFunctions.function_arg`), settled after the
+            # call like any by-value object. An error the Julia function kept
+            # during the call is thrown once the call has returned (`checked`).
+            # `keep` is the thunk's own rule for a call no C++ exception leaves.
+            fn_syms = String[]
+            for (fi, fparam) in enumerate(function_params)
+                fparam === nothing && continue
+                ownership_kinds[fparam.kind.id] = fparam.kind
+                sym = "_rb_f$(fi)"
+                push!(fn_syms, sym)
+                by_value = JLCSIRGenerator.FunctionGen.std_function_position(String(get(params[fi], "c_type", ""))) === :value
+                string_setup *= "$sym = RepliBuild.CxxFunctions.function_arg(NTuple{$(fparam.kind.size), UInt8}, " *
+                                "$(_function_const(fparam.kind)), $(_function_pointer_type(fparam)), $(by_value), " *
+                                "$(_is_nounwind(func)), $(param_names[fi]))\n    "
+                invoke_names[fi] = "$sym.ptr"
+                invoke_pointer_types[fi] = nothing
+            end
+            _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
+            _with_strings(call) = (isempty(string_syms) && isempty(own_syms) && isempty(fn_syms)) ? call :
+                "(try " * _checked("GC.@preserve $(join(vcat(string_syms, own_syms, fn_syms), " ")) $call") * " finally " *
                 join(vcat(["RepliBuild.StdStrings.release!($s)" for s in string_syms],
-                          ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms]), "; ") * " end)"
+                          ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms],
+                          ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms]), "; ") * " end)"
             invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,
                                                   emitted_enum_base, invoke_pointer_types), ", ")
             jit_ret_type = return_type["julia_type"]
@@ -6038,8 +6257,16 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
     # slot behind, and a slot a surviving chunk reads must exist.
     thunk_slots = config.compile.aot_thunks ?
         _aot_thunk_slot_chunk(_funcs, aot_fptr_taken) : ""
+    # What the wrapper defines per `std::function` type the build described
+    # (`_std_function_chunk`), after the structs: its section names their
+    # placeholder types.
+    for id in keys(function_plans)
+        ownership_kinds[id] = function_plans[id].kind
+    end
+    function_section = _std_function_chunk(function_plans, placeholder_struct_names)
+    _report_std_functions(function_plans, function_refusals)
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`).
-    thunk_slots *= _ownership_kind_chunk(_funcs, ownership_kinds)
+    thunk_slots *= _ownership_kind_chunk(_funcs * function_section, ownership_kinds)
     # What the wrapper could not hold, said once at wrap as well as beside
     # each call: counted over the functions the final text still defines.
     let left = sort!(unique(String[n for n in unheld_returns if occursin("\nfunction $(n)(", _funcs)]))
@@ -6079,7 +6306,7 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
     # Imported types and their enumerators first, against the names the rest
     # of the module binds; then the own enums against everything, imports included.
     own_text = header * thunk_slots * init_block * metadata_section *
-               _structs * union_accessor_defs * introspection * _funcs * footer
+               _structs * union_accessor_defs * introspection * function_section * _funcs * footer
     (imports_section, imported_enum_names) =
         _type_imports_chunk(dwarf_structs, _sanitize_cpp_type_name, metadata, get_output_path(config),
                             _toplevel_names(own_text))
@@ -6105,7 +6332,7 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
     wrapper_content = join([header, thunk_slots, init_block, metadata_section, imports_section,
                             _enums, _structs,
                             union_accessor_defs, introspection, export_statement,
-                            _funcs, footer])
+                            function_section, _funcs, footer])
     if emitted_facts !== nothing
         # What a wrap leaves for the libraries after it (`_type_manifest`).
         emitted_facts["layouts"] = @isdefined(jl_layouts) ?

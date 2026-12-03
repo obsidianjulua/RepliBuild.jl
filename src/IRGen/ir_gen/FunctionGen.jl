@@ -737,6 +737,50 @@ function string_param_key(c_type::AbstractString, record_abi)
 end
 
 """
+    std_function_key(c_type) -> Union{Nothing,String}
+
+The name a `std::function` type is filed under in the metadata's `ownership`
+when `c_type` names one by value, by reference (`&`, `&&`) or by pointer:
+its spelling with one declarator and the cv-qualifiers cut
+(`const function<int (int)>&` gives `function<int (int)>`), which is what
+`owned_key` answers for the same type taken by value. `nothing` for anything
+else, a pointer to a pointer included.
+
+Only the NAME is read here, and a library may have a `function<…>` template
+of its own. Whether the type is the standard one is the build's compiler's
+answer (`OwnershipUnit`: the row's `function` facts exist only for a
+specialization of `std::function`), so a caller acts on the facts filed under
+this key, never on the key alone.
+"""
+function std_function_key(c_type::AbstractString)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : (endswith(t, "&") || endswith(t, "*")) ? chop(t) : t
+    t = _strip_top_cv(t)
+    occursin(r"[*&(\[]", _outside_template_args(t)) && return nothing
+    any(c -> startswith(c, "function<"), _scope_suffixes(t)) || return nothing
+    return String(t)
+end
+
+"""
+    std_function_position(c_type) -> Symbol
+
+How `c_type`, which names a `std::function` (`std_function_key`), takes it:
+`:value`, `:const_ref` (`const F&`), `:rvalue_ref` (`F&&`), `:ref` (`F&`, which
+the function may write to), or `:pointer`.
+"""
+function std_function_position(c_type::AbstractString)::Symbol
+    # Cut only what follows the declarator (`F *const`): the `const` in front
+    # of `const F&` is the referenced type's.
+    t = String(replace(strip(String(c_type)), r"(?:\s+(?:const|volatile))+$" => ""))
+    endswith(t, "&&") && return :rvalue_ref
+    endswith(t, "*") && return :pointer
+    endswith(t, "&") || return :value
+    core = strip(chop(t))
+    return (occursin(r"^const\s", core) || occursin(r"\sconst$", core)) ? :const_ref : :ref
+end
+
+"""
     takes_object_address(c_type, structs, record_abi) -> Bool
 
 Whether a by-value parameter of `c_type` reaches its thunk as an ADDRESS the

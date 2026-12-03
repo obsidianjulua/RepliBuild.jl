@@ -5982,6 +5982,9 @@ function compile_project(config::RepliBuildConfig)
                 nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
                                     "neither the library nor the C++ runtime exports: compiling a function that builds one")
+                nfn = count(r -> get(r, "function", false) == true, oplan["rows"])
+                nfn > 0 && println("  ownership: $(nfn) std::function type(s): compiling a function that makes one ",
+                                   "from a Julia function, and one that calls it")
                 relinked = try
                     ir_o = compile_to_ir(config, cpp_files_o)
                     Own.checked!(oplan, _ir_output_path(get_build_path(config), _own_unit_path(config)))
@@ -7110,7 +7113,10 @@ function extract_symbols_from_binary(binary_path::String)
         # reference to address 1 and exists to be named, `tag` to be
         # read off the symbol table. They were wrapped as functions
         # (clipper2's wrapper carried five) until 2026-11-13.
-        if occursin("replibuild_force::", demangled_name)
+        # Asked of the mangled name too: a demangler older than the compiler
+        # leaves a name it cannot read as it is (a pack of non-type template
+        # parameters, `TpTn`), and one such helper was wrapped as a function.
+        if occursin("replibuild_force::", demangled_name) || occursin("16replibuild_force", mangled_name)
             continue
         end
 

@@ -415,6 +415,9 @@ include("Builder/OwnershipUnit.jl")
 # A C++ object Julia holds where C++ built it, ended by the destructor the
 # build compiled for its type; wrappers name it.
 include("CxxObjects.jl")
+# A Julia function where C++ takes a `std::function`, and a `std::function`
+# called from Julia; wrappers name it.
+include("CxxFunctions.jl")
 
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
 include("RustRuntime.jl")
