@@ -96,12 +96,21 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
     names.
   - A struct or enum named like one of Julia's number types (`Float64`,
     `Int32`, `Bool`) is `c_Float64`. Under its own name, a struct that held
-    one had the wrong size and its later members the wrong offsets. No Hub
-    package has such a type.
+    one had the wrong size and its later members the wrong offsets. One Hub
+    package has such a type: Bullet's convex-hull code has a class named
+    `Int128`. After a re-wrap it is `c_Int128`, its functions carry the new
+    name (`btConvexHullInternal_c_Int128_mul`), the old names are gone, and
+    `Rational128`, which holds two of them, is a struct with fields where it
+    was bytes.
 - **`clean` keeps what was downloaded.** `clean(toml)` asks before it deletes
   downloaded sources when you run it at the REPL, and keeps them in a script;
   `clean(toml; deps=true)` deletes them. `build(toml; clean=true)` always
   keeps them. Both used to download every dependency again.
+- **A build no longer loads your library into the session.** `build` used
+  to load the library it had just linked, to check that every symbol
+  resolves, and using the wrapper in the same session loaded it again. A
+  library whose start-up code refuses to run twice could end the session
+  there; llama.cpp is one. The check now runs in a separate process.
 - **A new `libJLCS`.** On Linux it is downloaded the first time it is
   needed. A wrapper whose call stubs are compiled ahead of time
   (`aot_thunks = true`, and every Rust crate) must be generated again, and
@@ -109,10 +118,11 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
   `libJLCS` you built yourself must be built again.
 - **Windows.** `libJLCS` builds again: 4.6.0's did not compile on Windows, so
   C++ wrapping did not work there. Run `Pkg.build("RepliBuild")` after
-  updating; every package is then compiled again on its next build. Still
-  missing on Windows: a Julia `String` is not taken where a C++ function
-  takes a `std::string`, a returned `std::string` is the C++ object and not a
-  `String`, and Rust crates are not run.
+  updating; every package is then compiled again on its next build. A C++
+  function that returns a `std::string` gives a Julia `String` there, and one
+  that takes a `std::string` or a `const std::string &` takes a Julia
+  `String`, as on Linux ([std::string](calling.md#std::string)). Still
+  missing on Windows: Rust crates are not run.
 - **`long double`** has a section in [Call the wrapper](calling.md#long-double):
   what a call does today, and how to wrap such a function with a small
   converting shim.

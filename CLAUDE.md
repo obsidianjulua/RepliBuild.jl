@@ -800,6 +800,47 @@ the test named when you touch the area.
   (Tier 1 section). `LD_DEBUG=bindings` says which file a reference bound to.
   (`test_codegen_flags.jl`, `test_tier1_alias_binding.jl`.)
 
+- **The build does not load the library it built** (2026-12-02). A load
+  runs the library's static initializers, and a library may refuse a second
+  one in a process: ggml's installs a terminate handler and asserts it was
+  not its own already, which fails when one file is unloaded and loaded
+  again at the same address. The session that builds a library goes on to
+  load its wrapper, so any load by the build is that first one.
+  - **The check that every symbol resolves loads in a child process**
+    (`_assert_library_resolves`, `_load_check_verdict`): a plain Julia that
+    opens the `preload` list and then the library `RTLD_NOW | RTLD_LOCAL`
+    and prints one verdict line, which is what the build reads, not how the
+    child ended. It sets the Windows error mode itself (a file that is not
+    an image is a modal box otherwise) and has a time limit. A library
+    whose initializer ends the process is a build error with its output. No
+    child to start: the check is skipped with a warning, never made in
+    process.
+  - **A question about a built library is read from symbol tables**
+    (`_reached_through_handle`): its dynamic table
+    (`_runtime_defined_names`) for what its own handle gives, and on ELF,
+    where a handle also searches dependencies, the C++ runtimes it names as
+    `DT_NEEDED` (`_needed_cxx_runtimes`, opened by soname: the copy the
+    process has). The STL table's undefined members
+    (`_resolved_through_library`) and `std::string`'s constructor
+    (`_resolves_for_wrapper`) both ask it. A name only another dependency
+    defines is "not found", and the build then compiles its own function or
+    binds nothing: never a symbol the wrapper will not find.
+  - How it was found: #174 asked the constructor question by opening the
+    library at every metadata extraction, right after the check had closed
+    the same file, and every build of llama.cpp ended in `abort()`. Twelve
+    CI cells and a Windows run were green: no fixture had such an
+    initializer, and the Hub packages rebuilt for that change were not
+    llama.cpp. **A change to what the build does to a C++ library is run on
+    llama.cpp and one small package before it merges** (`hub_sweep.jl
+    --only llamacpp,pugixml` on a copy).
+  - Still a load in the wrapping process: Tier 1's pre-flight
+    (`Tier1C.jl`, the quarantined tier), so a session that wraps a
+    `[wrap.tier1] enable` package and then loads it loads that file twice.
+
+  (`test_load_check.jl`, `test_std_strings.jl`, devtests
+  `test_single_load_live.jl`, whose fixture ends a process that loads one
+  file of it twice and which builds, wraps and calls in one process.)
+
 ### DWARF extraction
 
 - **`class` is the demangler's prefix, not a scope.** Both `class` and name come from
@@ -2160,9 +2201,12 @@ the test named when you touch the area.
   the build compiles one** (2026-12-01). libc++ keeps `basic_string(const
   char*, size_type, const allocator&)` out of its ABI
   (`_LIBCPP_HIDE_FROM_ABI`: inline, ABI-tagged `C4B9nqe230104E…`, in no
-  `libc++.dll`). Every extraction asks whether a wrapper finds its `C1` the
-  way the wrapper asks at run time (`_resolves_for_wrapper`: the library's
-  handle, then `cxx_runtime_libraries`) and records `constructor_bound`;
+  `libc++.dll`). Every extraction asks whether a wrapper would find its `C1`
+  at run time and records `constructor_bound`. The answer is read from
+  symbol tables, never by loading the library (`_resolves_for_wrapper`: the
+  library's dynamic table, then `cxx_runtime_libraries`, then on ELF the C++
+  runtimes the library names as `DT_NEEDED`; the rule is under Symbol
+  tables);
   where it is `false`, step 4d's row for the type also compiles
   `replibuild_own_string_<n>` (a placement new from `(p, n)`, the overload
   the compiler picks: `OwnershipUnit.string_keys`, `STRING_PREAMBLE`) and the

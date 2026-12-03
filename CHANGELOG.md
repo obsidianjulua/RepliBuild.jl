@@ -10,8 +10,11 @@ Version 4.6.0 → 4.6.1; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 1.12 stays on the 4.5 line.
 
 Everything merged since 4.6.0 (#140 to #167), what the release branch adds
-(#168), and the fix for the one defect the Windows run of the release commit
-found (#170). It is numbered as a patch release by John's choice. The support
+(#168), the fix for the one defect the Windows run of the release commit
+found (#170), `std::string` under libc++, which is Windows (#174), and a
+build that no longer loads the library it built (#175), which is the fix for
+what #174 broke on Linux before any release had it. It is
+numbered as a patch release by John's choice. The support
 page promises the same of a minor and of a patch release, "add and fix", and
 nothing here changes how RepliBuild is called or what a recipe that worked
 does.
@@ -53,8 +56,10 @@ kept its name in a C wrapper, and a struct that held one was laid out as if
 the member were Julia's type: the wrong size, and the wrong offset for every
 member after it, with no error. It is `c_Float64` now. The defect is on every
 host and shows where the library's type is not the size of Julia's, which is
-why the same fuzzer seeds were clean on Linux. No Hub package has such a
-type.
+why the same fuzzer seeds were clean on Linux. One Hub package has such a
+type, bullet3 (`btConvexHullInternal::Int128`; what moves is listed under
+"What a package needs" below). #170 read the 31 Hub metadata files on the
+Windows box, which do not include it.
 
 **Wrappers that did not load.** A library whose parameters, enumerators,
 enums, records or members are named with Julia's keywords, Base's names, the
@@ -105,6 +110,14 @@ was a probe that stated an offset for an eight-byte `long`. Identifier
 stress had not run on Windows before; its four failing checks are #170's
 defect.
 
+#174 then made the two `std::string` jobs pass there. A returned
+`std::string` is a Julia `String` under libc++ 23, and a `std::string`
+parameter takes one: no `libc++.dll` exports the constructor the wrapper
+needs, so the build compiles a function into the library that builds the
+string. Measured on the same box with #174: the pkg suite 139 of 139, the
+unit suite 12,668 of 12,668, the dev suite 94 of 99 jobs. The five red jobs
+left are the two tests that pin libstdc++'s names and layouts, and Rust.
+
 **libJLCS.** The library's soname is the dialect's (#150, dialect 3.0.1), and
 3.0.2 is 3.0.1 with #163's fix (#168, release `jlcs-v3.0.2`, the one
 `Artifacts.toml` names). Run against each published x86-64 library,
@@ -151,13 +164,40 @@ install has it):
   functions as at 4.6.0; C++, 12,754 of 12,799 over the indexed libraries
   without oneDNN (99.65%), with 38 traps and 7 drops, and no thunk in a
   manifest that nothing invokes.
-- **#170 was merged after these runs** and changes `src/` and `test/`. Its
-  head, `34ac144`, passed the same 12 CI cells, the only Linux x86-64 and
-  AArch64 run it has had, and the Windows run above. The local Linux suites,
-  the installed copy, the type matrix, the Hub sweep and the coverage tools
-  were not run again with it. It changes a wrapper only for a library type named
-  like a Julia number type, and none of the 3,846 types in the 31 Hub
-  metadata files on the Windows box has such a name.
+- **#170 and #174 were merged after these runs**, and both change `src/`
+  and `test/`. So the Linux checks were made again on `main` at `ed7d8438`
+  (2026-12-02), with libJLCS 3.0.2 from the artifact:
+  - the three suites: pkg green, unit 12,656 of 12,656 and dev 7,618 of
+    7,618, on Julia 1.13.4 and on 1.14.0-beta1;
+  - CI on that commit: Tests 6 of 6 on the push, Docs, and Tier 2
+    dispatched by hand, 5 of 5;
+  - the installed copy: `Pkg.test`, and 35 of 35 checks on each Julia;
+  - `abi_fuzz`: 2,804 checks on shape seeds 1 to 60 and 5,512 on identifier
+    seeds 1 to 120, no FAIL. It is the identifier seeds' first Linux run
+    with #170;
+  - the type matrix: the 193 cases of 2026-11-29, cell for cell;
+  - a rebuild, on the copy of the Hub, of the nine C++ packages whose
+    metadata records a `std::string` layout (bullet3, clipper2, fmt, imgui,
+    jolt, llamacpp, pugixml, stl, tinyxml2). Eight are clean, their
+    libraries the same bytes as on 2026-11-29; seven wrappers differ in
+    their generation stamp alone, and bullet3's in the `Int128` names
+    listed below. **llama.cpp's build ended in `abort()`**, which is #175.
+- **With #175** (`5b709ef`, the last commit that touches `src/` or `test/`):
+  - the suites: pkg green, unit 12,709 of 12,709 and dev 7,641 of 7,641, on
+    Julia 1.13.4 and on 1.14.0-beta1;
+  - CI's 12 cells green;
+  - llama.cpp, pugixml, stl and clipper2 rebuilt on the copy (the package
+    that aborted, and three whose tables the changed questions fill): all
+    clean, their libraries the same bytes as before and their wrappers the
+    same apart from the generation stamp, llama.cpp's deep test 33 of 33;
+  - the fuzzer, the matrix, the installed copy, the coverage tools and the
+    other Hub packages were not run again with it. What it changes is where
+    the load check runs and how two questions are answered, and on the nine
+    libraries the answer is the one a load gives, symbol for symbol.
+
+  **It has not run on a Windows box**, where every build now starts the
+  check's child process and #174's two tests are what the questions could
+  move.
 
 What a package needs to pick this release up:
 
@@ -170,8 +210,11 @@ What a package needs to pick this release up:
 - **A rebuild** (delete `.replibuild_cache/project_hash`) for what the build
   makes: the ownership facts and their three functions per type (#153), the
   accessors of thread-local globals (#143), the by-value facts of a class
-  template named with a pointer, array or function type (#147), and the name
-  of a nameless member beside a member called `_anon1` (#160).
+  template named with a pointer, array or function type (#147), the name
+  of a nameless member beside a member called `_anon1` (#160), and, where
+  the C++ runtime exports no constructor for it (libc++), the function that
+  builds a `std::string` parameter (#174). A returned `std::string` under
+  libc++ 23 is read on a re-wrap.
 - **A local `libJLCS` is built again** (`src/mlir/build.sh` or `Pkg.build`),
   for the soname and for #163. On Windows that is `Pkg.build("RepliBuild")`,
   and every package is compiled again on its next build, because the compile
@@ -196,7 +239,15 @@ What a package needs to pick this release up:
   - a parameter Julia or the wrapper has a use for gets a `_`, an enumerator
     its enum's name, a record or enum `c_` (#159, #160);
   - a struct or enum named like one of Julia's number types (`Float64`,
-    `Int32`, `Bool`) is `c_Float64` (#170). No Hub package has one;
+    `Int32`, `Bool`) is `c_Float64` (#170). In the Hub that is bullet3's
+    `btConvexHullInternal::Int128`, a class of one source file: the type is
+    `c_Int128`, and eight top-level names move with it (the type, its
+    `DMul<Int128, unsigned long>` instantiation, their two scoped aliases
+    and four functions, `btConvexHullInternal_Int128_mul` becoming
+    `btConvexHullInternal_c_Int128_mul`). The old eight are bound nowhere.
+    `Rational128`, which holds two of them, is a struct of fields where it
+    was a 40-byte blob, because its members are now measured as the
+    library's;
   - a C enum is declared under the name its uses spell, and keeps the
     spelling 4.6.0 declared it under as an alias: four Hub enum types (curl,
     miniaudio, raylib, sundials) answer to both names (#160, #168);
@@ -211,15 +262,111 @@ Left as it is, and known:
 - boostmath's own check of its export table still fails, as at 4.6.0: the
   forced unit exports constructors of `boost::math::detail::` classes the
   recipe means to hide. The wrapper works.
-- On Windows, under libc++: a Julia `String` is not taken for a
-  `std::string` parameter, and a returned `std::string` is the C++ object and
-  not a `String`. Rust crates are not run on Windows.
+- On Windows: Rust crates are not run, and two dev tests state libstdc++'s
+  member names and layouts, so they are red under libc++
+  (`test_toolchain_byvalue_live.jl`, `test_template_arg_records_live.jl`).
+  On every host a wide string, a `std::string*` and a non-`const`
+  `std::string&` are not converted.
 - A C++ wrapper still writes the padding fields a C wrapper now leaves out,
   so the two wrappers of one header differ in a struct's field list; every
   call is right either way.
 
 The sections below are compiled from the merged pull requests' `## Changelog`
 headings, newest first.
+
+### 2026-12-02: the build does not load the library it built; llama.cpp builds again (#175)
+
+**What was wrong.** Two things, one new and one old.
+
+- #174 made every metadata extraction ask whether a wrapper finds the constructor a `std::string` is built with, and asked by opening the freshly linked library in the build process (`Compiler._resolves_for_wrapper`), right after `create_library`'s check had opened and closed the same file. A library's static initializers run at each load. ggml's installs a terminate handler and asserts the handler was not its own already, which fails when one file is unloaded and loaded again at the same address, so every build of the Hub's llama.cpp ended in `abort()` on Linux. It was on `main` for a day and in no release.
+- The check itself (`_assert_library_resolves`, once per link) and the STL table's question about undefined members (`_resolved_through_library`) were loads in the building process too, in 4.6.0 and before. A session that built a library and then loaded its wrapper loaded the final file twice, and a library that refuses that ended the session.
+
+**How it was found.** The Linux checks were made again on the release commit after #170 and #174 (`main` at `ed7d8438`). A rebuild of the nine Hub C++ packages that record a `std::string` layout, on a copy, left eight clean and llama.cpp dead, with the stack in `_mark_string_constructors!`. #174's twelve CI cells and its Windows run were green: no fixture has such an initializer, and the Hub packages rebuilt for it were pugixml and fmt. The fixture written for the fix then died in a session that built and used it, which is the older case; John asked for that to be fixed here too (2026-12-02).
+
+**The fix.** The building process no longer loads the library.
+
+- **The check runs in a child process** (`_load_check_verdict`): a plain Julia opens the link-directory libraries and then the library, `RTLD_NOW | RTLD_LOCAL`, and prints one verdict line. The build reads that line, not how the child ended. The child sets the Windows error mode (a file that is not an image is a modal box otherwise) and has a time limit. A library whose initializer ends the process is now a build error with what the process printed. Where no child can be started the check is skipped with a warning. About a quarter of a second per link.
+- **The two questions are read from symbol tables** (`_reached_through_handle`): the library's dynamic table (`_runtime_defined_names`: `nm -D`, or the PE export directory) for what its own handle gives, and on ELF, where a handle also searches dependencies, the C++ runtimes it names as `DT_NEEDED` (`_needed_cxx_runtimes`, from `readelf -d`), opened by soname, which is the copy the process already has. The `std::string` question then asks the runtimes a wrapper names (`StdStrings.cxx_runtime_libraries`). A name only some other dependency defines is answered "not found", and the build then compiles its own function or binds nothing: never a symbol the wrapper will not find.
+
+**The same answers.** On the nine Hub libraries, the table answer for the string constructors against one real load of each in a fresh process: 14 of 14 symbols agree.
+
+**Still a load.** Tier 1's pre-flight opens the library when a `[wrap.tier1] enable` package is wrapped. That tier is outside the stable claim and was left.
+
+**Also corrected here.** #170's notes said no Hub package has a type named like a Julia number type, from the 31 metadata files on the Windows box. bullet3 has `btConvexHullInternal::Int128`: on a re-wrap eight top-level names move with it and `Rational128` becomes a struct of fields. bullet3's tests pass (80 of 80, 45 of 45). John accepted the rename without aliases (2026-12-02); the release notes and this section's head say what moves.
+
+**Tests.**
+
+- `test_load_check.jl` (unit, 36): no function that asks about a built library has a `dlopen` in it, read off the parsed source; the reading of the child's output, a dead child and a timed-out one included; the check on a library every host has, on a file that is not a library, and with a preload that will not load; and what a handle reaches, on a real ELF library, through a dependency on libstdc++ and without one.
+- `test_std_strings.jl` (unit, 211): the `DT_NEEDED` reading on a vendored `readelf -d`, which sonames are C++ runtimes, and the constructor question on a real library.
+- `test_single_load_live.jl` (dev, 23): `test/single_load_test/once.cpp` ends a process that loads one file of it twice, and counts its loads in the process's environment. A child builds it: more than one link, no load. A second child wraps it and passes and returns strings. A third builds, wraps, loads and calls in one process: one load, the wrapper's.
+- Negative checks: on `main` (`ed7d8438`) the build child dies and 14 of the first 15 checks fail; on the first commit of this pull request, which fixed #174's load alone, 7 of 23 fail and the one-session child dies.
+- The fixture's Windows half (`GetModuleFileName`, `GetFileAttributesEx`) has not been compiled.
+
+### 2026-12-01: a returned std::string is read where libc++ 23 keeps its short-string bits (#174)
+
+**What was wrong.** On Windows every `std::string` returned by value stayed the C++ object, and the wrapper said "it is a libc++ string without the `__is_long_` bit". The build had recorded the layout correctly. libc++ 23 puts `__is_long_` and `__size_` in an anonymous struct inside `__short`, so the leaf's path is `_anon1.__rep_.__s._anon1.__is_long_`, and `StdStrings.string_reader` matched `__s.__is_long_`.
+
+**The fix.** `_named` takes the build's names for nameless members (`_anon1`) out of a path before the libc++ arm matches: C++ reaches the members of an anonymous struct as the enclosing record's own. The libstdc++ arm matches on the last component and is unchanged.
+
+**Tests.**
+
+- `test_std_strings.jl`: the layout this Windows box's build recorded, vendored as `_LIBCXX23`; the reader it gives; the longest short string (22) and the shortest heap one (23) read through it. With `_named` switched off, 2 checks fail.
+- `test/sret_inplace_test/probe_sret.jl` called `short_str_abi_cxx11`, the name libstdc++'s ABI tag gives. It calls whichever name the wrapper has; a wrapper with neither is an error.
+- Live on Windows: 2,400 calls returning short and heap strings all read right. `test_sret_in_caller_buffer.jl` went from 12 of 23 to 14 of 23, the nine left being the parameter side.
+
+### 2026-12-01: a std::string parameter is built where no image exports its constructor (#174)
+
+**What was wrong.** Two things.
+
+- The parser recognised a constructor declaration with `C[124]E`. libc++ tags every member it keeps out of its ABI, so `basic_string(const char*, size_type, const allocator&)` is `…C4B9nqe230104EPKcyRKS4_` and was never recorded. `_constructor_variants` and the generator's `C1` derivation had the same blind spot.
+- Recognised, it still cannot be called. It is inline; no `libc++.dll` exports it (of the members taking a pointer and a length, only `__init`, `assign` and `append` are exported); and a wrapped DLL carries it only by accident. libstdc++ exports its own, which is why Linux worked.
+
+**The fix.**
+
+- `Compiler._structor_marker` finds a constructor or destructor marker and reads the ABI tags after it by their length (`_after_abi_tags`). The parser, `_constructor_variants` and `_complete_object_constructor` use it.
+- `Compiler._mark_string_constructors!` asks, at every extraction, whether a wrapper would find the constructor's `C1` the way the wrapper looks symbols up at run time (`_resolves_for_wrapper`: the library's own handle, then the C++ runtimes named for the host's `abi`). The answer is `string_layout.constructor_bound`.
+- Where it is `false`, the ownership unit's row for that string type also compiles `replibuild_own_string_<n>` (`OwnershipUnit.string_keys`, `STRING_PREAMBLE`): a placement `new` of the type from `(p, n)`, the overload the compiler picks, returning a status so a C++ throw becomes a Julia error.
+- The wrapper builds through `StdStrings.Builder` and ends the object with the destructor the DWARF names, as before.
+
+A constructor that is found is never replaced. There is no host check in the engine: the decision is what the symbol tables say.
+
+**Why a function and not the constructor itself.** Forced, clang emits only the `C2` variant; it would export a member libc++ deliberately keeps out of its ABI under libc++'s name; and a plain C function with a status needs no allocator argument and cannot throw through a `ccall`.
+
+**What stays a refusal.** A wide string, a `std::string*`, and a non-`const` `std::string&`. Graph mode has no ownership step, compiles no such function, and says so beside the call.
+
+**Side effect on Windows.** The parser now sees every tagged constructor, not only the string's. In the Hub's fmt, `std::allocator<char>` and `std::allocator<wchar_t>` gain a declared constructor, and the inline-constructor pass plans both. Nothing callable is emitted (`emitted: false`) and the wrapper's functions are the same 612, but the DLL exports four more `replibuild_force::ctor` helper symbols. pugixml's metadata and function set are unchanged apart from the string.
+
+**Linux, argued from the code.**
+
+- With no ABI tag, `_structor_marker` answers what the regexes answered. The audit compared old and new over the 4,057 Linux mangled names in `test/fixtures`: identical on every one.
+- On libstdc++ `constructor_bound` is `true`: the constructor is exported and found through the library's handle, the lookup the wrapper already makes at run time. The emitted text is then what it was.
+- `string_keys` is empty unless `constructor_bound` is `false`, so the ownership unit's text is unchanged, and with it the library's bytes and `LIBRARY_SHA`. The shared `PREAMBLE` is untouched; the new C++ is a separate block written only into a unit that needs it.
+- Linux metadata gains `constructor_bound: true`. Each extraction of a library with a recorded string constructor opens the built library once more and closes it.
+
+**Tests.**
+
+- `test_std_strings.jl` (unit, 194 checks): the tag reading, the marker, the variants, the parser on a vendored dump with a tagged constructor, the question and its three answers, the plan with and without a builder, and `StdStrings.build_string` with stand-in C functions for each status.
+- `test_ownership_unit.jl` (unit): a string row, its fourth function, the unit's text with and without one, the rows that are refused.
+- `test_sret_in_caller_buffer.jl` (dev): the check that stated libstdc++'s call text now states each runtime's call exactly, from the build's recorded answer, and fails if the answer is neither. Three fixture functions whose positions must stay refusals, and two probes: no leak over 20,000 calls with an 8 KiB string, each object ended once; and the refusals.
+- Negative checks by the authoring session, each the exact function neutered in its source and restored byte for byte: eight unit ones and one live, all failing their test.
+- Negative checks by the audit: with `_after_abi_tags` switched off, 14 of 194 unit checks fail; with `string_keys` returning nothing and a cold rebuild, the live test reads 17 of 28 and every failing call is a refusal with the reason written beside it, never a wrong value.
+
+**Measured on Windows** (Windows 11, MSYS2 CLANG64, clang/LLVM 23.1.4, Julia 1.13.3, libJLCS built from the 3.0.2 sources):
+
+| | `origin/main` (`404ff02`) | With commit 1 | This branch |
+|:--|:--|:--|:--|
+| pkg suite | not run | not run | 139 of 139 |
+| unit suite, fresh worktree | 12,542 of 12,542 | 12,551 of 12,551 | 12,668 of 12,668 |
+| dev suite | not run | 92 of 99 jobs | 94 of 99 jobs |
+| `test_sret_in_caller_buffer.jl` | not run | 14 of 23 | 28 of 28 from a cold build |
+
+- The branch's numbers were read twice, by the authoring session and again by the audit, with the same totals.
+- The "With commit 1" dev run is the authoring session's baseline, on a `git archive` copy of `origin/main` with commit 1 applied.
+- The five dev failures are main's own on Windows: `test_toolchain_byvalue_live.jl` and `test_template_arg_records_live.jl` state libstdc++'s answers, and the three Rust live tests do not run there. Their failure lines are identical in both runs.
+- Newly passing: `test_sret_in_caller_buffer.jl` and `test_tier2_pointer_args_live.jl` (36 of 39 to 39 of 39).
+- Hub, pugixml and fmt rebuilt on recipes from the Hub's main (the authoring session's run; the audit compared the two builds' metadata, wrappers and export tables): the four refused string parameters now build the string, pugixml's test passes 13 of 13, and `as_utf8(as_wide(s)) == s` for 7 of 7 strings.
+
+**Not verified.** Linux and AArch64 (this CI); Julia 1.12, which `main` does not support; a real `bad_alloc` inside the builder, which is tested with a stand-in; graph mode on Windows.
 
 ### 2026-11-30: A record or enum named like a Julia bits type moves in any text (#170)
 
