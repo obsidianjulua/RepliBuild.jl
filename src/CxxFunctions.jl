@@ -457,7 +457,8 @@ What a C++ `std::function` parameter gets for the Julia argument `x`.
     `P` (`JITManager.pointer_arg`).
 
 An untyped pointer where a reference is taken is refused, as before: a
-`@cfunction` pointer is one, and would be read as the object.
+`@cfunction` pointer is one, and would be read as the object. So is a held
+object of another type.
 """
 function function_arg(::Type{T}, sig::Signature, ::Type{P}, by_value::Bool, keep::Bool, x) where {T,P}
     if _is_object(x)
@@ -468,6 +469,11 @@ function function_arg(::Type{T}, sig::Signature, ::Type{P}, by_value::Bool, keep
         end
         (x isa Base.CFunction || (x isa Ptr && !(x isa P) && P !== Ptr{JITManager.Opaque})) &&
             JITManager._refuse_pointer_arg(P, x)
+        # A held object of another type has another call: its address is not
+        # this type's object (two `std::function` types share a size).
+        let o = x isa Base.RefValue{<:Owned} ? x[] : x
+            (o isa Owned && CxxObjects._kind(o).name != sig.kind.name) && CxxObjects._refuse_kind(sig.kind, o)
+        end
         a = JITManager.pointer_arg(P, x)
         return FunctionArg{T}(a.ptr, a, nothing, nothing, nothing)
     end

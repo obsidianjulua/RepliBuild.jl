@@ -4918,6 +4918,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             for param in params
                 _param_docs!(arg_docs, callback_docs, param, metadata, registry, _callback_type)
             end
+            # A `std::function` a Julia function is taken for: how it is called.
+            for (fi, fparam) in enumerate(function_params)
+                fparam === nothing && continue
+                push!(callback_docs, "- `$(param_names[fi])`: a Julia function called as `(" * join(fparam.args, ", ") *
+                                     ") -> $(fparam.ret)`, or a C++ `$(replace(fparam.key, r"[\r\n`]" => " "))` object")
+            end
 
             # Advertise what the function actually returns. Every `char*` return
             # is emitted through _cstring_wrapper_pair on BOTH dispatch paths, so

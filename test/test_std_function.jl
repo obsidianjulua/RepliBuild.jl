@@ -393,6 +393,12 @@ end
         for x in (C_NULL, Ptr{Int}(8), 5, "f")
             @test_throws MethodError _SF_CF.function_arg(T, sig, P, false, false, x)
         end
+        # A held object of another type is not this type's object, whatever its size.
+        other = RepliBuild.CxxObjects.Kind("function<void ()>", 16, 8, false, true, true, "e", "c", "m")
+        other.process = RepliBuild.CxxObjects._PROCESS[]
+        o = RepliBuild.CxxObjects.born!(RepliBuild.CxxObjects.slot(T, other, "unused"))
+        @test_throws ArgumentError _SF_CF.function_arg(T, sig, P, false, false, o)
+        @test_throws ArgumentError _SF_CF.function_arg(T, sig, P, false, false, Ref(o))
         # A pointer to the type passes as it is: nothing made, nothing ended.
         a = _SF_CF.function_arg(T, sig, P, false, false, P(64))
         @test a.ptr == Ptr{Cvoid}(64) && a.temp === nothing && a.holder === nothing
@@ -512,6 +518,8 @@ end
             # Nothing else converts or copies the argument.
             @test (f, occursin("byvalue", b) || occursin("pointer_arg", b)) == (f, false)
         end
+        # The docstring says how the Julia function is called.
+        @test occursin("- `f`: a Julia function called as `(Int32) -> Int32`, or a C++ `$_SF_F` object", text)
         # A function C++ declares `noexcept` keeps an error: the thunk's own rule.
         @test occursin("_RB_FN_0, Ptr{function_int_int}, false, true, f)", body(text, "quiet"))
         @test occursin("_rb_f1 = RepliBuild.CxxFunctions.function_arg(NTuple{32, UInt8}, _RB_FN_1, Ptr{function_void_int}, false, false, f)",
