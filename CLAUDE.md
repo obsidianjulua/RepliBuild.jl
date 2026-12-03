@@ -2134,6 +2134,86 @@ the test named when you touch the area.
 
   (`test_ownership_unit.jl`, `test_cxx_objects.jl`, devtests
   `test_ownership_unit_live.jl`, `test_cxx_objects_live.jl`.)
+- **A `std::function` is made, called and described by the build's compiler**
+  (2026-12-02, `CxxFunctions`, `OwnershipUnit.FN_PREAMBLE`). A wrapped
+  function that takes one by value, `const&` or `&&` takes a Julia function;
+  one returned by value is held (`Owned`) and called with call syntax, as is
+  a typed pointer to one.
+  - **A row in every position, and the compiler says what it is.**
+    `FunctionGen.std_function_key` reads only the NAME (a library may have a
+    `function<…>` of its own), so step 4d gives every such type a row, by
+    value or not, with two more functions (`replibuild_own_fnmake_<n>`,
+    `_fncall_<n>`). `fn<T>` is specialized for `std::function<R(A...)>`
+    alone: the unit states in an instantiation's name (`fn_facts`) whether
+    the row named one and what its call returns and takes, as codes
+    (`CxxFunctions.c_type`). Never read a signature off a spelling, and
+    never the type's layout. A caller acts on the `function` facts filed
+    under the key (`_std_function_plan`), never on the key alone.
+  - **`OwnershipUnit.FN_VERSION` and `CxxFunctions.CONVENTION` are one
+    number**: what `fnmake` and `fncall` take, the context's three words,
+    the C function's signature, what a code means. Change one of those and
+    the number moves, in both.
+  - **`FN_PREAMBLE` includes `<cstddef>`, `<exception>`, `<functional>` and
+    nothing else.** Under `-fstandalone-debug` a header's types reach the
+    library's DWARF and from there every wrapper: `<atomic>` and `<memory>`
+    bound `memory_order`'s and `_Lock_policy`'s enumerators (`release`,
+    `acquire`) in the module, and `<stdexcept>` moved unrelated wrapper
+    text. The counts use the compiler's `__atomic_*` builtins and the
+    exception is the unit's own type. A helper there is also kept out of
+    the API by its MANGLED name (`16replibuild_force`): a demangler older
+    than the compiler leaves a pack of non-type parameters (`TpTn`)
+    unread, and one such instantiation was wrapped as a function.
+  - **No closure is made a C function** (the Rust rule): one plain function
+    per signature in the wrapper (`_rb_fn_entry_<id>`), which takes the
+    holder's address first; its address is taken at run time
+    (`_rb_fn_pointer_<id>`), never baked.
+  - **The release stores a word, and runs nothing.** The last C++ copy may
+    be destroyed on a thread Julia did not start, or after Julia shut down.
+    The callable counts its copies in the context and counts `released` up
+    once; Julia reads it when its collector runs (`_on_collect`, a
+    finalizer that re-arms itself) and at `sweep()`. Never give C++ a Julia
+    function to call for a release, and never a libuv handle to signal: one
+    used after Julia's exit hooks aborts the process.
+  - **A Julia error never unwinds through C++, and the Julia side decides
+    which of two things happens** (`CxxFunctions._failed`). THROW: the
+    error is kept under a number (`JITManager.keep_julia_error`), the
+    callable throws a C++ exception whose text carries it, and the frame
+    that catches (`_check_pending_exception`, `CxxFunctions.call`) throws
+    the Julia error (`throw_cxx`). KEEP: C++ gets a zero, the function is
+    not called again, and the call that passed it throws on return
+    (`checked`): where the wrapped function is `_is_nounwind` (the body's
+    fifth argument to `function_arg`), on a thread of the `:foreign` pool,
+    and for a unit compiled without exceptions. An error nobody can throw
+    is printed with `Core.println`, never `@error`: no task switch there.
+  - **While C++ holds a Julia function, every thunk call is
+    collection-safe** (`JITManager.SAFE_CALLS`, `_safe_ccall` in
+    `_invoke_call` and `_invoke_void`). A library thread calling back while
+    the Julia thread waits in C++ otherwise never returns from its first
+    collection (measured, Julia 1.13 and 1.14). A new way of calling a
+    thunk makes the same choice. The Windows forms go through libJLCS's
+    guard and are not done.
+  - **A returned `std::function` is built in the caller's buffer and only
+    held there** (`FunctionGen.returned_std_function_bytes`: `:indirect`
+    with a size, by name a `std::function`; every other record returned
+    through a hidden pointer keeps its refusal). Where the build did not
+    describe the type GeneratorCpp refuses the call: copied out by its
+    bytes it may point into the buffer it left (libc++).
+  - **The position is `::Any`**, so anything callable goes there, and where
+    an overload set disagrees on it, `_std_function_strict`; the loop and
+    `_integer_width_overloads` (`function_param`) spell it through the one
+    function. A non-`const` `&` and a pointer take an existing object, as
+    before, and an untyped pointer by reference is refused in
+    `function_arg`: a `@cfunction` pointer is one.
+  - Measured limits, both stated in `docs/src/calling.md`: a function the
+    wrapper calls with a plain `ccall` (C++ declares it `noexcept`) that
+    blocks while a library thread's callback needs a collection hangs; a
+    kept function that throws when called from inside a `noexcept` function
+    ends the process, as any C++ callable that throws there does.
+  - Metadata without `function` facts wraps as it did: a package gets this
+    on a rebuild, not a re-wrap.
+
+  (`test_std_function.jl`, `test_std_function_calls.jl`, devtests
+  `test_std_function_live.jl` on `test/std_function_test`.)
 - **A `std::basic_string<char>` returned by value is a Julia `String`**
   (2026-11-13, `StdStrings`). It is read where C++ built it (the caller's buffer,
   above) and ended there, never from a copy: libstdc++'s short string points
@@ -3559,10 +3639,11 @@ and no case kills the process. Still open:
   `pair`, an `optional` or a `filesystem::path`, which is now ended and not
   moved but still cannot be read from Julia; and every package not yet
   rebuilt.
-- **Nothing makes a `std::function`, a `std::variant` or a stream.** A
-  reference to one is typed `Ref{<empty struct>}` and takes a typed pointer
-  the library returned: a `std::function` it owns passes by value and by
-  reference. For `std::variant` and `std::istream` no function returns one,
+- **Nothing makes a `std::variant` or a stream.** (A `std::function` is
+  made from a Julia function, held and called since 2026-12-02: the JLCS
+  invariants.) A reference to one is typed `Ref{<empty struct>}` and takes a
+  typed pointer the library returned. For `std::variant` and `std::istream`
+  no function returns one,
   which the coverage tool counts as bound, and a `std::ostringstream*` at a
   `std::ostream&` needs the pointer converted by hand. (A reference to a
   smart pointer takes `Ref` of its bytes, and a `std::function*` return is
@@ -3703,6 +3784,24 @@ DWARF-resolved destructors — **is** built.)
   4b's relink is not done; the ownership plan reads the functions the
   forced unit defines, so the two units would have to be planned from one
   extraction.
+- `std::function`, what is left (2026-12-02). A signature whose call takes
+  or returns a class by value or a `long double` is not made from Julia nor
+  called (the wrap names each): a `std::string` argument could arrive as a
+  Julia `String` by the string rule, and is not built. A pointer or
+  reference to an object arrives as `Ptr{Cvoid}` and an enum as its
+  integer: typing them from the type's spelling (`Ptr{Item}`, the wrapper's
+  enum) is presentation, and not built. The plain-call path of a C++
+  wrapper is not collection-safe and sets no keep rule (the two measured
+  limits above): lifting them means every `nounwind` function's wrapper, in
+  a library with such types, making its call collection-safe and inside a
+  frame the C function can see. A Julia error comes back as the error it
+  was, without the backtrace of where the Julia function threw. A graph
+  library and an ingested one have no step 4d. The same caller's-buffer
+  return would carry every other record C++ returns through a hidden
+  pointer (`std::variant`): held by `returned_std_function_bytes` to
+  `std::function` on purpose, John's call. Not run: Windows (the guard
+  path is not collection-safe, the helpers' PE export has not run) and
+  libc++ (the unit reads no layout, but only libstdc++ is measured).
 - Thread-local globals without an accessor (2026-11-23): a static
   `thread_local` data member (the unit would need its class's definition,
   as the forced unit includes record headers), a graph-mode library (no

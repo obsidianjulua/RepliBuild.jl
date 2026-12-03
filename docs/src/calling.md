@@ -596,6 +596,155 @@ made from an older build returns such an object as its raw bytes and lends
 those bytes to a by-value parameter. Build the package again to get the
 behaviour above.
 
+## std::function
+
+Where a function takes a `std::function` by value, by `const&` or by `&&`,
+pass a Julia function: a named function, a closure, or any object you can
+call.
+
+```julia
+M.fnl_apply_ref(x -> 2x, 21)          # int apply_ref(const std::function<int(int)>&, int): 42
+
+seen = Int[]
+M.fnl_each(i -> push!(seen, i), 3)    # int each(const std::function<void(int)>&, int)
+seen                                  # [0, 1, 2]
+
+M.fnl_fold(+, 2.5, 4.0)               # double fold(const std::function<double(double, double)>&, …): 6.5
+```
+
+No TOML entry is needed. Your function is called with C values, and what it
+returns is converted to the C++ return type as a C return value is:
+
+| The `std::function` takes | Your function is given |
+|:--------------------------|:-----------------------|
+| `int`, `double`, `bool` and the other numbers | The number |
+| An enum | The integer it is stored as |
+| `const int&` and other references to a `const` number | The number |
+| `const char*` | A `Cstring`; read it with `unsafe_string` |
+| `float&`, `int*` | `Ptr{Cfloat}`, `Ptr{Cint}`; read and write with `unsafe_load` and `unsafe_store!` |
+| A pointer or reference to an object (`const Item&`, `Item*`, `const std::string&`) | `Ptr{Cvoid}`, the object's address |
+
+```julia
+M.fnl_measure(s -> length(unsafe_string(s)), "héllo")      # std::function<unsigned long(const char*)>: 5
+
+v = Float32[1, 2, 3]                                       # std::function<void(float&, const float&)>
+M.fnl_scale((x, by) -> unsafe_store!(x, unsafe_load(x) * by), v, 3, 2.5f0)
+v                                                          # Float32[2.5, 5.0, 7.5]
+```
+
+An object's address passes to any wrapper function that takes the object, and
+reads as the wrapper's struct where there is one:
+
+```julia
+M.fnl_spell(s -> M.fnl_length_of(s), "abcd")               # std::function<int(const std::string&)>: 4
+M.fnl_visit((item, out) -> unsafe_load(Ptr{M.Item}(item)).weight, 4)   # 6.0
+```
+
+A `std::function` whose call takes or returns a class by value, or a
+`long double`, is not made from a Julia function yet. `wrap` prints a line
+naming each such type, and its parameters take only an existing object, as
+before. A non-`const` `std::function&`, which the function may write to, takes
+an existing object too.
+
+A library built by an earlier RepliBuild gets all of this on a rebuild, not on
+a re-wrap.
+
+### A function the library keeps
+
+A library may store the function and call it later. Nothing changes on your
+side: your function stays alive for as long as C++ holds any copy of it, and
+Julia lets go of it after C++ has destroyed the last one.
+
+```julia
+M.fnl_keep(x -> x + 1000, 1)          # void keep(const std::function<int(int)>&, int): stores a copy
+GC.gc()
+M.fnl_call_kept(0, 1)                 # 1001: called long after `keep` returned
+```
+
+### Errors in your function
+
+An error your function throws comes out of the wrapper call that was running,
+as the error it was:
+
+```julia
+M.fnl_apply_guarded(x -> error("not today"), 1)     # ERROR: not today
+```
+
+On the way, C++ sees it as a C++ exception and unwinds as it does for any
+callable that throws, so the library's own cleanup runs. A library that
+catches every exception catches this one too, and then you see no error:
+
+```julia
+M.fnl_apply_caught(x -> error("not today"), 1)      # -1: int apply_caught(…) { try { … } catch (...) { return -1; } }
+```
+
+Where C++ cannot throw, the error is kept instead: C++ is given a zero
+result, your function is not called again during that call, and the call
+throws the error when it returns. That is the case for a function C++ declares
+`noexcept`, and for a call the library makes from a thread of its own while
+your call waits.
+
+```julia
+M.fnl_apply_noexcept(x -> error("not today"), 1)    # ERROR: not today  (int apply_noexcept(…) noexcept)
+```
+
+When the library calls your function from its own thread after your call
+returned, no Julia call is left to throw the error. It is printed, and C++ is
+given a zero result.
+
+One case ends the process, as it does in C++ for any callable that throws:
+a function the library kept, called later from inside a function C++ declares
+`noexcept`, where your function throws. Catch errors inside such a function.
+
+### Threads
+
+A library may call your function from threads it started, while your call
+waits inside C++ or after it returned. Both work, and your function may
+allocate there.
+
+One arrangement is not supported and hangs: your function is called from a
+library thread while a Julia thread waits inside a function that C++ declares
+`noexcept` and that takes no `std::function` itself (for example a
+`wait() noexcept` that blocks until worker threads are done). Julia's
+collector cannot run while that call waits, so your function stops at its
+first allocation that needs it.
+
+### Making one, holding one, calling one
+
+Each `std::function` type has a struct in the wrapper, named after it. Call
+that name with a Julia function to make an object you keep:
+
+```julia
+f = M.function_int_int(x -> 3x)       # a std::function<int(int)> that calls the Julia function
+M.fnl_apply_ref(f, 2)                 # 6: passed by reference
+M.fnl_apply_value(f, 2)               # 6: passed by value, as a copy
+```
+
+A function that returns a `std::function` by value returns the C++ object
+itself, held like any other object returned by value
+([Objects returned by value](@ref)). Call it as you would in C++:
+
+```julia
+a = M.fnl_adder(5)                    # std::function<int(int)> adder(int)
+a(10)                                 # 15
+M.fnl_apply_ref(a, 1)                 # 6
+
+t = M.fnl_twice()                     # const std::function<int(int)>* twice(): one the library owns
+t(21)                                 # 42
+```
+
+Arguments are converted as they are for any C call. Calling an empty
+`std::function` is a Julia exception, as is any C++ exception the function
+throws:
+
+```julia
+e = M.fnl_empty()                     # std::function<int(int)> empty() { return {}; }
+e(1)                                  # ERROR: C++ exception: bad_function_call: the C++ `function<int (int)>` is empty
+```
+
+A `@cfunction` pointer is not taken where a `std::function` is: pass the Julia
+function itself.
+
 ## Standard types passed by value
 
 When a function takes or returns one of these by value, the wrapper has a

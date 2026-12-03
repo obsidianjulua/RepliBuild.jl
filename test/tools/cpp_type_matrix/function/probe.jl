@@ -5,7 +5,12 @@ const F = "std::function<int(int)>"
 twice(x::Cint)::Cint = 2x
 
 case(F, "make") do
-    nomake(r"function", "`M.function_int_int()` is an empty struct, and nothing turns a Julia function or a @cfunction into a std::function")
+    f = M.function_int_int(twice)
+    works((M.fn_apply_ref(f, 3), M.fn_apply(f, 4)), (6, 8), "`M.function_int_int(f)` from a Julia function, passed by reference and by value")
+end
+case(F, "make, then called from Julia") do
+    f = M.function_int_int(x -> x + 1)
+    works(f(41), 42, "the object `M.function_int_int(f)` made, called with call syntax")
 end
 case(F, "takes a Julia function") do
     takes(6, "a Julia function, by reference") do
@@ -22,9 +27,15 @@ case(F, "takes a @cfunction") do
         M.fn_apply_ref(@cfunction(twice, Cint, (Cint,)), 3)
     end
 end
+case(F, "takes a closure") do
+    k = 100
+    takes(103, "a closure, by reference") do
+        M.fn_apply_ref(x -> x + k, 3)
+    end
+end
 case(F, "return by reference") do
     p = M.fn_twice()
-    (p isa Ptr && p != C_NULL) ? "OPAQUE one the library owns comes back as a $(describe(p))" : "WRONG got $(repr(p))"
+    works(p(21), 42, "one the library owns comes back as a $(describe(p)), and is called from Julia")
 end
 case(F, "pass by value") do
     # C++ passes the address of the caller's object, and so does the wrapper:
@@ -44,13 +55,32 @@ case(F, "takes an untyped pointer") do
 end
 case(F, "return by value") do
     r = M.fn_adder(2)
-    "ERROR the call was made and answered a $(describe(r))"
+    works((r(5), M.fn_apply_ref(r, 1), M.fn_apply(r, 2)), (7, 3, 4), "held where C++ built it, called from Julia and passed back")
+end
+case(F, "kept by the library, called later") do
+    M.fn_keep(x -> 10x)
+    GC.gc(); GC.gc()
+    r = (M.fn_call_kept(4), M.fn_call_kept(5))
+    M.fn_drop()
+    works(r, (40, 50), "a closure the library stored, called after a collection")
+end
+case(F, "a Julia error in it") do
+    e = try M.fn_apply_ref(x -> error("from Julia"), 1); nothing catch err; err end
+    (e isa ErrorException && e.msg == "from Julia") ? "WORKS the error the Julia function threw comes back from the call" :
+        "WRONG got $(repr(e))"
+end
+case(F, "an empty one, called") do
+    n = M.fn_none()
+    e = try n(1); nothing catch err; err end
+    (e !== nothing && occursin("bad_function_call", sprint(showerror, e))) ?
+        "WORKS a Julia exception naming bad_function_call, not the end of the process" : "WRONG got $(repr(e))"
 end
 
 const V = "std::function<void(int)>"
 case(V, "pass by reference") do
-    takes(3, "a Julia function") do
-        M.fn_each(i -> nothing, 3)
+    seen = Int[]
+    takes((3, [0, 1, 2]), "a Julia function") do
+        (M.fn_each(i -> push!(seen, i), 3), seen)
     end
 end
 const D = "std::function<double(double, double)>"
