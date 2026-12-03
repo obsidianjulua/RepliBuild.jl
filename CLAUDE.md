@@ -2191,8 +2191,9 @@ the test named when you touch the area.
     `_invoke_call` and `_invoke_void`). A library thread calling back while
     the Julia thread waits in C++ otherwise never returns from its first
     collection (measured, Julia 1.13 and 1.14). A new way of calling a
-    thunk makes the same choice. The Windows forms go through libJLCS's
-    guard and are not done.
+    thunk makes the same choice. Only while one is held, never always
+    (John, 2026-12-02: "Yes, only then"; "it is the narrowest change"). The
+    Windows forms go through libJLCS's guard and are not done.
   - **A returned `std::function` is built in the caller's buffer and only
     held there** (`FunctionGen.returned_std_function_bytes`: `:indirect`
     with a size, by name a `std::function`; every other record returned
@@ -3800,9 +3801,14 @@ DWARF-resolved destructors — **is** built.)
   library and an ingested one have no step 4d. The same caller's-buffer
   return would carry every other record C++ returns through a hidden
   pointer (`std::variant`): held by `returned_std_function_bytes` to
-  `std::function` on purpose, John's call. Not run: Windows (the guard
-  path is not collection-safe, the helpers' PE export has not run) and
-  libc++ (the unit reads no layout, but only libstdc++ is measured).
+  `std::function` on purpose. Not run: Windows (the guard path is not
+  collection-safe, the helpers' PE export has not run) and libc++ (the
+  unit reads no layout, but only libstdc++ is measured). **John's order
+  for these, 2026-12-02:** `std::string` arguments first, typed pointers
+  after; the backtrace is "worth fixing later; it makes callbacks harder
+  to debug"; the two limits stay stated "for now"; the caller's-buffer
+  return is widened one type at a time ("keep it narrow; widen per type"),
+  never for every such record at once.
 - Thread-local globals without an accessor (2026-11-23): a static
   `thread_local` data member (the unit would need its class's definition,
   as the forced unit includes record headers), a graph-mode library (no
@@ -3813,7 +3819,11 @@ DWARF-resolved destructors — **is** built.)
   name that equals another top-level binding (`cfg_depth()` beside
   `cfg::depth`) refuses the wrapper (2026-11-18).
 - Julia operator methods (`Base.:<`, `getindex`, call syntax) for C++
-  operators (2026-11-18): operators are named functions only.
+  operators (2026-11-18): operators are named functions only. A
+  `std::function` is the first case of a wrapper adding Julia call methods
+  (2026-12-02: `(f::Ptr{function_…})(args...)` in the wrapper,
+  `(o::Owned)(args...)` in `CxxFunctions`). John accepted that spelling and
+  noted it is the first such case: it settles nothing for operators.
 - **macOS** (2026-11-09; the classifier was never the whole of it). Mach-O
   keeps DWARF out of the dylib (a `.dSYM` from `dsymutil`: the extractor must
   run it and point the dumper there), GNU readelf does not read Mach-O (so
