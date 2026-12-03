@@ -37,6 +37,19 @@
 # A placement new of the type from `(p, len)`: the overload is the build's
 # compiler's to pick, and the constructor its C++ runtime's own.
 #
+# A `std::function` the library's surface names, in any position (by value, by
+# reference, behind a pointer, returned), gets two more functions on its row
+# (`FN_PREAMBLE`, `FunctionGen.std_function_key`):
+#
+#     replibuild_own_fnmake_<n>(d, call, ctx)        construct at d a function
+#                                                    that calls the C function
+#                                                    `call` with `ctx`'s holder
+#     replibuild_own_fncall_<n>(f, ret, args, e, n)  call the function at f
+#
+# and the compiler states what its call takes and returns, as numbers in the
+# name of a second instantiation (`fn_facts`), so a wrapper never reads a
+# signature off a spelling: `RepliBuild.CxxFunctions` is the Julia side.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -71,8 +84,20 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, and the string builder a `string` row adds."
-row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") : ("end", "copy", "move")
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, and the two a `function` row adds."
+row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") :
+                 get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
+                 ("end", "copy", "move")
+
+"""
+The convention a `function` row's two functions and its context follow
+(`FN_PREAMBLE`): what `fnmake` and `fncall` take, the context's three words, the
+C function a made `std::function` calls, and what a code in the facts means.
+The unit states it in each row's facts and `RepliBuild.CxxFunctions` refuses
+a wrapper written for another, since the same words would be read wrong.
+Change any of those and this number changes with it.
+"""
+const FN_VERSION = 1
 
 """
     string_keys(functions, record_abi) -> Vector{String}
@@ -290,6 +315,17 @@ takes.
 characters. Every candidate of such a key is marked `string`, and a key no
 function crosses by value (a `std::string` taken by `const&` alone) is named
 the fourth way, by its own name; one that cannot be is skipped with why.
+
+A `std::function` (`FunctionGen.std_function_key`) has a key in EVERY
+position, not only by value: taken by reference, returned behind a pointer.
+Its candidates are named the same ways, the declarator left on (the row cuts
+it, `fn_of`), and marked `function`; one nothing else names is written
+`std::` and its DWARF name, which the compile judges like any other line. A
+key is a SPELLING, and one type can have two: a function whose parameters the
+DWARF did not give is described from its demangled name, which writes
+`std::function<int (int)>` where the DWARF writes `function<int (int)>`. A
+candidate of a key no DWARF signature spells is marked `inferred`, and the
+compiler says which keys are one type (`merged`).
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
     # A declared member's symbol => the record that declares it.
@@ -339,6 +375,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         return
     end
     unnamed = Dict{String,String}()      # key => why no line could name it
+    fn_set = Set{String}()               # the keys that name a std::function, in any position
+    by_value = Set{String}()             # the keys some function crosses by value
+    # The keys a signature read from the DWARF spells. One only a demangled
+    # name spells (`parameters_source: inferred`) is that name's spelling of a
+    # type the DWARF may spell another way: `std::function<int (int)>` beside
+    # `function<int (int)>` (`merged`).
+    dwarf_spelled = Set{String}()
 
     rows = Any[f for f in functions if f isa AbstractDict]
     sort!(rows; by = f -> String(get(f, "mangled", "")))
@@ -363,7 +406,18 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         # The return.
         ret_c = String(get(get(f, "return_type", Dict()), "c_type", "void"))
         rkey = FG.owned_key(ret_c, structs, record_abi; ret = true)
+        # A `std::function` returned by reference or behind a pointer crosses
+        # nothing by value; its row is named by the same function, and filed
+        # under the type itself.
+        rkey === nothing || push!(by_value, rkey)
+        let fkey = FG.std_function_key(ret_c)
+            if fkey !== nothing
+                rkey === nothing && ((rkey, ret_c) = (fkey, fkey))
+                push!(fn_set, rkey)
+            end
+        end
         if rkey !== nothing
+            String(get(f, "return_type_source", "dwarf")) == "inferred" || push!(dwarf_spelled, rkey)
             shim = haskey(f, "default_arguments")
             if sp !== nothing && !sp.structor && !shim
                 args = join(sp.parameters, ", ")
@@ -384,7 +438,15 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         for (i, p) in enumerate(params)
             pc = String(get(p, "c_type", ""))
             pkey = FG.owned_key(pc, structs, record_abi)
+            pkey === nothing || push!(by_value, pkey)
+            let fkey = FG.std_function_key(pc)
+                if fkey !== nothing
+                    pkey === nothing && ((pkey, pc) = (fkey, fkey))
+                    push!(fn_set, pkey)
+                end
+            end
             pkey === nothing && continue
+            String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
                 add!(pkey, pc, false, isempty(headers) ? 2 : 1, String(dparams[i]),
                      unique(vcat(headers, named_headers(String(dparams[i])))), "parameter $i of $mangled")
@@ -403,6 +465,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                                  collect(String, string_set))))
         c_type = haskey(found, key) ? String(found[key][1]["c_type"]) : key
         named = own_name(key, c_type, structs, record_abi)
+        # A `std::function` no function crosses by value has no scope on
+        # record: the standard one is in `std`, and the compile says whether
+        # the line named one (`checked!`).
+        if named === nothing && key in fn_set
+            spelled = startswith(key, "function<") ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
         if named === nothing
             (key in string_set && !haskey(found, key)) &&
                 get!(unnamed, key, "no line can name it: the scope its definition was read in is not known")
@@ -437,6 +506,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             w["id"] = length(candidates)
             w["bytes"] = bytes[key]
             key in string_set && (w["string"] = true)
+            if key in fn_set
+                w["function"] = true
+                # Named only as a std::function: with no by-value crossing,
+                # the row exists for its two functions alone (`checked!`).
+                key in by_value || (w["function_only"] = true)
+                key in dwarf_spelled || (w["inferred"] = true)
+            end
             push!(candidates, w)
         end
     end
@@ -557,11 +633,257 @@ template <class T> struct own_string {
 """
 
 """
+The C++ a unit with a `function` row (`FunctionGen.std_function_key`) adds
+after the preamble, and only such a unit: what makes a `std::function` from a
+Julia function, what calls one, and the row that compiles both beside the
+other three. Written apart, like `STRING_PREAMBLE`, so that every other unit's
+text is what it was.
+
+`fn<T>` is specialized for `std::function<R(A...)>` alone, so the compiler
+says whether a row named one (`is`), and what its call takes and returns
+(`codes`: per position a kind and a size, then what a pointer or reference
+leads to). `RepliBuild.CxxFunctions` reads the numbers; nothing reads the
+type's spelling or its layout, which libstdc++ and libc++ do not share.
+"""
+const FN_PREAMBLE = raw"""
+// ── std::function: one made from a Julia function, one called from Julia ────
+// (see OwnershipUnit.FN_PREAMBLE and RepliBuild.CxxFunctions; convention 1)
+//
+// A made function holds `fn_julia`, a callable whose copies share one
+// context (the library may copy a std::function freely). The context is
+// three words the wrapper's runtime allocated and frees: the Julia object the
+// call is made with, how many copies are alive, and a count that goes up once
+// when the last of them is destroyed. Nothing here runs Julia code to say so:
+// a destructor may run on a thread Julia did not start, or after Julia has
+// shut down. The counts are kept with the compiler's own atomic operations,
+// so the unit includes no header for them and adds no standard type to the
+// library's debug information.
+//
+// The call goes to a C function `R (*)(void* holder, unsigned long long*
+// thrown, A...)`. When it sets `*thrown`, the Julia function threw and the
+// error is kept on the Julia side under that number: `fn_julia` throws
+// `julia_error`, whose text carries it, and the wrapped call that catches it
+// gives the Julia error back. A unit compiled without exceptions
+// cannot throw (`fn_flags`), and its made functions are never asked to.
+#include <cstddef>
+#include <exception>
+#include <functional>
+
+namespace replibuild_force {
+
+struct fn_ctx {
+    void* holder;
+    std::size_t copies;
+    std::size_t released;
+};
+
+// The text Julia finds the number in (`CxxFunctions.thrown_id`), written
+// without <cstdio>.
+inline void fn_text(char* out, std::size_t len, const char* a, unsigned long long id, const char* b) {
+    std::size_t k = 0;
+    for (; *a && k + 1 < len; ++a) out[k++] = *a;
+    char digits[24];
+    int n = 0;
+    do { digits[n++] = (char)('0' + id % 10); id /= 10; } while (id);
+    while (n && k + 1 < len) out[k++] = digits[--n];
+    for (; *b && k + 1 < len; ++b) out[k++] = *b;
+    out[k] = 0;
+}
+inline void fn_copy_text(char* out, std::size_t len, const char* a) {
+    std::size_t k = 0;
+    if (!len) return;
+    for (; a && *a && k + 1 < len; ++a) out[k++] = *a;
+    out[k] = 0;
+}
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+// A type of the unit's own, so that no standard header beyond <exception> is
+// included for it; caught as a `std::exception`, and found by its text.
+struct julia_error : std::exception {
+    char text[96];
+    explicit julia_error(unsigned long long id) {
+        fn_text(text, sizeof text, "RepliBuild: Julia error #", id, ", thrown by a Julia function C++ called");
+    }
+    const char* what() const noexcept override { return text; }
+};
+[[noreturn]] inline void fn_raise(unsigned long long id) { throw julia_error(id); }
+enum : unsigned long long { fn_flags = 1ull };
+#  define RB_FN_TRY try
+#  define RB_FN_CATCH(buf, len) \
+    catch (const std::exception& e) { replibuild_force::fn_copy_text(buf, len, e.what()); return 1; } \
+    catch (...) { replibuild_force::fn_copy_text(buf, len, "unknown C++ exception"); return 1; }
+#  define RB_FN_CATCH_ALL catch (...) { return 1; }
+#else
+[[noreturn]] inline void fn_raise(unsigned long long) { std::terminate(); }
+enum : unsigned long long { fn_flags = 0ull };
+#  define RB_FN_TRY
+#  define RB_FN_CATCH(buf, len)
+#  define RB_FN_CATCH_ALL
+#endif
+
+// What the C call takes for a C++ `T`: a reference to a const scalar is its
+// value; anything else is itself, and a reference crosses as an address.
+template <class T> struct fn_scalar {
+    typedef typename std::remove_cv<T>::type U;
+    enum : bool { value = std::is_arithmetic<U>::value || std::is_enum<U>::value || std::is_pointer<U>::value };
+};
+template <class T> struct fn_by_value {
+    typedef typename std::remove_reference<T>::type V;
+    enum : bool { value = std::is_lvalue_reference<T>::value && std::is_const<V>::value && fn_scalar<V>::value };
+};
+template <class T, bool = fn_by_value<T>::value> struct fn_pass { typedef T type; };
+template <class T> struct fn_pass<T, true> { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+
+template <class T, bool = std::is_enum<T>::value> struct fn_enum_signed { enum : bool { value = false }; };
+template <class T> struct fn_enum_signed<T, true> { enum : bool { value = std::is_signed<typename std::underlying_type<T>::type>::value }; };
+template <class T, bool = fn_scalar<T>::value> struct fn_size { enum : unsigned long long { value = 0 }; };
+template <class T> struct fn_size<T, true> { enum : unsigned long long { value = sizeof(T) }; };
+
+// kind * 256 + size. Kinds: 0 void, 1 bool, 2 signed integer, 3 unsigned
+// integer, 4 floating point, 5 pointer, 6 pointer to const, 7 rvalue
+// reference, 8 enum (signed), 9 enum (unsigned), 10 reference, 11 reference
+// to const, 12 class or union by value, 13 plain char, 15 anything else.
+template <class T> struct fn_code {
+    typedef typename std::remove_cv<T>::type U;
+    enum : unsigned long long { value =
+        (std::is_void<U>::value ? 0ull :
+         std::is_same<U, bool>::value ? 1ull :
+         std::is_same<U, char>::value ? 13ull :
+         std::is_integral<U>::value ? (std::is_signed<U>::value ? 2ull : 3ull) :
+         std::is_floating_point<U>::value ? 4ull :
+         std::is_enum<U>::value ? (fn_enum_signed<U>::value ? 8ull : 9ull) :
+         std::is_pointer<U>::value ? (std::is_const<typename std::remove_pointer<U>::type>::value ? 6ull : 5ull) :
+         std::is_lvalue_reference<T>::value ? (std::is_const<typename std::remove_reference<T>::type>::value ? 11ull : 10ull) :
+         std::is_rvalue_reference<T>::value ? 7ull :
+         (std::is_class<U>::value || std::is_union<U>::value) ? 12ull : 15ull) * 256ull +
+        (std::is_reference<T>::value ? sizeof(void*) : (unsigned long long)fn_size<U>::value) };
+};
+// What a pointer or a reference leads to; 0 for anything else.
+template <class T> struct fn_target {
+    typedef typename std::remove_cv<T>::type U;
+    typedef typename std::remove_pointer<typename std::remove_reference<U>::type>::type P;
+    enum : unsigned long long { value =
+        (std::is_pointer<U>::value || std::is_reference<T>::value) ? (unsigned long long)fn_code<P>::value : 0ull };
+};
+
+template <unsigned long long...> struct fn_codes {};
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags, class Codes> void fn_facts() {}
+// The type a row named, in the name of an instantiation: two rows whose lines
+// spell one type two ways state the same type here (`OwnershipUnit.merged`).
+template <unsigned long long N, class T> void fn_type() {}
+
+template <class R, class... A> struct fn_julia {
+    typedef typename fn_pass<R>::type CR;
+    typedef CR (*entry)(void*, unsigned long long*, typename fn_pass<A>::type...);
+    fn_ctx* ctx;
+    entry call;
+    fn_julia(fn_ctx* c, entry e) : ctx(c), call(e) { __atomic_add_fetch(&ctx->copies, 1, __ATOMIC_SEQ_CST); }
+    fn_julia(const fn_julia& o) : ctx(o.ctx), call(o.call) { __atomic_add_fetch(&ctx->copies, 1, __ATOMIC_SEQ_CST); }
+    ~fn_julia() {
+        if (__atomic_sub_fetch(&ctx->copies, 1, __ATOMIC_SEQ_CST) == 0)
+            __atomic_add_fetch(&ctx->released, 1, __ATOMIC_SEQ_CST);
+    }
+    CR run(std::true_type, A... a) const {
+        unsigned long long thrown = 0;
+        call(ctx->holder, &thrown, static_cast<A&&>(a)...);
+        if (thrown) fn_raise(thrown);
+    }
+    CR run(std::false_type, A... a) const {
+        unsigned long long thrown = 0;
+        CR r = call(ctx->holder, &thrown, static_cast<A&&>(a)...);
+        if (thrown) fn_raise(thrown);
+        return static_cast<CR&&>(r);
+    }
+    R operator()(A... a) const { return run(std::is_void<R>(), static_cast<A&&>(a)...); }
+};
+
+template <std::size_t...> struct fn_seq {};
+template <std::size_t N, std::size_t... I> struct fn_make_seq : fn_make_seq<N - 1, N - 1, I...> {};
+template <std::size_t... I> struct fn_make_seq<0, I...> { typedef fn_seq<I...> type; };
+
+// One argument read from the storage Julia put it in: the value, or for what
+// crosses as an address (`fn_pass`) the address stored there. And the result
+// written where Julia reads it, the same way.
+template <class A, bool = std::is_reference<typename fn_pass<A>::type>::value> struct fn_read {
+    static A&& at(void* p) { return static_cast<A&&>(*static_cast<typename std::remove_reference<A>::type*>(p)); }
+};
+template <class A> struct fn_read<A, true> {
+    static A&& at(void* p) { return static_cast<A&&>(**static_cast<typename std::remove_reference<A>::type**>(p)); }
+};
+template <class C, bool = std::is_reference<C>::value> struct fn_store {
+    template <class V> static void to(void* ret, V&& v) { ::new (ret) typename std::remove_cv<C>::type(static_cast<V&&>(v)); }
+};
+template <class C> struct fn_store<C, true> {
+    template <class V> static void to(void* ret, V&& v) { *static_cast<const void**>(ret) = &v; }
+};
+
+template <class T> struct fn {            // not a std::function: nothing is made or called
+    enum : unsigned long long { is = 0 };
+    typedef fn_codes<> codes;
+    static int make(void*, void*, void*) { return 2; }
+    static int invoke(const void*, void*, void**, char*, std::size_t) { return 3; }
+};
+template <class R, class... A> struct fn<std::function<R(A...)>> {
+    enum : unsigned long long { is = 2 };
+    typedef std::function<R(A...)> F;
+    typedef fn_codes<fn_code<typename fn_pass<R>::type>::value, fn_target<typename fn_pass<R>::type>::value,
+                     fn_code<typename fn_pass<A>::type>::value..., fn_target<typename fn_pass<A>::type>::value...> codes;
+    // 0: built at `dst`, and `ctx` is released when its last copy is
+    // destroyed; 1: building it threw, nothing was built, and `ctx` is
+    // released already (the one copy made here is gone).
+    static int make(void* dst, void* call, void* ctx) {
+        RB_FN_TRY {
+            fn_julia<R, A...> j(static_cast<fn_ctx*>(ctx), reinterpret_cast<typename fn_julia<R, A...>::entry>(call));
+            ::new (dst) F(j);
+            return 0;
+        } RB_FN_CATCH_ALL
+    }
+    template <std::size_t... I> static void call_(std::true_type, const F& f, void*, void** args, fn_seq<I...>) {
+        (void)args;
+        f(fn_read<A>::at(args[I])...);
+    }
+    template <std::size_t... I> static void call_(std::false_type, const F& f, void* ret, void** args, fn_seq<I...>) {
+        (void)args;
+        fn_store<typename fn_pass<R>::type>::to(ret, f(fn_read<A>::at(args[I])...));
+    }
+    // 0: called, and the result is at `ret`; 1: it threw, and the message is
+    // in `err`; 2: it is empty (C++ would throw std::bad_function_call).
+    static int invoke(const void* p, void* ret, void** args, char* err, std::size_t len) {
+        const F& f = *static_cast<const F*>(p);
+        if (!f) return 2;
+        RB_FN_TRY {
+            call_(std::is_void<R>(), f, ret, args, typename fn_make_seq<sizeof...(A)>::type());
+            return 0;
+        } RB_FN_CATCH(err, len)
+    }
+};
+
+// The type a row's line named, with a reference or one pointer cut.
+template <class T> struct fn_of {
+    typedef typename std::remove_cv<typename std::remove_pointer<typename std::remove_cv<
+        typename std::remove_reference<T>::type>::type>::type>::type type;
+};
+
+}  // namespace replibuild_force
+
+#define RB_OWN_FN_ROW(n, ...) \
+    RB_OWN_ROW(n, replibuild_force::fn_of<__VA_ARGS__>::type) \
+    template void replibuild_force::fn_facts<n, 1, replibuild_force::fn_flags + replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::is, \
+                                             replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::codes>(); \
+    template void replibuild_force::fn_type<n, replibuild_force::fn_of<__VA_ARGS__>::type>(); \
+    extern "C" { \
+    RB_OWN_EXPORT int replibuild_own_fnmake_##n(void* d, void* call, void* ctx) { \
+        return replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::make(d, call, ctx); } \
+    RB_OWN_EXPORT int replibuild_own_fncall_##n(const void* f, void* ret, void** args, char* err, std::size_t len) { \
+        return replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::invoke(f, ret, args, err, len); } }
+"""
+
+"""
     unit_text(headers, rows) -> String
 
 The unit: one `#include` per header, the preamble, and one `RB_OWN_ROW` line
 per row, `RB_OWN_STRING_ROW` for a `string` row (after `STRING_PREAMBLE`,
-which only a unit with one has). Every row is exactly one line, which is how a
+which only a unit with one has) and `RB_OWN_FN_ROW` for a `function` row
+(after `FN_PREAMBLE`, likewise). Every row is exactly one line, which is how a
 compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
@@ -580,9 +902,14 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, STRING_PREAMBLE)
         println(io)
     end
+    if any(r -> get(r, "function", false) == true, rows)
+        print(io, FN_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
-        row = get(r, "string", false) == true ? "RB_OWN_STRING_ROW" : "RB_OWN_ROW"
+        row = get(r, "string", false) == true ? "RB_OWN_STRING_ROW" :
+              get(r, "function", false) == true ? "RB_OWN_FN_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
     return String(take!(io))
@@ -592,7 +919,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -618,6 +945,100 @@ function facts(ir_path::AbstractString)
     return out
 end
 
+"""
+    fn_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per `function` row id: `(version, flags, codes)`,
+read off the mangled names of the `replibuild_force::fn_facts<n, version,
+flags, fn_codes<…>>` instantiations it defines. `flags` has bit 0 when the
+unit can throw a C++ exception and bit 1 when the row's type is a
+`std::function`; `codes` is then the return's code and what it leads to, the
+arguments' codes, and what each leads to (`FN_PREAMBLE`).
+"""
+function fn_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :flags, :codes),Tuple{Int,Int,Vector{Int}}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force8fn_factsIL[a-z](\d+)EL[a-z](\d+)EL[a-z](\d+)ENS_8fn_codesIJ((?:L[a-z]\d+E)*)EEEEEvv\"?\(", line)
+        m === nothing && continue
+        codes = Int[parse(Int, c.captures[1]) for c in eachmatch(r"L[a-z](\d+)E", m.captures[4])]
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), flags = parse(Int, m.captures[3]),
+                                         codes = codes)
+    end
+    return out
+end
+
+"""
+    fn_types(ir_path) -> Dict{Int,String}
+
+The type each `function` row id named, as the compiler knows it: the mangled
+type in the name of the `replibuild_force::fn_type<n, T>` instantiation the
+compiled unit defines. Two rows state the same text exactly when their lines
+named one type, however each spelled it: the text after the row's number is a
+function of the type alone (a number is no substitution candidate, so every
+row's type is mangled in the same context).
+"""
+function fn_types(ir_path::AbstractString)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force7fn_typeI[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        m = match(r"^_ZN16replibuild_force7fn_typeIL[a-z](\d+)E(.+)EEvv$", s.captures[1])
+        m === nothing && continue
+        out[parse(Int, m.captures[1])] = String(m.captures[2])
+    end
+    return out
+end
+
+"""
+    merged(rows, types) -> (rows, same)
+
+One row per TYPE. `rows` has one row per key (`winners`), and a key is a
+spelling: where the compiler says two `function` rows named one type (`types`,
+from `fn_types`), one row is kept and the other keys are `same`: `key`,
+`c_type` and `ret` of the row that left, and `as`, the key of the row kept.
+`metadata` files the kept row's answers under those keys too.
+
+Kept: the key a signature read from the DWARF spells, before one only a
+demangled name spells (`inferred`); then the smallest key. So the same
+library has the same rows and the same keys whether or not its compiler's
+DWARF gave every function its parameters: clang 21 and 22 put a lambda's
+class in front of the enclosing function's parameters, the parser then reads
+none, and that function alone is described from its demangled name. The row
+kept exists for more than its two functions when any of the keys is crossed
+by value. A row whose type the unit does not state is left as it is.
+"""
+function merged(rows::AbstractVector, types::AbstractDict)
+    groups = Dict{String,Vector{Any}}()
+    for r in rows
+        get(r, "function", false) == true || continue
+        t = get(types, Int(r["id"]), nothing)
+        t === nothing || push!(get!(() -> Any[], groups, String(t)), r)
+    end
+    kept_for = Dict{String,String}()     # a key that leaves => the key kept for its type
+    for t in sort!(collect(keys(groups)))
+        g = sort(groups[t]; by = r -> (get(r, "inferred", false) == true, String(r["key"])))
+        length(g) > 1 || continue
+        keep = g[1]
+        for r in g[2:end]
+            kept_for[String(r["key"])] = String(keep["key"])
+            get(r, "function_only", false) == true || delete!(keep, "function_only")
+        end
+    end
+    isempty(kept_for) && return (rows, Dict{String,Any}[])
+    same = Dict{String,Any}[Dict{String,Any}("key" => String(r["key"]), "c_type" => String(get(r, "c_type", r["key"])),
+                                             "ret" => get(r, "ret", false) == true, "as" => kept_for[String(r["key"])])
+                            for r in rows if haskey(kept_for, String(r["key"]))]
+    return (Dict{String,Any}[r for r in rows if !haskey(kept_for, String(r["key"]))], same)
+end
+
+# What a `function` row's `flags` say (`fn_flags`, `fn<T>::is` in `FN_PREAMBLE`).
+const FN_THROWS = 0x01   # the unit was compiled with exceptions: a made function can throw
+const FN_IS     = 0x02   # the row's type is a specialization of `std::function`
+
 "The unit's own strong definitions are its helpers; anything else a header defined."
 _foreign_definitions(ir_path::AbstractString)::Vector{String} =
     filter!(s -> !startswith(s, HELPER_PREFIX), Compiler._strong_definitions(ir_path))
@@ -634,7 +1055,9 @@ end
 Write the unit for the plan's candidates under the build cache and append it
 to `cpp_files`. The plan comes back with `rows` (one per type: the first
 candidate that compiles) and `skipped` (a type none of whose candidates
-compiled, with the compiler's reason).
+compiled, with the compiler's reason), and with `same`: the keys that are
+another key's type spelled another way, which have no row of their own
+(`merged`).
 
 The unit is compiled whole. A row a diagnostic names is dropped and the unit
 compiled again; when no row is named, the include block is checked header by
@@ -651,7 +1074,8 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
     cache_dir = Compiler.get_cache_path(config)
     mkpath(cache_dir)
     path = Compiler._own_unit_path(config)
-    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped))
+    same = Dict{String,Any}[]            # the keys that are another key's type (`merged`)
+    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped, "same" => same))
     if isempty(rows) || config.wrap.language != :cpp
         rm(path; force = true)
         empty!(rows)
@@ -772,10 +1196,12 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
         isempty(left) ||
             drop!((_, _) -> "the unit would define a function the library's own unit defines ($(Compiler._demangle(first(left))))")
     end
+    # The type each `function` row named, before the IR that says so goes.
+    types = (ok && isfile(probe_ir)) ? fn_types(probe_ir) : Dict{Int,String}()
     rm(probe; force = true)
     rm(probe_ir; force = true)
 
-    # One row per type: its best candidate that compiled. A type with none
+    # One row per key: its best candidate that compiled. A key with none
     # left is skipped with the reason its last candidate was dropped for.
     best = winners(rows)
     have = Set{String}(String(r["key"]) for r in best)
@@ -787,7 +1213,9 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
     # function's return named beside the type's own header), and the block
     # of the winners alone would leave that header out.
     judged_with = headers()
-    rows = best
+    # ...and one row per type: two keys the compiler says are one type are
+    # two spellings of it, and the unit asks about it once.
+    (rows, same) = merged(best, types)
     if isempty(rows)
         rm(path; force = true)
         return done(cpp_files)
@@ -828,10 +1256,14 @@ Each row takes the facts the compiled unit at `ir_path` states for it (`size`,
 not define its functions (`row_helpers`: three, four for a `string` row), when
 the line named a reference, or when the compiler's size is not the one DWARF
 gives the type the row is filed under: the line then named some other type,
-and its helpers are not this one's.
+and its helpers are not this one's. A `function` row also takes what the unit
+states about its call (`fn_facts`); one the compiler says is no
+`std::function` keeps its three functions when something crosses the type by
+value, and is skipped when the row was written for the two alone.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString)
     stated = facts(ir_path)
+    fn_stated = fn_facts(ir_path)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
@@ -840,6 +1272,19 @@ function checked!(plan::AbstractDict, ir_path::AbstractString)
         all(k -> helper(k, id) in defined, row_helpers(r)) ||
             return "the compiled unit does not define its functions"
         (f.flags & REFERENCE) != 0 && return "its line named a reference, not an object"
+        # A `function` row: the compiler says whether the line named a
+        # `std::function` (a library may have a `function<…>` of its own),
+        # and what its call takes and returns.
+        if get(r, "function", false) == true
+            ff = get(fn_stated, id, nothing)
+            if ff !== nothing && (ff.flags & FN_IS) != 0 && ff.version == FN_VERSION && length(ff.codes) >= 2 &&
+               iseven(length(ff.codes))
+                r["fn"] = Dict{String,Any}("version" => ff.version, "throws" => (ff.flags & FN_THROWS) != 0,
+                                           "codes" => ff.codes)
+            elseif get(r, "function_only", false) == true
+                return "its line named no std::function"
+            end
+        end
         want = get(r, "bytes", nothing)
         (want !== nothing && Int(want) != f.size) &&
             return "the compiler's type is $(f.size) bytes where the library's is $(Int(want)) ($(r["from"]))"
@@ -873,8 +1318,13 @@ end
 The metadata's `ownership`: `types`, the compiler's answer per key (`size`,
 `align`, `ends`, `copy`, `move`, `bitwise`, and the three functions' names,
 `end_symbol`, `copy_symbol`, `move_symbol`; a `string` row's builder as
-`string_symbol`, which GeneratorCpp's `_string_param_plan` reads), and
-`skipped`, sorted by key.
+`string_symbol`, which GeneratorCpp's `_string_param_plan` reads; a `function`
+row's `function`: the convention's `version`, whether a made function can
+throw (`throws`), the call's `ret` and `args` as `[code, target]` pairs
+(`FN_PREAMBLE`), and `make_symbol` and `call_symbol`), and `skipped`, sorted by
+key. A key the plan's `same` says is another key's type has that key's entry
+and `same_as`, its name: one type has one row, under every spelling a
+signature gives it.
 
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
@@ -884,6 +1334,7 @@ its key then changes from its spelling to its table entry.
 """
 function metadata(plan::AbstractDict, structs, record_abi)
     types = Dict{String,Any}()
+    filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
         id = Int(r["id"])
@@ -891,6 +1342,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
+        get!(filed, String(r["key"]), key)
         haskey(types, key) && continue
         types[key] = Dict{String,Any}(
             "size" => Int(r["size"]), "align" => Int(r["align"]),
@@ -899,6 +1351,28 @@ function metadata(plan::AbstractDict, structs, record_abi)
             "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
             "move_symbol" => helper("move", id), "from" => String(r["from"]))
         get(r, "string", false) == true && (types[key]["string_symbol"] = helper("string", id))
+        fnf = get(r, "fn", nothing)
+        if fnf isa AbstractDict
+            codes = Int[Int(c) for c in fnf["codes"]]
+            n = (length(codes) - 2) ÷ 2
+            types[key]["function"] = Dict{String,Any}(
+                "version" => Int(fnf["version"]), "throws" => fnf["throws"] == true,
+                "ret" => Int[codes[1], codes[2]],
+                "args" => Vector{Int}[Int[codes[2 + i], codes[2 + n + i]] for i in 1:n],
+                "make_symbol" => helper("fnmake", id), "call_symbol" => helper("fncall", id))
+        end
+    end
+    # A key that is another key's type spelled another way (`merged`): the
+    # same answers and the same functions, and `same_as`, the key they are
+    # the answers of, which is the one name a wrapper uses for the type.
+    for s in sort!(Any[s for s in get(plan, "same", Any[]) if s isa AbstractDict]; by = s -> String(s["key"]))
+        target = get(filed, String(s["as"]), nothing)
+        (target === nothing || !haskey(types, target)) && continue
+        key = something(FG.owned_key(String(get(s, "c_type", "")), structs, record_abi;
+                                     ret = get(s, "ret", false) == true),
+                        String(s["key"]))
+        haskey(types, key) && continue
+        types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
                                      if !haskey(types, String(s["key"]))];

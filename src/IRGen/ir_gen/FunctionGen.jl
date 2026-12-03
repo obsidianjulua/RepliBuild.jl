@@ -605,7 +605,8 @@ Whether `func`'s thunk constructs its return in a buffer the CALLER supplies:
 a record DWARF says is non-trivial for the purposes of calls
 (`record_passes_by_reference`), with a layout (`by_value_crossing` says
 `:layout`) or an STL container returned by value (its own `:direct` path:
-`std::string`, `std::map`). Such an
+`std::string`, `std::map`), or a `std::function` returned by value
+(`returned_std_function_bytes`: `:indirect`, with a size). Such an
 object is built where the caller asked and is never moved; the thunk returns
 void, its first argument slot holds the buffer's address, and its name is
 `thunk_symbol(mangled, true)`. The thunk generator and every call site (the
@@ -624,7 +625,36 @@ function returns_in_caller_buffer(func, structs, record_abi; abi::Symbol = host_
 end
 _returns_in_caller_buffer(ret_c, kind, key, record_abi) =
     (kind === :layout && record_passes_by_reference(ret_c, key, record_abi)) ||
-    (kind === :direct && _stl_by_value(ret_c) && record_passes_by_reference(ret_c, nothing, record_abi))
+    (kind === :direct && _stl_by_value(ret_c) && record_passes_by_reference(ret_c, nothing, record_abi)) ||
+    (kind === :indirect && returned_std_function_bytes(ret_c, record_abi) > 0)
+
+"""
+    returned_std_function_bytes(c_type, record_abi) -> Int
+
+The size of the caller's buffer a `std::function` returned by value is built
+in, or 0 for any other return. Such a type has no layout here and C++ returns
+it through a hidden pointer (`by_value_crossing` says `:indirect`), which the
+thunk passes when the DWARF gave the type a size: the buffer is the caller's
+(`returns_in_caller_buffer`), exactly as for a standard container. The object
+is then held and ended by what the build's compiler said about the type
+(`owned_key`, the metadata's `ownership`), never read.
+
+Only a `std::function` by name (`std_function_key`): every other record that
+is `:indirect` in a return keeps its refusal.
+"""
+function returned_std_function_bytes(c_type::AbstractString, record_abi)::Int
+    t = _strip_top_cv(String(c_type))
+    (std_function_key(t) == t) || return 0
+    for cand in _scope_suffixes(t)
+        facts = get(record_abi, cand, nothing)
+        facts isa AbstractDict || continue
+        get(facts, "conflict", false) == true && return 0
+        get(facts, "pass", nothing) == "reference" || return 0
+        n = _parse_num(get(facts, "byte_size", nothing))
+        return (n === nothing || n <= 0) ? 0 : Int(n)
+    end
+    return 0
+end
 
 # The DWARF byte size `record_abi` holds for the record `c_type` names, looked up
 # as `record_passes_by_reference` looks it up: the size of an STL container's
@@ -734,6 +764,50 @@ function string_param_key(c_type::AbstractString, record_abi)
         (startswith(cand, "basic_string<") && haskey(record_abi, cand)) && return cand
     end
     return nothing
+end
+
+"""
+    std_function_key(c_type) -> Union{Nothing,String}
+
+The name a `std::function` type is filed under in the metadata's `ownership`
+when `c_type` names one by value, by reference (`&`, `&&`) or by pointer:
+its spelling with one declarator and the cv-qualifiers cut
+(`const function<int (int)>&` gives `function<int (int)>`), which is what
+`owned_key` answers for the same type taken by value. `nothing` for anything
+else, a pointer to a pointer included.
+
+Only the NAME is read here, and a library may have a `function<…>` template
+of its own. Whether the type is the standard one is the build's compiler's
+answer (`OwnershipUnit`: the row's `function` facts exist only for a
+specialization of `std::function`), so a caller acts on the facts filed under
+this key, never on the key alone.
+"""
+function std_function_key(c_type::AbstractString)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : (endswith(t, "&") || endswith(t, "*")) ? chop(t) : t
+    t = _strip_top_cv(t)
+    occursin(r"[*&(\[]", _outside_template_args(t)) && return nothing
+    any(c -> startswith(c, "function<"), _scope_suffixes(t)) || return nothing
+    return String(t)
+end
+
+"""
+    std_function_position(c_type) -> Symbol
+
+How `c_type`, which names a `std::function` (`std_function_key`), takes it:
+`:value`, `:const_ref` (`const F&`), `:rvalue_ref` (`F&&`), `:ref` (`F&`, which
+the function may write to), or `:pointer`.
+"""
+function std_function_position(c_type::AbstractString)::Symbol
+    # Cut only what follows the declarator (`F *const`): the `const` in front
+    # of `const F&` is the referenced type's.
+    t = String(replace(strip(String(c_type)), r"(?:\s+(?:const|volatile))+$" => ""))
+    endswith(t, "&&") && return :rvalue_ref
+    endswith(t, "*") && return :pointer
+    endswith(t, "&") || return :value
+    core = strip(chop(t))
+    return (occursin(r"^const\s", core) || occursin(r"\sconst$", core)) ? :const_ref : :ref
 end
 
 """
@@ -877,7 +951,10 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
     end
     crosses_as_vector(get(func, "return_type", Dict())) &&
         push!(abi_reasons, "returns `$ret_c` by value, $(_BARE_VECTOR_PHRASE)")
-    ret[1] === :indirect && push!(reasons,
+    # A `std::function` whose size the DWARF gave is built in the caller's
+    # buffer (`returned_std_function_bytes`); any other such return has no
+    # buffer the thunk could pass.
+    (ret[1] === :indirect && returned_std_function_bytes(ret_c, record_abi) == 0) && push!(reasons,
         "returns `$ret_c` by value, which C++ returns through a hidden pointer the thunk does not pass")
     conflicts = conflict_crossings(func, structs)
     all_reasons = vcat(reasons, abi_reasons, conflicts)

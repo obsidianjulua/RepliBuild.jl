@@ -72,14 +72,16 @@ end
 
 # A C function pointer is no std::function: where one is taken by reference it
 # is a MethodError. (Taken as any pointer, its code was read as the object.)
+# The Julia function itself is taken since 2026-12-02 (test_std_function_live.jl).
 twice(x::Cint)::Cint = 2x
 probe("function_pointer_is_no_std_function") do p
     cf = @cfunction(twice, Cint, (Cint,))
     check(p, "the pointer is a working callback", M.fn_plain(cf, 21), 42)
-    for (what, x) in (("a @cfunction pointer", cf), ("a Julia function", twice), ("an untyped pointer", Ptr{Cvoid}(M.fn_twice())))
+    for (what, x) in (("a @cfunction pointer", cf), ("an untyped pointer", Ptr{Cvoid}(M.fn_twice())))
         why = refused(() -> M.fn_apply_ref(x, 1))
         isempty(why) || push!(p, "fn_apply_ref($what): $why")
     end
+    check(p, "the Julia function is taken", M.fn_apply_ref(twice, 1), 2)
 end
 
 # `which(const shared_ptr&)` beside `which(shared_ptr*)`: two C++ functions,

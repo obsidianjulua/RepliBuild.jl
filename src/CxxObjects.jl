@@ -77,9 +77,12 @@ mutable struct Kind
     copier::Ptr{Cvoid}
     mover::Ptr{Cvoid}
     process::UInt
+    # For a `std::function` type, how one is called (`CxxFunctions.Signature`,
+    # which sets it); `nothing` for every other type.
+    call::Any
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
-            String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0))
+            String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), nothing)
 end
 
 """

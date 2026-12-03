@@ -76,9 +76,12 @@ if requires("A reference to a smart pointer takes the bytes one is returned as, 
             @test occursin("pointer_arg(Ptr{shared_ptr_Node}, p)", b)
         end
     end
-    # A reference to a std::function is what it was, and the pointer the
-    # library returns is typed for it.
-    @test occursin("function fn_empty(f::Ref{function_int_int})", only(body("fn_empty")))
+    # A reference to a std::function takes a Julia function too since
+    # 2026-12-02, and still only a pointer TYPED for it (`function_arg` is
+    # told the type); the pointer the library returns is typed for it.
+    @test occursin("function fn_empty(f::Any)", only(body("fn_empty")))
+    @test occursin(r"RepliBuild\.CxxFunctions\.function_arg\(NTuple\{\d+, UInt8\}, _RB_FN_\d+, Ptr\{function_int_int\}, false, ",
+                   only(body("fn_empty")))
     @test occursin("Ptr{function_int_int})", only(body("fn_twice")))
     # The overload set: two methods.
     @test length(body("which")) == 2

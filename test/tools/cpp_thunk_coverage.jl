@@ -273,6 +273,9 @@ function trap_cause(msg::AbstractString)
         return "SysV refusal: " * (m === nothing ? "?" : String(m.captures[1]))
     end
     occursin("keys types by their bare DWARF name", msg) && return "conflicted type name"
+    # A returned `std::function` the build did not describe: nothing could hold it.
+    occursin("an object the wrapper holds where C++ built it, and cannot here", msg) &&
+        return "std::function returned by value, not described by the build (rebuild)"
     # A pure virtual has no symbol to fall back on where no vtable call is written.
     occursin(". It is pure virtual and ", msg) && return "pure virtual with a record by value (no vtable call carries one)"
     occursin("is an abstract class", msg) && return ABSTRACT_CONSTRUCTOR

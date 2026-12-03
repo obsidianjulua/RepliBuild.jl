@@ -16,25 +16,42 @@ Everything from "The measurement" on is the tool's output, unedited.
 
 ## What it shows
 
-Measured 2026-11-27 with the C++ ownership change (RepliBuild 4.6.0 plus
+Measured 2026-12-02 with the `std::function` change (RepliBuild 4.6.1 plus
 unreleased changes), Julia 1.13, Linux x86-64, clang 23 with libstdc++ 16,
 thunks compiled at load. Not measured: thunks compiled ahead of time, libc++,
 AArch64, Windows. First measured 2026-11-23; what each measurement found and
 has since been fixed is at the end of this section.
 
-**No case is wrong and none kills the process.** 193 cases: 111 work, 32 are
-handles, 20 take no plain Julia value, 5 are refused, 22 have nothing to
-pass, 3 are errors (explained below). The measurement of 2026-11-24 had 10
-wrong.
+**No case is wrong and none kills the process.** 198 cases: 123 work, 31 are
+handles, 16 take no plain Julia value, 4 are refused, 21 have nothing to
+pass, 3 are errors (explained below). The measurement of 2026-11-27 had 193
+cases: 111, 32, 20, 5, 22 and 3; every case that moved is in the `function`
+family, which also gained five. The measurement of 2026-11-24 had 10 wrong.
 
-The coverage tool reads these wrappers as 97.01% bound: 162 of 167 functions,
-5 refused. That counts a function whose thunk the wrapper invokes. The matrix
+The coverage tool reads these wrappers as 97.66% bound: 167 of 171 functions,
+4 refused. That counts a function whose thunk the wrapper invokes. The matrix
 asks what a user can do with it.
 
 ### Works with a Julia value
 
 Only `std::string`. A `String` goes in where C++ takes `std::string` or
 `const std::string&`, and a returned `std::string` is a `String`.
+
+### Works with a Julia function
+
+`std::function`, since 2026-12-02. A Julia function, a closure or any
+callable goes in where C++ takes one by value, by `const&` or by `&&`, and
+the library may keep it and call it later. One the library returns by value
+is held where C++ built it; that one, and one the library owns behind a
+pointer, are called from Julia. `M.function_int_int(f)` makes one to keep.
+
+- **A Julia error in it comes back from the call** as the error it was, and
+  an empty one called from Julia is an exception.
+- **A `@cfunction` pointer and an untyped pointer are still not taken**: a
+  pointer says nothing of what it points at.
+- The three signatures here are numbers in and out. What a signature may
+  take is in the manual (`docs/src/calling.md`, "std::function"); a class by
+  value and `long double` are not carried.
 
 ### Works as a struct with fields
 
@@ -100,16 +117,14 @@ a library does, for that reason.
 - **`std::variant` and `std::istream` by reference.** The parameter is a `Ref`
   to an empty struct and nothing makes one. Three functions the coverage tool
   counts as bound.
-- **Nothing makes a `std::function`.** A Julia function and a `@cfunction` are
-  not taken, by value or by reference. One the library owns passes both ways.
 - **A `std::ostream&` does not take a `std::ostringstream*`** until the pointer
   is converted by hand.
 
 ### Refused
 
-`std::function` returned by value, and `std::variant` and a fixed-extent
-`std::span` by value. The refusal is correct. Its advice is not: it names
-`-fstandalone-debug`, which these libraries are built with.
+`std::variant` and a fixed-extent `std::span` by value. The refusal is
+correct. Its advice is not: it names `-fstandalone-debug`, which these
+libraries are built with.
 
 ### The three errors
 
@@ -162,6 +177,13 @@ Fixed on 2026-11-27, by the ownership change:
 - **Nothing ended it**, and a by-value pass lent the caller's bytes where C++
   copies or moves.
 
+Fixed on 2026-12-02:
+
+- **Nothing made a `std::function`**, a Julia function was a `MethodError`
+  where one is taken, and one returned by value was refused. Seven cases
+  were NOT TAKEN, one REFUSED, one NO WAY and one a handle that could not be
+  called; all work now. Reaches a library when it is rebuilt.
+
 ### Seen in passing
 
 - A function returning a type that holds a `std::string` is named
@@ -174,9 +196,9 @@ Fixed on 2026-11-27, by the ownership change:
 
 ## The measurement
 
-Measured 2026-11-27 with RepliBuild 4.6.0 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
+Measured 2026-12-02 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-193 cases: 111 works, 32 opaque, 20 not taken, 5 refused, 22 no way, 3 error.
+198 cases: 123 works, 31 opaque, 16 not taken, 4 refused, 21 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -195,9 +217,9 @@ Measured 2026-11-27 with RepliBuild 4.6.0 on Julia 1.13.4 by `test/tools/cpp_typ
 | `a class derived from std::exception` |  |  |  |  |  | thrown: WORKS |
 | `int (not a std::exception)` |  |  |  |  |  | thrown: WORKS |
 | `std::error_code` | NO WAY | WORKS |  | WORKS |  |  |
-| `std::function<int(int)>` | NO WAY | WORKS | WORKS | REFUSED | OPAQUE | takes a Julia function: NOT TAKEN; takes a @cfunction: NOT TAKEN; takes an untyped pointer: NOT TAKEN |
-| `std::function<void(int)>` |  |  | NOT TAKEN |  |  |  |
-| `std::function<double(double, double)>` |  |  | NOT TAKEN |  |  |  |
+| `std::function<int(int)>` | WORKS | WORKS | WORKS | WORKS | WORKS | make, then called from Julia: WORKS; takes a Julia function: WORKS; takes a @cfunction: NOT TAKEN; takes a closure: WORKS; takes an untyped pointer: NOT TAKEN; kept by the library, called later: WORKS; a Julia error in it: WORKS; an empty one, called: WORKS |
+| `std::function<void(int)>` |  |  | WORKS |  |  |  |
+| `std::function<double(double, double)>` |  |  | WORKS |  |  |  |
 | `int (*)(int) (a plain function pointer)` | WORKS |  |  |  |  | takes a Julia function: NOT TAKEN |
 | `std::initializer_list<int>` | WORKS | WORKS | WORKS |  |  | takes a Julia Vector: NOT TAKEN |
 | `std::initializer_list<double>` |  | WORKS |  |  |  |  |
@@ -319,17 +341,22 @@ Measured 2026-11-27 with RepliBuild 4.6.0 on Julia 1.13.4 by `test/tools/cpp_typ
 
 ### function
 
-- `std::function<int(int)>`, make: **NO WAY** — no create function in the wrapper; `M.function_int_int()` is an empty struct, and nothing turns a Julia function or a @cfunction into a std::function
-- `std::function<int(int)>`, takes a Julia function: **NOT TAKEN** — a Julia function, by reference: no method fn_apply_ref(::typeof(twice), ::Int64)
-- `std::function<int(int)>`, takes a Julia function: **NOT TAKEN** — a Julia function, by value: no method pointer_arg(::DataType, ::typeof(twice))
-- `std::function<int(int)>`, takes a @cfunction: **NOT TAKEN** — a @cfunction pointer: no method fn_apply_ref(::Ptr{Nothing}, ::Int64)
-- `std::function<int(int)>`, return by reference: **OPAQUE** — one the library owns comes back as a Ptr{function_int_int}
+- `std::function<int(int)>`, make: **WORKS** — `M.function_int_int(f)` from a Julia function, passed by reference and by value
+- `std::function<int(int)>`, make, then called from Julia: **WORKS** — the object `M.function_int_int(f)` made, called with call syntax
+- `std::function<int(int)>`, takes a Julia function: **WORKS** — a Julia function, by reference
+- `std::function<int(int)>`, takes a Julia function: **WORKS** — a Julia function, by value
+- `std::function<int(int)>`, takes a @cfunction: **NOT TAKEN** — a @cfunction pointer: no method pointer_arg(::DataType, ::Ptr{Nothing})
+- `std::function<int(int)>`, takes a closure: **WORKS** — a closure, by reference
+- `std::function<int(int)>`, return by reference: **WORKS** — one the library owns comes back as a Ptr{function_int_int}, and is called from Julia
 - `std::function<int(int)>`, pass by value: **WORKS** — a pointer to one the library owns, passed twice; no copy is made
 - `std::function<int(int)>`, pass by reference: **WORKS** — the pointer as the library returned it
-- `std::function<int(int)>`, takes an untyped pointer: **NOT TAKEN** — a Ptr{Cvoid} to one the library owns: no method fn_apply_ref(::Ptr{Nothing}, ::Int64)
-- `std::function<int(int)>`, return by value: **REFUSED** — cannot call 'fn_adder' (fn_adder(int)). It returns `function<int (int)>` by value, which C++ returns through a hidden pointer the thunk does not pass, and that record's l…
-- `std::function<void(int)>`, pass by reference: **NOT TAKEN** — a Julia function: no method fn_each(::var"#51#52", ::Int64)
-- `std::function<double(double, double)>`, pass by reference: **NOT TAKEN** — a Julia function: no method fn_fold(::typeof(+), ::Float64, ::Float64)
+- `std::function<int(int)>`, takes an untyped pointer: **NOT TAKEN** — a Ptr{Cvoid} to one the library owns: no method pointer_arg(::DataType, ::Ptr{Nothing})
+- `std::function<int(int)>`, return by value: **WORKS** — held where C++ built it, called from Julia and passed back
+- `std::function<int(int)>`, kept by the library, called later: **WORKS** — a closure the library stored, called after a collection
+- `std::function<int(int)>`, a Julia error in it: **WORKS** — the error the Julia function threw comes back from the call
+- `std::function<int(int)>`, an empty one, called: **WORKS** — a Julia exception naming bad_function_call, not the end of the process
+- `std::function<void(int)>`, pass by reference: **WORKS** — a Julia function
+- `std::function<double(double, double)>`, pass by reference: **WORKS** — a Julia function
 - `int (*)(int) (a plain function pointer)`, make: **WORKS** — @cfunction
 - `int (*)(int) (a plain function pointer)`, takes a Julia function: **NOT TAKEN** — a Julia function: no method pointer_arg(::DataType, ::typeof(twice))
 
@@ -521,43 +548,42 @@ Measured 2026-11-27 with RepliBuild 4.6.0 on Julia 1.13.4 by `test/tools/cpp_typ
 ```
 | Library | Bound / callable | % | Tier 3 | Tier 2 | Traps | Dropped | Expected | Excluded / earlier | Types f/b/u/o/i | Generator |
 |---|---|---|---|---|---|---|---|---|---|---|
-| tm_any | 3/3 | 100.0 | 0 | 3 | 0 | 0 | 0 |  | 0/1/1/0/0 | 4.6.0 |
-| tm_array | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.0 |
-| tm_atomic_mutex | 4/4 | 100.0 | 0 | 4 | 0 | 0 | 0 |  | 0/0/0/2/0 | 4.6.0 |
-| tm_chrono | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 4/0/0/0/0 | 4.6.0 |
-| tm_complex | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.0 |
-| tm_exception | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 1/1/0/1/0 | 4.6.0 |
-| tm_function | 7/8 | 87.5 | 0 | 7 | 1 | 0 | 0 |  | 0/0/0/3/0 | 4.6.0 |
-| tm_initializer_list | 3/3 | 100.0 | 0 | 3 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.0 |
-| tm_map | 15/15 | 100.0 | 0 | 15 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.0 |
-| tm_optional | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 3/3/3/0/0 | 4.6.0 |
-| tm_pair_tuple | 10/10 | 100.0 | 0 | 10 | 0 | 0 | 0 |  | 3/0/0/0/0 | 4.6.0 |
-| tm_path | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 2/0/0/1/0 | 4.6.0 |
-| tm_sequence | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.0 |
-| tm_shared_ptr | 7/7 | 100.0 | 0 | 7 | 0 | 0 | 0 |  | 3/0/0/2/0 | 4.6.0 |
-| tm_span | 4/5 | 80.0 | 0 | 4 | 1 | 0 | 0 |  | 3/0/0/1/0 | 4.6.0 |
-| tm_stream | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 0/0/0/3/0 | 4.6.0 |
-| tm_string | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.0 |
-| tm_string_view | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.0 |
-| tm_unique_ptr | 10/10 | 100.0 | 0 | 10 | 0 | 0 | 2 |  | 2/0/0/3/0 | 4.6.0 |
-| tm_variant | 2/5 | 40.0 | 0 | 2 | 3 | 0 | 0 |  | 0/0/0/2/0 | 4.6.0 |
-| tm_vector | 24/24 | 100.0 | 0 | 24 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.0 |
-| tm_wide_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.0 |
+| tm_any | 3/3 | 100.0 | 0 | 3 | 0 | 0 | 0 |  | 0/1/1/0/0 | 4.6.1 |
+| tm_array | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.1 |
+| tm_atomic_mutex | 4/4 | 100.0 | 0 | 4 | 0 | 0 | 0 |  | 0/0/0/2/0 | 4.6.1 |
+| tm_chrono | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 4/0/0/0/0 | 4.6.1 |
+| tm_complex | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.1 |
+| tm_exception | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 1/1/0/1/0 | 4.6.1 |
+| tm_function | 12/12 | 100.0 | 0 | 12 | 0 | 0 | 0 |  | 0/0/0/3/0 | 4.6.1 |
+| tm_initializer_list | 3/3 | 100.0 | 0 | 3 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.1 |
+| tm_map | 15/15 | 100.0 | 0 | 15 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
+| tm_optional | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 3/3/3/0/0 | 4.6.1 |
+| tm_pair_tuple | 10/10 | 100.0 | 0 | 10 | 0 | 0 | 0 |  | 3/0/0/0/0 | 4.6.1 |
+| tm_path | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 2/0/0/1/0 | 4.6.1 |
+| tm_sequence | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
+| tm_shared_ptr | 7/7 | 100.0 | 0 | 7 | 0 | 0 | 0 |  | 3/0/0/2/0 | 4.6.1 |
+| tm_span | 4/5 | 80.0 | 0 | 4 | 1 | 0 | 0 |  | 3/0/0/1/0 | 4.6.1 |
+| tm_stream | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 0/0/0/3/0 | 4.6.1 |
+| tm_string | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
+| tm_string_view | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
+| tm_unique_ptr | 10/10 | 100.0 | 0 | 10 | 0 | 0 | 2 |  | 2/0/0/3/0 | 4.6.1 |
+| tm_variant | 2/5 | 40.0 | 0 | 2 | 3 | 0 | 0 |  | 0/0/0/2/0 | 4.6.1 |
+| tm_vector | 24/24 | 100.0 | 0 | 24 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
+| tm_wide_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
 
 libraries measured: 22 of 22 rows
-surface (unique mangled, net of exclusions, not-exported and earlier-bound): 169
+surface (unique mangled, net of exclusions, not-exported and earlier-bound): 173
 expected drops (several C++ entry points behind one Julia method, by design): 2
-callable (surface less expected): 167
-bound:   162/167 = 97.01%  (tier 3: 0, tier 2: 162)
-traps:   5   dropped: 0   unexported: 0
+callable (surface less expected): 171
+bound:   167/171 = 97.66%  (tier 3: 0, tier 2: 167)
+traps:   4   dropped: 0   unexported: 0
 pure virtuals (no symbol, called through the vtable): 0 bound of 0 in the surface
 thunks in a manifest nothing invokes: 0   thunks invoked outside the surface (STL members): 0
 types:   fields 30, blobs 5, byte records (unions/bitfields) 4, opaque 18, imported 0, owners (Managed/factory) 1
 
 misses by cause (count, then the first symbols):
-  5  trap: by-value record with no layout
-        per library: tm_variant 3, tm_span 1, tm_function 1
-        tm_function  fn_adder(int)
+  4  trap: by-value record with no layout
+        per library: tm_variant 3, tm_span 1
         tm_span  span_fixed(std::span<int const, 3ul>)
         tm_variant  var_make(int)
         tm_variant  var_index(std::variant<int, double>)
@@ -571,9 +597,8 @@ expected drops (not misses):
 
 trapped records (functions each blocks):
   2  variant<int, double>
-  1  function<int (int)>
   1  span<const int, 3UL>
   1  variant<int, std::__cxx11::basic_string<char, std::char_traits<char>,…
 
-cpp coverage: 162/167 (97.01%), traps 5, dropped 0, expected 2
+cpp coverage: 167/171 (97.66%), traps 4, dropped 0, expected 2
 ```
