@@ -16,16 +16,22 @@ Everything from "The measurement" on is the tool's output, unedited.
 
 ## What it shows
 
-Measured 2026-12-04 with `std::string` members read in place (RepliBuild 4.6.1
-plus unreleased changes), Julia 1.13, Linux x86-64, clang 23 with libstdc++ 16,
+Measured 2026-12-05 with a Julia string taken where C++ takes a view of
+characters (RepliBuild 4.6.1 plus unreleased changes), Julia 1.13, Linux
+x86-64, clang 23 with libstdc++ 16,
 thunks compiled at load. Not measured: thunks compiled ahead of time, libc++,
 AArch64, Windows. First measured 2026-11-23; what each measurement found and
 has since been fixed is at the end of this section.
 
-**No case is wrong and none kills the process.** 203 cases: 128 work, 31 are
-handles, 16 take no plain Julia value, 4 are refused, 21 have nothing to
-pass, 3 are errors (explained below). Earlier the same day it had 201 cases
-and 126 working: the two new ones are a record with a `std::string` member
+**No case is wrong and none kills the process.** 205 cases: 132 work, 30 are
+handles, 15 take no plain Julia value, 4 are refused, 21 have nothing to
+pass, 3 are errors (explained below). The measurement of 2026-12-04 had 203
+cases and 128 working. Two rows moved and nothing else: a `String` at a
+`std::string_view` parameter went from not taken to working (one more case
+tries it by reference, with a NUL inside and as a `SubString`), and a
+`const std::string&` return went from a handle to a `String` (one more
+case reads the address under `<name>_ptr`). Before that, on 2026-12-04, a
+record with a `std::string` member was added
 (read through a pointer: works; returned by value from a library whose
 record is defined in a source file: its bytes), and the `first` of a
 `std::pair<std::string, int>` went from a handle to a `String`. The
@@ -40,7 +46,11 @@ asks what a user can do with it.
 
 ### Works with a Julia value
 
-Only `std::string`. A `String` goes in where C++ takes `std::string` or
+Text. A `String` goes in where C++ takes `std::string_view`, by value or
+by `const&` (since 2026-12-05: a view over the Julia string's own bytes for
+the call, so a NUL inside is a character and a `SubString` needs no copy),
+and a `const std::string&` return is a `String`, with the address under
+`<name>_ptr`. And `std::string` as before: a `String` goes in where C++ takes `std::string` or
 `const std::string&`, and a returned `std::string` is a `String`.
 
 ### Works with a Julia function
@@ -70,10 +80,13 @@ durations and time points, `std::bitset`, `std::string_view`, `std::span`,
 `std::initializer_list`, `std::error_code`. Passed and read back; all can be
 made from Julia but the last.
 
-- **No Julia value converts.** A `ComplexF64`, a `Tuple`, a `Vector`, a
-  `String` for a `string_view` is a `MethodError`: the struct has to be built.
-- **A view is built by hand** from a pointer and a length (`string_view`,
-  `span`, `initializer_list`), and the caller keeps the Julia object alive.
+- **No Julia value converts**, but a `String` for a `string_view` parameter
+  (above). A `ComplexF64`, a `Tuple`, a `Vector` is a `MethodError`: the
+  struct has to be built.
+- **A view is built by hand** from a pointer and a length (`span`,
+  `initializer_list`, and a `string_view` where the struct is wanted), and
+  the caller keeps the Julia object alive. A `string_view` a function
+  returns is still that struct.
 - **A tuple's fields have the C++ library's names**, last element first:
   `_M_head_impl`, `_M_head_impl_1`, `_M_head_impl_2`.
 
@@ -211,9 +224,9 @@ Fixed on 2026-12-02:
 
 ## The measurement
 
-Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
+Measured 2026-12-05 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-203 cases: 128 works, 31 opaque, 16 not taken, 4 refused, 21 no way, 3 error.
+205 cases: 132 works, 30 opaque, 15 not taken, 4 refused, 21 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -262,10 +275,10 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | `std::ostringstream` | NO WAY |  | WORKS |  | OPAQUE |  |
 | `std::ostream` |  |  | ERROR, WORKS |  | OPAQUE |  |
 | `std::istream` |  |  | NO WAY |  |  |  |
-| `std::string` | WORKS | WORKS | WORKS | WORKS | OPAQUE |  |
+| `std::string` | WORKS | WORKS | WORKS | WORKS | WORKS, OPAQUE |  |
 | `std::string& (written by the function)` | WORKS | WORKS | WORKS |  |  | an empty CppString reads back as "": ERROR; takes a Julia String: NOT TAKEN |
 | `a record with a std::string member` |  |  |  | OPAQUE | WORKS |  |
-| `std::string_view` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia String: NOT TAKEN |
+| `std::string_view` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia String: WORKS |
 | `std::unique_ptr<UNode>` | NO WAY | WORKS | WORKS | OPAQUE |  |  |
 | `std::unique_ptr<UCounted> (counts live objects)` |  |  |  |  |  | ended by Julia: WORKS; ended by release!: WORKS; ended by a by-value pass: WORKS |
 | `std::unique_ptr<int[]>` |  |  |  | OPAQUE |  |  |
@@ -493,7 +506,8 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 - `std::string`, pass by reference: **WORKS** — const std::string&
 - `std::string`, return by value: **WORKS** — a Julia String
 - `std::string`, return by value: **WORKS** — 100 characters
-- `std::string`, return by reference: **OPAQUE** — const std::string& comes back as a Ptr{Nothing}: it passes back to the library, and nothing the manual names reads its text
+- `std::string`, return by reference: **WORKS** — const std::string& is a Julia String, read where the library keeps it
+- `std::string`, return by reference: **WORKS** — `str_global_ptr`-style sibling: the library's own object, by its address
 - `std::string`, return by reference: **OPAQUE** — std::string* comes back as a Ptr{Nothing}
 - `std::string& (written by the function)`, make: **WORKS** — create_std_basic_string_char(), a CppString; filled by the library, read back with String(s)
 - `std::string& (written by the function)`, an empty CppString reads back as "": **ERROR** — ArgumentError: cannot convert NULL to string
@@ -506,7 +520,8 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 ### string_view
 
 - `std::string_view`, make: **WORKS** — built by hand from pointer(s) and its length; the caller keeps the String alive
-- `std::string_view`, takes a Julia String: **NOT TAKEN** — a Julia String: no method sv_len(::String)
+- `std::string_view`, takes a Julia String: **WORKS** — a Julia String
+- `std::string_view`, takes a Julia String: **WORKS** — a Julia String, by reference, with a NUL inside, and a SubString
 - `std::string_view`, pass by value: **WORKS**
 - `std::string_view`, pass by reference: **WORKS**
 - `std::string_view`, return by value: **WORKS** — a struct of length and pointer, read with unsafe_string
