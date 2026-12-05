@@ -30,8 +30,9 @@ module CxxObjects
 
 import Libdl
 import ..JITManager
+import ..StdStrings
 
-export Owned, Kind, Moved, move, release!, isalive
+export Owned, Kind, Moved, move, release!, isalive, member
 
 # An object's states. UNBORN is storage C++ has not built into yet.
 const UNBORN = 0x00
@@ -212,9 +213,86 @@ address(o::Owned) = (_alive(o); pointer_from_objref(o))
 Base.getindex(o::Owned) = getfield(_alive(o), :bytes)
 function Base.getproperty(o::Owned{T}, name::Symbol) where {T}
     hasfield(T, name) || error("a C++ `$(_kind(o).name)` held as `$T` has no field `$name`")
-    return getfield(getfield(_alive(o), :bytes), name)
+    r = _text_reader(T, name)
+    r === nothing && return getfield(getfield(_alive(o), :bytes), name)
+    # A `std::string` member: read from the object where it is.
+    _alive(o)
+    return GC.@preserve o StdStrings.read_string(pointer_from_objref(o) + fieldoffset(T, Base.fieldindex(T, name)), r)
 end
 Base.propertynames(::Owned{T}) where {T} = fieldnames(T)
+
+# ── A std::string that is a member ───────────────────────────────────────────
+#
+# A record's `std::string` member is a field of bytes in the wrapper's struct,
+# and those bytes mean something only where the C++ object is: libstdc++'s
+# string holds a pointer to its own characters, into itself for a short one,
+# and a copy of the bytes is stale as soon as the string changes. So a member
+# is read from the object IN PLACE, and never from a copied struct value: from
+# an object Julia holds (`o.name`), or through a pointer to one the library
+# owns (`member(p, :name)`).
+
+"""
+    text_members(T) -> Tuple
+
+The `std::string` members of the wrapper struct `T` that can be read: one
+`(field, reader)` per member, the field's name in `T` and the
+`StdStrings.Reader` for the string's layout as the build recorded it. A
+wrapper defines a method per struct that has one; any other type has none.
+"""
+text_members(::Type) = ()
+
+function _text_reader(::Type{T}, name::Symbol) where {T}
+    for (field, reader) in text_members(T)
+        field === name && return reader::StdStrings.Reader
+    end
+    return nothing
+end
+
+@noinline _refuse_member(@nospecialize(T), name::Symbol, why::AbstractString) =
+    throw(ArgumentError("`$name` of a C++ `$T` cannot be read here: $why"))
+
+"""
+    member(x, path::Symbol...) -> value
+
+Read a member of the C++ object `x` from where the object is: `x` is an object
+Julia holds, or a pointer the library returned (`Ptr{T}`). `member(x, :a, :b)`
+is C++'s `x.a.b`, through records held by value.
+
+A `std::string` member comes back as a `String`, a copy of its characters as
+they are now. Any other member comes back as its field's value.
+
+A struct VALUE copied out of C++ (`unsafe_load(p)`, a field of one) has the
+string's bytes and nothing to read them with: a `std::string` points at its
+own characters, and the copy does not follow when the string changes. Read the
+string from the object.
+"""
+function member(o::Owned{T}, path::Symbol...) where {T}
+    _alive(o)
+    return GC.@preserve o _member(T, Ptr{Cvoid}(pointer_from_objref(o)), path...)
+end
+function member(p::Ptr{T}, path::Symbol...) where {T}
+    p == C_NULL && throw(ArgumentError("a null `Ptr{$T}` has no members to read."))
+    return _member(T, Ptr{Cvoid}(p), path...)
+end
+member(r::Base.RefValue{<:Owned}, path::Symbol...) = member(r[], path...)
+
+_member(::Type{T}, ::Ptr{Cvoid}) where {T} =
+    throw(ArgumentError("name the member to read: `member(x, :name)`."))
+function _member(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where {T}
+    (isstructtype(T) && hasfield(T, name)) ||
+        _refuse_member(T, name, "the wrapper's `$T` has no field of that name" *
+                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" : ""))
+    i = Base.fieldindex(T, name)
+    q = p + fieldoffset(T, i)
+    F = fieldtype(T, i)
+    if isempty(rest)
+        r = _text_reader(T, name)
+        r === nothing || return StdStrings.read_string(q, r)
+        isbitstype(F) || _refuse_member(T, name, "it is held as a `$F`, which is not plain bits; use the wrapper's accessors for it")
+        return unsafe_load(Ptr{F}(q))
+    end
+    return _member(F, q, rest...)
+end
 
 # Where C++ takes a pointer or reference, the object's own address passes: at
 # a `ccall` position typed `Ptr{Cvoid}`, `Ptr{T}` or `Ref{T}`, and at a thunk's

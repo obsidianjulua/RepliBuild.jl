@@ -497,6 +497,43 @@ Wide strings (`std::wstring` and the like) are not converted. A non-`const`
 `std::string&`, which the function writes into, is not converted either: pass
 a pointer to a string object the library gave you.
 
+### A string inside a struct
+
+A struct member declared `std::string` reads as a `String` when you read it
+from the C++ object itself. An object a function returned by value is held by
+Julia ([Objects returned by value](@ref)), and its members read as fields:
+
+```julia
+p = M.ppl_make_person(1, "ann", 2.0)   # Person make_person(int, const char*, double)
+p.name                                 # "ann"   (struct Person { int id; std::string name; double score; })
+p.id                                   # 1
+```
+
+For an object the library owns, which you have a pointer to, and for a struct
+inside a struct, use `RepliBuild.member`. `RepliBuild.member(x, :a, :b)` is
+C++'s `x.a.b`:
+
+```julia
+q = M.ppl_first_person()               # const Person* first_person()
+RepliBuild.member(q, :name)            # "the first person, with a name longer than the short buffer"
+RepliBuild.member(q, :id)              # 7
+
+t = M.ppl_make_tagged("lbl", 2, "bob", "a note")    # struct Tagged { std::string label; Person owner; std::string note; }
+t.label                                # "lbl"
+RepliBuild.member(t, :owner, :name)    # "bob"
+```
+
+Each read copies the string as it is at that moment, so read again after the
+library changed it. A string with its own allocator reads the same way.
+
+A struct you **copied** out of C++ (`unsafe_load(q)`, or `t.owner`) holds the
+string's bytes, which only C++ can read. Read the string from the object or
+the pointer, as above. A wide string, an array of strings and a pointer to a
+string are not read as text either. To change a string member, call a function
+of the library that does: Julia cannot assign one.
+
+A wrapper made by an earlier RepliBuild gets this on a re-wrap.
+
 ## Containers
 
 List the containers you want to create in

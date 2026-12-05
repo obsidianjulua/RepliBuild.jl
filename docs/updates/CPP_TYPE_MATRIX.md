@@ -16,21 +16,25 @@ Everything from "The measurement" on is the tool's output, unedited.
 
 ## What it shows
 
-Measured 2026-12-04 with text in a `std::function`'s call (RepliBuild 4.6.1
+Measured 2026-12-04 with `std::string` members read in place (RepliBuild 4.6.1
 plus unreleased changes), Julia 1.13, Linux x86-64, clang 23 with libstdc++ 16,
 thunks compiled at load. Not measured: thunks compiled ahead of time, libc++,
 AArch64, Windows. First measured 2026-11-23; what each measurement found and
 has since been fixed is at the end of this section.
 
-**No case is wrong and none kills the process.** 201 cases: 126 work, 31 are
+**No case is wrong and none kills the process.** 203 cases: 128 work, 31 are
 handles, 16 take no plain Julia value, 4 are refused, 21 have nothing to
-pass, 3 are errors (explained below). The measurement of 2026-12-02 had 198
-cases; the three new ones are text in a `std::function`'s call, and no other
-case moved. The measurement of 2026-11-27 had 193 cases: 111, 32, 20, 5, 22
+pass, 3 are errors (explained below). Earlier the same day it had 201 cases
+and 126 working: the two new ones are a record with a `std::string` member
+(read through a pointer: works; returned by value from a library whose
+record is defined in a source file: its bytes), and the `first` of a
+`std::pair<std::string, int>` went from a handle to a `String`. The
+measurement of 2026-12-02 had 198 cases; the three added after it are text
+in a `std::function`'s call. The measurement of 2026-11-27 had 193 cases: 111, 32, 20, 5, 22
 and 3; every case that moved then is in the `function` family, which also
 gained five. The measurement of 2026-11-24 had 10 wrong.
 
-The coverage tool reads these wrappers as 97.71% bound: 171 of 175 functions,
+The coverage tool reads these wrappers as 97.75% bound: 174 of 178 functions,
 4 refused. That counts a function whose thunk the wrapper invokes. The matrix
 asks what a user can do with it.
 
@@ -100,6 +104,11 @@ it in, and Julia runs its destructor when it collects the object or at
 - **It is valid where Julia holds it.** A map's last key, a walk to a list's
   end, a short string inside a pair or a path: all ten cases that were wrong
   read right (`intact after the return` in the table).
+- **A `std::string` that is a direct member reads as a `String`**, since
+  2026-12-04: the `first` of a `std::pair<std::string, int>`, and the member
+  of a library's own record, read from the object where it is (`p.first` on
+  the held object; `RepliBuild.member(q, :name)` through a pointer). A string
+  inside an `optional` or a `path` is not a direct member and stays bytes.
 - **It is ended, once.** Of two `unique_ptr`s returned and dropped, both
   objects are deleted after a collection.
 - **By value, C++ copies or moves.** A `shared_ptr` passed by value twice
@@ -204,7 +213,7 @@ Fixed on 2026-12-02:
 
 Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-201 cases: 126 works, 31 opaque, 16 not taken, 4 refused, 21 no way, 3 error.
+203 cases: 128 works, 31 opaque, 16 not taken, 4 refused, 21 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -239,7 +248,7 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | `std::optional<double>` |  |  |  | OPAQUE |  |  |
 | `std::optional<std::string>` |  |  |  | OPAQUE |  | intact after the return: WORKS |
 | `std::pair<int, double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Pair or Tuple: NOT TAKEN |
-| `std::pair<std::string, int>` |  |  |  | OPAQUE |  | intact after the return: WORKS |
+| `std::pair<std::string, int>` |  |  |  | WORKS |  | intact after the return: WORKS |
 | `std::tuple<int, double, char>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Tuple: NOT TAKEN |
 | `std::filesystem::path` | NO WAY | WORKS | WORKS | OPAQUE |  | takes a Julia String: NOT TAKEN; intact after the return: WORKS |
 | `std::deque<int>` | NO WAY |  |  | OPAQUE |  |  |
@@ -255,6 +264,7 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | `std::istream` |  |  | NO WAY |  |  |  |
 | `std::string` | WORKS | WORKS | WORKS | WORKS | OPAQUE |  |
 | `std::string& (written by the function)` | WORKS | WORKS | WORKS |  |  | an empty CppString reads back as "": ERROR; takes a Julia String: NOT TAKEN |
+| `a record with a std::string member` |  |  |  | OPAQUE | WORKS |  |
 | `std::string_view` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia String: NOT TAKEN |
 | `std::unique_ptr<UNode>` | NO WAY | WORKS | WORKS | OPAQUE |  |  |
 | `std::unique_ptr<UCounted> (counts live objects)` |  |  |  |  |  | ended by Julia: WORKS; ended by release!: WORKS; ended by a by-value pass: WORKS |
@@ -414,7 +424,7 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 - `std::pair<int, double>`, pass by value: **WORKS**
 - `std::pair<int, double>`, pass by reference: **WORKS**
 - `std::pair<int, double>`, return by value: **WORKS** — fields `first` and `second`
-- `std::pair<std::string, int>`, return by value: **OPAQUE** — `second` is a field; `first` is the string's bytes, a NTuple{32, UInt8}, not a Julia String
+- `std::pair<std::string, int>`, return by value: **WORKS** — `second` is a field, and `first` reads as a Julia String from the held object
 - `std::pair<std::string, int>`, intact after the return: **WORKS**
 - `std::tuple<int, double, char>`, return by value: **WORKS** — the elements are fields in the order the library stores them (last first): _M_head_impl, _M_head_impl_1, _M_head_impl_2
 - `std::tuple<int, double, char>`, make: **WORKS** — zeroed, then setproperties on the library's internal field names
@@ -490,6 +500,8 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 - `std::string& (written by the function)`, pass by reference: **WORKS** — through a CppString
 - `std::string& (written by the function)`, takes a Julia String: **NOT TAKEN** — a Julia String: no method pointer_arg(::DataType, ::String)
 - `std::string& (written by the function)`, pass by value: **WORKS** — a CppString, passed twice
+- `a record with a std::string member`, return by reference: **WORKS** — a pointer to one the library owns: `RepliBuild.member(p, :name)` is a Julia String
+- `a record with a std::string member`, return by value: **OPAQUE** — the record is defined in a source file, so the wrapper does not hold it: `name` is the string's bytes, a NTuple{32, UInt8}
 
 ### string_view
 
@@ -575,7 +587,7 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | tm_shared_ptr | 7/7 | 100.0 | 0 | 7 | 0 | 0 | 0 |  | 3/0/0/2/0 | 4.6.1 |
 | tm_span | 4/5 | 80.0 | 0 | 4 | 1 | 0 | 0 |  | 3/0/0/1/0 | 4.6.1 |
 | tm_stream | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 0/0/0/3/0 | 4.6.1 |
-| tm_string | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
+| tm_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
 | tm_string_view | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
 | tm_unique_ptr | 10/10 | 100.0 | 0 | 10 | 0 | 0 | 2 |  | 2/0/0/3/0 | 4.6.1 |
 | tm_variant | 2/5 | 40.0 | 0 | 2 | 3 | 0 | 0 |  | 0/0/0/2/0 | 4.6.1 |
@@ -583,14 +595,14 @@ Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | tm_wide_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
 
 libraries measured: 22 of 22 rows
-surface (unique mangled, net of exclusions, not-exported and earlier-bound): 177
+surface (unique mangled, net of exclusions, not-exported and earlier-bound): 180
 expected drops (several C++ entry points behind one Julia method, by design): 2
-callable (surface less expected): 175
-bound:   171/175 = 97.71%  (tier 3: 0, tier 2: 171)
+callable (surface less expected): 178
+bound:   174/178 = 97.75%  (tier 3: 0, tier 2: 174)
 traps:   4   dropped: 0   unexported: 0
 pure virtuals (no symbol, called through the vtable): 0 bound of 0 in the surface
 thunks in a manifest nothing invokes: 0   thunks invoked outside the surface (STL members): 0
-types:   fields 30, blobs 5, byte records (unions/bitfields) 4, opaque 20, imported 0, owners (Managed/factory) 1
+types:   fields 31, blobs 5, byte records (unions/bitfields) 4, opaque 20, imported 0, owners (Managed/factory) 1
 
 misses by cause (count, then the first symbols):
   4  trap: by-value record with no layout
@@ -611,5 +623,5 @@ trapped records (functions each blocks):
   1  span<const int, 3UL>
   1  variant<int, std::__cxx11::basic_string<char, std::char_traits<char>,…
 
-cpp coverage: 171/175 (97.71%), traps 4, dropped 0, expected 2
+cpp coverage: 174/178 (97.75%), traps 4, dropped 0, expected 2
 ```

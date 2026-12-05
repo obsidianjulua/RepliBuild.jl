@@ -52,4 +52,17 @@ case(W, "pass by value") do
     s = M.create_std_basic_string_char(); M.str_append(s, "abcd")
     works((M.str_len_val(s), M.str_len_val(s)), (4, 4), "a CppString, passed twice")
 end
+const R = "a record with a std::string member"
+const RB = M.RepliBuild              # the wrapper's own: a probe loads nothing else
+case(R, "return by reference") do
+    p = M.strrec_global()
+    works((RB.member(p, :name), RB.member(p, :id)), ("a member of a record the library owns", Cint(5)),
+          "a pointer to one the library owns: `RepliBuild.member(p, :name)` is a Julia String")
+end
+case(R, "return by value") do
+    r = fn(:strrec_make)(3, "ann")
+    r isa RB.CxxObjects.Owned ?
+        works((r.name, r.id), ("ann", Cint(3)), "held where C++ built it; `r.name` is a Julia String") :
+        opaque(r.id, Cint(3), "the record is defined in a source file, so the wrapper does not hold it: `name` is the string's bytes, a $(describe(r.name))")
+end
 done()

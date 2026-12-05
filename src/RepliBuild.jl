@@ -455,7 +455,7 @@ using .JLCSIRGenerator
 using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
-using .CxxObjects: Owned, move, release!, isalive
+using .CxxObjects: Owned, move, release!, isalive, member
 using .Wrapper
 using .STLWrappers
 using .ThunkBuilder
