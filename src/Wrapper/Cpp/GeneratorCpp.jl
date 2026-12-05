@@ -1152,6 +1152,52 @@ function _string_return_plan(c_ret::AbstractString, record_abi)
 end
 
 """
+    _string_member_reader(c_type, size, record_abi) -> StdStrings.Reader | nothing
+
+How a member of C type `c_type`, held in its struct as `size` bytes, is read
+as text: the reader for a `std::basic_string<char, …>` by value whose layout
+the build recorded (`record_abi`'s `string_layout`) and `StdStrings` decodes.
+`nothing` for anything else, which keeps its bytes: a pointer or a reference
+to a string, an array of them, a wide string, a layout that is not
+recognised, metadata from before the layout was recorded, a size that is not
+the record's. The allocator does not matter here: the characters and their
+count are read, nothing is built or ended.
+"""
+function _string_member_reader(c_type::AbstractString, size::Integer, record_abi)
+    FG = JLCSIRGenerator.FunctionGen
+    t = FG._strip_top_cv(String(c_type))
+    occursin(r"[*&(\[]", FG._outside_template_args(t)) && return nothing
+    for cand in FG._scope_suffixes(t)
+        (startswith(cand, "basic_string<") && haskey(record_abi, cand)) || continue
+        entry = record_abi[cand]
+        entry isa AbstractDict || return nothing
+        layout = get(entry, "string_layout", nothing)
+        layout isa AbstractDict || return nothing
+        FG._parse_num(get(entry, "byte_size", nothing)) == size || return nothing
+        r = StdStrings.string_reader(layout)
+        return r isa StdStrings.Reader ? r : nothing
+    end
+    return nothing
+end
+
+"""
+    _text_members_chunk(struct_name, fields) -> String
+
+The method that tells the runtime which fields of a wrapper struct are
+`std::string` members and how each is read (`CxxObjects.text_members`):
+`fields` is `(field name, reader)` per member. With it `o.<field>` on a held
+object and `RepliBuild.member(p, :<field>)` through a pointer are a `String`,
+read from the object where it is. The struct itself is unchanged: a copied
+value still has the bytes.
+"""
+function _text_members_chunk(struct_name::AbstractString, fields)
+    entries = join(("($(repr(Symbol(f))), $(_reader_literal(r)))" for (f, r) in fields), ", ")
+    return "# std::string member(s) of $struct_name, read from the object where it is: `o.<member>` on an\n" *
+           "# object Julia holds, `RepliBuild.member(p, :<member>)` through a pointer. A copied struct has the bytes.\n" *
+           "RepliBuild.CxxObjects.text_members(::Core.Type{$struct_name}) = ($entries,)\n\n"
+end
+
+"""
 The Julia type a `std::string` parameter takes: a string to build from, an
 existing object's address, or the STL wrapper's own `CppString` (a
 `[types] templates` entry's string, which `unsafe_convert`s to its object and
@@ -2412,6 +2458,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     end
 
     struct_chunks = String[]
+    # The structs with a `std::string` member Julia reads in place, each with
+    # those fields (`_text_members_chunk`): for the wrap's report.
+    text_member_structs = Dict{String,Vector{String}}()
     union_accessor_defs = ""  # Deferred union accessors (emitted after all struct defs)
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     field_setters_emitted = false  # gates the helper the field-struct setters call
@@ -3669,6 +3718,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     member_fields = Set{String}(
                         make_cpp_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in layout_members)
 
+                    # The `std::string` members among the fields, with how each is
+                    # read (`_string_member_reader`): they are fields of bytes.
+                    text_fields = Tuple{String,Any}[]
                     for member in layout_members
                         member_name = get(member, "name", "unknown")
                         julia_type = get(member, "julia_type", "Any")
@@ -3696,6 +3748,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         end
 
                         push!(struct_chunks, "    $sanitized_name::$sanitized_type\n")
+                        if occursin(r"^NTuple\{\d+, UInt8\}$", sanitized_type)
+                            text_reader = _string_member_reader(String(get(member, "c_type", "")),
+                                                                Int(get(member, "size", 0)), record_abi)
+                            text_reader === nothing || push!(text_fields, (String(sanitized_name), text_reader))
+                        end
                         
                         # Update current offset
                         member_size = get(member, "size", 0)
@@ -3724,6 +3781,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     end
 
                     """)
+                    if !isempty(text_fields)
+                        push!(struct_chunks, _text_members_chunk(julia_struct_name, text_fields))
+                        text_member_structs[julia_struct_name] = String[f for (f, _) in text_fields]
+                    end
                     # The setters a byte blob gets, so a record keeps them when
                     # the struct emitter can lay it out instead.
                     push!(struct_chunks, _field_setter_chunk(julia_struct_name))
@@ -6375,6 +6436,12 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
     function_section = _std_function_chunk(function_plans, placeholder_struct_names)
     _report_std_functions(function_plans, function_refusals,
                           _std_function_shared_names(function_plans, placeholder_struct_names))
+    if !isempty(text_member_structs)
+        names = sort!(collect(keys(text_member_structs)))
+        println("  wrap: $(length(names)) struct(s) have a std::string member read as a String from the object where ",
+                "it is (`o.<member>`, `RepliBuild.member(p, :<member>)`): ",
+                join(first(names, 8), ", "), length(names) > 8 ? ", …" : "")
+    end
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`).
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section, ownership_kinds)
     # What the wrapper could not hold, said once at wrap as well as beside

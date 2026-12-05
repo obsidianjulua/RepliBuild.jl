@@ -25,7 +25,7 @@ end
 const S = "std::pair<std::string, int>"
 case(S, "return by value") do
     p = fn(:pairs_make)(4)
-    opaque((p.second, M.pairs_len(Ref(p))), (Cint(4), 7), "`second` is a field; `first` is the string's bytes, a $(describe(p.first)), not a Julia String")
+    works((p.first, p.second, M.pairs_len(Ref(p))), ("key", Cint(4), 7), "`second` is a field, and `first` reads as a Julia String from the held object")
 end
 case(S, "intact after the return") do
     p = fn(:pairs_make)(4)

@@ -2392,6 +2392,30 @@ the test named when you touch the area.
   libstdc++ exports its own, so Linux calls it by symbol and its wrappers do
   not move. Graph mode has no step 4d and says so beside the call.
   (`test_std_strings.jl`, devtests `test_sret_in_caller_buffer.jl`.)
+- **A `std::string` member is read from the object in place, never from a
+  copied struct** (2026-12-04, `CxxObjects.text_members`, `member`). The
+  struct keeps the member as a field of bytes. GeneratorCpp finds the reader
+  the build recorded for the member's type (`_string_member_reader`: the
+  `string_layout` of its `record_abi` entry, any allocator, since only the
+  characters and their count are read) and writes one `text_members(::Type{T})`
+  method per struct that has one. `Owned`'s `getproperty` (`o.name`) and
+  `RepliBuild.member(x, path...)` (an `Owned`, or a `Ptr{T}` the library
+  returned; a path goes through records held by value) read at the object's
+  address plus the field's offset, the Julia struct being the C layout.
+  - **A struct VALUE keeps the bytes, on purpose** (`unsafe_load(p)`, a field
+    that is a record). libstdc++'s string points at its own characters, into
+    itself for a short one: a copy of the bytes is stale as soon as the
+    string changes or its object ends, and reading through it is a read of
+    freed memory. Never read text out of a copied value, and never give that
+    field a type that reads itself.
+  - Not text: a wide string, an array of strings, a pointer or reference to
+    one, and a member whose size is not the record's. Nothing assigns a
+    string member from Julia.
+  - The reader is `StdStrings`' own, which the by-value return has used
+    since 2026-11-13: metadata with `string_layout` gets this on a re-wrap.
+
+  (`test_string_members.jl`, devtests `test_string_members_live.jl` on
+  `test/string_members_test`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -3774,10 +3798,11 @@ and no case kills the process. Still open:
   by its bytes** (narrowed 2026-11-27: a type the build's compiler says has
   to be ended is held where C++ built it, the JLCS invariants). What is
   left: a class with a trivial destructor that points into itself, which
-  C++ allows and no library measured has; a short `std::string` inside a
-  `pair`, an `optional` or a `filesystem::path`, which is now ended and not
-  moved but still cannot be read from Julia; and every package not yet
-  rebuilt.
+  C++ allows and no library measured has; a short `std::string` inside an
+  `optional` or a `filesystem::path`, which is now ended and not moved but
+  still cannot be read from Julia (one that is a direct member, a `pair`'s
+  `first` included, reads as a `String` since 2026-12-04); and every package
+  not yet rebuilt.
 - **Nothing makes a `std::variant` or a stream.** (A `std::function` is
   made from a Julia function, held and called since 2026-12-02: the JLCS
   invariants.) A reference to one is typed `Ref{<empty struct>}` and takes a
@@ -4034,6 +4059,23 @@ DWARF-resolved destructors — **is** built.)
   section has the recipe). Not built: a `std::string` table without the
   instantiation TU (below). (A `std::string` returned by value is a `String`
   since 2026-11-13, above.)
+- `std::string`, what is left (2026-12-04, John's list; the Hub counts are
+  a scan of type spellings over the swept copy's metadata, approximate). A
+  string member cannot be ASSIGNED from Julia. A string inside an
+  `optional`, a `variant` or a `path` is not a direct member and is not
+  read, nor are the elements of a `std::vector<std::string>` (2 Hub
+  parameters). A `const std::string&` or `std::string*` RETURN is an untyped
+  pointer nothing reads (3, Jolt). A `std::string&` the function writes
+  takes only a `CppString` from `create_std_basic_string_char()`, which is
+  zeroed memory until the library fills it (24 parameters with
+  `std::string*`: Jolt 21, imgui 3). A `std::map<std::string, int>` made
+  from Julia takes no `String` key. A global `std::string` has only its
+  pointer accessor (0 in the Hub). **A string with its own allocator is a
+  `std::string` to no parameter or return rule** (Jolt's `JPH::String`:
+  none of its string parameters takes a Julia `String`; my reading of its
+  wrapper, not run): members of that type are read, since reading needs no
+  allocator. John's order so far: a callback's own call (#180), then
+  members.
 - Wide strings (`wchar_t`, `char16_t`, `char32_t`) are not decoded in either
   direction (2026-11-13): the caller chooses the transcoding. (`std::string`
   parameters take a Julia string since 2026-11-15, above.)

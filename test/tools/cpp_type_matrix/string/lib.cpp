@@ -6,3 +6,8 @@ void str_append(std::string& s, const char* t) { s += t; }
 static std::string g_str = "global text";
 const std::string& str_global() { return g_str; }
 std::string* str_global_ptr() { return &g_str; }
+// A std::string that is a member of a record.
+struct StrRec { int id; std::string name; };
+StrRec strrec_make(int id, const char* name) { return StrRec{id, name}; }
+static StrRec g_rec{5, "a member of a record the library owns"};
+const StrRec* strrec_global() { return &g_rec; }
