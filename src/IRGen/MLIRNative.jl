@@ -79,7 +79,7 @@ function check_library()
 
         $(join(EnvironmentDoctor.jlcs_build_advice(), "\n"))
 
-        It needs a system LLVM/MLIR 21+ from one install. RepliBuild.check_environment()
+        It needs a system LLVM/MLIR $(EnvironmentDoctor.MIN_LLVM_VERSION)+ from one install. RepliBuild.check_environment()
         checks the toolchain; the manual's Install page ("The JLCS dialect") has the steps.
         """)
     end

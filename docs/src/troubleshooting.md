@@ -13,8 +13,8 @@ a bug: a build that succeeds is not a complete wrapper.
 | `check_environment()` shows `FAIL` or `WARN` | The lines printed under it are the fix. [Set up](install.md) has the whole procedure. |
 | `RepliBuild supports Linux (x86-64, AArch64) and Windows (x86-64)` | You are on macOS or another system. It is not supported. |
 | `sysroot — cannot compile a TU that includes <stdio.h>` | Linux: install the C library's development files (`libc6-dev`, `glibc-devel`). Windows: install the MSYS2 CLANG64 toolchain. |
-| `LLVM Toolchain not found` when building C++ | No `clang++` and LLVM 21 or newer on `PATH`. Install them, or set `LLVM_CONFIG` to the path of `llvm-config`. |
-| `LLVM 18 — need 21+` | The system's LLVM is too old. On Debian and Ubuntu install a newer one from apt.llvm.org and put its `bin` folder first on `PATH`. |
+| `LLVM Toolchain not found` when building C++ | No `clang++` and LLVM 22 or newer on `PATH`. Install them, or set `LLVM_CONFIG` to the path of `llvm-config`. |
+| `LLVM 21 — need 22+` | The system's LLVM is too old. On Debian and Ubuntu install a newer one from apt.llvm.org and put its `bin` folder first on `PATH`. |
 | `JLCS dialect library not found` | RepliBuild's C++ support library is missing. Linux: `Pkg.build("RepliBuild")` downloads it. Windows: [Set up, step 6](install.md#Windows). |
 | `libJLCS — built against LLVM X, but llvm-config is Y` | The system's LLVM was upgraded. `Pkg.build("RepliBuild")` again. |
 | `libJLCS — built for another dialect ABI` | The support library was built by a different RepliBuild version. `Pkg.build("RepliBuild")` again; for one you built yourself, rebuild it ([Set up](install.md#Building-libJLCS-yourself)). |

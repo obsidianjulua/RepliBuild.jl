@@ -62,8 +62,8 @@ end
         mktempdir() do d
             # The regression shape: an acceptable-but-older prefix listed FIRST,
             # a newer one after it. The old loop returned the first hit.
-            older = fake_prefix(d, "llvm-21", L.MIN_LLVM_VERSION)
-            newer = fake_prefix(d, "llvm-22", L.MIN_LLVM_VERSION + 1)
+            older = fake_prefix(d, "llvm-floor", L.MIN_LLVM_VERSION)
+            newer = fake_prefix(d, "llvm-above", L.MIN_LLVM_VERSION + 1)
             @test L._best_llvm_prefix([older, newer], EXE) == newer
             @test L._best_llvm_prefix([newer, older], EXE) == newer
         end

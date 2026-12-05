@@ -332,7 +332,7 @@ Detects the system LLVM/Clang toolchain by searching standard paths and version-
 
 **Source:** `src/Builder/EnvironmentDoctor.jl`
 
-`check_environment()` validates both toolchain buckets: the C bucket (JLL clang + Julia's resident libLLVM — no external install required) and the C++/Tier 2 bucket (system LLVM/MLIR 21+, Clang, `mlir-tblgen`, CMake 3.20+, and `libJLCS.so`). Returns a `ToolchainStatus` struct indicating which tiers are available, with OS-specific install instructions for missing components.
+`check_environment()` validates both toolchain buckets: the C bucket (JLL clang + Julia's resident libLLVM — no external install required) and the C++/Tier 2 bucket (system LLVM/MLIR 22+, Clang, `mlir-tblgen`, CMake 3.20+, and `libJLCS.so`). Returns a `ToolchainStatus` struct indicating which tiers are available, with OS-specific install instructions for missing components.
 
 ## DependencyResolver
 

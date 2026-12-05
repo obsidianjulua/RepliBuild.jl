@@ -504,7 +504,7 @@ export Compiler, Wrapper, Discovery, ConfigurationManager, DWARFParser,
 """
     check_environment(; verbose=true, throw_on_error=false) -> ToolchainStatus
 
-Run environment diagnostics to verify LLVM 21+, MLIR, CMake, and other toolchain requirements.
+Run environment diagnostics to verify LLVM 22+, MLIR, CMake, and other toolchain requirements.
 
 Prints a colorful report showing which tools are found, their versions, and installation
 instructions for anything missing. Use `throw_on_error=true` to abort on missing requirements.
