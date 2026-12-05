@@ -403,4 +403,71 @@ function release!(a::StringArg)
     return nothing
 end
 
+# ── A view of characters built from a Julia string (2026-12-05) ──────────────
+
+"""
+    TextView
+
+A view of characters (`std::string_view`, a library's own) built from a Julia
+string for the length of one call: `slot` holds the view object, `keep` is the
+`String` it points into. Both live as long as this object, which the wrapper
+holds across the call. Nothing is ended: a view is trivially destructible,
+which is part of what the build's compiler said of the type.
+"""
+mutable struct TextView
+    slot::Vector{UInt8}
+    keep::String
+end
+
+"""
+    view_arg(x, bytes, lib, symbol, fname)
+
+What a wrapper passes where C++ takes a view of characters by value or by
+`const&`. A Julia string becomes a `TextView`: an object of `bytes` bytes
+built by `symbol`, the function the build compiled into `lib` for the type
+(`OwnershipUnit`, `replibuild_own_view_<n>`: a placement new from a pointer
+and a count, `int symbol(void* slot, const char* p, size_t n)`), over the
+string's own bytes. No NUL is needed and none is refused: a view carries its
+length. Anything else is returned as it is, and goes where it always went.
+
+The view points into the Julia string, so it is good for the call and no
+longer: a function that keeps the view keeps a pointer into memory Julia may
+free, as with a `const char*`.
+"""
+view_arg(x, bytes::Int, lib, symbol, fname) = x
+function view_arg(x::AbstractString, bytes::Int, lib::AbstractString, symbol::AbstractString, fname::AbstractString)
+    c = destructor(lib, symbol)
+    c == C_NULL &&
+        error("$fname: `$lib` has no `$symbol`, the function its wrapper builds a view of characters " *
+              "with. The wrapper and the library are not from the same build: run RepliBuild.build and " *
+              "RepliBuild.wrap again.")
+    s = String(x)
+    slot = zeros(UInt8, max(bytes, 1))
+    status = GC.@preserve s slot ccall(c, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t),
+                                       pointer(slot), pointer(s), sizeof(s))
+    status == 0 ||
+        error("$fname: `$symbol` built no view of characters (status $status); the function was not called.")
+    return TextView(slot, s)
+end
+
+"What a by-reference parameter is given: the address of the view `view_arg` built, or anything else as it is."
+view_pointer(v::TextView) = Ptr{Cvoid}(pointer(v.slot))
+view_pointer(x) = x
+
+"""
+    view_value(T, v)
+
+What a by-value parameter of the wrapper's type `T` is given: the view
+`view_arg` built, read as a `T` (the wrapper's struct is the C layout, and a
+view is its bytes), or anything else as it is.
+"""
+function view_value(::Type{T}, v::TextView) where {T}
+    (isbitstype(T) && sizeof(T) == length(v.slot)) ||
+        error("RepliBuild: a view of characters of $(length(v.slot)) bytes cannot be passed as `$T` " *
+              "($(isbitstype(T) ? sizeof(T) : "not plain data") bytes). The wrapper and the library are not " *
+              "from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+    return GC.@preserve v unsafe_load(Ptr{T}(pointer(v.slot)))
+end
+view_value(::Type{T}, x) where {T} = x
+
 end # module StdStrings

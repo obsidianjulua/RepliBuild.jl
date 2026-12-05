@@ -16,6 +16,11 @@ case(T, "takes a Julia String") do
         M.sv_len("hello")
     end
 end
+case(T, "takes a Julia String") do
+    takes((5, 3, 5), "a Julia String, by reference, with a NUL inside, and a SubString") do
+        (M.sv_len_ref("hello"), M.sv_len("a\0b"), M.sv_len(SubString("hello world", 1, 5)))
+    end
+end
 case(T, "pass by value") do
     s = "hello"
     GC.@preserve s works((M.sv_len(view_of(s)), Char(M.sv_at(view_of(s), 1))), (5, 'e'))

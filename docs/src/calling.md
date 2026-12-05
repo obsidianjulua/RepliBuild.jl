@@ -482,11 +482,20 @@ covers constructors and member functions.
 ## std::string
 
 - A function returning `std::string` returns a Julia `String`.
+- A function returning `const std::string&` returns a Julia `String` too
+  ([A string the library keeps](@ref)).
 - A parameter declared `std::string` or `const std::string&` takes a Julia
   `String`.
+- A parameter declared `std::string_view` takes a Julia `String`
+  ([std::string_view](@ref "std::string_view")).
 
-No TOML entry is needed for either. Functions returning a string carry a
-suffix on Linux: `shapes_Shape_name_abi_cxx11`. Rename them if you like.
+No TOML entry is needed for any of these. Functions returning a string carry
+a suffix on Linux: `shapes_Shape_name_abi_cxx11`. Rename them if you like.
+
+A string type with its own allocator
+(`std::basic_string<char, std::char_traits<char>, MyAllocator<char>>`) takes
+and returns a Julia `String` the same way. The library's allocator makes and
+frees the C++ string.
 
 Where the C++ runtime exports no constructor to build a string with (libc++,
 which the Windows toolchain uses), the build compiles one into your library,
@@ -496,6 +505,56 @@ earlier RepliBuild gets this on a rebuild, not on a re-wrap.
 Wide strings (`std::wstring` and the like) are not converted. A non-`const`
 `std::string&`, which the function writes into, is not converted either: pass
 a pointer to a string object the library gave you.
+
+### A string the library keeps
+
+A function returning `const std::string&` hands out a string the library still
+owns. The wrapper reads it into a Julia `String`:
+
+```julia
+n = M.txt_shared_named()                 # Named& shared_named()
+M.txt_Named_name_abi_cxx11(n)            # "the shared one"   (const std::string& Named::name() const)
+M.txt_Named_rename(n, "another")         # void Named::rename(const std::string&)
+M.txt_Named_name_abi_cxx11(n)            # "another"
+```
+
+- The `String` is a copy, made when you call. A later change in the library
+  does not reach it, so call again to read the new text.
+- The same name with `_ptr` returns the address of the library's own string,
+  which you can pass wherever a `std::string` is taken:
+  `M.txt_Named_name_abi_cxx11_ptr(n)`.
+- A reference that is not `const` (`std::string&`), a pointer
+  (`const std::string*`) and a wide string still come back as an address.
+
+A wrapper made by an earlier RepliBuild gets this on a re-wrap. Code that
+used the address such a function returned now gets a `String`: use the `_ptr`
+name where you need the address.
+
+### std::string_view
+
+A parameter declared `std::string_view`, by value or by `const&`, takes a
+Julia `String`:
+
+```julia
+M.txt_view_length("hello")               # 5   (size_t view_length(std::string_view))
+M.txt_view_length("a\0b\0c")             # 5: a view has a length, so a NUL is a character
+M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string_view&, char))
+```
+
+- Nothing is copied. The view points at the Julia string for the length of
+  the call. A function that keeps the view and reads it later reads memory
+  Julia may have freed, as with a `const char*`.
+- A library's own view type works the same way when it is built from a
+  pointer and a length, is read by `data()` and `size()`, and is plain data.
+- Where C++ has both `f(const char*)` and `f(std::string_view)`, a Julia
+  `String` goes to the `const char*`, as it always did. The same holds
+  beside `f(const std::string&)`. The view then takes only its own struct.
+- The view's own struct still goes there, as before.
+- A wide view (`std::wstring_view`) is not converted, and a `std::string_view`
+  a function **returns** is still its pointer and length.
+
+A library built by an earlier RepliBuild gets this on a rebuild, not on a
+re-wrap.
 
 ### A string inside a struct
 
@@ -822,7 +881,7 @@ struct for it:
 | `std::array<double, 2>` | `array_double_2UL` |
 | `std::tuple<…>`, `std::optional<…>` | A struct of their contents |
 | `std::complex<double>` | `complex_double`, holding one `ComplexF64` |
-| `std::string_view` | Its pointer and length |
+| `std::string_view` | As a result, its pointer and length. As a parameter, a `String` too ([std::string_view](@ref "std::string_view")) |
 
 ```julia
 r = M.minmax_pair(3.0, 1.5)           # std::pair<double, double>

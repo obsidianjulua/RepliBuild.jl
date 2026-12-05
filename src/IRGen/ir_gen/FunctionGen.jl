@@ -766,6 +766,77 @@ function string_param_key(c_type::AbstractString, record_abi)
     return nothing
 end
 
+# A constructor from characters and a count, `T(const char*, size_t)`, by its
+# linkage name: any variant, ABI tags allowed, `size_t` as `unsigned long`
+# (LP64), `unsigned long long` (LLP64) or `unsigned int`.
+const _TEXT_VIEW_CTOR = r"C[1-4](?:B\d+[A-Za-z0-9_]+)*EPKc[mjy]$"
+const _TEXT_VIEW_DATA = r"4data(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _TEXT_VIEW_SIZE = r"4size(?:B\d+[A-Za-z0-9_]+)*Ev$"
+
+# Whether the record's own declarations (`record_abi`'s `constructors` and
+# `methods` rows) look like a view of characters: a public constructor from a
+# `const char*` and a count, and public `data()` and `size()`.
+function _declares_text_view(entry)
+    entry isa AbstractDict || return false
+    usable(r) = r isa AbstractDict && get(r, "accessibility", "public") == "public" && get(r, "deleted", false) != true
+    named(r, re) = usable(r) && occursin(re, String(get(r, "symbol", "")))
+    any(r -> named(r, _TEXT_VIEW_CTOR), get(entry, "constructors", Any[])) || return false
+    methods = get(entry, "methods", Any[])
+    return any(r -> named(r, _TEXT_VIEW_DATA), methods) && any(r -> named(r, _TEXT_VIEW_SIZE), methods)
+end
+
+_is_char_string_view_name(name::AbstractString) =
+    startswith(name, "basic_string_view<char,") || startswith(name, "basic_string_view<char>")
+
+"""
+    text_view_key(c_type, structs, record_abi) -> Union{Nothing,String}
+
+The name a parameter of C type `c_type` is filed under in the metadata's
+`ownership` (its `views`) where it MAY be a view of characters: a type taken
+by value or by `const&`, the two positions where a wrapper builds one from a
+Julia string for the length of the call. `nothing` for anything else: a
+pointer, a non-`const` reference, an rvalue reference, a `std::basic_string`
+(which owns its characters and has rules of its own, `string_param_key`).
+
+This only NOMINATES, from what the metadata has:
+
+  * a `basic_string_view<char, …>` by name (the standard one has no member
+    rows here: it is a toolchain record), filed under its key in `record_abi`
+    or `structs` where one is there, else under its bare spelling;
+  * a record whose own declarations look like one (`_declares_text_view`:
+    fmt's `basic_string_view`, any library's own).
+
+Whether the type IS such a view is the build's compiler's answer
+(`OwnershipUnit.VIEW_PREAMBLE`: built from `(const char*, size_t)`, read back
+by `data()` and `size()`, trivially copyable and destructible), so a caller
+acts on the `views` entry filed under this key, never on the key alone. The
+build asks it which types to put to the compiler and GeneratorCpp which
+parameters take a string (`_view_param_plan`), so the two agree on the
+positions.
+"""
+function text_view_key(c_type::AbstractString, structs, record_abi)
+    t = strip(String(c_type))
+    occursin(r"[*(\[]", _outside_template_args(t)) && return nothing
+    byref = endswith(t, "&")
+    byref && endswith(t, "&&") && return nothing
+    core = byref ? strip(t[1:prevind(t, end)]) : t
+    is_const = occursin(r"^const\s", core) || occursin(r"\sconst$", core)
+    byref && !is_const && return nothing
+    core = _strip_top_cv(core)
+    isempty(core) && return nothing
+    bare = nothing
+    for cand in _scope_suffixes(core)
+        startswith(cand, "basic_string<") && return nothing
+        if _is_char_string_view_name(cand)
+            (haskey(record_abi, cand) || haskey(structs, cand)) && return String(cand)
+            bare = String(cand)
+        elseif _declares_text_view(get(record_abi, cand, nothing))
+            return String(cand)
+        end
+    end
+    return bare
+end
+
 """
     std_function_key(c_type) -> Union{Nothing,String}
 

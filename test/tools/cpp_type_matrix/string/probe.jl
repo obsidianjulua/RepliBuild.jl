@@ -19,8 +19,12 @@ case(T, "return by value") do
     works(fn(:str_make)(100), "a"^100, "100 characters")
 end
 case(T, "return by reference") do
-    p = fn(:str_global)()
-    opaque(M.str_len_ref(p), 11, "const std::string& comes back as a $(describe(p)): it passes back to the library, and nothing the manual names reads its text")
+    works(fn(:str_global)(), "global text", "const std::string& is a Julia String, read where the library keeps it")
+end
+case(T, "return by reference") do
+    # The address is still there, under `<name>_ptr`, and goes back where a string is taken.
+    p = getfield(M, Symbol(nameof(fn(:str_global)), :_ptr))()
+    works((p isa Ptr, M.str_len_ref(p)), (true, 11), "`str_global_ptr`-style sibling: the library's own object, by its address")
 end
 case(T, "return by reference") do
     p = fn(:str_global_ptr)()

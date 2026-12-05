@@ -6580,10 +6580,13 @@ function compile_project(config::RepliBuildConfig)
                         "will not copy bytewise: asking the compiler about each")
                 nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
-                                    "neither the library nor the C++ runtime exports: compiling a function that builds one")
+                                    "no image exports or takes an allocator of its own: compiling a function that builds one")
                 nfn = count(r -> get(r, "function", false) == true, oplan["rows"])
                 nfn > 0 && println("  ownership: $(nfn) std::function type(s): compiling a function that makes one ",
                                    "from a Julia function, and one that calls it")
+                nview = count(r -> Own.row_kind(r) === :view, oplan["rows"])
+                nview > 0 && println("  ownership: $(nview) type(s) taken as parameters that may be a view of characters: ",
+                                     "asking the compiler, and compiling a function that builds one from a Julia string")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")
