@@ -65,6 +65,24 @@ function _sc_caller(target::Ptr{Cvoid}, ret::Ptr{Cvoid}, args::Ptr{Ptr{Cvoid}}, 
 end
 _sc_void_caller(target::Ptr{Cvoid}, ret::Ptr{Cvoid}, args::Ptr{Ptr{Cvoid}}, err::Ptr{UInt8}, len::Csize_t)::Cint =
     (push!(_SC_SEEN, ret); Cint(0))
+# ...and of a C++ `std::function<std::string(const std::string&, int)>`: the
+# first slot holds the characters and their count, which C++ builds its own
+# string from; what it returns goes, characters and count, to the function the
+# result's sink names, while C++ still holds it.
+function _sc_text_caller(target::Ptr{Cvoid}, ret::Ptr{Cvoid}, args::Ptr{Ptr{Cvoid}}, err::Ptr{UInt8}, len::Csize_t)::Cint
+    status = unsafe_load(Ptr{Int}(target))
+    if status == 0
+        v = unsafe_load(Ptr{_SC_CF.TextView}(unsafe_load(args, 1)))
+        n = unsafe_load(Ptr{Cint}(unsafe_load(args, 2)))
+        mine = unsafe_string(v.p, v.n)                    # C++'s own string
+        push!(_SC_SEEN, (mine, n))
+        out = mine ^ n
+        k = unsafe_load(Ptr{_SC_CF.TextSink}(ret))
+        unsafe_load(Ptr{Int}(target), 2) == 0 &&
+            GC.@preserve out ccall(k.put, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t), k.to, pointer(out), sizeof(out))
+    end
+    return Cint(status)
+end
 _sc_end(p::Ptr{Cvoid})::Cvoid = nothing
 
 # A signature whose functions are this file's, marked found for this process.
@@ -75,6 +93,8 @@ function _sc_signature(ret, args; caller = _sc_caller)
     sig = _SC_CF.Signature(k, _SC_CF.CONVENTION, ret, args, "mk", "cl", true, () -> C_NULL, "unused")
     sig.caller = caller === _sc_caller ?
         @cfunction(_sc_caller, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Ptr{UInt8}, Csize_t)) :
+        caller === :text ?
+        @cfunction(_sc_text_caller, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Ptr{UInt8}, Csize_t)) :
         @cfunction(_sc_void_caller, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Ptr{UInt8}, Csize_t))
     sig.process = _SC_CX._PROCESS[]
     return sig
@@ -177,6 +197,46 @@ end
         empty!(_SC_SEEN)
         @test (GC.@preserve target _SC_CF.call(vsig, tp, target)) === nothing
         @test _SC_SEEN == Any[C_NULL]
+    end
+
+    @testset "text: a Julia string in, a String out" begin
+        empty!(_SC_SEEN)
+        sig = _sc_signature(_SC_CF.Text, (_SC_CF.Text, Cint); caller = :text)
+        call(status, args...; lost = 0) = (t = Ref((status, lost));
+                                           GC.@preserve t _SC_CF.call(sig, Base.unsafe_convert(Ptr{Cvoid}, t), t, args...))
+        r = call(0, "ab", 3)
+        @test r == "ababab" && r isa String
+        @test _SC_SEEN == Any[("ab", Cint(3))]
+        # Any Julia string goes in, with every byte it has.
+        @test call(0, SubString("xhéy\0x", 2, 6), 2) == "héy\0héy\0"
+        @test call(0, "", 4) == ""
+        big = "q" ^ 100_000
+        @test call(0, big, 2) == big * big
+        # What is no string is refused before C++ runs, by name.
+        n = length(_SC_SEEN)
+        for bad in (12, nothing, :sym, UInt8[0x61], Ref("a"))
+            e = try call(0, bad, 1); nothing catch err; err end
+            @test e isa ArgumentError && occursin("this argument is text", e.msg) && occursin(string(typeof(bad)), e.msg)
+        end
+        e = try call(0, "a"); nothing catch err; err end
+        @test e isa ArgumentError && occursin("2 argument(s): (String, Int32); 1 were given", e.msg)
+        @test length(_SC_SEEN) == n
+        # An empty function and a C++ exception are what they were, with no text.
+        @test_throws _SC_J.CxxException call(2, "a", 1)
+        @test_throws _SC_J.CxxException call(1, "a", 1)
+        # C++ answered "called" and no text arrived: said, never an empty String.
+        e = try call(0, "a", 1; lost = 1); nothing catch err; err end
+        @test e isa ErrorException && occursin("returned text, and no copy of it could be made", e.msg)
+        # The function C++ calls with the text is one plain C function, and
+        # nothing leaves it but its answer.
+        out = Ref{Any}(nothing)
+        GC.@preserve out begin
+            # A copy that cannot be made (here: no characters to read) answers 1.
+            @test _SC_CF._take_text(pointer_from_objref(out), Ptr{UInt8}(C_NULL), Csize_t(3)) == 1
+            @test out[] === nothing
+            @test _SC_CF._take_text(pointer_from_objref(out), pointer("xyz"), Csize_t(2)) == 0
+        end
+        @test out[] == "xy"
     end
 
     @testset "an empty function, a C++ exception, a Julia error" begin

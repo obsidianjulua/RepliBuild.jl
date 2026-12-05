@@ -16,19 +16,21 @@ Everything from "The measurement" on is the tool's output, unedited.
 
 ## What it shows
 
-Measured 2026-12-02 with the `std::function` change (RepliBuild 4.6.1 plus
-unreleased changes), Julia 1.13, Linux x86-64, clang 23 with libstdc++ 16,
+Measured 2026-12-04 with text in a `std::function`'s call (RepliBuild 4.6.1
+plus unreleased changes), Julia 1.13, Linux x86-64, clang 23 with libstdc++ 16,
 thunks compiled at load. Not measured: thunks compiled ahead of time, libc++,
 AArch64, Windows. First measured 2026-11-23; what each measurement found and
 has since been fixed is at the end of this section.
 
-**No case is wrong and none kills the process.** 198 cases: 123 work, 31 are
+**No case is wrong and none kills the process.** 201 cases: 126 work, 31 are
 handles, 16 take no plain Julia value, 4 are refused, 21 have nothing to
-pass, 3 are errors (explained below). The measurement of 2026-11-27 had 193
-cases: 111, 32, 20, 5, 22 and 3; every case that moved is in the `function`
-family, which also gained five. The measurement of 2026-11-24 had 10 wrong.
+pass, 3 are errors (explained below). The measurement of 2026-12-02 had 198
+cases; the three new ones are text in a `std::function`'s call, and no other
+case moved. The measurement of 2026-11-27 had 193 cases: 111, 32, 20, 5, 22
+and 3; every case that moved then is in the `function` family, which also
+gained five. The measurement of 2026-11-24 had 10 wrong.
 
-The coverage tool reads these wrappers as 97.66% bound: 167 of 171 functions,
+The coverage tool reads these wrappers as 97.71% bound: 171 of 175 functions,
 4 refused. That counts a function whose thunk the wrapper invokes. The matrix
 asks what a user can do with it.
 
@@ -49,9 +51,13 @@ pointer, are called from Julia. `M.function_int_int(f)` makes one to keep.
   an empty one called from Julia is an exception.
 - **A `@cfunction` pointer and an untyped pointer are still not taken**: a
   pointer says nothing of what it points at.
-- The three signatures here are numbers in and out. What a signature may
-  take is in the manual (`docs/src/calling.md`, "std::function"); a class by
-  value and `long double` are not carried.
+- **A `std::string` in the function's own call is a Julia `String`**, since
+  2026-12-04: by value, `const&` or `&&`, and one it returns. A string the
+  function is to write (`std::string&`) is its address, which a function of
+  the library writes through.
+- What a signature may take is in the manual (`docs/src/calling.md`,
+  "std::function"); any other class by value and `long double` are not
+  carried.
 
 ### Works as a struct with fields
 
@@ -196,9 +202,9 @@ Fixed on 2026-12-02:
 
 ## The measurement
 
-Measured 2026-12-02 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
+Measured 2026-12-04 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-198 cases: 123 works, 31 opaque, 16 not taken, 4 refused, 21 no way, 3 error.
+201 cases: 126 works, 31 opaque, 16 not taken, 4 refused, 21 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -220,6 +226,8 @@ Measured 2026-12-02 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | `std::function<int(int)>` | WORKS | WORKS | WORKS | WORKS | WORKS | make, then called from Julia: WORKS; takes a Julia function: WORKS; takes a @cfunction: NOT TAKEN; takes a closure: WORKS; takes an untyped pointer: NOT TAKEN; kept by the library, called later: WORKS; a Julia error in it: WORKS; an empty one, called: WORKS |
 | `std::function<void(int)>` |  |  | WORKS |  |  |  |
 | `std::function<double(double, double)>` |  |  | WORKS |  |  |  |
+| `std::function<std::string(const std::string&)>` |  |  | WORKS | WORKS |  |  |
+| `std::function<void(std::string&)> (the string is written)` |  |  | WORKS |  |  |  |
 | `int (*)(int) (a plain function pointer)` | WORKS |  |  |  |  | takes a Julia function: NOT TAKEN |
 | `std::initializer_list<int>` | WORKS | WORKS | WORKS |  |  | takes a Julia Vector: NOT TAKEN |
 | `std::initializer_list<double>` |  | WORKS |  |  |  |  |
@@ -357,6 +365,9 @@ Measured 2026-12-02 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 - `std::function<int(int)>`, an empty one, called: **WORKS** — a Julia exception naming bad_function_call, not the end of the process
 - `std::function<void(int)>`, pass by reference: **WORKS** — a Julia function
 - `std::function<double(double, double)>`, pass by reference: **WORKS** — a Julia function
+- `std::function<std::string(const std::string&)>`, pass by reference: **WORKS** — a Julia function given a String, which gives one back
+- `std::function<std::string(const std::string&)>`, return by value: **WORKS** — held where C++ built it; called from Julia with a String, a String comes back
+- `std::function<void(std::string&)> (the string is written)`, pass by reference: **WORKS** — a Julia function given the string's address, which the library's own function writes through
 - `int (*)(int) (a plain function pointer)`, make: **WORKS** — @cfunction
 - `int (*)(int) (a plain function pointer)`, takes a Julia function: **NOT TAKEN** — a Julia function: no method pointer_arg(::DataType, ::typeof(twice))
 
@@ -554,7 +565,7 @@ Measured 2026-12-02 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | tm_chrono | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 4/0/0/0/0 | 4.6.1 |
 | tm_complex | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.1 |
 | tm_exception | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 1/1/0/1/0 | 4.6.1 |
-| tm_function | 12/12 | 100.0 | 0 | 12 | 0 | 0 | 0 |  | 0/0/0/3/0 | 4.6.1 |
+| tm_function | 16/16 | 100.0 | 0 | 16 | 0 | 0 | 0 |  | 0/0/0/5/0 | 4.6.1 |
 | tm_initializer_list | 3/3 | 100.0 | 0 | 3 | 0 | 0 | 0 |  | 2/0/0/0/0 | 4.6.1 |
 | tm_map | 15/15 | 100.0 | 0 | 15 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
 | tm_optional | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 3/3/3/0/0 | 4.6.1 |
@@ -572,14 +583,14 @@ Measured 2026-12-02 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | tm_wide_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
 
 libraries measured: 22 of 22 rows
-surface (unique mangled, net of exclusions, not-exported and earlier-bound): 173
+surface (unique mangled, net of exclusions, not-exported and earlier-bound): 177
 expected drops (several C++ entry points behind one Julia method, by design): 2
-callable (surface less expected): 171
-bound:   167/171 = 97.66%  (tier 3: 0, tier 2: 167)
+callable (surface less expected): 175
+bound:   171/175 = 97.71%  (tier 3: 0, tier 2: 171)
 traps:   4   dropped: 0   unexported: 0
 pure virtuals (no symbol, called through the vtable): 0 bound of 0 in the surface
 thunks in a manifest nothing invokes: 0   thunks invoked outside the surface (STL members): 0
-types:   fields 30, blobs 5, byte records (unions/bitfields) 4, opaque 18, imported 0, owners (Managed/factory) 1
+types:   fields 30, blobs 5, byte records (unions/bitfields) 4, opaque 20, imported 0, owners (Managed/factory) 1
 
 misses by cause (count, then the first symbols):
   4  trap: by-value record with no layout
@@ -600,5 +611,5 @@ trapped records (functions each blocks):
   1  span<const int, 3UL>
   1  variant<int, std::__cxx11::basic_string<char, std::char_traits<char>,…
 
-cpp coverage: 167/171 (97.66%), traps 4, dropped 0, expected 2
+cpp coverage: 171/175 (97.71%), traps 4, dropped 0, expected 2
 ```

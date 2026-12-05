@@ -61,6 +61,24 @@ std::function<int(int)> kept_copy(int i);
 std::function<int(int)> thrower();
 int made_alive();                                           // adder's closures alive
 
+// ── Text: a std::string in the function's own call ──────────────────────────
+typedef std::function<std::string(const std::string&)> TextFn;
+std::string decorate(const TextFn& f, const std::string& s);            // "<" + f(s) + ">"
+std::string repeat_text(std::function<std::string(std::string, int)> f, const std::string& s, int n);  // f(s, n)
+int consume(const std::function<void(std::string&&)>& f, const char* s);  // f(std::string(s)); the length handed over
+int fill_text(const std::function<void(std::string&)>& f);              // f writes the string it is given; its length after
+void set_text(std::string& s, const char* v);                           // for a function given a string to write
+std::string decorate_noexcept(const TextFn& f, const std::string& s) noexcept;
+void keep_text(TextFn f);                                               // kept
+std::string call_kept_text(const std::string& s);                       // ...and called later
+void drop_text();
+std::string text_on_thread(const TextFn& f, int n);                     // f called n times on a new thread; the results joined
+TextFn shouter();                                                       // upper case, and "!"
+TextFn suffixer(const std::string& suffix);                             // s + suffix
+std::function<std::string(std::string, int)> repeater();
+std::function<int(const std::string&)> counter();                       // the string's size
+TextFn text_thrower();
+
 // ── Overloads ───────────────────────────────────────────────────────────────
 int pick(std::function<int(int)> f);                        // f(1)
 int pick(int x);                                            // -x

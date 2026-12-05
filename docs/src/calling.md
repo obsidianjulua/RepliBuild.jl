@@ -620,9 +620,10 @@ returns is converted to the C++ return type as a C return value is:
 | `int`, `double`, `bool` and the other numbers | The number |
 | An enum | The integer it is stored as |
 | `const int&` and other references to a `const` number | The number |
+| `std::string`, `const std::string&`, `std::string&&` | A `String` |
 | `const char*` | A `Cstring`; read it with `unsafe_string` |
 | `float&`, `int*` | `Ptr{Cfloat}`, `Ptr{Cint}`; read and write with `unsafe_load` and `unsafe_store!` |
-| A pointer or reference to an object (`const Item&`, `Item*`, `const std::string&`) | `Ptr{Cvoid}`, the object's address |
+| A pointer or reference to an object (`const Item&`, `Item*`), and a `std::string&` your function is to fill | `Ptr{Cvoid}`, the object's address |
 
 ```julia
 M.fnl_measure(s -> length(unsafe_string(s)), "héllo")      # std::function<unsigned long(const char*)>: 5
@@ -632,15 +633,29 @@ M.fnl_scale((x, by) -> unsafe_store!(x, unsafe_load(x) * by), v, 3, 2.5f0)
 v                                                          # Float32[2.5, 5.0, 7.5]
 ```
 
-An object's address passes to any wrapper function that takes the object, and
-reads as the wrapper's struct where there is one:
+A `std::string` in the call is a Julia `String`, and where the
+`std::function` returns a `std::string`, your function returns any Julia
+string. The text is copied each way, so the `String` you are given is yours to
+keep, and bytes that are not valid UTF-8, or a NUL among them, arrive and
+leave as they are:
 
 ```julia
-M.fnl_spell(s -> M.fnl_length_of(s), "abcd")               # std::function<int(const std::string&)>: 4
-M.fnl_visit((item, out) -> unsafe_load(Ptr{M.Item}(item)).weight, 4)   # 6.0
+M.fnl_spell(s -> ncodeunits(s), "abcd")                    # std::function<int(const std::string&)>: 4
+M.fnl_decorate(uppercase, "hey")                           # std::function<std::string(const std::string&)>: "<HEY>"
+M.fnl_repeat_text((s, n) -> s ^ n, "ab", 3)                # std::function<std::string(std::string, int)>: "ababab"
 ```
 
-A `std::function` whose call takes or returns a class by value, or a
+An object's address passes to any wrapper function that takes the object, and
+reads as the wrapper's struct where there is one. A `std::string&` is such an
+address: C++ gave your function a string to fill, and a function of the
+library fills it.
+
+```julia
+M.fnl_visit((item, out) -> unsafe_load(Ptr{M.Item}(item)).weight, 4)   # 6.0
+M.fnl_fill_text(s -> M.fnl_set_text(s, "written"))         # std::function<void(std::string&)>: 7
+```
+
+A `std::function` whose call takes or returns any other class by value, or a
 `long double`, is not made from a Julia function yet. `wrap` prints a line
 naming each such type, and its parameters take only an existing object, as
 before. A non-`const` `std::function&`, which the function may write to, takes
@@ -733,9 +748,17 @@ t = M.fnl_twice()                     # const std::function<int(int)>* twice(): 
 t(21)                                 # 42
 ```
 
-Arguments are converted as they are for any C call. Calling an empty
-`std::function` is a Julia exception, as is any C++ exception the function
-throws:
+Arguments are converted as they are for any C call. Where the C++ function
+takes a `std::string`, pass a Julia string, and a `std::string` it returns is
+a `String`:
+
+```julia
+add = M.fnl_suffixer("!")             # std::function<std::string(const std::string&)> suffixer(const std::string&)
+add("hey")                            # "hey!"
+```
+
+Calling an empty `std::function` is a Julia exception, as is any C++ exception
+the function throws:
 
 ```julia
 e = M.fnl_empty()                     # std::function<int(int)> empty() { return {}; }
@@ -744,6 +767,12 @@ e(1)                                  # ERROR: C++ exception: bad_function_call:
 
 A `@cfunction` pointer is not taken where a `std::function` is: pass the Julia
 function itself.
+
+Two `std::function` types that differ only in how an argument is taken
+(`void(std::string&)` and `void(std::string&&)`) have one name in the wrapper.
+That name then makes neither and a pointer to one is not called; `wrap` prints
+a line naming them. A Julia function still goes wherever either type is a
+parameter, and one the library returns by value is held and called as above.
 
 ## Standard types passed by value
 

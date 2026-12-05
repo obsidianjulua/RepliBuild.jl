@@ -136,6 +136,45 @@ probe("made_from_julia_then_called_from_julia") do p
     RepliBuild.release!(f); RepliBuild.release!(g); RepliBuild.release!(h)
 end
 
+# A function that returns a type naming std::string has libstdc++'s ABI tag in
+# its symbol, and in its Julia name; libc++ has no tag.
+lib(name) = getfield(M, isdefined(M, Symbol("fnl_", name)) ? Symbol("fnl_", name) : Symbol("fnl_", name, "_abi_cxx11"))
+
+probe("text_when_julia_calls") do p
+    # A returned std::function whose call carries text: a Julia string goes in
+    # and a String comes out.
+    sh = lib("shouter")()
+    sh isa Owned || push!(p, "shouter: got a $(typeof(sh))")
+    r = sh("abc")
+    check(p, "std::string(const std::string&)", (r, typeof(r)), ("ABC!", String))
+    check(p, "a SubString goes in", sh(SubString("xabcx", 2, 4)), "ABC!")
+    check(p, "empty", sh(""), "!")
+    big = "q" ^ 50_000
+    check(p, "50,000 bytes both ways", sh(big), uppercase(big) * "!")
+    check(p, "bytes with a NUL both ways", sh("a\0b"), "A\0B!")
+    check(p, "one made by a function that takes a string", M.fnl_suffixer("!")("hey"), "hey!")
+    check(p, "std::string(std::string, int)", lib("repeater")()("ab", 3), "ababab")
+    check(p, "int(const std::string&)", lib("counter")()("héllo"), 6)
+    # What is no string is refused before C++ is called, by name.
+    e = raised(() -> sh(12))
+    (e isa ArgumentError && occursin("a Julia string goes there", e.msg)) || push!(p, "a number for text: got $(repr(e))")
+    e = raised(() -> sh())
+    (e isa ArgumentError && occursin("(String)", e.msg)) || push!(p, "arity: got $(repr(e))")
+    # A C++ exception in it is a Julia exception, and no text.
+    e = raised(() -> lib("text_thrower")()("boom"))
+    (e isa CxxException && occursin("text_thrower was given boom", sprint(showerror, e))) || push!(p, "thrower: got $(repr(e))")
+    # Made from Julia, held, called from Julia and by the library.
+    # The type's own name in the module makes one (`M.function_…(f)`).
+    maker = getfield(M, Symbol(RepliBuild.Wrapper._sanitize_cpp_type_name(RepliBuild.CxxObjects._kind(sh).name)))
+    q = maker(s -> s * "?")
+    check(p, "made from Julia, called from Julia", q("why"), "why?")
+    check(p, "made from Julia, called by the library", M.fnl_decorate(q, "so"), "<so?>")
+    e = raised(() -> q(3))
+    e isa ArgumentError || push!(p, "made one, a number: got $(repr(e))")
+    q = nothing; sh = nothing
+    collect_all(); CF.sweep(); collect_all()
+end
+
 probe("nothing_left") do p
     M.fnl_drop_all()
     collect_all(); CF.sweep(); collect_all()
