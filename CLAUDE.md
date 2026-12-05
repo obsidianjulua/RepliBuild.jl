@@ -2224,7 +2224,45 @@ the test named when you touch the area.
   - **`OwnershipUnit.FN_VERSION` and `CxxFunctions.CONVENTION` are one
     number**: what `fnmake` and `fncall` take, the context's three words,
     the C function's signature, what a code means. Change one of those and
-    the number moves, in both.
+    the number moves, in both. A runtime serves `CxxFunctions.SERVED`: 2 is
+    1 plus text, and a unit built at 1 states no text, so a library built
+    before text keeps working with no rebuild. A change that is not such a
+    superset drops the old number from `SERVED`. Metadata of a version
+    outside it is refused at wrap, by name (`_std_function_plan`), never at
+    load, where the `Signature` constructor would stop the whole module.
+  - **Text in the call is copied by the unit's own C++, and a string is
+    known by what it has** (2026-12-04). A `std::string` by value, `const&`
+    or `&&`, and one returned by value, is kind 14 (`CxxFunctions.Text`). C++
+    lends its characters for the length of a call (`fn_str`) and takes
+    characters through a function that copies (`fn_sink`), both ways: a
+    Julia function C++ calls gets a `String` and gives back any string
+    (`fn_lend`, `fn_put`, `callback`'s `_julia_arg` and `_put_text`); Julia
+    calling a held function passes any string and gets a `String`
+    (`fn_read`, `fn_store`, `_boxed`, `_take_text`). Nothing in Julia reads
+    a `std::string`, so libc++ and a string with its own allocator are the
+    same code.
+    - **A text result is never the C function's return value**: the string
+      would have to outlive the call that made it. The entry takes a sink in
+      front of the arguments and returns nothing, and the Julia string is
+      handed over while its frame still holds it.
+    - **The unit includes no header for it** (the rule below): a row that
+      names a string has brought its own. `fn_owns_text` asks for
+      `traits_type`, `allocator_type`, `data()`, `size()` and `char`, and
+      for a constructor from characters and a count only where the
+      allocator can be made from nothing (`fn_from_chars`: an error in a
+      default argument is no substitution failure).
+    - Not text, on purpose: a view (no allocator; built from Julia's
+      characters it would outlive them), and a string the callee writes
+      (`std::string&`), which stays an address a function of the library
+      writes through. Without that second guard the row does not compile.
+  - **Two `std::function` types can have one Julia name**
+    (`_sanitize_cpp_type_name` drops `&` and `&&`: `function<void (T&)>`
+    beside `function<void (T&&)>`). `P(f)` and `(f::Ptr{P})(args...)` are one
+    method each, so they are defined only where one carried type has the
+    name (`_std_function_shared_names`); otherwise neither, with a comment
+    beside each type and a `wrap:` line. As merged in #177 both were
+    defined twice and the whole wrap was refused. A Julia function still
+    goes where either type is taken.
   - **`FN_PREAMBLE` includes `<cstddef>`, `<exception>`, `<functional>` and
     nothing else.** Under `-fstandalone-debug` a header's types reach the
     library's DWARF and from there every wrapper: `<atomic>` and `<memory>`
@@ -3684,6 +3722,25 @@ struct. Still open:
   The call itself is right (`test_template_arg_records_live.jl`'s
   `class_with_destructor_by_value` takes either answer). Its Julia names
   differ the same way (`Holder_intmul_Holder` beside `Holder_int_star`).
+- **Two C++ types with one Julia name share a typed pointer** (found
+  2026-12-04). A type's Julia name drops `&` and `&&`, so
+  `function<void (T&)>` and `function<void (T&&)>` are one placeholder
+  struct `P`, and a `Ptr{P}` the library returned for one passes where the
+  other is taken by reference: `function_arg` checks the pointer's type,
+  which is the same. No maker or call method is defined for such a name
+  (the JLCS invariants), so only a pointer the library itself hands out can
+  be passed wrong. Telling the two apart needs distinct names, and a type's
+  name has no rename key (Not Yet Built).
+- **clang 21 writes no linkage name on a constructor's or destructor's
+  in-class declaration** (read 2026-12-04 on a clang 21.1.8 dump of
+  `test/std_function_test`: `C2` and `D2` definitions only, where clang 23
+  has `C4` and `D4` on the declarations). The build finds `std::string`'s
+  constructor and destructor through those declarations, so its
+  `string_layout` had neither, a `std::string` parameter refused a Julia
+  `String` and took only a pointer. Whatever else is keyed by a `C4` name
+  was not looked at. CI runs LLVM 22 and 23, where
+  `test_sret_in_caller_buffer.jl` passes, so the stated minimum of 21 is
+  not what is measured.
 - **The forced unit exports constructors of records a recipe keeps out of its
   surface** (found 2026-11-21, the release sweep): boostmath hides everything
   but its shim, and its dynamic table now has 19 constructors of
@@ -3858,10 +3915,12 @@ DWARF-resolved destructors — **is** built.)
   4b's relink is not done; the ownership plan reads the functions the
   forced unit defines, so the two units would have to be planned from one
   extraction.
-- `std::function`, what is left (2026-12-02). A signature whose call takes
-  or returns a class by value or a `long double` is not made from Julia nor
-  called (the wrap names each): a `std::string` argument could arrive as a
-  Julia `String` by the string rule, and is not built. A pointer or
+- `std::function`, what is left (2026-12-02; text built 2026-12-04). A
+  signature whose call takes or returns a class by value other than a
+  `std::string`, or a `long double`, is not made from Julia nor called (the
+  wrap names each). Of strings: a `std::string&` the callee writes and a
+  `const std::string&` it returns are addresses, a `std::string_view` is a
+  class by value, and wide strings are not text. A pointer or
   reference to an object arrives as `Ptr{Cvoid}` and an enum as its
   integer: typing them from the type's spelling (`Ptr{Item}`, the wrapper's
   enum) is presentation, and not built. The plain-call path of a C++
@@ -3876,8 +3935,8 @@ DWARF-resolved destructors — **is** built.)
   `std::function` on purpose. Not run: Windows (the guard path is not
   collection-safe, the helpers' PE export has not run) and libc++ (the
   unit reads no layout, but only libstdc++ is measured). **John's order
-  for these, 2026-12-02:** `std::string` arguments first, typed pointers
-  after; the backtrace is "worth fixing later; it makes callbacks harder
+  for these, 2026-12-02:** `std::string` arguments first (built
+  2026-12-04), typed pointers after; the backtrace is "worth fixing later; it makes callbacks harder
   to debug"; the two limits stay stated "for now"; the caller's-buffer
   return is widened one type at a time ("keep it narrow; widen per type"),
   never for every such record at once.

@@ -90,6 +90,23 @@ case(D, "pass by reference") do
     end
 end
 
+const T = "std::function<std::string(const std::string&)>"
+case(T, "pass by reference") do
+    takes("<HEY>", "a Julia function given a String, which gives one back") do
+        M.fn_decorate(uppercase, "hey")
+    end
+end
+case(T, "return by value") do
+    f = M.fn_suffixer("!")
+    works((f("hey"), M.fn_decorate(f, "a")), ("hey!", "<a!>"), "held where C++ built it; called from Julia with a String, a String comes back")
+end
+const W = "std::function<void(std::string&)> (the string is written)"
+case(W, "pass by reference") do
+    takes(7, "a Julia function given the string's address, which the library's own function writes through") do
+        M.fn_fill(s -> M.fn_set(s, "written"))
+    end
+end
+
 # The comparison: a plain function pointer, which C++ also calls a callback.
 const P = "int (*)(int) (a plain function pointer)"
 case(P, "make") do

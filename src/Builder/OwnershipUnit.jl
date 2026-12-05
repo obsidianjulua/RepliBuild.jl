@@ -97,7 +97,7 @@ The unit states it in each row's facts and `RepliBuild.CxxFunctions` refuses
 a wrapper written for another, since the same words would be read wrong.
 Change any of those and this number changes with it.
 """
-const FN_VERSION = 1
+const FN_VERSION = 2
 
 """
     string_keys(functions, record_abi) -> Vector{String}
@@ -644,10 +644,18 @@ says whether a row named one (`is`), and what its call takes and returns
 (`codes`: per position a kind and a size, then what a pointer or reference
 leads to). `RepliBuild.CxxFunctions` reads the numbers; nothing reads the
 type's spelling or its layout, which libstdc++ and libc++ do not share.
+
+Text is one of the kinds (14): a string that owns its characters, by value,
+by const reference or by rvalue reference, and one returned by value. C++
+lends its characters for the length of a call (`fn_str`) and takes characters
+through a function that copies them (`fn_sink`), in both directions, so no
+string's layout is read here either. The unit includes no header for a string:
+one is known by what it has (`fn_owns_text`), and a row that names one has
+brought its own header.
 """
 const FN_PREAMBLE = raw"""
 // ── std::function: one made from a Julia function, one called from Julia ────
-// (see OwnershipUnit.FN_PREAMBLE and RepliBuild.CxxFunctions; convention 1)
+// (see OwnershipUnit.FN_PREAMBLE and RepliBuild.CxxFunctions; convention 2)
 //
 // A made function holds `fn_julia`, a callable whose copies share one
 // context (the library may copy a std::function freely). The context is
@@ -720,8 +728,9 @@ enum : unsigned long long { fn_flags = 0ull };
 #  define RB_FN_CATCH_ALL
 #endif
 
-// What the C call takes for a C++ `T`: a reference to a const scalar is its
-// value; anything else is itself, and a reference crosses as an address.
+// What the C call takes for a C++ `T` that is not text: a reference to a
+// const scalar is its value; anything else is itself, and a reference crosses
+// as an address.
 template <class T> struct fn_scalar {
     typedef typename std::remove_cv<T>::type U;
     enum : bool { value = std::is_arithmetic<U>::value || std::is_enum<U>::value || std::is_pointer<U>::value };
@@ -730,8 +739,50 @@ template <class T> struct fn_by_value {
     typedef typename std::remove_reference<T>::type V;
     enum : bool { value = std::is_lvalue_reference<T>::value && std::is_const<V>::value && fn_scalar<V>::value };
 };
-template <class T, bool = fn_by_value<T>::value> struct fn_pass { typedef T type; };
-template <class T> struct fn_pass<T, true> { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+template <class T, bool = fn_by_value<T>::value> struct fn_plain { typedef T type; };
+template <class T> struct fn_plain<T, true> { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+
+// Text. A string that owns its characters is known by what it has, never by
+// a header of this unit's: a row that names one has brought its own. That is
+// `std::string`, with any allocator; not a view (it has no allocator, and
+// what it points at would be gone), not a container of `char` (no traits).
+// Such a string by value, by const reference or by rvalue reference crosses
+// as its characters: C++ lends them for the length of the call (`fn_str`),
+// and takes them through a function that copies (`fn_sink`). One the callee
+// writes (`std::string&`) is an address, like any reference.
+struct fn_str { const char* p; std::size_t n; };
+struct fn_sink { void* to; int (*put)(void* to, const char* p, std::size_t n); };
+template <class T> T&& fn_val();
+template <class...> struct fn_void { typedef void type; };
+// Built from characters and a count: asked only of a string whose allocator
+// can be made from nothing, since the constructor's default argument makes one.
+template <class T, bool = std::is_default_constructible<typename T::allocator_type>::value> struct fn_from_chars {
+    enum : bool { value = false };
+};
+template <class T> struct fn_from_chars<T, true> {
+    enum : bool { value = std::is_default_constructible<T>::value && std::is_constructible<T, const char*, std::size_t>::value };
+};
+template <class T, class = void> struct fn_owns_text { enum : bool { value = false }; };
+template <class T> struct fn_owns_text<T, typename fn_void<
+        typename T::traits_type, typename T::allocator_type,
+        decltype(static_cast<const char*>(fn_val<const T&>().data())),
+        decltype(static_cast<std::size_t>(fn_val<const T&>().size()))>::type> {
+    enum : bool { value = std::is_same<typename T::value_type, char>::value && fn_from_chars<T>::value };
+};
+template <class T> struct fn_text_arg {   // an argument that is text
+    typedef typename std::remove_reference<T>::type V;
+    enum : bool { value = fn_owns_text<typename std::remove_cv<V>::type>::value &&
+                          !(std::is_lvalue_reference<T>::value && !std::is_const<V>::value) };
+};
+template <class R> struct fn_text_ret {   // a result that is text: by value only
+    enum : bool { value = !std::is_reference<R>::value && fn_owns_text<typename std::remove_cv<R>::type>::value };
+};
+// What the C call takes for an argument, and gives back for a result: text is
+// lent as a pointer to `fn_str`, and returned by nothing, through a sink.
+template <class T, bool = fn_text_arg<T>::value> struct fn_pass { typedef typename fn_plain<T>::type type; };
+template <class T> struct fn_pass<T, true> { typedef const fn_str* type; };
+template <class R, bool = fn_text_ret<R>::value> struct fn_back { typedef typename fn_plain<R>::type type; };
+template <class R> struct fn_back<R, true> { typedef void type; };
 
 template <class T, bool = std::is_enum<T>::value> struct fn_enum_signed { enum : bool { value = false }; };
 template <class T> struct fn_enum_signed<T, true> { enum : bool { value = std::is_signed<typename std::underlying_type<T>::type>::value }; };
@@ -741,7 +792,8 @@ template <class T> struct fn_size<T, true> { enum : unsigned long long { value =
 // kind * 256 + size. Kinds: 0 void, 1 bool, 2 signed integer, 3 unsigned
 // integer, 4 floating point, 5 pointer, 6 pointer to const, 7 rvalue
 // reference, 8 enum (signed), 9 enum (unsigned), 10 reference, 11 reference
-// to const, 12 class or union by value, 13 plain char, 15 anything else.
+// to const, 12 class or union by value, 13 plain char, 14 text (`fn_text_arg`,
+// `fn_text_ret`: its size is a pointer's), 15 anything else.
 template <class T> struct fn_code {
     typedef typename std::remove_cv<T>::type U;
     enum : unsigned long long { value =
@@ -765,15 +817,55 @@ template <class T> struct fn_target {
         (std::is_pointer<U>::value || std::is_reference<T>::value) ? (unsigned long long)fn_code<P>::value : 0ull };
 };
 
+// A position's two numbers: text is its own kind, anything else is what the
+// C call takes for it.
+enum : unsigned long long { fn_text_code = 14ull * 256ull + sizeof(void*) };
+template <class A> struct fn_arg_code {
+    enum : unsigned long long {
+        value = fn_text_arg<A>::value ? (unsigned long long)fn_text_code : (unsigned long long)fn_code<typename fn_plain<A>::type>::value,
+        target = fn_text_arg<A>::value ? 0ull : (unsigned long long)fn_target<typename fn_plain<A>::type>::value };
+};
+template <class R> struct fn_ret_code {
+    enum : unsigned long long {
+        value = fn_text_ret<R>::value ? (unsigned long long)fn_text_code : (unsigned long long)fn_code<typename fn_plain<R>::type>::value,
+        target = fn_text_ret<R>::value ? 0ull : (unsigned long long)fn_target<typename fn_plain<R>::type>::value };
+};
+
 template <unsigned long long...> struct fn_codes {};
 template <unsigned long long N, unsigned long long Version, unsigned long long Flags, class Codes> void fn_facts() {}
 // The type a row named, in the name of an instantiation: two rows whose lines
 // spell one type two ways state the same type here (`OwnershipUnit.merged`).
 template <unsigned long long N, class T> void fn_type() {}
 
+// An argument as it is handed to the C call: itself, or for text a pointer to
+// its characters and their count, good until the call returns.
+struct fn_lent {
+    fn_str s;
+    operator const fn_str*() const { return &s; }
+};
+template <class A, bool = fn_text_arg<A>::value> struct fn_lend {
+    static A&& of(typename std::remove_reference<A>::type& a) { return static_cast<A&&>(a); }
+};
+template <class A> struct fn_lend<A, true> {
+    static fn_lent of(const typename std::remove_reference<A>::type& a) { fn_lent v = { { a.data(), a.size() } }; return v; }
+};
+// What a sink's `put` is for a string C++ holds: the characters, copied in.
+// 1 when the copy threw (no memory), and the string is as it was.
+template <class S> struct fn_put {
+    static int into(void* to, const char* p, std::size_t n) {
+        RB_FN_TRY { *static_cast<S*>(to) = S(p, n); return 0; } RB_FN_CATCH_ALL
+    }
+};
+// The C function: `CR (*)(holder, thrown, arguments...)`, and for a text
+// result `void (*)(holder, thrown, sink, arguments...)`.
+template <bool Sink, class CR, class... P> struct fn_entry { typedef CR (*type)(void*, unsigned long long*, P...); };
+template <class CR, class... P> struct fn_entry<true, CR, P...> { typedef void (*type)(void*, unsigned long long*, const fn_sink*, P...); };
+
 template <class R, class... A> struct fn_julia {
-    typedef typename fn_pass<R>::type CR;
-    typedef CR (*entry)(void*, unsigned long long*, typename fn_pass<A>::type...);
+    typedef typename fn_back<R>::type CR;
+    typedef typename fn_entry<fn_text_ret<R>::value, CR, typename fn_pass<A>::type...>::type entry;
+    // 0: a value comes back; 1: nothing does; 2: text does, through a sink.
+    typedef std::integral_constant<int, fn_text_ret<R>::value ? 2 : std::is_void<R>::value ? 1 : 0> how;
     fn_ctx* ctx;
     entry call;
     fn_julia(fn_ctx* c, entry e) : ctx(c), call(e) { __atomic_add_fetch(&ctx->copies, 1, __ATOMIC_SEQ_CST); }
@@ -782,38 +874,60 @@ template <class R, class... A> struct fn_julia {
         if (__atomic_sub_fetch(&ctx->copies, 1, __ATOMIC_SEQ_CST) == 0)
             __atomic_add_fetch(&ctx->released, 1, __ATOMIC_SEQ_CST);
     }
-    CR run(std::true_type, A... a) const {
+    CR run(std::integral_constant<int, 1>, A... a) const {
         unsigned long long thrown = 0;
-        call(ctx->holder, &thrown, static_cast<A&&>(a)...);
+        call(ctx->holder, &thrown, fn_lend<A>::of(a)...);
         if (thrown) fn_raise(thrown);
     }
-    CR run(std::false_type, A... a) const {
+    CR run(std::integral_constant<int, 0>, A... a) const {
         unsigned long long thrown = 0;
-        CR r = call(ctx->holder, &thrown, static_cast<A&&>(a)...);
+        CR r = call(ctx->holder, &thrown, fn_lend<A>::of(a)...);
         if (thrown) fn_raise(thrown);
         return static_cast<CR&&>(r);
     }
-    R operator()(A... a) const { return run(std::is_void<R>(), static_cast<A&&>(a)...); }
+    typename std::remove_cv<R>::type run(std::integral_constant<int, 2>, A... a) const {
+        typename std::remove_cv<R>::type r;
+        fn_sink k = { &r, &fn_put<typename std::remove_cv<R>::type>::into };
+        unsigned long long thrown = 0;
+        call(ctx->holder, &thrown, &k, fn_lend<A>::of(a)...);
+        if (thrown) fn_raise(thrown);
+        return r;
+    }
+    R operator()(A... a) const { return run(how(), static_cast<A&&>(a)...); }
 };
 
 template <std::size_t...> struct fn_seq {};
 template <std::size_t N, std::size_t... I> struct fn_make_seq : fn_make_seq<N - 1, N - 1, I...> {};
 template <std::size_t... I> struct fn_make_seq<0, I...> { typedef fn_seq<I...> type; };
 
-// One argument read from the storage Julia put it in: the value, or for what
-// crosses as an address (`fn_pass`) the address stored there. And the result
-// written where Julia reads it, the same way.
-template <class A, bool = std::is_reference<typename fn_pass<A>::type>::value> struct fn_read {
+// One argument read from the storage Julia put it in: the value; for what
+// crosses as an address the address stored there; for text a `fn_str`, which
+// a string is built from. And the result written where Julia reads it: the
+// value, the address, or for text its characters given to the `fn_sink`
+// stored there.
+template <class A, int = fn_text_arg<A>::value ? 2 : std::is_reference<typename fn_plain<A>::type>::value ? 1 : 0> struct fn_read {
     static A&& at(void* p) { return static_cast<A&&>(*static_cast<typename std::remove_reference<A>::type*>(p)); }
 };
-template <class A> struct fn_read<A, true> {
+template <class A> struct fn_read<A, 1> {
     static A&& at(void* p) { return static_cast<A&&>(**static_cast<typename std::remove_reference<A>::type**>(p)); }
 };
-template <class C, bool = std::is_reference<C>::value> struct fn_store {
-    template <class V> static void to(void* ret, V&& v) { ::new (ret) typename std::remove_cv<C>::type(static_cast<V&&>(v)); }
+template <class A> struct fn_read<A, 2> {
+    typedef typename std::remove_cv<typename std::remove_reference<A>::type>::type S;
+    static S at(void* p) { const fn_str* v = static_cast<const fn_str*>(p); return S(v->p, v->n); }
 };
-template <class C> struct fn_store<C, true> {
+template <class R, int = fn_text_ret<R>::value ? 2 : std::is_reference<typename fn_plain<R>::type>::value ? 1 : 0> struct fn_store {
+    template <class V> static void to(void* ret, V&& v) {
+        ::new (ret) typename std::remove_cv<typename fn_plain<R>::type>::type(static_cast<V&&>(v));
+    }
+};
+template <class R> struct fn_store<R, 1> {
     template <class V> static void to(void* ret, V&& v) { *static_cast<const void**>(ret) = &v; }
+};
+template <class R> struct fn_store<R, 2> {
+    template <class V> static void to(void* ret, V&& v) {
+        const fn_sink* k = static_cast<const fn_sink*>(ret);
+        k->put(k->to, v.data(), v.size());
+    }
 };
 
 template <class T> struct fn {            // not a std::function: nothing is made or called
@@ -825,8 +939,8 @@ template <class T> struct fn {            // not a std::function: nothing is mad
 template <class R, class... A> struct fn<std::function<R(A...)>> {
     enum : unsigned long long { is = 2 };
     typedef std::function<R(A...)> F;
-    typedef fn_codes<fn_code<typename fn_pass<R>::type>::value, fn_target<typename fn_pass<R>::type>::value,
-                     fn_code<typename fn_pass<A>::type>::value..., fn_target<typename fn_pass<A>::type>::value...> codes;
+    typedef fn_codes<fn_ret_code<R>::value, fn_ret_code<R>::target,
+                     fn_arg_code<A>::value..., fn_arg_code<A>::target...> codes;
     // 0: built at `dst`, and `ctx` is released when its last copy is
     // destroyed; 1: building it threw, nothing was built, and `ctx` is
     // released already (the one copy made here is gone).
@@ -843,7 +957,7 @@ template <class R, class... A> struct fn<std::function<R(A...)>> {
     }
     template <std::size_t... I> static void call_(std::false_type, const F& f, void* ret, void** args, fn_seq<I...>) {
         (void)args;
-        fn_store<typename fn_pass<R>::type>::to(ret, f(fn_read<A>::at(args[I])...));
+        fn_store<R>::to(ret, f(fn_read<A>::at(args[I])...));
     }
     // 0: called, and the result is at `ret`; 1: it threw, and the message is
     // in `err`; 2: it is empty (C++ would throw std::bad_function_call).
@@ -867,7 +981,7 @@ template <class T> struct fn_of {
 
 #define RB_OWN_FN_ROW(n, ...) \
     RB_OWN_ROW(n, replibuild_force::fn_of<__VA_ARGS__>::type) \
-    template void replibuild_force::fn_facts<n, 1, replibuild_force::fn_flags + replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::is, \
+    template void replibuild_force::fn_facts<n, 2, (unsigned long long)replibuild_force::fn_flags + (unsigned long long)replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::is, \
                                              replibuild_force::fn<replibuild_force::fn_of<__VA_ARGS__>::type>::codes>(); \
     template void replibuild_force::fn_type<n, replibuild_force::fn_of<__VA_ARGS__>::type>(); \
     extern "C" { \

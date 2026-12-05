@@ -81,6 +81,60 @@ probe("signatures") do p
     e isa InexactError || push!(p, "2.5 for an int: got $(repr(e)), want an InexactError")
 end
 
+probe("text_in_a_callback") do p
+    # A std::string in the function's call is a Julia String: by const&...
+    seen = Any[]
+    check(p, "const std::string& is a String", M.fnl_spell(s -> (push!(seen, s); ncodeunits(s)), "héllo"), 6)
+    check(p, "…that String", (seen[1], typeof(seen[1])), ("héllo", String))
+    # ...and the text it gives back is any Julia string, copied by C++.
+    check(p, "std::string(const std::string&)", M.fnl_decorate(uppercase, "hey"), "<HEY>")
+    check(p, "a SubString comes back", M.fnl_decorate(s -> SubString(s, 2, 3), "abcd"), "<bc>")
+    check(p, "an empty string both ways", M.fnl_decorate(identity, ""), "<>")
+    big = "é" ^ 20_000
+    check(p, "40,000 bytes both ways", M.fnl_decorate(reverse, big), "<" * big * ">")
+    nul = "a\0b\0"
+    check(p, "bytes with a NUL both ways", M.fnl_decorate(s -> s * s, nul), "<" * nul * nul * ">")
+    # The String is the Julia function's own: C++'s is gone when the call returns.
+    kept = String[]
+    M.fnl_decorate(s -> (push!(kept, s); s), "first")
+    M.fnl_decorate(s -> (push!(kept, s); s), "second")
+    collect_all()
+    check(p, "a String outlives the call it came in", kept, ["first", "second"])
+    # By value, with another argument; and by &&.
+    check(p, "std::string(std::string, int)", M.fnl_repeat_text((s, n) -> s ^ n, "ab", 3), "ababab")
+    moved = Ref("")
+    check(p, "void(std::string&&)", (M.fnl_consume(s -> (moved[] = s; nothing), "moved text"), moved[]), (10, "moved text"))
+    # A string the function is to WRITE is an address, as any reference is:
+    # the library's own function writes it.
+    check(p, "void(std::string&) is an address",
+          M.fnl_fill_text(s -> (s isa Ptr{Cvoid} || error("got a $(typeof(s))"); M.fnl_set_text(s, "written"); nothing)), 7)
+    # What is no string is no text, and the error is the Julia function's.
+    e = raised(() -> M.fnl_decorate(s -> 42, "x"))
+    (e isa ArgumentError && occursin("a Julia string goes there", e.msg) && occursin("Int64", e.msg)) ||
+        push!(p, "a number given back for text: got $(repr(e))")
+    e = raised(() -> M.fnl_decorate(s -> throw(Boom(7)), "x"))
+    check(p, "an error in it comes back as it was", e, Boom(7))
+    # Where C++ cannot throw the error is kept: C++ went on with an empty
+    # string, and the call throws when it returns.
+    e = raised(() -> M.fnl_decorate_noexcept(s -> throw(Boom(8)), "x"))
+    check(p, "kept where C++ cannot throw", e, Boom(8))
+    # Kept by the library and called later; the Julia function lives as long.
+    settle()
+    base = CF.alive()
+    k = 0
+    M.fnl_keep_text(s -> (k += 1; string(s, "#", k)))
+    collect_all()
+    check(p, "called later", (M.fnl_call_kept_text("a"), M.fnl_call_kept_text("b")), ("a#1", "b#2"))
+    check(p, "alive while kept", CF.alive() - base, 1)
+    M.fnl_drop_text()
+    settle()
+    check(p, "let go of when dropped", CF.alive() - base, 0)
+    # From a thread of the library's, while this one waits: each call
+    # allocates its Strings.
+    check(p, "from another thread", M.fnl_text_on_thread(s -> (length(s) % 2 == 0 && GC.gc(false); "[" * s * "]"), 200),
+          join("[$(i)]" for i in 0:199))
+end
+
 probe("what_is_not_a_function_is_refused") do p
     for (what, x) in ("an integer" => 5, "a string" => "f", "an untyped pointer" => Ptr{Cvoid}(M.fnl_twice()),
                       "a C function pointer" => @cfunction(twice, Cint, (Cint,)))

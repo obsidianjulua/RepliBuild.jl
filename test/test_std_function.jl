@@ -52,6 +52,14 @@ struct _SFBoom <: Exception
     n::Int
 end
 
+# This file's stand-in for the unit's `fn_put`: what C++ does with the text a
+# Julia function gives back. It records where the text was to go and what it
+# was, and answers what `_SF_PUT_RC` says (1: the copy threw).
+const _SF_PUT = Any[]
+const _SF_PUT_RC = Ref{Cint}(0)
+_sf_put(to::Ptr{Cvoid}, p::Ptr{UInt8}, n::Csize_t)::Cint =
+    (_SF_PUT_RC[] == 0 && push!(_SF_PUT, (to, unsafe_string(p, n))); _SF_PUT_RC[])
+
 # A context as `CxxFunctions._make` leaves one, with this file as C++: the
 # holder's address, the copies alive, the releases counted.
 function _sf_register(f)
@@ -206,7 +214,7 @@ end
         dir = mktempdir()
         ir = joinpath(dir, "own.ll")
         facts(n, size) = "define weak_odr void @_ZN16replibuild_force9own_factsILy$(n)ELy$(size)ELy8ELy7EEEvv() {"
-        fnf(n, flags, codes) = "define weak_odr void @_ZN16replibuild_force8fn_factsILy$(n)ELy1ELy$(flags)ENS_8fn_codesIJ" *
+        fnf(n, flags, codes) = "define weak_odr void @_ZN16replibuild_force8fn_factsILy$(n)ELy$(_SF_OWN.FN_VERSION)ELy$(flags)ENS_8fn_codesIJ" *
                                join(("Ly$(c)E" for c in codes)) * "EEEEEvv() {"
         helpers(n, kinds) = join(("define dso_local i32 @replibuild_own_$(k)_$(n)(ptr %0) {" for k in kinds), "\n")
         all5 = ("end", "copy", "move", "fnmake", "fncall")
@@ -218,7 +226,7 @@ end
             facts(4, 32), fnf(4, 2, [0, 0, 2568, 1028, 1028, 0]), helpers(4, all5), # void(float&, const float&), no exceptions
             facts(5, 32), helpers(5, all5),                                         # states nothing about its call
             ], "\n") * "\n")
-        @test _SF_OWN.fn_facts(ir)[0] == (version = 1, flags = 3, codes = [516, 0, 516, 0])
+        @test _SF_OWN.fn_facts(ir)[0] == (version = _SF_OWN.FN_VERSION, flags = 3, codes = [516, 0, 516, 0])
         @test _SF_OWN.fn_facts(ir)[1].codes == [0, 0]
         @test !haskey(_SF_OWN.fn_facts(ir), 5)
         row(id, key; only = false) = Dict{String,Any}("id" => id, "key" => key, "c_type" => key, "from" => "t",
@@ -245,7 +253,7 @@ end
 
         meta = _SF_OWN.metadata(plan, Dict{String,Any}(), Dict{String,Any}())
         f = meta["types"]["function<int (int)>"]["function"]
-        @test f == Dict{String,Any}("version" => 1, "throws" => true, "ret" => [516, 0], "args" => [[516, 0]],
+        @test f == Dict{String,Any}("version" => _SF_OWN.FN_VERSION, "throws" => true, "ret" => [516, 0], "args" => [[516, 0]],
                                     "make_symbol" => "replibuild_own_fnmake_0", "call_symbol" => "replibuild_own_fncall_0")
         @test meta["types"]["function<void ()>"]["function"]["args"] == Vector{Int}[]
         @test meta["types"]["function<void (float &, const float &)>"]["function"]["args"] == [[2568, 1028], [1028, 0]]
@@ -331,7 +339,7 @@ end
         # The metadata: the key that left has the kept row's answers and
         # functions, and says whose they are.
         facts(n) = "define weak_odr void @_ZN16replibuild_force9own_factsILy$(n)ELy32ELy8ELy7EEEvv() {"
-        fnf(n) = "define weak_odr void @_ZN16replibuild_force8fn_factsILy$(n)ELy1ELy3ENS_8fn_codesIJLy516ELy0ELy516ELy0EEEEEEvv() {"
+        fnf(n) = "define weak_odr void @_ZN16replibuild_force8fn_factsILy$(n)ELy$(_SF_OWN.FN_VERSION)ELy3ENS_8fn_codesIJLy516ELy0ELy516ELy0EEEEEEvv() {"
         helpers(n) = join(("define dso_local i32 @replibuild_own_$(k)_$(n)(ptr %0) {"
                            for k in ("end", "copy", "move", "fnmake", "fncall")), "\n")
         write(ir, join([facts(0), fnf(0), helpers(0), ty(0, II)], "\n") * "\n")
@@ -458,6 +466,104 @@ end
         @test _SF_CF.checked(a, :result) === :result
         @test _SF_CF.checked(_SF_CF.FunctionArg{NTuple{16, UInt8}}(C_NULL, nothing, nothing, nothing, nothing), 1) == 1
         @test _SF_CF._zero(Ptr{Cfloat}) == C_NULL && _SF_CF._zero(Cstring) == Cstring(C_NULL) && _SF_CF._zero(Bool) === false
+    end
+
+    @testset "text: a std::string in the function's own call" begin
+        CF = _SF_CF
+        code(kind, size) = kind * 256 + size
+        P = sizeof(Ptr{Cvoid})
+        pre = replace(_SF_OWN.FN_PREAMBLE, r"//[^\n]*" => "")      # the C++, without its comments
+        # The compiler's kind 14 is text, at a pointer's size, and nothing else is.
+        @test CF.c_type(code(14, P), 0) == CF.TEXT == "RepliBuild.CxxFunctions.Text"
+        @test CF.c_type(code(14, 1), 0) === nothing
+        @test Core.eval(@__MODULE__, Meta.parse(CF.TEXT)) === CF.Text
+        @test CF.c_type(code(12, 0), 0) === nothing                 # any other class by value
+        @test CF.c_type(code(10, P), code(12, 0)) == "Ptr{Cvoid}"   # a string to write: an address
+        @test occursin("enum : unsigned long long { fn_text_code = 14ull * 256ull + sizeof(void*) };", pre)
+        # What the C function declares for it, and what a reader is told.
+        @test CF.entry_type(CF.TEXT) == "Ptr{RepliBuild.CxxFunctions.TextView}" && CF.entry_type("Int32") == "Int32"
+        @test CF.shown_type(CF.TEXT) == "String" && CF.shown_type("Cdouble") == "Cdouble"
+        # The two structs are the unit's, word for word.
+        @test fieldtypes(CF.TextView) == (Ptr{UInt8}, Csize_t) && sizeof(CF.TextView) == 2P
+        @test fieldtypes(CF.TextSink) == (Ptr{Cvoid}, Ptr{Cvoid}) && sizeof(CF.TextSink) == 2P
+        @test occursin("struct fn_str { const char* p; std::size_t n; };", pre)
+        @test occursin("struct fn_sink { void* to; int (*put)(void* to, const char* p, std::size_t n); };", pre)
+        # A string is known by what it has: the unit names none, and includes
+        # no header for one (a row that names a string has brought its own).
+        @test occursin("typename T::traits_type, typename T::allocator_type", pre)
+        @test !occursin("std::string", pre) && !occursin("basic_string", pre) && !occursin("#include <string", pre)
+        # By value, const& and && are text; a string the callee writes is not.
+        @test occursin("!(std::is_lvalue_reference<T>::value && !std::is_const<V>::value)", pre)
+        @test occursin("value = !std::is_reference<R>::value && fn_owns_text<", pre)
+
+        holder(f; throws = true, collecting = false, keep = false) = CF.Holder(f, _SF_F, throws, nothing, collecting, keep)
+        thrown = Ref{Culonglong}(0)
+        kept_error() = (id = thrown[]; thrown[] = 0; "RepliBuild: Julia error #$(id), thrown by a Julia function C++ called")
+        text = "héllo\0wörld"
+        view = Ref(CF.TextView(pointer(text), sizeof(text)))
+        none = Ref(CF.TextView(C_NULL, 0))
+        vp(v) = Base.unsafe_convert(Ptr{CF.TextView}, v)
+
+        # An argument C++ lends is a String of the Julia function's own.
+        got = Any[]
+        h = holder((s, n) -> (push!(got, s); n + ncodeunits(s)))
+        r = GC.@preserve h thrown text view CF.callback(Cint, pointer_from_objref(h), Base.unsafe_convert(Ptr{Culonglong}, thrown),
+                                                         vp(view), Cint(1))
+        @test r === Cint(1 + sizeof(text))
+        @test got == Any[text] && got[1] isa String && pointer(got[1]) != pointer(text)
+        h = holder(s -> (push!(got, s); 0))
+        GC.@preserve h thrown none CF.callback(Cint, pointer_from_objref(h), Base.unsafe_convert(Ptr{Culonglong}, thrown), vp(none))
+        @test got[end] === ""
+        # Anything that is not a view is passed as it came.
+        @test CF._julia_arg(Cint(3)) === Cint(3) && CF._julia_arg(C_NULL) === C_NULL
+
+        # A text result is handed to the sink while it is held, and nothing
+        # is returned.
+        empty!(_SF_PUT)
+        to = Ptr{Cvoid}(1234)
+        sink = Ref(CF.TextSink(to, @cfunction(_sf_put, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t))))
+        callt(h, args...) = GC.@preserve h thrown sink text view CF.callback(
+            CF.Text, pointer_from_objref(h), Base.unsafe_convert(Ptr{Culonglong}, thrown),
+            Base.unsafe_convert(Ptr{CF.TextSink}, sink), args...)
+        @test callt(holder(uppercase), vp(view)) === nothing
+        @test callt(holder(s -> SubString(s, 1, 1)), vp(view)) === nothing      # any Julia string
+        @test callt(holder(() -> ""), ) === nothing
+        @test _SF_PUT == Any[(to, uppercase(text)), (to, "h"), (to, "")]
+        @test thrown[] == 0
+        # What is no string is the Julia function's error, and nothing is put.
+        empty!(_SF_PUT)
+        for bad in (42, nothing, :sym, UInt8[0x61])
+            @test callt(holder(s -> bad), vp(view)) === nothing
+            @test thrown[] != 0
+            e = try _SF_J.throw_cxx(kept_error()); nothing catch err; err end
+            @test e isa ArgumentError && occursin("a Julia string goes there", e.msg) && occursin(string(typeof(bad)), e.msg)
+        end
+        @test isempty(_SF_PUT)
+        # C++ could not copy it: an error like any other in the function.
+        _SF_PUT_RC[] = 1
+        @test callt(holder(identity), vp(view)) === nothing
+        _SF_PUT_RC[] = 0
+        @test thrown[] != 0
+        @test_throws OutOfMemoryError _SF_J.throw_cxx(kept_error())
+        # An error kept where C++ cannot throw: C++ goes on with the empty
+        # string it started with, and the function is not called again.
+        calls = Ref(0)
+        g = holder(s -> (calls[] += 1; throw(_SFBoom(9))); collecting = true, keep = true)
+        @test callt(g, vp(view)) === nothing && callt(g, vp(view)) === nothing
+        @test (calls[], thrown[], isempty(_SF_PUT)) == (1, 0, true)
+        @test (@atomic g.error)[1] == _SFBoom(9)
+
+        # A wrapper written before text (convention 1) is served as it was;
+        # one from a convention this runtime does not know is refused.
+        k = RepliBuild.CxxObjects.Kind("function<v1>", 16, 8, true, true, true, "e", "c", "m")
+        @test CF.SERVED == 1:CF.CONVENTION && CF.CONVENTION == 2
+        @test CF.Signature(k, 1, Cint, (Cint,), "mk", "cl", true, () -> C_NULL, "lib") isa CF.Signature
+        @test_throws ErrorException CF.Signature(k, 0, Cint, (Cint,), "mk", "cl", true, () -> C_NULL, "lib")
+        # A signature says `String` where it is text.
+        sig = CF.Signature(k, 2, CF.Text, (CF.Text, Cint), "mk", "cl", true, () -> C_NULL, "lib")
+        @test sprint(show, sig) == "C++ function<v1> called as (String, Int32) -> String"
+        e = try CF._refuse_arity(sig, 1); nothing catch err; err end
+        @test occursin("2 argument(s): (String, Int32); 1 were given", e.msg)
     end
 
     @testset "the Julia function lives until C++ counted its last copy out" begin
@@ -720,6 +826,63 @@ end
         own3 = merge(own2, Dict{String,Any}(RQ => merge(deepcopy(own[R]), Dict{String,Any}("same_as" => R))))
         @test _SF_W._std_function_plan("$RQ const&", own3, Dict{String,Any}(), ra) == plan
         @test _SF_W._std_function_facts("$RQ const&", own3, Dict{String,Any}(), ra)[1] == R
+
+        # Text: a std::string in the call is lent to the C function as a
+        # pointer to its characters, and a text result is handed to a sink in
+        # front of the arguments. The facts say so (kind 14), whatever the
+        # type is called.
+        tx = [14 * 256 + sizeof(Ptr{Cvoid}), 0]
+        TS, TW, TM = "function<Str (const Str &, int)>", "function<void (Str &)>", "function<void (Str &&)>"
+        fnv(id, fnf) = merge(own_entry(id; fnf = fnf), Dict{String,Any}()) |>
+            e -> (e["function"]["version"] = 2; e)
+        own_t = merge(own, Dict{String,Any}(
+            TS => fnv(5, Dict{String,Any}("ret" => tx, "args" => Any[tx, [516, 0]])),
+            TW => fnv(6, Dict{String,Any}("ret" => [0, 0], "args" => Any[[10 * 256 + 8, 12 * 256]])),
+            TM => fnv(7, Dict{String,Any}("ret" => [0, 0], "args" => Any[tx]))))
+        fns_t = vcat(fns, Any[
+            fn("decorate", "_Z8decorateRKSt8functionIF3StrRKS0_iEE", "int", "Cint", [("f", "const $TS&", "Ref{$TS}")]),
+            fn("fill_text", "_Z9fill_textRKSt8functionIFvR3StrEE", "int", "Cint", [("f", "const $TW&", "Ref{$TW}")]),
+            fn("consume", "_Z7consumeRKSt8functionIFvO3StrEE", "int", "Cint", [("f", "const $TM&", "Ref{$TM}")])])
+        text_t = gen(own_t; functions = fns_t)
+        V, K = "Ptr{RepliBuild.CxxFunctions.TextView}", "Ptr{RepliBuild.CxxFunctions.TextSink}"
+        @test occursin("function _rb_fn_entry_5(holder::Ptr{Cvoid}, thrown::Ptr{Culonglong}, sink::$K, a1::$V, a2::Int32)::Cvoid\n" *
+                       "    return RepliBuild.CxxFunctions.callback(RepliBuild.CxxFunctions.Text, holder, thrown, sink, a1, a2)\nend\n", text_t)
+        @test occursin("_rb_fn_pointer_5() = @cfunction(_rb_fn_entry_5, Cvoid, (Ptr{Cvoid}, Ptr{Culonglong}, $K, $V, Int32,))", text_t)
+        @test occursin("const _RB_FN_5 = RepliBuild.CxxFunctions.Signature(_RB_OWN_5, 2, RepliBuild.CxxFunctions.Text, " *
+                       "(RepliBuild.CxxFunctions.Text, Int32), \"replibuild_own_fnmake_5\"", text_t)
+        @test occursin("function _rb_fn_entry_7(holder::Ptr{Cvoid}, thrown::Ptr{Culonglong}, a1::$V)::Cvoid\n" *
+                       "    return RepliBuild.CxxFunctions.callback(Cvoid, holder, thrown, a1)\nend\n", text_t)
+        # A string the callee writes is an address, as before.
+        @test occursin("function _rb_fn_entry_6(holder::Ptr{Cvoid}, thrown::Ptr{Culonglong}, a1::Ptr{Cvoid})::Cvoid", text_t)
+        # A reader is told `String`.
+        @test occursin("- `f`: a Julia function called as `(String, Int32) -> String`, or a C++ `$TS` object", text_t)
+        @test occursin("that calls the Julia function `f` as `(String, Int32) -> String`", text_t)
+        @test occursin("function decorate(f::Any)", body(text_t, "decorate"))
+        @test occursin("\nfunction_Str_const_Str_int(f) = RepliBuild.CxxFunctions.make(NTuple{32, UInt8}, _RB_FN_5, f)\n", text_t)
+        # One method per dispatch signature. `Str &` and `Str &&` are one name
+        # in Julia: with two types behind it the name makes neither and calls
+        # neither, the module says so beside each, and both still take a
+        # Julia function where they are parameters.
+        shared = _SF_W._std_function_shared_names(
+            Dict(i => _SF_W._std_function_plan("const $t&", own_t, Dict{String,Any}(), ra) for (i, t) in enumerate((TS, TW, TM))),
+            Set(["function_void_Str", "function_Str_const_Str_int"]))
+        @test shared == Dict("function_void_Str" => sort([TW, TM]))
+        @test !occursin("function_void_Str(f) =", text_t) && !occursin("(f::Ptr{function_void_Str})(args...)", text_t)
+        @test count("# `function_void_Str` is also the name of C++ `", text_t) == 2
+        @test occursin("is also the name of C++ `$TM` in this module: no `function_void_Str(f)` makes this type,", text_t)
+        @test occursin("_RB_FN_6, Ptr{function_void_Str}, false, false, f)", body(text_t, "fill_text"))
+        @test occursin("_RB_FN_7, Ptr{function_void_Str}, false, false, f)", body(text_t, "consume"))
+        @test _SF_W._assert_no_duplicate_methods(text_t, "Fns") === nothing
+        ex_t = Meta.parseall(text_t)
+        @test !any(e -> e isa Expr && e.head in (:incomplete, :error), ex_t.args)
+        # What the other types had, they have.
+        @test issubset(section(text), section(text_t)) && length(section(text_t)) == length(section(text)) + 12
+        # A library built by a RepliBuild this one does not serve: the type
+        # is named, with what to do, and its positions keep what they took.
+        own_x = merge(own, Dict{String,Any}(_SF_F => (e = deepcopy(own[_SF_F]); e["function"]["version"] = 3; e)))
+        refused = _SF_W._std_function_plan("const $_SF_F&", own_x, Dict{String,Any}(), ra)
+        @test refused isa String && occursin("convention 3", refused) && occursin("RepliBuild.build again", refused)
+        @test !occursin("_RB_FN_0", gen(own_x))
 
         # Metadata with no `function` facts (built before they were asked
         # for), and metadata with no `ownership` at all: the wrapper it was.

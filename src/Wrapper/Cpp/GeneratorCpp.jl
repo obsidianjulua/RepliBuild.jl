@@ -293,7 +293,8 @@ a Julia function and call one (`CxxFunctions`): the ownership `kind`, the C
 types the call returns and takes as wrapper text (`ret`, `args`, from
 `CxxFunctions.c_type`), whether a made function can throw, and the two
 functions' names. A `String` when the compiler described the call and the
-first cut does not carry it (a class by value, `long double`): the reason,
+wrapper does not carry it (a class by value that is no string, `long double`,
+a convention this runtime does not serve): the reason,
 which names the type and is written beside the call.
 """
 function _std_function_plan(c_type::AbstractString, own_types, structs, record_abi)
@@ -304,6 +305,11 @@ function _std_function_plan(c_type::AbstractString, own_types, structs, record_a
     fn isa AbstractDict || return nothing
     kind = _kind_from_facts(key, facts)
     (kind === nothing || kind.size <= 0 || kind.align > 16) && return nothing
+    version = Int(get(fn, "version", 0))
+    version in CxxFunctions.SERVED ||
+        return "C++ `$key` is not made from a Julia function, nor called from Julia: the library was built by a " *
+               "RepliBuild whose functions for it follow convention $version, and this one serves " *
+               "$(first(CxxFunctions.SERVED)) to $(last(CxxFunctions.SERVED)). Run RepliBuild.build again"
     pair(x) = (Int(x[1]), Int(x[2]))
     ret = pair(get(fn, "ret", Any[0, 0]))
     args = Tuple{Int,Int}[pair(a) for a in get(fn, "args", Any[])]
@@ -317,21 +323,47 @@ function _std_function_plan(c_type::AbstractString, own_types, structs, record_a
     isempty(bad) ||
         return "C++ `$key` is not made from a Julia function, nor called from Julia: its call " * join(bad, " and ")
     return (key = key, kind = kind, ret = String(R), args = String[String(a) for a in A],
-            throws = get(fn, "throws", false) == true, version = Int(get(fn, "version", 0)),
+            throws = get(fn, "throws", false) == true, version = version,
             make_symbol = String(get(fn, "make_symbol", "")), call_symbol = String(get(fn, "call_symbol", "")))
 end
 
 """
-    _report_std_functions(plans, refusals)
+    _std_function_shared_names(plans, placeholders) -> Dict{String,Vector{String}}
+
+The placeholder names more than one carried `std::function` type has in the
+module, each with the types' C++ keys, sorted. A type's Julia name does not
+say how an argument is taken (`_sanitize_cpp_type_name` drops `&` and `&&`),
+so `function<void (T&)>` and `function<void (T&&)>` are one name. `P(f)` and
+`(f::Ptr{P})(args...)` are one method each: with two types behind `P` neither
+is theirs, and neither is defined (`_std_function_chunk`). A Julia function
+still goes where either type is taken, and a returned one is held and called.
+"""
+function _std_function_shared_names(plans::AbstractDict, placeholders)
+    by_name = Dict{String,Vector{String}}()
+    for id in sort!(collect(keys(plans)))
+        jn = _sanitize_cpp_type_name(plans[id].key)
+        jn in placeholders && push!(get!(() -> String[], by_name, jn), String(plans[id].key))
+    end
+    return Dict{String,Vector{String}}(n => sort!(ks) for (n, ks) in by_name if length(ks) > 1)
+end
+
+"""
+    _report_std_functions(plans, refusals, shared)
 
 The wrap's line for `std::function`: how many types a Julia function is taken
-for and can be called, and each type the build described whose call the
-wrapper does not carry, with why. Silent for a library with neither.
+for and can be called, each type the build described whose call the wrapper
+does not carry, with why, and the types that share one name in the module
+(`_std_function_shared_names`). Silent for a library with none of these.
 """
-function _report_std_functions(plans::AbstractDict, refusals::AbstractDict)
+function _report_std_functions(plans::AbstractDict, refusals::AbstractDict, shared::AbstractDict = Dict{String,Vector{String}}())
     isempty(plans) ||
         println("  wrap: $(length(plans)) std::function type(s) are made from a Julia function and called from Julia: ",
                 join(first(sort!(String[p.key for p in values(plans)]), 6), ", "), length(plans) > 6 ? ", …" : "")
+    for name in sort!(collect(keys(shared)))
+        println("  wrap: C++ ", join(("`$k`" for k in shared[name]), " and "), " have one name in this module (`$name`): ",
+                "no `$name(f)` makes one and a `Ptr{$name}` is not called. A Julia function still goes where either ",
+                "is taken, and one the library returns by value is held and called")
+    end
     for key in sort!(collect(keys(refusals)))
         println("  wrap: ", refusals[key])
     end
@@ -363,10 +395,12 @@ function taking the holder first: no closure is made a C function), the
 function that answers its address at run time, the `CxxFunctions.Signature`
 constant, and, where the type has a placeholder struct `P` (`placeholders`),
 `P(f)`, which makes one from a Julia function, and call syntax on a `Ptr{P}`
-the library returned.
+the library returned; neither where two types share `P`
+(`_std_function_shared_names`).
 """
 function _std_function_chunk(plans::AbstractDict, placeholders)
     isempty(plans) && return ""
+    shared = _std_function_shared_names(plans, placeholders)
     io = IOBuffer()
     println(io, "# =============================================================================")
     println(io, "# std::function: a Julia function where C++ takes one, and one called from Julia")
@@ -378,20 +412,33 @@ function _std_function_chunk(plans::AbstractDict, placeholders)
     for id in sort!(collect(keys(plans)))
         p = plans[id]
         names = ["a$(i)" for i in eachindex(p.args)]
-        params = join(vcat(["holder::Ptr{Cvoid}", "thrown::Ptr{Culonglong}"],
-                           ["$(n)::$(t)" for (n, t) in zip(names, p.args)]), ", ")
-        types = join(vcat(["Ptr{Cvoid}", "Ptr{Culonglong}"], p.args), ", ")
+        # The C function's own types: text is lent as a pointer to its
+        # characters and their count, and a text result is not returned but
+        # handed to a sink, which comes in front of the arguments.
+        text_ret = p.ret == CxxFunctions.TEXT
+        c_ret = text_ret ? "Cvoid" : p.ret
+        c_args = String[CxxFunctions.entry_type(t) for t in p.args]
+        lead = vcat(["holder" => "Ptr{Cvoid}", "thrown" => "Ptr{Culonglong}"],
+                    text_ret ? ["sink" => "Ptr{RepliBuild.CxxFunctions.TextSink}"] : Pair{String,String}[])
+        params = join(vcat(["$(n)::$(t)" for (n, t) in lead], ["$(n)::$(t)" for (n, t) in zip(names, c_args)]), ", ")
+        types = join(vcat(String[last(l) for l in lead], c_args), ", ")
         println(io, "# C++ `$(replace(p.key, r"[\r\n]" => " "))`")
-        println(io, "function _rb_fn_entry_$(id)($(params))::$(p.ret)")
-        println(io, "    return RepliBuild.CxxFunctions.callback(", join(vcat([p.ret, "holder", "thrown"], names), ", "), ")")
+        println(io, "function _rb_fn_entry_$(id)($(params))::$(c_ret)")
+        println(io, "    return RepliBuild.CxxFunctions.callback(", join(vcat([p.ret], String[first(l) for l in lead], names), ", "), ")")
         println(io, "end")
-        println(io, "_rb_fn_pointer_$(id)() = @cfunction(_rb_fn_entry_$(id), $(p.ret), ($(types),))")
+        println(io, "_rb_fn_pointer_$(id)() = @cfunction(_rb_fn_entry_$(id), $(c_ret), ($(types),))")
         println(io, "const _RB_FN_$(id) = RepliBuild.CxxFunctions.Signature($(_ownership_const(p.kind)), $(p.version), ",
                 "$(p.ret), ($(join(p.args, ", "))$(length(p.args) == 1 ? "," : "")), $(repr(p.make_symbol)), ",
                 "$(repr(p.call_symbol)), $(p.throws), _rb_fn_pointer_$(id), LIBRARY_PATH)")
         jn = _sanitize_cpp_type_name(p.key)
-        if jn in placeholders
-            sig = "(" * join(p.args, ", ") * ") -> " * p.ret
+        if haskey(shared, jn)
+            # One method per dispatch signature: a name two types share
+            # makes neither and calls neither.
+            others = join(("`$(replace(k, r"[\r\n]" => " "))`" for k in shared[jn] if k != p.key), ", ")
+            println(io, "# `$(jn)` is also the name of C++ $(others) in this module: no `$(jn)(f)` makes this type,")
+            println(io, "# and a `Ptr{$(jn)}` is not called. A Julia function goes where the type is taken.")
+        elseif jn in placeholders
+            sig = "(" * join(map(CxxFunctions.shown_type, p.args), ", ") * ") -> " * CxxFunctions.shown_type(p.ret)
             println(io, "\"\"\"")
             println(io, "    $(jn)(f)")
             println(io)
@@ -4938,8 +4985,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # A `std::function` a Julia function is taken for: how it is called.
             for (fi, fparam) in enumerate(function_params)
                 fparam === nothing && continue
-                push!(callback_docs, "- `$(param_names[fi])`: a Julia function called as `(" * join(fparam.args, ", ") *
-                                     ") -> $(fparam.ret)`, or a C++ `$(replace(fparam.key, r"[\r\n`]" => " "))` object")
+                push!(callback_docs, "- `$(param_names[fi])`: a Julia function called as `(" *
+                                     join(map(CxxFunctions.shown_type, fparam.args), ", ") *
+                                     ") -> $(CxxFunctions.shown_type(fparam.ret))`, or a C++ `$(replace(fparam.key, r"[\r\n`]" => " "))` object")
             end
 
             # Advertise what the function actually returns. Every `char*` return
@@ -6325,7 +6373,8 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
         ownership_kinds[id] = function_plans[id].kind
     end
     function_section = _std_function_chunk(function_plans, placeholder_struct_names)
-    _report_std_functions(function_plans, function_refusals)
+    _report_std_functions(function_plans, function_refusals,
+                          _std_function_shared_names(function_plans, placeholder_struct_names))
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`).
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section, ownership_kinds)
     # What the wrapper could not hold, said once at wrap as well as beside

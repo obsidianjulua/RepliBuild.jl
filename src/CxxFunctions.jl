@@ -45,6 +45,14 @@
 #     that passed the function throws the kept error when it returns
 #     (`checked`); with no such call left to throw it, it is printed.
 #
+# Text. A `std::string` in the call (by value, `const&`, `&&`, or returned) is
+# a Julia string on this side: the Julia function gets a `String` and gives
+# back any string, and Julia calling the C++ function passes any string and
+# gets a `String`. The characters are copied each way by the unit's C++, which
+# lends them (`TextView`) and takes them through a function that copies
+# (`TextSink`); a text result is handed over while the frame that made it
+# still holds it, never returned.
+#
 # Threads. A library may call the function from a thread of its own while the
 # Julia thread that made the call waits inside C++. A waiting thread that the
 # collector cannot stop stalls every collection, and the callback's first
@@ -63,7 +71,59 @@ import ..CxxObjects: Kind, Owned, Moved
 export sweep
 
 "The convention of the two functions and the context (`OwnershipUnit.FN_VERSION`)."
-const CONVENTION = 1
+const CONVENTION = 2
+
+"""
+The conventions a wrapper may have been written for. 2 is 1 with text (kind 14
+of `c_type`): a unit built under 1 states no such position, and its two
+functions are called as they were, so a library built before text needs no
+rebuild to keep working.
+"""
+const SERVED = 1:2
+
+# ── Text ─────────────────────────────────────────────────────────────────────
+
+"""
+    Text
+
+What a position of a `std::function`'s call is when it carries text: a
+`std::string` by value, by `const&` or by `&&`, or one returned by value. A
+Julia function C++ calls gets a `String` there and gives back any string;
+Julia calling the C++ function passes any string and gets a `String`. The
+characters are copied each way, by C++'s own code (`FN_PREAMBLE`): nothing
+here reads a `std::string`.
+"""
+struct Text end
+
+"The wrapper text of `Text`, as `c_type` gives it."
+const TEXT = "RepliBuild.CxxFunctions.Text"
+
+"Text lent for the length of one call: where its bytes are, and how many (`fn_str`)."
+struct TextView
+    p::Ptr{UInt8}
+    n::Csize_t
+end
+
+"Where text is put: an address, and the C function that copies bytes to it (`fn_sink`)."
+struct TextSink
+    to::Ptr{Cvoid}
+    put::Ptr{Cvoid}
+end
+
+"The C type a wrapper's C function declares for a position of type text `t` (from `c_type`)."
+entry_type(t::AbstractString) = t == TEXT ? "Ptr{RepliBuild.CxxFunctions.TextView}" : String(t)
+
+"A position's type as a reader is told it: text is a `String`."
+shown_type(t::AbstractString) = t == TEXT ? "String" : String(t)
+_shown(@nospecialize(T)) = T === Text ? "String" : string(T)
+
+@inline _text(v::Ptr{TextView}) = (t = unsafe_load(v); t.n == 0 ? "" : unsafe_string(t.p, t.n))
+
+@noinline _refuse_text(@nospecialize(x), what::AbstractString) =
+    throw(ArgumentError("$what is text (a C++ `std::string`): a Julia string goes there, and a `$(typeof(x))` is none."))
+
+_string(@nospecialize(x), what::AbstractString)::String =
+    x isa String ? x : x isa AbstractString ? String(x)::String : _refuse_text(x, what)
 
 # ── What the compiler said a call takes and returns ──────────────────────────
 
@@ -93,8 +153,10 @@ it (`OwnershipUnit.FN_PREAMBLE`): `code` is the position's kind and size,
   * a pointer to `const char` is `Cstring`; a pointer or reference to a scalar
     is `Ptr` of it (`float&` is `Ptr{Cfloat}`); a pointer or reference to
     anything else is `Ptr{Cvoid}`, the object's address;
-  * `nothing` for what the first cut does not carry: a class or union by
-    value, `long double`, a 128-bit integer, a pointer to member.
+  * text (a `std::string` by value, `const&` or `&&`, with any allocator) is
+    `TEXT`, the marker `Text`: a Julia string on this side;
+  * `nothing` for what is not carried: any other class or union by value,
+    `long double`, a 128-bit integer, a pointer to member.
 
 A reference to a const scalar (`const int&`) arrives here as the scalar: the
 unit passes it by value.
@@ -102,6 +164,7 @@ unit passes it by value.
 function c_type(code::Integer, target::Integer)
     kind, size = Int(code) >> 8, Int(code) & 0xff
     kind == 0 && return "Cvoid"
+    kind == 14 && return size == sizeof(Ptr{Cvoid}) ? TEXT : nothing
     s = _scalar(kind, size)
     s === nothing || return s
     if kind in (5, 6, 7, 10, 11)
@@ -142,8 +205,8 @@ throw a C++ exception (`throws`: the unit was compiled with exceptions), and
 this signature. A wrapper holds one per type.
 
 Addresses are found at first use, per process (`resolve!`): never when the
-wrapper is written or precompiled. A wrapper written for another `CONVENTION`
-is refused here, before any call.
+wrapper is written or precompiled. A wrapper written for a convention this
+runtime does not serve (`SERVED`) is refused here, before any call.
 """
 mutable struct Signature
     const kind::Kind
@@ -160,7 +223,7 @@ mutable struct Signature
     process::UInt
     function Signature(kind::Kind, version::Integer, ret::Type, args, make_symbol, call_symbol, throws::Bool,
                        entry, library::AbstractString)
-        version == CONVENTION ||
+        version in SERVED ||
             error("RepliBuild: this wrapper's C++ `$(kind.name)` functions follow convention $version and this " *
                   "RepliBuild follows $CONVENTION. Run RepliBuild.build and RepliBuild.wrap again.")
         sig = new(kind, ret, Type[t for t in args], String(make_symbol), String(call_symbol), throws, entry,
@@ -172,7 +235,7 @@ mutable struct Signature
 end
 
 Base.show(io::IO, sig::Signature) =
-    print(io, "C++ ", sig.kind.name, " called as (", join(sig.args, ", "), ") -> ", sig.ret)
+    print(io, "C++ ", sig.kind.name, " called as (", join(map(_shown, sig.args), ", "), ") -> ", _shown(sig.ret))
 
 function resolve!(sig::Signature)
     sig.process == CxxObjects._PROCESS[] && return sig
@@ -309,7 +372,7 @@ end
 
 @noinline _refuse_callable(sig::Signature, x) =
     throw(ArgumentError("a C++ `$(sig.kind.name)` takes a Julia function called as (" *
-                        join(sig.args, ", ") * "), or an existing C++ object of the type; a `$(typeof(x))` is neither."))
+                        join(map(_shown, sig.args), ", ") * "), or an existing C++ object of the type; a `$(typeof(x))` is neither."))
 
 _callable(x) = x isa Function || x isa Type || !isempty(methods(x))
 
@@ -369,8 +432,14 @@ _zero(::Type{R}) where {R} = zero(R)
 _result(::Type{Cvoid}, _) = nothing
 _result(::Type{R}, r) where {R} = convert(R, r)::R
 
+# An argument as the Julia function gets it: text C++ lent is a `String`, a
+# copy, since the characters are C++'s only until the call returns.
+@inline _julia_arg(x) = x
+@inline _julia_arg(v::Ptr{TextView}) = _text(v)
+
 """
     callback(R, holder, thrown, args...) -> R
+    callback(Text, holder, thrown, sink, args...) -> nothing
 
 What a wrapper's C function for one signature does: call the Julia function
 `holder` keeps with `args`, and give C++ its result as an `R`. A Julia error is
@@ -378,16 +447,44 @@ caught here, always: it either becomes a C++ exception (`thrown` is set to its
 number, which the C++ callable throws) or is kept in the holder, and C++ gets a
 zero (`_failed`). Once an error is kept and the call that will throw it is
 still running, the Julia function is not called again.
+
+Text (`Text`): an argument arrives as a `Ptr{TextView}` and the Julia function
+gets a `String`. A text result is not returned: the Julia function's string is
+handed to `sink`, whose C++ function copies it while it is still held here. A
+zero is then the empty string C++ started with.
 """
 @inline function callback(::Type{R}, holder::Ptr{Cvoid}, thrown::Ptr{Culonglong}, args::Vararg{Any,N}) where {R,N}
     h = unsafe_pointer_to_objref(holder)::Holder
     try
         ((@atomic h.collecting) && (@atomic h.error) !== nothing) && return _zero(R)
-        return _result(R, h.f(args...))
+        return _result(R, h.f(map(_julia_arg, args)...))
     catch e
         _failed(h, thrown, e, catch_backtrace())
         return _zero(R)
     end
+end
+
+@inline function callback(::Type{Text}, holder::Ptr{Cvoid}, thrown::Ptr{Culonglong}, sink::Ptr{TextSink},
+                          args::Vararg{Any,N}) where {N}
+    h = unsafe_pointer_to_objref(holder)::Holder
+    try
+        ((@atomic h.collecting) && (@atomic h.error) !== nothing) && return nothing
+        _put_text(sink, h.f(map(_julia_arg, args)...))
+    catch e
+        _failed(h, thrown, e, catch_backtrace())
+    end
+    return nothing
+end
+
+# The Julia function's string, given to C++ to copy while this frame holds it.
+# The sink's function is the unit's (`fn_put`): it catches what the copy
+# throws and answers 1.
+function _put_text(sink::Ptr{TextSink}, @nospecialize(r))
+    s = _string(r, "what C++ takes back from this Julia function")
+    k = unsafe_load(sink)
+    rc = GC.@preserve s ccall(k.put, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t), k.to, pointer(s), sizeof(s))
+    rc == 0 || throw(OutOfMemoryError())
+    return nothing
 end
 
 # A thread Julia did not start has no Julia frame under the C++ ones for an
@@ -526,14 +623,17 @@ end
 
 @noinline _refuse_arity(sig::Signature, n::Int) =
     throw(ArgumentError("a C++ `$(sig.kind.name)` is called with $(length(sig.args)) argument(s): (" *
-                        join(sig.args, ", ") * "); $n were given."))
+                        join(map(_shown, sig.args), ", ") * "); $n were given."))
 
 """
     call(sig, target, keep, args...) -> result
 
 Call the C++ `std::function` at `target` (which `keep` holds alive) with
 `args`, each converted to the C type the compiler stated for its position as
-`ccall` converts an argument. The result is the call's, as that C type.
+`ccall` converts an argument. The result is the call's, as that C type. Where
+a position is text (`Text`) a Julia string goes in, which C++ builds its own
+string from, and a `String` comes out, copied by `_take_text` while C++ still
+holds the one it returned.
 
 An empty function throws `std::bad_function_call` in C++; here it is a
 `JITManager.CxxException` saying so, and so is any C++ exception the function
@@ -551,15 +651,17 @@ function call(sig::Signature, target::Ptr{Cvoid}, keep, args...)
         (converted[i], boxes[i]) = _boxed(sig.args[i], args[i])
     end
     R = sig.ret
-    ret = R === Cvoid ? nothing : Ref{R}()
+    taken = R === Text ? Ref{Any}(nothing) : nothing
+    ret = R === Cvoid ? nothing :
+          R === Text ? Ref(TextSink(pointer_from_objref(taken), _take_text_pointer())) : Ref{R}()
     err = zeros(UInt8, 512)
-    status = GC.@preserve keep converted boxes ret begin
+    status = GC.@preserve keep converted boxes ret taken begin
         for i in 1:n
             slots[i] = Base.unsafe_convert(Ptr{Cvoid}, boxes[i])
         end
         _call(sig.caller, target, ret === nothing ? C_NULL : Base.unsafe_convert(Ptr{Cvoid}, ret), slots, err)
     end
-    status == 0 && return ret === nothing ? nothing : ret[]
+    status == 0 && return ret === nothing ? nothing : R === Text ? _taken(sig, taken) : ret[]
     status == 2 && throw(JITManager.CxxException("bad_function_call: the C++ `$(sig.kind.name)` is empty"))
     status == 1 && JITManager.throw_cxx(unsafe_string(pointer(err)))
     error("RepliBuild: `$(sig.call_symbol)` does not call a C++ `$(sig.kind.name)`. The wrapper and the library " *
@@ -571,6 +673,34 @@ end
 function _boxed(::Type{T}, x) where {T}
     c = Base.cconvert(T, x)
     return (c, Ref{T}(Base.unsafe_convert(T, c)))
+end
+
+# Text: the string's bytes and their count are what C++ reads, and builds its
+# own string from. The string is held for the call with the other arguments.
+function _boxed(::Type{Text}, x)
+    s = _string(x, "this argument")
+    return (s, Ref(TextView(pointer(s), sizeof(s))))
+end
+
+# A text result. C++ calls this with the characters of the string its function
+# returned, before that string is gone: one plain C function for every
+# signature, which writes a `String` where `to` says (`call`'s `taken`).
+# Nothing leaves it but its answer: 1 when the copy could not be made.
+function _take_text(to::Ptr{Cvoid}, p::Ptr{UInt8}, n::Csize_t)::Cint
+    try
+        out = unsafe_pointer_to_objref(to)::Base.RefValue{Any}
+        out[] = n == 0 ? "" : unsafe_string(p, n)
+        return Cint(0)
+    catch
+        return Cint(1)
+    end
+end
+_take_text_pointer() = @cfunction(_take_text, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t))
+
+function _taken(sig::Signature, taken::Base.RefValue{Any})
+    r = taken[]
+    r isa String || error("RepliBuild: the C++ `$(sig.kind.name)` returned text, and no copy of it could be made.")
+    return r
 end
 
 # The function may call back into Julia from another thread while this one

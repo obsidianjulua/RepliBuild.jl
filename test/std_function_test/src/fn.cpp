@@ -43,6 +43,43 @@ void drop_all() { g_kept.clear(); g_kept.shrink_to_fit(); }
 int call_kept_twice(int x) { return g_kept.at(0)(g_kept.at(0)(x)); }
 int triple(int x) { return 3 * x; }
 
+std::string decorate(const TextFn& f, const std::string& s) { return "<" + f(s) + ">"; }
+std::string repeat_text(std::function<std::string(std::string, int)> f, const std::string& s, int n) { return f(s, n); }
+int consume(const std::function<void(std::string&&)>& f, const char* s) {
+    std::string mine(s);
+    int n = (int)mine.size();
+    f(std::move(mine));
+    return n;
+}
+int fill_text(const std::function<void(std::string&)>& f) { std::string s; f(s); return (int)s.size(); }
+void set_text(std::string& s, const char* v) { s = v; }
+std::string decorate_noexcept(const TextFn& f, const std::string& s) noexcept { return "<" + f(s) + ">"; }
+static TextFn g_text;
+void keep_text(TextFn f) { g_text = std::move(f); }
+std::string call_kept_text(const std::string& s) { return g_text(s); }
+void drop_text() { g_text = nullptr; }
+std::string text_on_thread(const TextFn& f, int n) {
+    std::string out;
+    std::thread t([&] { for (int i = 0; i < n; i++) out += f(std::to_string(i)); });
+    t.join();
+    return out;
+}
+TextFn shouter() {
+    return [](const std::string& s) {
+        std::string up(s);
+        for (char& c : up) if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        return up + "!";
+    };
+}
+TextFn suffixer(const std::string& suffix) { return [suffix](const std::string& s) { return s + suffix; }; }
+std::function<std::string(std::string, int)> repeater() {
+    return [](std::string s, int n) { std::string out; for (int i = 0; i < n; i++) out += s; return out; };
+}
+std::function<int(const std::string&)> counter() { return [](const std::string& s) { return (int)s.size(); }; }
+TextFn text_thrower() {
+    return [](const std::string& s) -> std::string { throw std::runtime_error("text_thrower was given " + s); };
+}
+
 static int g_guards = 0;
 struct Guard { ~Guard() { ++g_guards; } };
 int apply_guarded(const F& f, int x) { Guard g; return f(x) + 1; }

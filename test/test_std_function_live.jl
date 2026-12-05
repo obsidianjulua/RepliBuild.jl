@@ -92,12 +92,13 @@ if requires("std::function, live", :libJLCS, :clangxx)
 
     @testset "the build described each type's call" begin
         # Every std::function the library names, in any position, has a row:
-        # twelve signatures, one of them (`int(int)`) by value, by reference,
-        # behind a pointer and returned.
+        # sixteen signatures, one of them (`int(int)`) by value, by reference,
+        # behind a pointer and returned. Two are not carried (a class by
+        # value, `long double`).
         # A count that fails prints the keys it counted.
         described = sort!(collect(String, keys(fn_types)))
-        @test (described, length(described)) == (described, 12)
-        @test (carried, length(carried)) == (carried, 10)
+        @test (described, length(described)) == (described, 16)
+        @test (carried, length(carried)) == (carried, 14)
         # One row per type: no two keys have the same call, and a second
         # spelling of a type (which only some compilers' DWARF leads to) has
         # the first one's row.
@@ -119,6 +120,18 @@ if requires("std::function, live", :libJLCS, :clangxx)
             @test (sig, c_of(f["ret"]), String[c_of(a) for a in f["args"]]) == (sig, ret, args)
             @test (sig, f["throws"], f["version"]) == (sig, true, RepliBuild.CxxFunctions.CONVENTION)
         end
+        # Text: a std::string in the call, by value, const& or &&, and one
+        # returned, is the compiler's kind 14 and `CxxFunctions.Text` here. A
+        # type is found by what the compiler said of it: its name in the
+        # DWARF is the C++ runtime's own.
+        T = RepliBuild.CxxFunctions.TEXT
+        shape(f) = (c_of(f["ret"]), String[something(c_of(a), "none") for a in f["args"]])
+        shapes = sort!([shape(f) for f in values(fn_types) if T in shape(f)[2] || shape(f)[1] == T])
+        @test shapes == sort!([("Int32", [T]), (T, [T]), (T, [T, "Int32"]), ("Cvoid", [T])])
+        # A string the function is to write is an address, and so is one
+        # returned by reference: neither is text.
+        @test count(f -> shape(f) == ("Cvoid", ["Ptr{Cvoid}"]), values(fn_types)) == 1
+        @test all(f -> f["version"] == RepliBuild.CxxFunctions.CONVENTION, values(fn_types))
         # The library exports each row's five functions, and the wrapper
         # offers none of them, nor any helper of the unit, as a function.
         exported = RepliBuild.Compiler._runtime_defined_names(joinpath(dirname(wrapper), "libfnl." * Base.Libc.Libdl.dlext))
@@ -191,8 +204,39 @@ if requires("std::function, live", :libJLCS, :clangxx)
             @test (f, occursin("slot_value", b) || occursin("Base.error", b)) == (f, false)
         end
         @test occursin("_thunk\", Ptr{function_int_int})", only(body("fnl_twice")))
+        # A type's own name makes one and calls a pointer to one: one method
+        # each per name. `function<void (std::string&)>` and `function<void
+        # (std::string&&)>` are one name in the module (a Julia name does not
+        # say how an argument is taken), so that name makes and calls
+        # neither, and the wrap says so.
+        jname(k) = RepliBuild.Wrapper._sanitize_cpp_type_name(k)
+        shared = sort!(unique(String[jname(k) for k in carried if count(o -> jname(o) == jname(k), carried) > 1]))
+        @test length(shared) == 1 && occursin("basic_string", only(shared))
         callable = [m.captures[1] for m in eachmatch(r"^\(f::Ptr\{(function_\w+)\}\)\(args\.\.\.\) = RepliBuild\.CxxFunctions\.call\(_RB_FN_\d+, "m, code)]
-        @test (callable, length(callable)) == (callable, length(carried))
+        makers = [m.captures[1] for m in eachmatch(r"^(function_\w+)\(f\) = RepliBuild\.CxxFunctions\.make\("m, code)]
+        @test allunique(callable) && sort(callable) == sort(makers)
+        @test (callable, length(callable)) == (callable, length(carried) - 2)
+        @test !(only(shared) in callable)
+        @test count("# `$(only(shared))` is also the name of C++ `", code) == 2
+        # Text in the C function: lent as a pointer to its characters and
+        # their count, and given back through a sink in front of the
+        # arguments, with nothing returned.
+        V = "Ptr{RepliBuild.CxxFunctions.TextView}"
+        K = "sink::Ptr{RepliBuild.CxxFunctions.TextSink}"
+        text_entries = [String(m.match) for m in eachmatch(r"^function _rb_fn_entry_\d+\([^\n]*CxxFunctions\.Text[^\n]*$"m, code)]
+        @test length(text_entries) == 4
+        @test count(e -> occursin("thrown::Ptr{Culonglong}, a1::$V)::Int32", e), text_entries) == 1
+        @test count(e -> occursin("thrown::Ptr{Culonglong}, $K, a1::$V)::Cvoid", e), text_entries) == 1
+        @test count(e -> occursin("thrown::Ptr{Culonglong}, $K, a1::$V, a2::Int32)::Cvoid", e), text_entries) == 1
+        @test count(e -> occursin("thrown::Ptr{Culonglong}, a1::$V)::Cvoid", e), text_entries) == 1
+        @test occursin(r"callback\(RepliBuild\.CxxFunctions\.Text, holder, thrown, sink, a1\)", code)
+        @test occursin(r"@cfunction\(_rb_fn_entry_\d+, Cvoid, \(Ptr\{Cvoid\}, Ptr\{Culonglong\}, Ptr\{RepliBuild\.CxxFunctions\.TextSink\}, Ptr\{RepliBuild\.CxxFunctions\.TextView\},\)\)", code)
+        # A reader is told `String`, in the docstring of the function that
+        # takes one and of the type that makes one.
+        @test occursin("a Julia function called as `(String) -> String`, or a C++ `", code)
+        @test occursin("that calls the Julia function `f` as `(String) -> String`", code)
+        # Nothing of the unit's text machinery is a type of the module.
+        @test !any(k -> occursin("fn_str", k) || occursin("fn_sink", k) || occursin("fn_lent", k), keys(meta["struct_definitions"]))
     end
 
     @testset "one type under two spellings is one row" begin
@@ -274,6 +318,7 @@ if requires("std::function, live", :libJLCS, :clangxx)
         names = ["called_during_the_call", "signatures", "what_is_not_a_function_is_refused", "kept_and_called_later",
                  "alive_while_cpp_holds_it_then_collectable", "a_made_function_is_an_object",
                  "called_back_into_the_library", "an_error_becomes_a_cpp_exception_and_comes_back",
+                 "text_in_a_callback",
                  "an_error_where_cpp_cannot_throw_is_kept", "called_from_another_thread_while_the_caller_waits",
                  "called_from_a_thread_after_the_call_returned", "an_error_nobody_waits_for_is_printed",
                  "overloads", "signatures_not_carried_say_why", "nothing_left"]
@@ -295,7 +340,7 @@ if requires("std::function, live", :libJLCS, :clangxx)
         names = ["returned_by_value_is_held", "ended_when_julia_collects_it", "an_empty_one_is_a_julia_exception",
                  "a_cpp_exception_in_it_is_a_julia_exception", "the_librarys_own_behind_a_pointer",
                  "a_julia_function_cpp_holds_called_from_julia", "arguments_are_checked",
-                 "made_from_julia_then_called_from_julia", "nothing_left"]
+                 "made_from_julia_then_called_from_julia", "text_when_julia_calls", "nothing_left"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end
