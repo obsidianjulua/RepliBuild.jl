@@ -18,7 +18,7 @@ until the summary says what you need:
 | Summary line | Means |
 |:-------------|:------|
 | `Tier 3 (ccall) — C wrappers will build` | You can wrap **C** libraries. |
-| `C++ builds — clang++ and LLVM 21+ found` | C++ sources will compile. |
+| `C++ builds — clang++ and LLVM 22+ found` | C++ sources will compile. |
 | `Tier 2 (MLIR thunks) — C++ methods, …` | You can wrap **C++** libraries. |
 | `Rust crates — cargo and rustc found` | You can wrap **Rust** crates. |
 
@@ -46,7 +46,7 @@ and the rest are taken from your system:
 | `readelf`, `nm`, `objdump`, `c++filt` | Reading the built library | Comes with RepliBuild | Your system (MSYS2) |
 | `git` | Git dependencies | Comes with RepliBuild | Your system |
 | `cmake`, `ninja` | [CMake projects](graph.md) | Comes with RepliBuild | Your system (MSYS2) |
-| `clang++`, `llvm-link`, `opt`, `llvm-config` | Compiling and linking C++ libraries | **Your system**, LLVM 21 or newer | **Your system** (MSYS2 CLANG64), also to load a C++ wrapper |
+| `clang++`, `llvm-link`, `opt`, `llvm-config` | Compiling and linking C++ libraries | **Your system**, LLVM 22 or newer | **Your system** (MSYS2 CLANG64), also to load a C++ wrapper |
 | `llvm-dwarfdump` | Wrapping a C++ library, and loading its wrapper | Your system's; RepliBuild's own copy when there is none | Your system's; RepliBuild's own copy when there is none |
 | `llc` | Compiling a wrapper's stubs ahead of time: C++ with `aot_thunks = true`, and every Rust crate | Your system (part of LLVM) | Your system (MSYS2 CLANG64) |
 | `libJLCS` | RepliBuild's own support library, for C++ wrappers and some Rust calls | Downloaded with RepliBuild | Built on your machine |
@@ -90,7 +90,7 @@ Arch has them as part of `glibc`.
 
 ### C++ libraries
 
-Install `clang++` and the LLVM tools, version **21 or newer**, and put them on
+Install `clang++` and the LLVM tools, version **22 or newer**, and put them on
 `PATH`. Versions 22 and 23 are the ones tested.
 
 ```bash

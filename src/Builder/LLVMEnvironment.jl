@@ -165,10 +165,15 @@ The LLVM major version Tier 2 requires.
 CANONICAL. `EnvironmentDoctor` imports this rather than declaring its own — it
 used to hold a second copy, and the versioned probe names next to it
 (`"llvm-config-21"`) were string literals that could not follow it anyway.
-`src/mlir/build.sh` necessarily holds a third copy in shell; keep it in step by
-hand.
+`src/mlir/build.sh` reads it from this line, so the two cannot disagree.
+
+22, not 21 (2026-12-04). clang 21 writes no linkage name on a constructor's or
+destructor's in-class declaration, and the build finds a class's constructors
+through those declarations: with clang 21 a `std::string` parameter took no
+Julia `String`, its constructor not being found. CI builds and tests against
+LLVM 22 and 23, so 21 was a floor nothing measured.
 """
-const MIN_LLVM_VERSION = 21
+const MIN_LLVM_VERSION = 22
 
 """
 Ceiling for the generated `/usr/lib/llvm-N` probe list on Debian-style layouts.

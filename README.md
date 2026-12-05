@@ -120,7 +120,7 @@ Julia module with a submodule per library
   C compiler, the linker, `readelf`, `nm`, `git`, `cmake` and `ninja` come with
   the package; the system's copies are used when those cannot start, or first
   with `REPLIBUILD_TOOLS=system`.
-- **C++ libraries:** `clang++` and LLVM 21 or newer on `PATH`. RepliBuild's
+- **C++ libraries:** `clang++` and LLVM 22 or newer on `PATH`. RepliBuild's
   C++ support library, `libJLCS`, is downloaded ready-made on Linux and built
   by `Pkg.build("RepliBuild")` on Windows.
 - **Rust crates:** `cargo` and `rustc`, from [rustup](https://rustup.rs) or

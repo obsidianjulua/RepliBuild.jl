@@ -786,7 +786,7 @@ import its exception helpers, and on Windows its guard frame catches for them.
 cd src/mlir && ./build.sh
 ```
 
-Needs system LLVM/MLIR 21+ (22.1.x here), CMake 3.20+, and `mlir-tblgen`. The
+Needs system LLVM/MLIR 22+ (22.1.x here), CMake 3.20+, and `mlir-tblgen`. The
 artifact is `src/mlir/build/libJLCS.so`, gitignored, and pinned to the installed
 MLIR's **minor** SONAME (`libMLIR.so.22.1`).
 

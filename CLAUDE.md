@@ -245,11 +245,20 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
   `DW_AT_producer` (`…jl`) to prove a C artifact came from the JLL. `_clang_for_c_bucket` uses the system clang only
   when the JLL cannot be loaded (`_jll_clang()` is `nothing`); a JLL clang that
   does not start is reported as `BuildBridge.SPAWN_FAILED`, never replaced.
-- **C++ / Tier 2 uses system LLVM+MLIR 21+** (23.1.3 under MSYS2 CLANG64 on the
+- **C++ / Tier 2 uses system LLVM+MLIR 22+** (23.1.3 under MSYS2 CLANG64 on the
   reference host, which is Windows; on Linux, CI's `tier2-linux.yml` runs devtests
   against apt.llvm.org's LLVM/MLIR 22 and 23 on x86-64, and 23 on an
   `ubuntu-24.04-arm` runner) for the dialect and the external
-  pipeline. `libJLCS.so` (`libJLCS.dll` on Windows: it
+  pipeline. The floor is one constant, `LLVMEnvironment.MIN_LLVM_VERSION`,
+  which `build.sh` and the doctor read. It was 21 until 2026-12-04 (John:
+  "Yes, raise to 22"): clang 21 writes no linkage name on a constructor's or
+  destructor's in-class declaration (`C2`/`D2` definitions only, where 22
+  and 23 have `C4`/`D4` on the declarations), so `std::string`'s
+  `string_layout` had no constructor and a `std::string` parameter took no
+  Julia `String`. **The floor is what CI measures**: lower it only with a
+  CI cell at the lower major. A Julia artifact's clang 21 is on the dev box
+  and still useful for a DIE-order question; it is no stand-in for CI's
+  LLVM 22 cells where a constructor is found by its declaration. `libJLCS.so` (`libJLCS.dll` on Windows: it
   imports `libLLVM-<major>.dll` and links MLIR statically) is a gitignored build
   artifact pinned to the installed MLIR minor SONAME: rebuild after a minor upgrade. A patch
   bump inside a minor needs nothing to *load* it, but MLIR's `MLIRConfig.cmake` asks
@@ -2431,8 +2440,7 @@ the test named when you touch the area.
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`
   and `jlcs_abi_oracle_sysv` are test seams: nothing on the JIT or wrap path
-  calls them, and the oracle must stay optional so libJLCS builds against 21 and
-  22. CMake takes the component from `libLLVMABI.a` where one exists, else
+  calls them, and the oracle must stay optional so libJLCS builds against 22. CMake takes the component from `libLLVMABI.a` where one exists, else
   link-probes the LLVM dylib for it (Arch ships only the dylib, and it carries
   `llvm::abi`); a dylib without it means the test skips, never a build error.
   Every disagreement fails; `SAO_CURATED` says `:trap` only where the
@@ -3401,7 +3409,7 @@ changes:
 ## Fresh clone
 
 Verified 2026-08-26 by cloning to a tempdir: `Pkg.instantiate`, `runtests.jl` green,
-`build.sh` builds, `check_environment` reports tiers. `build.sh` gates on LLVM ≥ 21,
+`build.sh` builds, `check_environment` reports tiers. `build.sh` gates on LLVM ≥ 22 (`MIN_LLVM_VERSION`),
 `mlir-tblgen`/`llvm-config` major match, and `lib/cmake/mlir` presence. Redo the clone
 check before claiming portability again; reading `.gitignore` does not settle it.
 
@@ -3776,8 +3784,8 @@ DWARF-resolved destructors — **is** built.)
   thunks among 252 gaps. It also compiles source, where this project reads
   the library that was built. A swap would make `JLCSAbiOracle.cpp` the
   classifier and retire `SysVRecordABI.jl` and the C++ SysV rules. Three
-  things block it: the dialect still builds against LLVM 21 and 22, which
-  have no such library; Tier 3 classifies in Julia with no libJLCS, so C
+  things block it: the dialect still builds against LLVM 22, which
+  has no such library; Tier 3 classifies in Julia with no libJLCS, so C
   would gain a dependency; Win64 has no upstream rules. Until then the oracle
   is the value. Add an AArch64 oracle when the dialect can build against an
   LLVM with `createAArch64TargetInfo`: AArch64 is verified only in CI. To
