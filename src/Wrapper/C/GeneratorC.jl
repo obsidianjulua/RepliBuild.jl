@@ -4647,7 +4647,9 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
                     _layout_chunk(dwarf_structs,
                                   setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
                                           imported_jl_names),
-                                  _sanitize_c_type_name)
+                                  _sanitize_c_type_name;
+                                  field_name = make_c_identifier,
+                                  fields = _emitted_struct_fields(_structs * _unions))
 
     # The enum section last, against every other top-level name the module
     # binds, read off the text it will be written with (minus the enums and

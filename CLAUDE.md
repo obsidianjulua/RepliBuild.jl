@@ -1869,7 +1869,17 @@ the test named when you touch the area.
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be
-  sanitized, because `$` in a const table breaks the load.
+  sanitized, because `$` in a const table breaks the load. **A member is keyed by
+  the field the emitted struct has** (2026-12-06): `_layout_chunk` reads the
+  fields off the final text (`_emitted_struct_fields`) and takes the
+  generator's own field namer (`make_c_identifier`, `make_cpp_identifier`) as
+  `field_name`. Keyed by the C spelling, cjson's `member_offset(:cJSON, :type_)`
+  was refused for the field `fieldnames` shows. Where the two differ the C
+  spelling stays a second key of the same offset (it worked up to 4.6.1) and
+  `STRUCT_MEMBER_C_NAMES` says which, so the error lists the struct's own
+  names; with no such member the text is what it was. A byte blob or union is
+  read by `getproperty` at the C spelling and keeps it.
+  (`test_member_offset_names.jl`, devtests `test_member_offset_names_live.jl`.)
 - Build identity: wrappers carry `LIBRARY_SHA` (sha256 of the file — not a build ID,
   which an ELF link carries only when asked) and `BUILD_GENERATOR`, and warn on drift.
   **Links are reproducible**, so the same IR gives the same `LIBRARY_SHA`: every link

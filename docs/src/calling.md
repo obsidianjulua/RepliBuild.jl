@@ -303,6 +303,11 @@ numbers from the compiled library, so use them rather than writing a size or
 offset into your code. An unknown name raises an error; `M.STRUCT_SIZES` and
 `M.STRUCT_OFFSETS` hold every name they know.
 
+A member is named as the struct's field is. Where that differs from the C
+name, both work: C's `int type;` is the field `type_`, and
+`M.member_offset(:cJSON, :type_)` and `M.member_offset(:cJSON, :type)` give
+the same offset.
+
 `M.LIBRARY_PATH` is the library file the wrapper calls, and
 `M.BUILD_GENERATOR` the RepliBuild version that wrote it.
 

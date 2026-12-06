@@ -6715,7 +6715,9 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
               imported_jl_names))
     introspection = _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
-                                  aliases = _nested_aliases) *
+                                  aliases = _nested_aliases,
+                                  field_name = make_cpp_identifier,
+                                  fields = _emitted_struct_fields(_structs)) *
                     _nested_type_alias_chunk(_nested_aliases)
 
     # Also derived from the FINAL text: the thunk-address slots the emitted call

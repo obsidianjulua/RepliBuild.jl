@@ -1876,6 +1876,46 @@ function _defined_type_names(source::AbstractString)::Set{String}
 end
 
 """
+    _emitted_struct_fields(source) -> Dict{String,Set{String}}
+
+The field names of every `struct` and `mutable struct` the emitted text
+defines, by type name: what `fieldnames` will answer once the module loads.
+Read off the parsed text like `_defined_type_names`, so the layout table
+(`_layout_chunk`) keys a member by the field the struct really has, never by
+a second derivation of it. Text that does not parse gives no fields.
+"""
+function _emitted_struct_fields(source::AbstractString)::Dict{String,Set{String}}
+    out = Dict{String,Set{String}}()
+    ex = try
+        Meta.parseall(source)
+    catch
+        return out
+    end
+    function walk(x)
+        x isa Expr || return
+        if x.head in (:toplevel, :module, :block)
+            foreach(walk, x.args)
+        elseif x.head === :struct
+            head = x.args[2]
+            head isa Expr && head.head === :(<:) && (head = head.args[1])
+            head isa Symbol || return
+            names = Set{String}()
+            for f in x.args[3].args
+                f isa Expr && f.head === :const && (f = f.args[1])
+                if f isa Symbol
+                    push!(names, string(f))
+                elseif f isa Expr && f.head === :(::) && length(f.args) == 2 && f.args[1] isa Symbol
+                    push!(names, string(f.args[1]))
+                end
+            end
+            out[string(head)] = names
+        end
+    end
+    walk(ex)
+    return out
+end
+
+"""
     _typed_return_names(source) -> Set{String}
 
 The type names a pointer or reference return may be spelled with
@@ -3319,12 +3359,18 @@ SILENTLY — 100 of imgui's 262 declared structs, 29 of tinyxml2's 42, i.e.
 precisely the templated types whose size a caller cannot compute any other way.
 """
 function _layout_chunk(dwarf_structs, emitted_names, sanitize;
-                       aliases::AbstractVector{<:Pair} = Pair{String,String}[])::String
+                       aliases::AbstractVector{<:Pair} = Pair{String,String}[],
+                       field_name::Union{Nothing,Function} = nothing,
+                       fields::AbstractDict = Dict{String,Set{String}}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
 
     sizes = String[]
     offsets = String[]
+    # Per struct, the C spelling of each member whose field Julia names
+    # differently, and that field (`type` => `type_`): see `member_key` below.
+    c_names = String[]
+    alias_c_names = String[]
     # A class-nested type's qualified name (`_nested_type_aliases`) keys the
     # same facts, after the names the tables always had.
     alias_of = Dict{String,Vector{String}}()
@@ -3346,6 +3392,9 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
         end
 
         members = String[]
+        own_keys = Set{String}()
+        spelled = Tuple{String,String,Int}[]     # (C spelling, field, offset)
+        struct_fields = get(fields, name, nothing)
         for m in get(info, "members", [])
             m isa AbstractDict || continue
             raw = String(get(m, "name", ""))
@@ -3358,21 +3407,72 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             # function body, so it only bites the caller who asks for that
             # field. This table is evaluated eagerly, so it must be clean.)
             mn = _sanitize_type_name_for_layout(raw)
-            (isempty(mn) || !(isletter(mn[1]) || mn[1] == '_')) && continue
+            # The key is the name the struct gives the member (2026-12-06).
+            # A struct of fields names it through the generator's own
+            # identifier function (`field_name`: C's `type` is the field
+            # `type_`), and this table used to key the C spelling, so
+            # `member_offset(:cJSON, :type_)` was refused for the field
+            # `fieldnames` shows. The C spelling stays a key of the same
+            # offset: it worked up to 4.6.1. A byte blob reads its members
+            # at the C spelling, and keeps it: the field name counts only
+            # where the emitted struct has that field.
+            key = mn
+            if field_name !== nothing && struct_fields !== nothing
+                f = String(field_name(replace(raw, '$' => '_')))
+                f in struct_fields && !(f in own_keys) && (key = f)
+            end
+            (isempty(key) || !(isletter(key[1]) || key[1] == '_')) && continue
             off = try _num(get(m, "offset", -1)) catch; -1 end
             off < 0 && continue
-            push!(members, ":$(mn) => $(off)")
+            key in own_keys && continue
+            push!(own_keys, key)
+            push!(members, ":$(key) => $(off)")
+            key == mn || push!(spelled, (mn, key, off))
+        end
+        # The C spellings, after the struct's own names; never one that is
+        # also a field's name, nor one `:` would read as a Bool.
+        renamed = String[]
+        for (c, f, off) in spelled
+            (isempty(c) || !(isletter(c[1]) || c[1] == '_')) && continue
+            (c in own_keys || c in ("true", "false")) && continue
+            push!(own_keys, c)
+            push!(members, ":$(c) => $(off)")
+            push!(renamed, ":$(c) => :$(f)")
         end
         isempty(members) || push!(offsets, "    :$(name) => Dict{Symbol,Int}($(join(members, ", "))),")
+        isempty(renamed) || push!(c_names, "    :$(name) => Dict{Symbol,Symbol}($(join(renamed, ", "))),")
         if !isempty(members)
             for a in get(alias_of, name, String[])
                 push!(alias_offsets, "    :$(a) => Dict{Symbol,Int}($(join(members, ", "))),")
+                isempty(renamed) ||
+                    push!(alias_c_names, "    :$(a) => Dict{Symbol,Symbol}($(join(renamed, ", "))),")
             end
         end
     end
     isempty(sizes) && return ""
     append!(sizes, sort!(alias_sizes))
     append!(offsets, sort!(alias_offsets))
+    append!(c_names, sort!(alias_c_names))
+
+    # Where a member's field has another name than its C spelling, the table
+    # of those spellings, and an error that lists the names the struct has.
+    # Without one, the text is what it always was.
+    c_names_table = isempty(c_names) ? "" : """
+
+    # Members whose Julia field is not their C name (C's `type` is the field
+    # `type_`). STRUCT_OFFSETS has both names, and `member_offset` takes both.
+    const STRUCT_MEMBER_C_NAMES = Dict{Symbol,Dict{Symbol,Symbol}}(
+    $(join(c_names, "\n"))
+    )
+    """
+    members_listed = isempty(c_names) ?
+        "Base.join(Base.sort(Base.string.(Base.keys(ms))), \", \")" :
+        "Base.join(Base.sort(Base.string.(Base.setdiff(Base.keys(ms), Base.keys(Base.get(STRUCT_MEMBER_C_NAMES, s, Base.Dict{Symbol,Symbol}()))))), \", \")"
+    member_doc = isempty(c_names) ? "" : """
+
+    `member` is the field's name; a member's C name works too where Julia
+    names the field differently (`STRUCT_MEMBER_C_NAMES`).
+    """
 
     return """
     # ── Layout facts (from DWARF, as emitted) ────────────────────────────────
@@ -3388,7 +3488,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
     const STRUCT_OFFSETS = Dict{Symbol,Dict{Symbol,Int}}(
     $(join(offsets, "\n"))
     )
-
+    $(c_names_table)
     \"\"\"
         struct_size(name) -> Int
 
@@ -3408,7 +3508,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
 
     Byte offset of `member` within a wrapped struct. For structs with named
     Julia fields prefer `getproperty`; this is for reading through a raw pointer.
-    \"\"\"
+    $(member_doc)\"\"\"
     function member_offset(name, member)
         s = Base.Symbol(name); m = Base.Symbol(member)
         Base.haskey(STRUCT_OFFSETS, s) || Base.error(Base.string(
@@ -3416,7 +3516,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
         ms = STRUCT_OFFSETS[s]
         Base.haskey(ms, m) || Base.error(Base.string(
             "member_offset: ", s, " has no member ", m, ". Members: ",
-            Base.join(Base.sort(Base.string.(Base.keys(ms))), ", ")))
+            $(members_listed)))
         return ms[m]
     end
 
