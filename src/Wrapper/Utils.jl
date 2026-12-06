@@ -2786,6 +2786,44 @@ function _link_dir_preload_snippet(config)
 end
 
 """
+    _arguments_doc(arg_docs) -> String
+
+A wrapper docstring's `# Arguments` section, ending in a blank line, or
+nothing for a function with no parameters (2026-12-06): the heading was
+written over nothing, followed by two blank lines (the lua audit counted 51
+such functions, its `LUA_*` constants). Both generators' docstrings.
+"""
+_arguments_doc(arg_docs) =
+    isempty(arg_docs) ? "" : "# Arguments\n" * join(arg_docs, "\n") * "\n\n"
+
+"""
+    _note_members_left_out!(chunks, at, members, branches)
+
+A byte blob's header comment counts its members, and its `getproperty` reads
+only the ones it has a branch for: a member of a type no accessor can load
+(a `long double`) has none, and nothing said so. lua's `luaL_Buffer_init`
+said "4 members" and had accessors for three (the audit, 2026-12-05). This
+writes the names that have no accessor on a comment line of their own above
+`struct` in `chunks[at]`. A comment: nothing the module does changes.
+"""
+function _note_members_left_out!(chunks, at::Integer, members, branches)
+    read = Set{String}(m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b))
+    left = String[]
+    for m in members
+        n = get(m, "name", nothing)
+        (n === nothing || isempty(String(n))) && continue
+        String(n) in read || push!(left, String(n))
+    end
+    isempty(left) && return nothing
+    chunk = chunks[at]
+    i = findfirst("\nstruct ", chunk)
+    i === nothing && return nothing
+    chunks[at] = chunk[1:first(i)] * "# Left out, no accessor: " * join(left, ", ") * "\n" *
+                 chunk[(first(i) + 1):end]
+    return nothing
+end
+
+"""
     _column0(s) -> String
 
 `s` with the indentation its non-blank lines share taken off, its blank lines

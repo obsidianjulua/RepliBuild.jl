@@ -2399,6 +2399,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             if byte_size <= 16 && _float_risk && !_all_float
                                 push!(abi_class_risk, julia_struct_name)
                             end
+                            blob_header_at = length(struct_chunks) + 1
                             push!(struct_chunks, """
                             # Anonymous C $kind: $struct_name ($member_count members,
                             # $byte_size-byte opaque region, alignment $_region_align)
@@ -2416,6 +2417,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             push!(blob_struct_names, julia_struct_name)
                             blob_struct_sizes[julia_struct_name] = byte_size
                             blob_float_risk[julia_struct_name] = _float_risk
+                            blob_header_at = length(struct_chunks) + 1
                             push!(struct_chunks, """
                             # C struct: $struct_name ($member_count members, byte blob for ABI safety)
                             struct $julia_struct_name
@@ -2642,6 +2644,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             end
                         end
 
+                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
@@ -3825,10 +3828,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
 
             Wrapper for `$demangled`
 
-            # Arguments
-            $(join(arg_docs, "\n"))
-
-            # Returns
+            $(_arguments_doc(arg_docs))# Returns
             - `$doc_ret`"""
 
             # Add callback documentation if any

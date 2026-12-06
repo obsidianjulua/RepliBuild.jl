@@ -3706,6 +3706,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         member_count = length(members)
                         push!(blob_struct_names, julia_struct_name)
                         jl_layouts[julia_struct_name] = (byte_size, 1)
+                        blob_header_at = length(struct_chunks) + 1
                         push!(struct_chunks, """
                         # C++ struct: $struct_name ($member_count members, byte blob for ABI safety)
                         struct $julia_struct_name
@@ -3889,6 +3890,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                 end
                             end
                         end
+                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
@@ -5335,10 +5337,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
             Wrapper for `$demangled`$(_deleting_destructor_doc(mangled, julia_name, class_name in d0_only_classes))$(vtable_only ? _PURE_VIRTUAL_DOC : "")
 
-            # Arguments
-            $(join(arg_docs, "\n"))
-
-            # Returns
+            $(_arguments_doc(arg_docs))# Returns
             - `$doc_ret`"""
 
             # Add callback documentation if any
