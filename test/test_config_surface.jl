@@ -245,15 +245,20 @@ end
     @testset "both generators splice the preload ahead of the main dlopen" begin
         # Placement is the whole point: opened after the library, these resolve
         # nothing. Assert ordering in the generator source, since the snippet
-        # itself cannot know where it lands.
+        # itself cannot know where it lands. `__init__` is written from its
+        # steps in order (`_init_function`, 2026-12-06), and the preload is the
+        # first step of every variant.
         for gen in ("C/GeneratorC.jl", "Cpp/GeneratorCpp.jl")
             t = read(joinpath(SRC_ROOT, "Wrapper", gen), String)
             @test occursin("_preload_snippet = _extra_link_libs_snippet(config)", t)
-            n_init = length(collect(eachmatch(r"function __init__\(\)\n", t)))
-            n_pre  = length(collect(eachmatch(r"function __init__\(\)\n\$_preload_snippet", t)))
-            @test n_init > 0
+            @test !occursin("function __init__()", t)    # every variant is built by _init_function
+            n_init = length(collect(eachmatch(r"_init_function\(\[", t)))
+            n_pre  = length(collect(eachmatch(r"_init_function\(\[\s*_preload_snippet,", t)))
+            @test n_init == 3
             @test n_pre == n_init
         end
+        init = RepliBuild.Wrapper._init_function(["# preload\nopen_first()", "LIB_HANDLE[] = open_library()"])
+        @test findfirst("open_first()", init) < findfirst("open_library()", init)
     end
 
     @testset "[wrap] dag was removed and warns" begin
