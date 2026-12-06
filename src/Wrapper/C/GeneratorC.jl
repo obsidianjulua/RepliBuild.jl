@@ -1412,7 +1412,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     _imported(k) = !_emits_type(k, get(dwarf_structs, k, nothing))
     imported_jl_names = Set{String}(_imported_type_names(dwarf_structs, _sanitize_c_type_name))
     # `__init__` checks the owners' manifests when there are any.
-    _imports_init = isempty(imported_jl_names) ? "" : "\n            _check_type_imports()"
+    _imports_init = isempty(imported_jl_names) ? "" : "\n_check_type_imports()"
 
     # Every record and enum is declared under `_sanitize_c_type_name` of its C
     # name, so a signature must spell it the same way. The metadata spells it
@@ -1775,6 +1775,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     union!(dwarf_defined_names, (_sanitize_c_type_name(n) for n in enum_names))
 
     if !isempty(all_forward_decls)
+        # The banner is taken back below when every candidate is filtered out.
+        forward_banner_at = length(struct_chunks) + 1
         push!(struct_chunks, """
         # =============================================================================
         # Forward Declarations (Opaque + Ptr-referenced types)
@@ -1809,6 +1811,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             push!(struct_chunks, "struct $s_name end\n")
         end
         push!(struct_chunks, "\n")
+        length(struct_chunks) == forward_banner_at + 1 &&
+            deleteat!(struct_chunks, forward_banner_at:length(struct_chunks))
     end
 
     if !isempty(struct_types)
@@ -2639,7 +2643,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                         end
 
                         if !isempty(_accessor_branches)
-                            accessor_code = join(_accessor_branches, "\n")
+                            # Each branch is column-0 text; indented here to sit
+                            # in the function body (whitespace only).
+                            accessor_code = replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")
                             push!(struct_chunks, """
                             function Base.getproperty(x::$julia_struct_name, s::Symbol)
                                 s === :_data && return getfield(x, :_data)
@@ -4022,7 +4028,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 ptr_name = "__ptr_$(arg_name)"
                 push!(llvmcall_arg_names, ptr_name)
                 push!(llvmcall_ref_args, arg_name)
-                push!(llvmcall_conversion_lines, "        $ptr_name = Base.unsafe_convert(Ptr{$inner_type}, $arg_name)")
+                push!(llvmcall_conversion_lines, "$ptr_name = Base.unsafe_convert(Ptr{$inner_type}, $arg_name)")
             elseif m_ptr !== nothing
                 # Ptr{T} params: the Julia signature is relaxed to ::Any,
                 # so callers may pass Ref{T} or Vector{T}. ccall auto-converts
@@ -4033,8 +4039,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 cc_name = "__cc_$(arg_name)"
                 push!(llvmcall_arg_names, ptr_name)
                 push!(llvmcall_ref_args, cc_name)  # preserve cconvert result (holds the GC root)
-                push!(llvmcall_conversion_lines, "        $cc_name = Base.cconvert($pt, $arg_name)")
-                push!(llvmcall_conversion_lines, "        $ptr_name = Base.unsafe_convert($pt, $cc_name)")
+                push!(llvmcall_conversion_lines, "$cc_name = Base.cconvert($pt, $arg_name)")
+                push!(llvmcall_conversion_lines, "$ptr_name = Base.unsafe_convert($pt, $cc_name)")
             else
                 push!(llvmcall_param_types, pt)
                 push!(llvmcall_arg_names, arg_name)
@@ -4528,9 +4534,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # Unbuffer C stdout so printf output is visible in the Julia REPL.
     # Must be in __init__ (not module body) for precompilation safety.
     # Build-identity check, shared by every __init__ variant below.
-    _identity_snippet = """
-            _check_build_identity()$(_imports_init)
-    """
+    _identity_snippet = "_check_build_identity()" * _imports_init
 
     # Pre-load [ingest] extra_link_libs. Must precede every dlopen below,
     # so it is spliced at the TOP of each __init__ variant, not appended
@@ -4562,15 +4566,19 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 @debug "could not unbuffer the C runtime's stdout" exception=e
             end"""
 
-    # Generate initialization block
+    # Generate initialization block. `__init__` is written from its steps at
+    # one indentation (`_init_function`); a template would leave each
+    # interpolated snippet at its own column.
     init_block = if config.compile.aot_thunks
         """
         # Library handles for manual management if needed
         const LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
         const THUNKS_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 
-        function __init__()
-$_preload_snippet            # Load main library explicitly to ensure symbols are available
+        """ * _init_function([
+            _preload_snippet,
+            """
+            # Load main library explicitly to ensure symbols are available
             LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
 
             # Load AOT thunks library if it was successfully generated
@@ -4582,29 +4590,32 @@ $_preload_snippet            # Load main library explicitly to ensure symbols ar
             elseif $requires_jit
                 @warn "AOT Thunks library not found, but advanced FFI features are required. These features will fail at runtime."
             end
-        $_identity_snippet$_setvbuf_snippet
-        end
-        """
+            """,
+            _identity_snippet,
+            _setvbuf_snippet]) * "\n"
     else
         if requires_jit
-            """
-            function __init__()
-$_preload_snippet                # Initialize the global JIT context with this library's vtables
+            _init_function([
+                _preload_snippet,
+                """
+                # Initialize the global JIT context with this library's vtables
                 RepliBuild.JITManager.initialize_global_jit(LIBRARY_PATH)
-            $_identity_snippet$_setvbuf_snippet
-            end
-            """
+                """,
+                _identity_snippet,
+                _setvbuf_snippet]) * "\n"
         else
             """
             # Library handle for manual management if needed
             const LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 
-            function __init__()
-$_preload_snippet                # Load library explicitly to ensure symbols are available
+            """ * _init_function([
+                _preload_snippet,
+                """
+                # Load library explicitly to ensure symbols are available
                 LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
-            $_identity_snippet$_setvbuf_snippet
-            end
-            """
+                """,
+                _identity_snippet,
+                _setvbuf_snippet]) * "\n"
         end
     end
 

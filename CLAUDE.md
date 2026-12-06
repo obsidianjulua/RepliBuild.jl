@@ -1922,6 +1922,15 @@ the test named when you touch the area.
   `module 3x` parses as a module named `3`, so `_assert_wrapper_parses` also
   requires the module name to be a Symbol, and `get_module_name` never starts
   one with a digit (abi_fuzz M1).
+- **A template change that is meant to be whitespace only is shown so on
+  regenerated wrappers**: the parsed text with every line number removed,
+  `remove_linenums!` AND the one each macro call (`@doc`, `GC.@preserve`)
+  keeps as its second argument, is equal before and after. Comments do not
+  reach the parse; a docstring does, so a docstring change is not formatting.
+  `__init__` is written from its steps through `_init_function` (both
+  generators), never by interpolating snippets into a template at their own
+  columns; a snippet spliced into a body is brought to column 0 first
+  (`_column0`) and indented there. (`test_wrapper_text_layout.jl`.)
 
 - **Every top-level name a wrapper binds from a library identifier passes the
   name screen** (2026-11-18, `Wrapper/NameScreen.jl`). It asks Julia

@@ -2786,6 +2786,44 @@ function _link_dir_preload_snippet(config)
 end
 
 """
+    _column0(s) -> String
+
+`s` with the indentation its non-blank lines share taken off, its blank lines
+emptied and no trailing newline: a snippet ready to be indented where it goes.
+"""
+function _column0(s::AbstractString)::String
+    lines = split(chomp(String(s)), '\n')
+    ind = typemax(Int)
+    for l in lines
+        isempty(strip(l)) && continue
+        ind = min(ind, length(l) - length(lstrip(l, ' ')))
+    end
+    ind == typemax(Int) && return ""
+    return join((isempty(strip(l)) ? "" : String(l[(ind + 1):end]) for l in lines), "\n")
+end
+
+"""
+    _init_function(steps) -> String
+
+The text of a wrapper's `__init__` from its steps, in order: each step is
+brought to column 0 (`_column0`) and indented four spaces under
+`function __init__()`, and an empty step is left out. Both generators write
+`__init__` this way. The steps used to be interpolated into one triple-quoted
+template at three different columns, so one function had four indentation
+levels and its last line left trailing spaces that the next section's banner
+was written after (the lua and cjson audits, 2026-12-05). Whitespace only:
+the parsed code is the same.
+"""
+function _init_function(steps)::String
+    body = String[]
+    for step in steps
+        t = _column0(step)
+        isempty(t) || push!(body, replace(t, r"^(?=.)"m => "    "))
+    end
+    return "function __init__()\n" * join(body, "\n") * "\nend\n"
+end
+
+"""
     _aot_fptr_const_name!(taken, mangled) -> String
 
 Name the wrapper constant holding `mangled`'s resolved AOT thunk address.
