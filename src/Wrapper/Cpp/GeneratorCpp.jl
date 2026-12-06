@@ -770,7 +770,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   string_param = _ -> false, object_address = _ -> false,
                                   value_ref_bytes = (_, _) -> 0, owned_value = (_, _) -> false,
                                   owned_ref = _ -> false, owned_class_ref = _ -> false,
-                                  function_param = (_, _) -> nothing)
+                                  function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false)
     groups = Dict{String,Vector{Tuple{String,Vector{String}}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
@@ -800,6 +800,14 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         # loop, so a `const char*` sibling is another kind and its own method.
         kinds = [string_param(String(get(raw[i], "c_type", ""))) ? _STD_STRING_PARAM :
                  _relaxed_param_kind(ctypes[i], bound) for i in eachindex(ctypes)]
+        # A view of characters a Julia string is taken for (`_view_param_plan`)
+        # is what it was or a string, here as in the loop (`_view_param_spelling`).
+        for i in eachindex(ctypes)
+            c = String(get(raw[i], "c_type", ""))
+            string_param(c) && continue
+            view_param(mangled, i, ccall_param_type(String(get(raw[i], "julia_type", "Any")), c), c) &&
+                (kinds[i] = _view_param_spelling(kinds[i]))
+        end
         # A `std::function` parameter a Julia function is taken for
         # (`_std_function_plan`) is `::Any` here as in the loop, and where the
         # set disagrees on it, the spelling the loop gives it there.
@@ -840,6 +848,55 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         end
     end
     return strict
+end
+
+"""
+    _text_overload_positions(functions, ccall_param_type, takes_text) -> Dict{String,Set{Int}}
+
+For each mangled symbol, the positions in `func["parameters"]` where another
+C++ function of the same Julia name and as many parameters ALSO takes text
+(`takes_text(c_type, ccall type)`: a `const char*`, a `std::string` the
+wrapper builds, a view of characters). A receiver the metadata lists is not
+counted, so a member whose `this` DWARF gave lines up with one whose `this`
+the loop injects.
+
+A view of characters takes no Julia string at such a position
+(`_view_param_plan` is not asked there): the string goes where it went before
+there were views, to the `const char*` or the `std::string`. Two methods that
+each took any string at one position would be ambiguous for a `String`, and
+pugixml's `append_child(const char*)`, already told apart from
+`append_child(xml_node_type)` by a spelling that names `AbstractString`, was
+exactly that beside `append_child(std::string_view)` (2026-12-05).
+"""
+function _text_overload_positions(functions, ccall_param_type, takes_text)
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Bool}}}}()
+    for func in functions
+        get(func, "is_vararg", false) == true && continue
+        raw = get(func, "parameters", Any[])
+        func_name = String(get(func, "name", ""))
+        mangled = String(get(func, "mangled", func_name))
+        class_name = String(get(func, "class", ""))
+        jname = get(func, "is_method", false) == true && !isempty(class_name) ? "$(class_name)_$(func_name)" : func_name
+        jname = _julia_function_name(jname, mangled)
+        skip = (!isempty(raw) && get(raw[1], "name", "") == "this") ? 1 : 0
+        text = Bool[takes_text(String(get(p, "c_type", "")),
+                               ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", ""))))
+                    for p in raw[skip+1:end]]
+        push!(get!(() -> Tuple{String,Int,Vector{Bool}}[], groups, (jname, length(text))), (mangled, skip, text))
+    end
+    out = Dict{String,Set{Int}}()
+    for key in sort!(collect(keys(groups)))
+        members = groups[key]
+        length(unique(first.(members))) >= 2 || continue
+        for j in 1:key[2]
+            # ...counted by symbol: one function listed twice is one.
+            length(unique(m[1] for m in members if m[3][j])) >= 2 || continue
+            for (mangled, skip, text) in members
+                text[j] && push!(get!(() -> Set{Int}(), out, mangled), j + skip)
+            end
+        end
+    end
+    return out
 end
 
 """
@@ -1128,8 +1185,15 @@ layout the build recorded (`record_abi`'s `string_layout`) and the
 complete-object destructor's symbol (`D1`, from the declared `D4`); else the
 reason it keeps the stand-in, which the wrapper writes beside the call, naming
 the type (the coverage tool attributes stand-ins by that text).
+
+A string with an allocator of its own (no constructor recorded for it,
+`_string_param_plan`) is ended by the function the build compiled for the type
+(`own_types`, `end_symbol`) where there is one: its destructor is an inline
+instantiation the library need not export under any name (clang calls the
+base-object `D2` and emits no `D1`), where the standard string's is the C++
+runtime's own symbol.
 """
-function _string_return_plan(c_ret::AbstractString, record_abi)
+function _string_return_plan(c_ret::AbstractString, record_abi; own_types = _NO_STRING_OWN)
     t = JLCSIRGenerator.FunctionGen._strip_top_cv(String(c_ret))
     key = nothing
     for cand in JLCSIRGenerator.FunctionGen._scope_suffixes(t)
@@ -1145,6 +1209,11 @@ function _string_return_plan(c_ret::AbstractString, record_abi)
                "rebuild the package (delete .replibuild_cache/project_hash) to record the string's layout"
     r = StdStrings.string_reader(layout)
     r isa String && return "std::string `$key` returned as its raw bytes: $r"
+    if haskey(layout, "constructor") && !(layout["constructor"] isa AbstractString)
+        own = get(own_types, key, nothing)
+        ender = own isa AbstractDict ? get(own, "end_symbol", nothing) : nothing
+        ender isa AbstractString && return (r, String(ender))
+    end
     d = get(layout, "destructor", nothing)
     d isa AbstractString ||
         return "std::string `$key` returned as its raw bytes: the DWARF declares no destructor for it"
@@ -1245,13 +1314,27 @@ function _string_param_plan(c_type::AbstractString, record_abi; own_types = _NO_
         return "std::string `$key` takes its byte stand-in: the metadata predates the recorded constructor; " *
                "rebuild the package (delete .replibuild_cache/project_hash)"
     ctor = get(layout, "constructor", nothing)
-    ctor isa AbstractString ||
+    bytes = try FG._parse_byte_size(string(get(facts, "byte_size", "0"))) catch; 0 end
+    if !(ctor isa AbstractString)
+        # No constructor the wrapper could call by its symbol: a string with
+        # an allocator of its own, whose constructor takes that allocator
+        # (never a stand-in for it). The build compiled a function that
+        # builds one, the allocator made by C++ (`OwnershipUnit.string_keys`),
+        # and the row's own function ends it: neither needs a symbol the
+        # library may not export.
+        own = get(own_types, key, nothing)
+        builder = own isa AbstractDict ? get(own, "string_symbol", nothing) : nothing
+        ender = own isa AbstractDict ? get(own, "end_symbol", nothing) : nothing
+        (builder isa AbstractString && ender isa AbstractString && bytes > 0) &&
+            return (key, bytes, String(builder), nothing, String(ender))
+        why = get(own_skipped, key, nothing)
         return "std::string `$key` takes its byte stand-in: the DWARF declares no constructor from a " *
-               "`const char*` and a length for it"
+               "`const char*` and a length for it" *
+               (why === nothing ? "" : ", and the build could not compile a function that builds one: $why")
+    end
     d = get(layout, "destructor", nothing)
     d isa AbstractString ||
         return "std::string `$key` takes its byte stand-in: the DWARF declares no destructor for it"
-    bytes = try FG._parse_byte_size(string(get(facts, "byte_size", "0"))) catch; 0 end
     bytes > 0 || return "std::string `$key` takes its byte stand-in: the metadata records no size for it"
     dtor = replace(String(d), r"D[24]Ev$" => "D1Ev")
     # No image the wrapper can reach exports the constructor (the build asked,
@@ -1272,6 +1355,136 @@ function _string_param_plan(c_type::AbstractString, record_abi; own_types = _NO_
 end
 
 const _NO_STRING_OWN = Dict{String,Any}()
+
+"""
+    _view_param_plan(c_type, ctype, structs, record_abi; own_views, bound) -> nothing | NamedTuple
+
+What a parameter of C type `c_type` does with a Julia string where C++ takes
+a view of characters (`std::string_view`, a library's own) by value or by
+`const&`: `(key, size, symbol, byref)` when the build's compiler said the type
+is one and compiled the function that builds it (the metadata's `ownership`,
+`views`, filed under `FunctionGen.text_view_key`), `nothing` otherwise, which
+leaves the position as it was. The name only nominates a type; the entry is
+the compiler's answer.
+
+By value the wrapper passes a value of the position's own Julia type `ctype`,
+read from the bytes the library built (`StdStrings.view_value`), so that type
+has to be a struct this module emits (`bound`); by reference it passes the
+address of those bytes (`view_pointer`), and needs no type at all.
+"""
+function _view_param_plan(c_type::AbstractString, ctype::AbstractString, structs, record_abi;
+                          own_views = _NO_STRING_OWN, bound = _ -> false)
+    isempty(own_views) && return nothing
+    key = JLCSIRGenerator.FunctionGen.text_view_key(c_type, structs, record_abi)
+    key === nothing && return nothing
+    view = get(own_views, key, nothing)
+    view isa AbstractDict || return nothing
+    sym = get(view, "symbol", nothing)
+    size = get(view, "size", nothing)
+    (sym isa AbstractString && size isa Integer && size > 0) || return nothing
+    byref = endswith(strip(String(c_type)), "&")
+    if !byref
+        # A struct of this module with the record's layout, of the size the
+        # compiler gave the type: a placeholder has no bytes to be.
+        t = String(ctype)
+        (occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", t) && !(t in _INTEGER_CTYPES) && t != "Any" && bound(t)) || return nothing
+        def = get(structs, key, nothing)
+        (def isa AbstractDict && JLCSIRGenerator.FunctionGen._parse_num(get(def, "byte_size", nothing)) == size) || return nothing
+    end
+    return (key = String(key), size = Int(size), symbol = String(sym), byref = byref)
+end
+
+"""
+The Julia type a position takes once it also takes a string for a view of
+characters (`_view_param_plan`): what it took, or a string. `Any` stays `Any`.
+The function loop and the overload prediction both spell it through this.
+"""
+_view_param_spelling(spelled::AbstractString) =
+    spelled == "Any" ? "Any" : "Union{AbstractString, $(spelled)}"
+
+"""
+    _string_ref_return_plan(c_ret, record_abi) -> nothing | StdStrings.Reader
+
+How a `const std::basic_string<char, …>&` a function returns is read into a
+`String`: the reader for the layout the build recorded (`record_abi`'s
+`string_layout`), any allocator, since only the characters and their count
+are read and nothing is built or ended. `nothing` for anything else, which
+keeps the address: a reference that is not `const` (the caller may mean to
+write through it), a pointer (it may be null, and may be an array), a wide
+string, a layout `StdStrings` does not decode, metadata from before the
+layout was recorded.
+
+The string is read where it is, while the call's result is still good: a
+reference to a member or a static outlives the call, and the `String` is a
+copy that no later change reaches. The address stays available under
+`<name>_ptr`, as for a `char*` return.
+"""
+function _string_ref_return_plan(c_ret::AbstractString, record_abi)
+    FG = JLCSIRGenerator.FunctionGen
+    t = strip(String(c_ret))
+    (endswith(t, "&") && !endswith(t, "&&")) || return nothing
+    core = strip(t[1:prevind(t, end)])
+    (occursin(r"^const\s", core) || occursin(r"\sconst$", core)) || return nothing
+    core = FG._strip_top_cv(core)
+    occursin(r"[*&(\[]", FG._outside_template_args(core)) && return nothing
+    for cand in FG._scope_suffixes(core)
+        (startswith(cand, "basic_string<") && haskey(record_abi, cand)) || continue
+        entry = record_abi[cand]
+        entry isa AbstractDict || return nothing
+        layout = get(entry, "string_layout", nothing)
+        layout isa AbstractDict || return nothing
+        r = StdStrings.string_reader(layout)
+        return r isa StdStrings.Reader ? r : nothing
+    end
+    return nothing
+end
+
+"""
+    _string_ref_wrapper_pair(julia_name, param_sig, head, call, reader; doc_comment) -> String
+
+The two functions for a `const std::string&` return (`_string_ref_return_plan`):
+`<name>`, which reads the string the reference names into a `String`, and
+`<name>_ptr`, which returns the address as the function always did. `head` is
+what a body opens with (the tier's comment, the argument setup) and `call` the
+expression that makes the call and gives the address.
+
+With `with_ptr = false` only `<name>` is written, and a comment says why: the
+library has a function whose wrapper is named `<name>_ptr` already, and two
+definitions of one method are a wrapper that does not load.
+"""
+function _string_ref_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
+                                  call::AbstractString, reader; doc_comment::AbstractString = "",
+                                  with_ptr::Bool = true)::String
+    with_ptr || return """
+    $doc_comment
+    function $julia_name($param_sig)::String
+        # The address of this std::string is not offered as `$(julia_name)_ptr`: the library has a function of that name.
+    $(head)ptr = Base.convert(Ptr{Cvoid}, $call)
+        ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a std::string was expected.")))
+        return RepliBuild.StdStrings.read_string(ptr, $(_reader_literal(reader)))
+    end
+
+    """
+    return """
+    $doc_comment
+    function $julia_name($param_sig)::String
+    $(head)ptr = Base.convert(Ptr{Cvoid}, $call)
+        ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a std::string was expected.")))
+        return RepliBuild.StdStrings.read_string(ptr, $(_reader_literal(reader)))
+    end
+
+    \"\"\"
+        $(julia_name)_ptr($param_sig) -> Ptr{Cvoid}
+
+    The address of the `std::string` `$julia_name` reads: the library's own
+    object, not a copy. It is good for as long as the library keeps the object.
+    \"\"\"
+    function $(julia_name)_ptr($param_sig)
+    $(head)return $call
+    end
+
+    """
+end
 
 # The complete-object constructor (`C1`) for a constructor the DWARF spelled
 # unified (`C4`) or as the base-object variant (`C2`), ABI tags kept: the
@@ -1810,6 +2023,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     own_types = let o = get(metadata, "ownership", nothing)
         t = o isa AbstractDict ? get(o, "types", nothing) : nothing
         t isa AbstractDict ? t : Dict{String,Any}()
+    end
+    # The types the build's compiler said are views of characters, with the
+    # function that builds one (`_view_param_plan`).
+    own_views = let o = get(metadata, "ownership", nothing)
+        v = o isa AbstractDict ? get(o, "views", nothing) : nothing
+        v isa AbstractDict ? v : Dict{String,Any}()
     end
     # Whether the build asked at all, and why it has no answer for a type
     # (`skipped`): what a wrapper says beside a return it cannot hold.
@@ -4653,18 +4872,45 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     end
     # The pure virtual member functions refused at emission, for the report.
     vtable_refusals = String[]
+    # Every name a function of the library is wrapped under, as the loop
+    # derives it: a `<name>_ptr` sibling the generator adds must not be one
+    # (`_string_ref_wrapper_pair`).
+    library_function_names = Set{String}()
+    for f in functions
+        n = String(get(f, "name", ""))
+        c = String(get(f, "class", ""))
+        push!(library_function_names,
+              _julia_function_name(get(f, "is_method", false) == true && !isempty(c) ? "$(c)_$(n)" : n,
+                                   String(get(f, "mangled", n))))
+    end
+    # The functions the loop emits, as the overload questions see them.
+    dispatch_functions = Any[_declared_structor(f) for f in functions
+                             if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
+                                !(String(get(f, "mangled", "")) in structor_skipped)]
+    # Where another overload of a name takes text at the same position, a
+    # view takes no string there (`_text_overload_positions`).
+    text_overloads = isempty(own_views) ? Dict{String,Set{Int}}() :
+        _text_overload_positions(dispatch_functions, _ccall_param_type,
+            (c, ct) -> (_points_to_plain_char(c) && !_points_to_writable_char(c)) ||
+                       _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple ||
+                       (_function_param(c) === nothing &&
+                        _view_param_plan(c, ct, dwarf_structs, record_abi; own_views, bound = _sig_type_bound) !== nothing))
+    # A parameter that takes a Julia string as a view of characters, asked the
+    # same way by the routing, the overload prediction and the loop: by the
+    # function's symbol and the parameter's place in its metadata.
+    _view_plan(mangled, raw_i, c, ct) =
+        raw_i in get(text_overloads, String(mangled), _NO_POSITIONS) ? nothing :
+        _view_param_plan(c, ct, dwarf_structs, record_abi; own_views, bound = _sig_type_bound)
     strict_int_positions = _integer_width_overloads(
-        Any[_declared_structor(f) for f in functions
-            if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
-               !(String(get(f, "mangled", "")) in structor_skipped)],
-        struct_types, _ccall_param_type;
+        dispatch_functions, struct_types, _ccall_param_type;
         bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
         string_param = c -> _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple,
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
         value_ref_bytes = (ct, c) -> _value_ref_bytes(ct, c, placeholder_struct_names, record_abi),
         owned_value = _owned_value, owned_ref = _owned_ref, owned_class_ref = _owned_class_ref,
         function_param = (_, c) -> (fp = _function_param(c);
-                                    fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)))
+                                    fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)),
+        view_param = (m, i, ct, c) -> _function_param(c) === nothing && _view_plan(m, i, c, ct) !== nothing)
 
     # What a pointer or reference return may be typed with (`_typed_pointer_return`).
     typed_return_names = _typed_return_names(join(struct_chunks))
@@ -4711,6 +4957,14 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # before the call and ended after it in the Tier 2 body, like a string.
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(p -> _function_param(String(get(p, "c_type", ""))) !== nothing, func["parameters"])
+        # So is a view of characters built from a Julia string
+        # (`_view_param_plan`), and a `const std::string&` return is read in
+        # that body (`_string_ref_return_plan`): one body for each.
+        use_mlir_dispatch = use_mlir_dispatch ||
+                            any(((pi, p),) -> _view_plan(mangled, pi, String(get(p, "c_type", "")),
+                                                         _ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")))) !== nothing,
+                                enumerate(func["parameters"])) ||
+                            _string_ref_return_plan(String(get(get(func, "return_type", Dict()), "c_type", "void")), record_abi) !== nothing
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -4901,6 +5155,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         value_ref_params = Bool[]                 # per parameter: also takes a `Ref` of a value's bytes (`_value_ref_bytes`)
         own_plans = Any[]                         # per parameter: nothing, or (:address | :lend, kind) for a by-value object
         function_params = Any[]                   # per parameter: nothing, or the plan of a `std::function` a Julia function is taken for
+        view_plans = Any[]                        # per parameter: nothing, or the plan of a view of characters a string is taken for (`_view_param_plan`)
 
         # The types this module emits that the function's own signature
         # names: its body is written with them (`pointer_arg(Ptr{state}, …)`,
@@ -4961,6 +5216,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # existing one as the position always did.
             fparam = _function_param(String(get(param, "c_type", "")))
             push!(function_params, fparam)
+            # A view of characters (`std::string_view`, a library's own) by
+            # value or by `const&`: a Julia string too, built into a view for
+            # the length of the call (`_view_param_plan`).
+            vplan = (splan isa Tuple || fparam !== nothing) ? nothing :
+                    _view_plan(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type)
+            push!(view_plans, vplan)
             let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
                 push!(own_plans,
@@ -4973,12 +5234,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                            owned_value = _owned_value(actual_c_type, String(get(param, "c_type", ""))),
                                            owned_ref = value_ref_bytes > 0 && _owned_ref(String(get(param, "c_type", ""))),
                                            owned_class_ref = _owned_class_ref(actual_c_type))
-            push!(julia_param_types,
-                  splan isa Tuple ? _STD_STRING_PARAM :
-                  fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
-                  strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
-                                                  owners = _sig_owners, is_enum = _sig_is_enum) :
-                           _relaxed_param_kind(sig_c_type, _sig_type_bound))
+            let spelled = splan isa Tuple ? _STD_STRING_PARAM :
+                          fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
+                          strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
+                                                          owners = _sig_owners, is_enum = _sig_is_enum) :
+                                   _relaxed_param_kind(sig_c_type, _sig_type_bound)
+                push!(julia_param_types, vplan === nothing ? spelled : _view_param_spelling(spelled))
+            end
             push!(needs_conversion, actual_c_type in _INTEGER_CTYPES)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
             # What the Tier 2 body converts a pointer argument to. A `std::string`
@@ -5272,12 +5534,31 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 invoke_names[fi] = "$sym.ptr"
                 invoke_pointer_types[fi] = nothing
             end
+            # A view of characters (`view_plans`): `_rb_tN` is the view built
+            # from a Julia string (`StdStrings.view_arg`), or the argument as
+            # it came. By reference the call is given its address, by value
+            # its bytes as the position's own type. It is held across the
+            # call, with the string it points into; there is nothing to end.
+            view_syms = String[]
+            for (ti, vplan) in enumerate(view_plans)
+                vplan === nothing && continue
+                sym = "_rb_t$(ti)"
+                push!(view_syms, sym)
+                string_setup *= "$sym = RepliBuild.StdStrings.view_arg($(param_names[ti]), $(vplan.size), LIBRARY_PATH, " *
+                                "$(repr(vplan.symbol)), $(repr(julia_name)))\n    "
+                invoke_names[ti] = vplan.byref ? "RepliBuild.StdStrings.view_pointer($sym)" :
+                                                 "RepliBuild.StdStrings.view_value($(param_types[ti]), $sym)"
+            end
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
-            _with_strings(call) = (isempty(string_syms) && isempty(own_syms) && isempty(fn_syms)) ? call :
-                "(try " * _checked("GC.@preserve $(join(vcat(string_syms, own_syms, fn_syms), " ")) $call") * " finally " *
-                join(vcat(["RepliBuild.StdStrings.release!($s)" for s in string_syms],
-                          ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms],
-                          ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms]), "; ") * " end)"
+            _with_strings(call) = begin
+                held = vcat(string_syms, own_syms, fn_syms, view_syms)
+                isempty(held) && return call
+                kept = _checked("GC.@preserve $(join(held, " ")) $call")
+                ends = vcat(["RepliBuild.StdStrings.release!($s)" for s in string_syms],
+                            ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms],
+                            ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms])
+                isempty(ends) ? "($kept)" : "(try " * kept * " finally " * join(ends, "; ") * " end)"
+            end
             invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,
                                                   emitted_enum_base, invoke_pointer_types), ", ")
             jit_ret_type = return_type["julia_type"]
@@ -5370,6 +5651,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             is_cstring_ret = !is_void_ret && jit_ret_type == "Cstring"
             cstring_free_sym = is_cstring_ret ?
                 get(config.wrap.cstring_owned, func_name, "") : ""
+            # A `const std::string&` return is read into a `String` where the
+            # library keeps it, with the address under `<name>_ptr`
+            # (`_string_ref_return_plan`): presented like a `char*` return.
+            string_ref_reader = (is_void_ret || is_cstring_ret) ? nothing :
+                                _string_ref_return_plan(String(jit_c_ret), record_abi)
+            string_ref_ptr = string_ref_reader !== nothing && !("$(julia_name)_ptr" in library_function_names)
 
             # A record C++ returns through a hidden pointer it constructs
             # into (`DW_CC_pass_by_reference`): the thunk builds it in the
@@ -5383,7 +5670,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # A `std::string` built there is read into a `String` and ended
             # (`_string_return_plan`, `StdStrings.take_string!`), or keeps
             # its bytes with the reason written beside the call.
-            string_plan = in_place ? _string_return_plan(jit_c_ret, record_abi) : nothing
+            string_plan = in_place ? _string_return_plan(jit_c_ret, record_abi; own_types) : nothing
             # An object that has to be ended (the build asked its compiler:
             # `_ownership_kind`) stays where C++ built it: the wrapper returns
             # the storage itself, a `CxxObjects.Owned`, whose finalizer runs
@@ -5487,6 +5774,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         _aot_head * "ptr = " * invoke_call,
                         _aot_head * "return " * invoke_call,
                         cstring_free_sym; doc_comment=doc_comment)
+                elseif string_ref_reader !== nothing
+                    func_def = _string_ref_wrapper_pair(julia_name, param_sig,
+                        "    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::string is read where the library keeps it\n    " *
+                        string_setup, invoke_call, string_ref_reader; doc_comment=doc_comment,
+                        with_ptr=string_ref_ptr)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -5528,6 +5820,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         _jit_head * "ptr = " * invoke_call,
                         _jit_head * "return " * invoke_call,
                         cstring_free_sym; doc_comment=doc_comment)
+                elseif string_ref_reader !== nothing
+                    func_def = _string_ref_wrapper_pair(julia_name, param_sig,
+                        "    # [Tier 2] Dispatch to MLIR JIT; the std::string is read where the library keeps it\n    " *
+                        string_setup, invoke_call, string_ref_reader; doc_comment=doc_comment,
+                        with_ptr=string_ref_ptr)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -5549,7 +5846,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
             push!(func_chunks, func_def)
             push!(exports, julia_name)
-            is_cstring_ret && push!(exports, "$(julia_name)_ptr")
+            (is_cstring_ret || (string_ref_reader !== nothing && string_ref_ptr)) && push!(exports, "$(julia_name)_ptr")
             # A function with C linkage keeps its `<f>_safe` on this path. It
             # had one while every unmangled name took ccall, and an `extern "C"`
             # factory calls `new`, so it is never proven `nounwind`

@@ -300,13 +300,21 @@ if MLIR_AVAILABLE
         # record is found by what it is, and built by field type.
         svk = only(k for k in keys(meta["struct_definitions"]) if startswith(k, "basic_string_view<char, "))
         @test get(meta["struct_definitions"][svk], "toolchain", false) == true
-        SV = only(methods(StressTest.geom_name_length)).sig.parameters[2]
+        # Since 2026-12-05 the parameter also takes a Julia string, so the
+        # signature names the struct or a string: the struct is the one of
+        # the two that is a concrete record.
+        P = only(methods(StressTest.geom_name_length)).sig.parameters[2]
+        SV = only(T for T in Base.uniontypes(P) if T isa DataType && isconcretetype(T))
         @test fieldcount(SV) == 2 && count(T -> T <: Ptr, fieldtypes(SV)) == 1
         name = "hello"
         GC.@preserve name begin
             sv = SV((T <: Ptr ? T(pointer(name)) : T(sizeof(name)) for T in fieldtypes(SV))...)
             @test StressTest.geom_name_length(sv) == 5
         end
+        # ...and the string itself: a view over its bytes for the call, a NUL
+        # inside included.
+        @test StressTest.geom_name_length("hello") == 5
+        @test StressTest.geom_name_length("a\0b") == 3
 
         # DW_CC_pass_by_reference: returned through an sret slot the thunk owns.
         @test meta["record_abi"]["Ticket"]["pass"] == "reference"

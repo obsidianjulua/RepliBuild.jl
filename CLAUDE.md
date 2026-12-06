@@ -2416,6 +2416,84 @@ the test named when you touch the area.
 
   (`test_string_members.jl`, devtests `test_string_members_live.jl` on
   `test/string_members_test`.)
+- **A view of characters is known by what it has, and the build's compiler
+  builds it** (2026-12-05). A parameter by value or by `const&` whose type
+  is one takes a Julia string: `std::string_view`, fmt's
+  `basic_string_view<char>`, a library's own.
+  - **A name only nominates.** `FunctionGen.text_view_key` picks the types
+    worth asking about: `basic_string_view<char, …>` by name (a toolchain
+    record has no member rows here), and a record whose own declarations in
+    `record_abi` have a public constructor from `(const char*, size_t)` and
+    public `data()` and `size()`. Step 4d gives each a `view` row
+    (`OwnershipUnit.VIEW_PREAMBLE`), and the compiler states in an
+    instantiation's name (`view_facts`) whether the type is built from a
+    pointer and a count, gives them back as exactly `const char*` and a
+    size, and is trivially copyable and destructible. Only then is it in
+    the metadata's `ownership.views`, with `replibuild_own_view_<n>`, the
+    function that builds one. A class that owns its characters, a view of
+    `unsigned char` and a plain record of a pointer and a number all fail
+    it. A caller acts on the `views` entry, never on the key.
+  - **The view is over the Julia string's own bytes, for the call**
+    (`_view_param_plan`, `StdStrings.view_arg`, `TextView`): nothing is
+    copied, no NUL is needed and none is refused. The wrapper holds the view
+    and the string across the call (`GC.@preserve`), and there is nothing to
+    end. By reference the call is given the view's address
+    (`view_pointer`); by value its bytes read as the position's own struct
+    (`view_value`), so a by-value position needs that struct emitted at the
+    compiler's size. Anything that is no string passes as it always did.
+  - **One spelling for the signature**: `_view_param_spelling` (what the
+    position took, or a string) in the loop and in
+    `_integer_width_overloads`' prediction, through its `view_param`
+    predicate, which the routing asks too (`_view_plan`: by the function's
+    symbol and the parameter's place in its metadata).
+  - **A view takes no string where another overload of the name takes text
+    at that position** (`_text_overload_positions`: a `const char*`, a
+    `std::string` the wrapper builds, another view; same Julia name, same
+    number of parameters). The string goes where it went before there were
+    views, and the view keeps its struct. Two methods that each named
+    `AbstractString` at one position are ambiguous for a `String`: pugixml's
+    `append_child(const char*)` is told from `append_child(xml_node_type)`
+    by `_CHAR_POINTER_UNION`, and beside `append_child(std::string_view)`
+    every `append_child(node, "x")` became a `MethodError`. Found by calling
+    the rebuilt pugixml, not by any test of the change. **A position that
+    newly takes a Julia value is checked against the STRICT spelling of
+    every sibling overload, not only the relaxed one**, and on a Hub package
+    that has such overloads.
+  - A function with such a parameter takes its thunk even when `noexcept`,
+    like one taking a `std::string`: one body builds a view.
+  - `VIEW_PREAMBLE` is its own block, written only into a unit with a view
+    row, and includes `<cstddef>` alone (the rule for `PREAMBLE` and
+    `FN_PREAMBLE`).
+  - Metadata without `ownership.views` wraps as it did: a package gets this
+    on a rebuild.
+
+  (`test_text_views.jl`, devtests `test_text_views_live.jl` on
+  `test/text_views_test`, whose `Owner` and `Bytes` are the types that only
+  look like a view.)
+- **A string with an allocator of its own is built and ended by the build's
+  functions, never by a symbol** (2026-12-05). `_string_constructor`
+  recognises only the standard allocator, on purpose: the constructor takes
+  the allocator, and the wrapper's stand-in for one is a byte, which is
+  right for an empty class and wrong for any other. So where the layout has
+  `constructor: nothing`, `OwnershipUnit.string_keys` gives the type a
+  `string` row (the unit's `own_string<T>::from` makes the allocator in
+  C++), `_string_param_plan` builds through `string_symbol` and ends through
+  the row's `end_symbol`, and `_string_return_plan` ends a returned one the
+  same way. The destructor's own symbol is not asked for: it is an inline
+  instantiation, clang calls the base-object `D2` and emits no `D1`, and
+  `take_string!` then returned the bytes and freed nothing (found on the
+  fixture, 2026-12-05). The standard string keeps the C++ runtime's
+  constructor and destructor, and its wrappers do not move.
+- **A `const std::string&` return is a `String`, with the address under
+  `<name>_ptr`** (2026-12-05, `_string_ref_return_plan`,
+  `_string_ref_wrapper_pair`): read where the library keeps it, by the
+  reader the build recorded, any allocator. It is presented like a `char*`
+  return, and for the same reason: which tier makes the call does not decide
+  it, so such a function takes its thunk even when `noexcept`. The address,
+  as before: a reference that is not `const`, a pointer (it may be null, or
+  an array), a wide string, a layout `StdStrings` does not decode. Metadata
+  with `string_layout` gets this on a re-wrap, and a caller that used the
+  returned address now has a `String`.
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -4059,23 +4137,25 @@ DWARF-resolved destructors — **is** built.)
   section has the recipe). Not built: a `std::string` table without the
   instantiation TU (below). (A `std::string` returned by value is a `String`
   since 2026-11-13, above.)
-- `std::string`, what is left (2026-12-04, John's list; the Hub counts are
-  a scan of type spellings over the swept copy's metadata, approximate). A
+- Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
+  callback's own call, then members, then "Finish text": views, a string
+  with its own allocator, a `const std::string&` return, all built). A
   string member cannot be ASSIGNED from Julia. A string inside an
   `optional`, a `variant` or a `path` is not a direct member and is not
-  read, nor are the elements of a `std::vector<std::string>` (2 Hub
-  parameters). A `const std::string&` or `std::string*` RETURN is an untyped
-  pointer nothing reads (3, Jolt). A `std::string&` the function writes
-  takes only a `CppString` from `create_std_basic_string_char()`, which is
-  zeroed memory until the library fills it (24 parameters with
-  `std::string*`: Jolt 21, imgui 3). A `std::map<std::string, int>` made
-  from Julia takes no `String` key. A global `std::string` has only its
-  pointer accessor (0 in the Hub). **A string with its own allocator is a
-  `std::string` to no parameter or return rule** (Jolt's `JPH::String`:
-  none of its string parameters takes a Julia `String`; my reading of its
-  wrapper, not run): members of that type are read, since reading needs no
-  allocator. John's order so far: a callback's own call (#180), then
-  members.
+  read, nor are the elements of a `std::vector<std::string>`. A
+  `std::string*` return is an address nothing reads (it may be null or an
+  array). A `std::string&` the function writes takes only a `CppString`
+  from `create_std_basic_string_char()`, which is zeroed memory until the
+  library fills it. A `std::map<std::string, int>` made from Julia takes no
+  `String` key. A global `std::string` has only its pointer accessor. A
+  view a function RETURNS is still its struct (a pointer and a length the
+  caller reads by hand), and a view that is a member of a record is two
+  fields. A class that owns its text and is not a `std::basic_string` (a
+  library's own string class) is nominated, refused by the compiler, and
+  takes no Julia string: the same `(pointer, count)` builder and the row's
+  `end` function would carry it. The Hub's counts for all of these are in
+  `.claude/std-scan-2026-12-05/` of the main checkout (a scan of type
+  spellings, approximate).
 - Wide strings (`wchar_t`, `char16_t`, `char32_t`) are not decoded in either
   direction (2026-11-13): the caller chooses the transcoding. (`std::string`
   parameters take a Julia string since 2026-11-15, above.)
