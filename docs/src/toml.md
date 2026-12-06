@@ -410,9 +410,12 @@ Three rules:
 1. **List only the extra arguments.** The fixed ones (`L` and `fmt` here) are
    already known.
 2. **Use Julia's names for C types**, not C's: `Cint`, `Cuint`, `Clong`,
-   `Culong`, `Clonglong`, `Csize_t`, `Cdouble`, `Cfloat`, `Cstring`, `Cchar`,
-   `Bool`, the sized types (`Int32`, `UInt64`, `Float64`, …), and `Ptr{Name}`
-   for a pointer. This is the opposite of `[wrap.macros]`, which takes C types.
+   `Culong`, `Clonglong`, `Csize_t`, `Cdouble`, `Cstring`, the sized types
+   (`Int32`, `UInt64`, `Float64`, …), and `Ptr{Name}` for a pointer
+   (`Ptr{Cvoid}` for `%p`). A `float`, `char`, `short` or `bool` reaches the
+   function as a `double` or an `int`, so write `Cdouble` or `Cint` for it.
+   `Any` is refused. This is the opposite of `[wrap.macros]`, which takes C
+   types. [The full list](config.md#[wrap.varargs]) is in the reference.
 3. **It is a list of lists.** One combination with one argument is
    `[["Cint"]]`, not `["Cint"]`.
 

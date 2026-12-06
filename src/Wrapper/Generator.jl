@@ -349,8 +349,8 @@ return type in front of the argument tuple can itself contain commas
 The three eager forms the generators emit:
 
   * `ccall((:sym, LIB), R, (A, B), …)`
-  * `@ccall LIB.var"sym"(a::A, b::B; va::V)::R` — fixed arguments only; the
-    variadic ones are the user's own `[wrap.varargs]` declaration
+  * `@ccall LIB.var"sym"(a::A, b::B; va::V)::R` — the fixed arguments and the
+    variadic ones after `;` alike
   * `Base.llvmcall((ir, "sym"), R, Tuple{A, B}, …)` — Tier 1 slices
 """
 function _any_foreign_call_arguments(wrapper_content::AbstractString)
@@ -387,17 +387,22 @@ function _any_foreign_call_arguments(wrapper_content::AbstractString)
             call = x.args[end]
             call isa Expr && call.head === :(::) && (call = call.args[1])
             if call isa Expr && call.head === :call
-                # Fixed arguments only. The variadic ones (after `;`, an
-                # Expr(:parameters)) are not derived — they are exactly what the
-                # user declared in `[wrap.varargs]`, from an allowlist that
-                # includes `Any` on purpose: Hub lua passes a Julia object to
-                # `lua_pushfstring(L, "%p", …)` to format its address, and
-                # test_deep.jl checks that. The fixed arguments come from DWARF
-                # like every other parameter, so they are where an unresolved
-                # type can hide.
-                fixed = [a for a in call.args[2:end]
-                         if !(a isa Expr && a.head === :parameters)]
-                any(a -> a isa Expr && a.head === :(::) && is_any(a.args[end]), fixed) &&
+                # The fixed arguments and the variadic ones (after `;`, an
+                # Expr(:parameters)) alike. The variadic types are the recipe's
+                # own `[wrap.varargs]` lines, and `_validate_vararg_type` refuses
+                # `Any` there since 2026-12-06: it used to be allowed, and Hub
+                # lua's `lua_pushfstring_Any(L, "%p", Ptr{Cvoid}(0x1234))`
+                # printed the address of the box, never 0x1234. No exemption
+                # is left: an `Any` here is a bug wherever it came from.
+                args = Any[]
+                for a in call.args[2:end]
+                    if a isa Expr && a.head === :parameters
+                        append!(args, a.args)
+                    else
+                        push!(args, a)
+                    end
+                end
+                any(a -> a isa Expr && a.head === :(::) && is_any(a.args[end]), args) &&
                     push!(offenders, (fn, "@ccall"))
             end
         end
@@ -1875,7 +1880,7 @@ float varargs correctly when leftover AL happens to be nonzero.
 # neither the TOML entry nor the function. Validate here, at wrap time, with
 # an error that names both.
 const _VARARG_ALLOWED_TYPES = Set([
-    "Any", "Cstring", "Cwstring",
+    "Cstring", "Cwstring",
     "Cint", "Cuint",
     "Clong", "Culong", "Clonglong", "Culonglong",
     "Cintmax_t", "Cuintmax_t", "Csize_t", "Cssize_t", "Cptrdiff_t", "Cwchar_t",
@@ -1906,6 +1911,23 @@ const _VARARG_PROMOTED_TO = Dict(
 )
 
 function _validate_vararg_type(func_name::String, t::String)
+    # `Any` in a `@ccall` slot is not "whatever the caller passes": it passes
+    # the Julia object itself, its `jl_value_t*`. So the C function reads the
+    # address of the box, never the value: Hub lua's
+    # `lua_pushfstring_Any(L, "%p", Ptr{Cvoid}(0x1234))` printed a heap address
+    # with no error (audit, 2026-12-05). No value Julia holds crosses a variadic
+    # slot correctly that way, so it is refused, not deprecated.
+    if t == "Any"
+        error("""
+            RepliBuild: 'Any' cannot name a variadic argument in [wrap.varargs.$func_name].
+            A @ccall slot typed Any passes the Julia object's own address (a
+            jl_value_t*), not its value, so the call succeeds and the C function
+            reads the wrong thing. For a C pointer (`%p`, `void *`) use "Ptr{Cvoid}":
+                $func_name = [["Ptr{Cvoid}"]]
+            The overload still takes a Ptr, a Ref or an array, and passes the
+            address it holds.
+            """)
+    end
     if haskey(_VARARG_PROMOTED_TO, t)
         promoted = _VARARG_PROMOTED_TO[t]
         error("""
@@ -1940,7 +1962,6 @@ end
 function _vararg_sig_type(t::String)
     (t == "Cstring" || t == "Cwstring") && return "Union{AbstractString,$t}"
     startswith(t, "Ptr{") && return "Any"
-    t == "Any" && return "Any"
     t in ("Cdouble", "Float64") && return "Real"
     return "Integer"   # every remaining allowed type is an integer type
 end

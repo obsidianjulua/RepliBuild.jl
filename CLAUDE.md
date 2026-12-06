@@ -1515,9 +1515,14 @@ the test named when you touch the area.
 - **`Any` is never a foreign-call type**, in either position: as a return it
   dereferences an integer as a Julia object, and as an argument it passes the box
   (`jl_value_t*`) instead of the value. `_assert_no_any_ccall_return` and
-  `_assert_no_any_ccall_argument` refuse both. The one exemption is a variadic
-  `@ccall` argument, which is the user's explicit `[wrap.varargs]` declaration.
-  `::Any` in a Julia signature is normal. (`test_wrapper_type_bindings.jl`.)
+  `_assert_no_any_ccall_argument` refuse both. **There is no exemption**
+  (2026-12-06): a variadic `@ccall` argument was one, as the recipe's own
+  `[wrap.varargs]` line, and the Hub's lua listed `["Any"]` for
+  `lua_pushfstring`'s `%p`, which printed the box's address and never the
+  pointer. `_validate_vararg_type` refuses `Any` by name and says
+  `"Ptr{Cvoid}"`; a hard refusal, not a deprecation (a recipe with the line
+  does not wrap until it is changed). `::Any` in a Julia signature is normal.
+  (`test_wrapper_type_bindings.jl`, `test_varargs_any_refused.jl`.)
   On the Tier 2 path GeneratorCpp resolves an `Any` return through the
   cv-stripped C spelling (`FunctionGen._strip_top_cv`; DWARF spells
   `key_value_pair::key()`'s return `const basic_string_view<char>`), and a

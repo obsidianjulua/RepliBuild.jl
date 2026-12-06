@@ -80,6 +80,7 @@ const TESTS = TestFile[
     T("test_discover_without_llvm.jl", :unit, [:build]),
     T("test_user_messages.jl", :unit, [:build]),
     T("test_varargs_emission.jl", :unit, [:c]),
+    T("test_varargs_any_refused.jl", :unit, [:c, :cpp]),
     T("test_toml_preservation.jl", :unit, [:build]),
     T("test_compile_visibility.jl", :unit, [:build]),
     T("test_dwarf_version_flag.jl", :unit, [:build, :dwarf, :graph]),
