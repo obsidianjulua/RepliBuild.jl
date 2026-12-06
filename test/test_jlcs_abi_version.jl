@@ -47,7 +47,7 @@ end
     loc(source) = _AV.Location("/somewhere/libJLCS.so", source, "")
 
     # The same version, or a library that does not load (the loader's story).
-    for source in (:local, :artifact, :override)
+    for source in (:local, :jll, :artifact, :override)
         @test _AV.abi_problem(loc(source); got = want) === nothing
         @test _AV.abi_problem(loc(source); got = nothing) === nothing
     end
@@ -69,7 +69,12 @@ end
     # The fix depends on where the library came from.
     @test occursin("build.sh", _AV.abi_problem(loc(:local); got = 0))
     @test occursin("REPLIBUILD_JLCS=artifact", _AV.abi_problem(loc(:local); got = 0))
+    @test occursin("REPLIBUILD_JLCS=jll", _AV.abi_problem(loc(:local); got = 0))
     @test occursin("update RepliBuild", _AV.abi_problem(loc(:artifact); got = 0))
+    # A JLL is chosen by its version, so a library that disagrees with it is
+    # the JLL's fault: use the other prebuilt source, or build.
+    @test occursin("REPLIBUILD_JLCS=artifact", _AV.abi_problem(loc(:jll); got = want + 1))
+    @test occursin("build.sh", _AV.abi_problem(loc(:jll); got = want + 1))
     @test occursin("REPLIBUILD_JLCS names it", _AV.abi_problem(loc(:override); got = 0))
 
     # `expected` is the comparison's other side, not a constant inside it.

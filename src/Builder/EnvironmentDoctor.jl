@@ -471,23 +471,30 @@ function _check_libJLCS(llvm_version::AbstractString="")::ToolStatus
     lib_path = loc.path
     rebuild = jlcs_build_advice()
     if loc.source === :missing
-        pending = JLCSLibrary.artifact_hash() !== nothing && !isempty(loc.note)
+        pending = JLCSLibrary.prebuilt_for_host() && !isempty(loc.note)
         return ToolStatus("libJLCS", false, false, "", "", false,
             isempty(loc.note) ? "dialect not built" : "dialect not built; " * loc.note;
             section=SEC_CPP,
             advice=pending ? vcat(["The prebuilt library is fetched the first time Tier 2 is used."], rebuild) : rebuild)
     end
-    if loc.source === :artifact
+    if loc.source in (:jll, :artifact)
         # Self-contained: LLVM and MLIR are linked in, so there is no system
-        # LLVM for it to be stale against.
+        # LLVM for it to be stale against. The line names the source: the two
+        # are one build, and on a glibc Linux host one directory on disk.
+        from = if loc.source === :jll
+            v = JLCSLibrary.jll_version()
+            v === nothing ? "JLCS_jll" : "JLCS_jll v$v"
+        else
+            "JLCS artifact"
+        end
         h = Libdl.dlopen(lib_path, Libdl.RTLD_LAZY; throw_error=false)
         h === nothing && return ToolStatus("libJLCS", false, true, lib_path, "prebuilt", false,
-            "the prebuilt library does not load"; section=SEC_CPP, advice=rebuild)
+            "the prebuilt library ($from) does not load"; section=SEC_CPP, advice=rebuild)
         mismatch = JLCSLibrary.abi_problem(loc)
         mismatch === nothing || return ToolStatus("libJLCS", false, true, lib_path, "prebuilt", false,
-            "the prebuilt library is for another dialect ABI"; section=SEC_CPP, advice=[mismatch])
+            "the prebuilt library ($from) is for another dialect ABI"; section=SEC_CPP, advice=[mismatch])
         return ToolStatus("libJLCS", false, true, lib_path, "prebuilt", true,
-            "prebuilt (JLCS artifact, LLVM and MLIR linked in)"; section=SEC_CPP)
+            "prebuilt ($from, LLVM and MLIR linked in)"; section=SEC_CPP)
     end
     stamp = joinpath(dirname(lib_path), "jlcs_llvm_version")
     built = isfile(stamp) ? String(strip(read(stamp, String))) : ""
@@ -513,8 +520,9 @@ function _check_libJLCS(llvm_version::AbstractString="")::ToolStatus
     mismatch = JLCSLibrary.abi_problem(loc)
     mismatch === nothing || return ToolStatus("libJLCS", false, true, lib_path, built, false,
         "built for another dialect ABI"; section=SEC_CPP, advice=vcat([mismatch], rebuild))
+    from = loc.source === :override ? "the file REPLIBUILD_JLCS names" : "local build"
     ToolStatus("libJLCS", false, true, lib_path, built, true,
-        isempty(built) ? "dialect compiled" : "dialect compiled against LLVM $built"; section=SEC_CPP)
+        isempty(built) ? from : "$from, compiled against LLVM $built"; section=SEC_CPP)
 end
 
 # The MSYS2 command, shared with deps/build.jl.

@@ -461,15 +461,25 @@ If you are asked to work on it:
   the system compiler, and Julia's libstdc++ must not come first for it. A new
   tool is one `PROVIDERS` row.
 - `Builder/JLCSLibrary.jl` — where libJLCS is: a local build
-  (`src/mlir/build/`) wins, else the lazy `JLCS` artifact in `Artifacts.toml`
-  (LLVM and MLIR linked in; built by `deps/jlcs_jll/build_tarballs.jl`, entries
-  written by `write_artifacts_toml.jl`); `REPLIBUILD_JLCS` is `local`,
-  `artifact` or a path. Decided when the library is first needed, never at
+  (`src/mlir/build/`) wins, then the registered `JLCS_jll` (a `[deps]` entry,
+  Linux only) when its major version is `ABI_VERSION` and it has a library for
+  the host, then the lazy `JLCS` artifact in `Artifacts.toml` (LLVM and MLIR
+  linked in, like the JLL; built by `deps/jlcs_jll/build_tarballs.jl`, entries
+  written by `write_artifacts_toml.jl`); `REPLIBUILD_JLCS` is `local`, `jll`,
+  `artifact` or a path (2026-12-06). **A JLL of another dialect is passed
+  over by its version, never an error**: that is how an ABI-bump branch runs
+  on its own release while General has the old JLL. **`JLCS_jll` is never
+  `import`ed**: its `__init__` dlopens its library, so loading it would put a
+  libJLCS in every process that loads RepliBuild and a second copy beside a
+  local build. `jll_location` reads its `Artifacts.toml` where
+  `Base.locate_package` finds it; `deps/build.jl`'s `jll_library` is the same
+  reading. Decided when the library is first needed, never at
   precompile: `MLIRNative.libJLCS` is a `Libdl.LazyLibrary` for `ccall`, and
   **anything that needs the file as a path calls `MLIRNative.libJLCS_path()`**
   (`install = false` in a probe, which must not download). Splice the library
   into generated `ccall`s as `GlobalRef(MLIRNative, :libJLCS)`, never as a path.
-  (`test_jlcs_library.jl`, devtests `test_jlcs_artifact_live.jl`.)
+  (`test_jlcs_library.jl`, `test_deps_build_gate.jl`, devtests
+  `test_jlcs_artifact_live.jl`, which runs both prebuilt sources.)
   **The dialect has an ABI version, one integer in `src/mlir/ABI_VERSION`**:
   CMake compiles it into `jlcs_abi_version()` and `JLCSLibrary.ABI_VERSION`
   reads the same file, so a build from this checkout always agrees, and a
@@ -482,15 +492,19 @@ If you are asked to work on it:
   republished artifact and `Artifacts.toml`: a published library of the old
   number is refused from that commit on. **An ABI bump is published from its
   own branch, before the merge** (2026-11-20): the pkg suite's Linux cells
-  have no local build and load the published library, so the branch's CI is
-  red until its `Artifacts.toml` names a release of the new number. Build
-  the tarballs from the branch, publish them under a new tag
-  (`jlcs-v<VERSION>`), and commit the regenerated `Artifacts.toml` to the
-  branch; `main` keeps the release its own file names, so neither waits on
-  the other. `deps/jlcs_jll/README.md` has the
+  have no local build, pass over the registered `JLCS_jll` (the old number)
+  and load the published library, so the branch's CI is red until its
+  `Artifacts.toml` names a release of the new number. Build the tarballs from
+  the branch, publish them under a new tag (`jlcs-v<VERSION>`), and commit
+  the regenerated `Artifacts.toml` to the branch; `main` keeps the release
+  its own file names, so neither waits on the other. The branch leaves
+  `JLCS_jll`'s compat as it is. **After the merge, Yggdrasil gets the new
+  version, and once General has it a pull request moves `JLCS_jll`'s compat
+  to it**: until then Linux users of that RepliBuild load the artifact.
+  `deps/jlcs_jll/README.md` has the
   publishing and Yggdrasil steps; `yggdrasil/build_tarballs.jl` is the same
-  build as the local recipe from the dialect's release tag, and is the recipe
-  open as JuliaPackaging/Yggdrasil#15725. It is written to Yggdrasil's rules
+  build as the local recipe from the dialect's release tag, and is the
+  recipe merged as JuliaPackaging/Yggdrasil#15725. It is written to Yggdrasil's rules
   (its `AGENTS.md` and review checklist: platforms by `filter!` with what
   breaks, a `compat` on every dependency, GCC 10 as `LLVM_full_jll`'s), so a
   change to one copy is a change to both and is checked against those rules
@@ -3281,7 +3295,8 @@ evidence for it is a run on plain calls.
 - **The dialect's ABI version is 3 (2 with `native_call`, 3 with its address
   form), and the published libJLCS is 3.0.2 at that number** (release
   `jlcs-v3.0.2`, the one `Artifacts.toml` names; its two tarballs' hashes
-  are the file's). 3.0.2 is 3.0.1 with the register-slot fix; the published
+  are the file's; `JLCS_jll` 3.0.2+0 in General has the same two glibc
+  tarballs, and musl ones besides). 3.0.2 is 3.0.1 with the register-slot fix; the published
   3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
   `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay. The next
   change to the dialect's ABI needs a new release before its branch's CI can
