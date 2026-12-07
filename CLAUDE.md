@@ -2654,6 +2654,17 @@ the test named when you touch the area.
     `<memory>` brought `_Lock_policy` and its enumerators into the wrapper.
   - Not changed: a non-`const` `std::vector<T>&` (an out-parameter) and a
     pointer to a vector take what they took.
+  - **The two functions are the design, not a way around the dialect.** The
+    constructor from elements is an inline template member: a library has it
+    only where one of its files instantiated it, and exports it only by its
+    visibility. An op that built the temporary in the thunk would call the
+    same compiled function, and the caller's call and result would be the
+    same. Measured on the fixture (`.claude/arrays/bench_calls.jl` of the
+    branch's worktree, AOT thunks): a 3-element Julia vector at a `const&`
+    costs 120 to 150 ns against 25 for the object passed, which is what C++'s
+    own by-value copy of the object costs (95 to 115); for a large vector the
+    cost is the copy of the elements. Move it into the dialect only for
+    something a caller would see.
   - Metadata without `ownership.arrays` wraps as it did: a package gets this
     on a rebuild.
 
