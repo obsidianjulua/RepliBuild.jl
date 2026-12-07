@@ -4378,8 +4378,9 @@ DWARF-resolved destructors — **is** built.)
     beside an out vector: both rules are measured on the fixture alone.
     clipper2's `Clipper64` cannot be made from Julia at all (its constructor
     is implicit, which the inline-constructor pass skips), so its `Execute`
-    was called through `ClipperD` and `ClipperOffset`; llama.cpp's three
-    such functions were not called.
+    was called through `ClipperD` and `ClipperOffset`; of llama.cpp's three
+    such functions `gguf_write_to_buf` was called and the two
+    `llama_model_loader` constructors were not.
   - **Views**: `std::span<const T>` and `std::span<T>`. The compiler's
     question already answers for one (the flags' view and writes bits,
     `arrmake` builds one over the caller's memory and checks `data()` gives
