@@ -205,8 +205,10 @@ function _lower!(keep::Vector{Any}, ::Type{String}, x)
     return (Ptr{Cvoid}(pointer(s)), sizeof(s))
 end
 
-# The C++ object built from the Julia vector `x`, in storage of its own. It is
-# live and has no finalizer: `CxxObjects.settle!` ends it after the call.
+# The C++ object built from the Julia vector `x`, in storage of its own.
+# `CxxObjects.settle!` ends it after the call. It is born like any object
+# Julia holds, so that one a wrapper never settles (an argument after it was
+# refused before the call was made) is ended when Julia collects it.
 function _built(::Type{J}, ::Type{T}, s::Shape, x) where {J,T}
     _checked(J, s)
     keep = Any[]
@@ -214,7 +216,7 @@ function _built(::Type{J}, ::Type{T}, s::Shape, x) where {J,T}
     o = CxxObjects.slot(T, s.kind, s.library)
     rc = GC.@preserve keep o ccall(s.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), pointer_from_objref(o), p, n)
     rc == 0 || _build_failed(s, rc, n)
-    CxxObjects.live!(o)
+    CxxObjects.born!(o)
     return Passed{T}(pointer_from_objref(o), o, o, nothing)
 end
 
@@ -245,6 +247,141 @@ function array_arg(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, by_value::Bool, x)
     by_value && return CxxObjects.byvalue(T, s.kind, s.library, x)
     a = JITManager.pointer_arg(P, x)
     return Passed{T}(a.ptr, a.keep, nothing, nothing)
+end
+
+# ── A Julia vector the library writes: an out-parameter ──────────────────────
+#
+# A function that takes `std::vector<T>&` reads the caller's vector, changes
+# it, or fills it. C++ gets a vector of its own built from the Julia vector's
+# elements; when the call has returned, what C++ left in it is written back:
+# the Julia vector is resized and overwritten. A call that throws writes
+# nothing back.
+
+"""
+    InOut{T,J}
+
+One argument for an out-parameter (a reference to an array that is not
+`const`): `ptr`, what the call is given; `keep`, what holds the storage behind
+it; `temp`, the C++ object built from the caller's Julia vector, which
+`settle!` ends after the call; `target`, that Julia vector, which `written!`
+overwrites with what the call left in `temp` (`nothing` where the caller
+passed a C++ object, which the library wrote in place); and the array's
+`shape`. `J` is the Julia type the elements cross as.
+"""
+struct InOut{T,J}
+    ptr::Ptr{Cvoid}
+    keep::Any
+    temp::Union{Nothing,Owned{T}}
+    target::Union{Nothing,Vector}
+    shape::Shape
+end
+
+@noinline _refuse_out(@nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given where C++ takes an array it writes (a reference that is not " *
+                        "`const`). What the function leaves there is written back into the Julia vector, which has " *
+                        "to be a `Vector`: one Julia can resize. Pass `collect(x)` and read the result from that."))
+
+"""
+    array_inout(J, T, shape, P, x) -> InOut{T,J}
+
+What a wrapper passes where C++ takes an array by a reference that is not
+`const`, for the Julia argument `x`:
+
+  * a `Vector` (or a `Ref` of one): a C++ object of `shape` built from a copy
+    of its elements, as `array_arg` builds one. After the call `written!`
+    overwrites the `Vector` with what the function left, and `settle!` ends
+    the C++ object;
+  * any other vector of elements (a range, a view, a `Tuple` is none) is an
+    `ArgumentError`: the result could not be written back into it;
+  * anything else, as the position took it before (`JITManager.pointer_arg(P,
+    x)`: an object Julia holds, a `CppVector`, a pointer): the library writes
+    that object where it is, and nothing is copied.
+"""
+function array_inout(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, x) where {J,T,P}
+    x isa Vector && return _inout(J, T, s, x)
+    (x isa Base.RefValue && x[] isa Vector) && return _inout(J, T, s, x[])
+    (_elements(x) || (x isa Base.RefValue && _elements(x[]))) && _refuse_out(x isa Base.RefValue ? x[] : x)
+    a = JITManager.pointer_arg(P, x)
+    return InOut{T,J}(a.ptr, a.keep, nothing, nothing, s)
+end
+function _inout(::Type{J}, ::Type{T}, s::Shape, x::Vector) where {J,T}
+    b = _built(J, T, s, x)
+    return InOut{T,J}(b.ptr, b.keep, b.temp, x, s)
+end
+
+"""
+    written!(a::InOut, result) -> result
+
+The call has returned: overwrite the caller's Julia vector with what the
+function left in the C++ one, and pass the call's `result` on. A wrapper
+writes `written!(a, <the call>)`, so this runs only when the call returned; a
+call that throws leaves the Julia vector as it was.
+
+The vector is resized to what C++ holds. A vector of the elements' own type is
+written directly; one of another element type gets each element converted to
+its own (`convert`), and when one does not convert, that error is raised with
+the vector untouched, after the C++ function has run.
+"""
+function written!(a::InOut{T,J}, result) where {T,J}
+    x = a.target
+    x === nothing && return result
+    GC.@preserve a _write_back!(x, J, a.shape, a.ptr)
+    return result
+end
+
+# A leaf vector of the elements' own type: resized, and the elements copied in.
+function _write_back!(x::Vector{E}, ::Type{Vector{E}}, s::Shape, p::Ptr{Cvoid}) where {E}
+    if _is_level(E)
+        new = read(Vector{E}, s, p)
+        resize!(x, length(new))
+        copyto!(x, new)
+        return x
+    end
+    _checked(Vector{E}, s)
+    d = _at(s, p, 0, Ref(In(C_NULL, 0)))
+    n = Int(d.n)
+    resize!(x, n)
+    n > 0 && GC.@preserve x unsafe_copyto!(pointer(x), Ptr{E}(d.p), n)
+    return x
+end
+# Any other `Vector`: the result converted to its type first, so that an
+# element that does not convert leaves it untouched.
+function _write_back!(x::Vector, ::Type{J}, s::Shape, p::Ptr{Cvoid}) where {J}
+    new = convert(typeof(x), read(J, s, p))::typeof(x)
+    resize!(x, length(new))
+    copyto!(x, new)
+    return x
+end
+
+"""
+    settle!(a::InOut) -> nothing
+
+After the call, whether it returned or threw: end the C++ object built for it.
+Nothing for an object the caller passed.
+"""
+settle!(a::InOut) = (a.temp === nothing || CxxObjects.release!(a.temp); nothing)
+
+_out_target(x) = x isa Vector ? x : (x isa Base.RefValue && x[] isa Vector) ? x[] : nothing
+
+"""
+    distinct_outputs(xs...) -> nothing
+
+Refuse one Julia `Vector` given at two out-parameters of one call. C++ would
+see one object at both; a wrapper builds two, and which result the Julia
+vector ended with would be the wrapper's choice. An `ArgumentError`, before
+anything is built. (The same vector at a `const&` and at an out-parameter is
+fine: the function reads a copy made before the call.)
+"""
+function distinct_outputs(xs...)
+    for i in 1:length(xs), j in i+1:length(xs)
+        (a, b) = (_out_target(xs[i]), _out_target(xs[j]))
+        (a !== nothing && a === b) &&
+            throw(ArgumentError("one Julia vector was given at two parameters the function writes. C++ would see one " *
+                                "object at both and a wrapper passes two copies, so the result would be whichever " *
+                                "was written back last. Pass two vectors, or one C++ object (from a `_held` function) " *
+                                "where one object is meant."))
+    end
+    return nothing
 end
 
 # ── A Julia vector read from a C++ array ─────────────────────────────────────

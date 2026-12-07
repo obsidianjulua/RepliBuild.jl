@@ -1571,19 +1571,27 @@ end
 
 For each mangled symbol, the positions in `func["parameters"]` where another
 C++ function of the same Julia name and as many parameters ALSO takes a Julia
-vector of the same element type (`vector_at(c_type, ccall type)`: the vector
-type a position takes at a strict position, or `nothing`): another array of
-those elements, or a pointer to them, which a strict position takes as an
-`AbstractVector{T}` too. A receiver the metadata lists is not counted.
+vector of the same element type, as something else: `vector_at(c_type, ccall
+type)` answers `nothing`, or what a position takes a Julia vector as at a
+strict position and what takes it (`(vector type, what)`: an array's own key,
+or `"pointer"` for a pointer to those elements, which a strict position takes
+as an `AbstractVector{T}` too). A receiver the metadata lists is not counted.
 
 An array takes no Julia vector at such a position (`_array_plan` is not acted
-on there): two methods that each took an `AbstractVector{T}` at one position
-are ambiguous for a `Vector{T}`, so the vector goes where it went before
+on there): the two methods would be spelled differently there and both take a
+`Vector{T}`, which is an ambiguity. So the vector goes where it went before
 there were arrays, to the pointer, and never to both. The rule
 `_text_overload_positions` is for text.
+
+Two overloads that take the SAME array type at a position are not this case:
+they are spelled alike there, so the position tells them apart no more and no
+less than it did before (`Clipper64::Execute(ClipType, FillRule, PolyTree64&,
+Paths64&)` beside `Execute(ClipType, FillRule, Paths64&, Paths64&)`: the last
+position is the same vector in both, and both take a Julia vector there).
 """
 function _array_overload_positions(functions, ccall_param_type, vector_at)
-    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Union{Nothing,String}}}}}()
+    Taken = Union{Nothing,Tuple{String,String}}
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Taken}}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
         raw = get(func, "parameters", Any[])
@@ -1593,11 +1601,10 @@ function _array_overload_positions(functions, ccall_param_type, vector_at)
         jname = get(func, "is_method", false) == true && !isempty(class_name) ? "$(class_name)_$(func_name)" : func_name
         jname = _julia_function_name(jname, mangled)
         skip = (!isempty(raw) && get(raw[1], "name", "") == "this") ? 1 : 0
-        taken = Union{Nothing,String}[vector_at(String(get(p, "c_type", "")),
-                                                ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", ""))))
-                                      for p in raw[skip+1:end]]
-        push!(get!(() -> Tuple{String,Int,Vector{Union{Nothing,String}}}[], groups, (jname, length(taken))),
-              (mangled, skip, taken))
+        taken = Taken[vector_at(String(get(p, "c_type", "")),
+                                ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", ""))))
+                      for p in raw[skip+1:end]]
+        push!(get!(() -> Tuple{String,Int,Vector{Taken}}[], groups, (jname, length(taken))), (mangled, skip, taken))
     end
     out = Dict{String,Set{Int}}()
     for key in sort!(collect(keys(groups)))
@@ -1605,11 +1612,60 @@ function _array_overload_positions(functions, ccall_param_type, vector_at)
         length(unique(first.(members))) >= 2 || continue
         for j in 1:key[2]
             for (mangled, skip, taken) in members
-                taken[j] === nothing && continue
+                t = taken[j]
+                (t === nothing || t[2] == "pointer") && continue
                 # ...counted by symbol: one function listed twice is one.
-                any(m -> m[1] != mangled && m[3][j] == taken[j], members) &&
+                any(m -> m[1] != mangled && m[3][j] !== nothing && m[3][j][1] == t[1] && m[3][j][2] != t[2], members) &&
                     push!(get!(() -> Set{Int}(), out, mangled), j + skip)
             end
+        end
+    end
+    return out
+end
+
+"""
+    _array_const_shadowed(functions, writes, reads) -> Set{String}
+
+The mangled symbols of overloads that take an array by `const&` (or by value,
+or by `&&`) where another overload of the same name takes the same parameters
+with that array by a reference that is not `const`, and a Julia vector goes to
+both (`reads(c_type)` and `writes(c_type)` answer for a parameter's C type).
+Both are one Julia signature. C++ gives a vector that is not `const` to the
+overload that may write it, and a Julia `Vector` is such a vector: that one is
+wrapped, with its result written back, and the read-only twin is not emitted,
+where the dedup would have kept whichever came last. The rule
+`_rvalue_shadowed` is for `T&&` beside `const T&`.
+"""
+function _array_const_shadowed(functions, writes, reads)::Set{String}
+    # A parameter list with every reference and qualifier cut: twins are equal in it.
+    bare(c) = replace(replace(replace(String(c), r"\b(const|volatile)\b\s*" => ""), r"\s+" => ""), r"&+$" => "")
+    key(f) = (String(get(f, "name", "")), String(get(f, "class", "")),
+              String[bare(get(p, "c_type", "")) for p in get(f, "parameters", Any[])])
+    by_key = Dict{Any,Vector{Any}}()
+    for f in functions
+        push!(get!(() -> Any[], by_key, key(f)), f)
+    end
+    out = Set{String}()
+    for k in keys(by_key)
+        fs = by_key[k]
+        length(fs) >= 2 || continue
+        for f in fs, g in fs
+            f === g && continue
+            pf = get(f, "parameters", Any[])
+            pg = get(g, "parameters", Any[])
+            # `g` writes an array at a position where `f` reads it, and
+            # everywhere else the two are spelled the same.
+            differs = false
+            same = true
+            for (a, b) in zip(pf, pg)
+                (ca, cb) = (String(get(a, "c_type", "")), String(get(b, "c_type", "")))
+                if reads(ca) && writes(cb)
+                    differs = true
+                elseif replace(ca, r"\s+" => "") != replace(cb, r"\s+" => "")
+                    same = false
+                end
+            end
+            (differs && same) && push!(out, String(get(f, "mangled", "")))
         end
     end
     return out
@@ -5216,6 +5272,45 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         fp = _std_function_plan(String(c), own_types, dwarf_structs, record_abi)
         fp isa NamedTuple ? fp : nothing
     end
+    # An array (a `std::vector`) the build's compiler described: what a
+    # wrapper does with it, once per type (`_array_plan`). `array_plans` is
+    # every carried type by kind id, for the constants the call sites name
+    # (`_array_shape_chunk`); `array_refusals` the types described and not
+    # carried, with why.
+    array_plans = Dict{Int,Any}()
+    array_refusals = Dict{String,String}()
+    array_plan_of = Dict{String,Any}()
+    _array_of(c) = begin
+        isempty(own_arrays) && return nothing
+        key = JLCSIRGenerator.FunctionGen.array_key(String(c))
+        key === nothing && return nothing
+        get!(array_plan_of, key) do
+            ap = _array_plan(String(c), own_arrays, dwarf_structs; value_struct = _value_struct)
+            ap isa NamedTuple && (array_plans[ap.kind.id] = ap)
+            ap isa String && (array_refusals[key] = ap)
+            ap
+        end
+    end
+    # A parameter by value, by `const&` or by `&&` whose array can be built
+    # from elements (`_array_reads`), and one by a reference that is not
+    # `const`, which the function writes and the wrapper reads back
+    # (`_array_writes`).
+    _array_at(c, positions) = begin
+        ap = _array_of(c)
+        (ap isa NamedTuple && ap.builds &&
+         JLCSIRGenerator.FunctionGen.array_position(String(c)) in positions) ? ap : nothing
+    end
+    _array_reads(c) = _array_at(c, (:value, :const_ref, :rvalue_ref))
+    _array_writes(c) = _array_at(c, (:ref,))
+    # An overload that reads an array beside its twin that writes it: one
+    # Julia signature, and the twin that writes is the one a Julia vector
+    # reaches (`_array_const_shadowed`).
+    array_const_shadowed = isempty(own_arrays) ? Set{String}() :
+        _array_const_shadowed(functions, c -> _array_writes(c) !== nothing, c -> _array_reads(c) !== nothing)
+    isempty(array_const_shadowed) ||
+        println("  wrap: $(length(array_const_shadowed)) function(s) that read a std::vector are not wrapped beside the ",
+                "overload that takes it by a reference that is not const: a Julia vector goes to that one, as C++ ",
+                "gives it a vector that is not const, and its result is written back")
     # An rvalue-reference overload beside its lvalue twin is not emitted at
     # all (`_rvalue_shadowed`), so it takes no part in the prediction either.
     rvalue_shadowed = _rvalue_shadowed(functions)
@@ -5265,6 +5360,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # The functions the loop emits, as the overload questions see them.
     dispatch_functions = Any[_declared_structor(f) for f in functions
                              if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
+                                !(String(get(f, "mangled", "")) in array_const_shadowed) &&
                                 !(String(get(f, "mangled", "")) in structor_skipped)]
     # Where another overload of a name takes text at the same position, a
     # view takes no string there (`_text_overload_positions`).
@@ -5280,45 +5376,22 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     _view_plan(mangled, raw_i, c, ct) =
         raw_i in get(text_overloads, String(mangled), _NO_POSITIONS) ? nothing :
         _view_param_plan(c, ct, dwarf_structs, record_abi; own_views, bound = _sig_type_bound)
-    # An array (a `std::vector`) the build's compiler described: what a
-    # wrapper does with it, once per type (`_array_plan`). `array_plans` is
-    # every carried type by kind id, for the constants the call sites name
-    # (`_array_shape_chunk`); `array_refusals` the types described and not
-    # carried, with why.
-    array_plans = Dict{Int,Any}()
-    array_refusals = Dict{String,String}()
-    array_plan_of = Dict{String,Any}()
-    _array_of(c) = begin
-        isempty(own_arrays) && return nothing
-        key = JLCSIRGenerator.FunctionGen.array_key(String(c))
-        key === nothing && return nothing
-        get!(array_plan_of, key) do
-            ap = _array_plan(String(c), own_arrays, dwarf_structs; value_struct = _value_struct)
-            ap isa NamedTuple && (array_plans[ap.kind.id] = ap)
-            ap isa String && (array_refusals[key] = ap)
-            ap
-        end
-    end
-    # A parameter by value, by `const&` or by `&&` whose array can be built
-    # from elements. Where another overload of the name takes a Julia vector
-    # of the same elements at the position (a pointer to them, another
-    # array), the array takes none there (`_array_overload_positions`).
-    _array_takes(c) = begin
-        ap = _array_of(c)
-        (ap isa NamedTuple && ap.builds &&
-         JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref, :rvalue_ref)) ? ap : nothing
-    end
+    # Where another overload of the name takes a Julia vector of the same
+    # elements at the position as something else (a pointer to them, another
+    # array type), the array takes none there (`_array_overload_positions`).
     array_overloads = isempty(own_arrays) ? Dict{String,Set{Int}}() :
         _array_overload_positions(dispatch_functions, _ccall_param_type,
             (c, ct) -> begin
-                ap = _array_takes(c)
-                ap === nothing || return _concrete_sig_type(ap.vector)
+                ap = something(_array_reads(c), _array_writes(c), Some(nothing))
+                ap === nothing || return (_concrete_sig_type(ap.vector), ap.key)
                 m = match(r"AbstractVector\{[A-Za-z_][A-Za-z0-9_]*\}",
                           _strict_param_spelling(ct; bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum))
-                m === nothing ? nothing : _concrete_sig_type(String(m.match))
+                m === nothing ? nothing : (_concrete_sig_type(String(m.match)), "pointer")
             end)
     _array_param(mangled, raw_i, c) =
-        raw_i in get(array_overloads, String(mangled), _NO_POSITIONS) ? nothing : _array_takes(c)
+        raw_i in get(array_overloads, String(mangled), _NO_POSITIONS) ? nothing : _array_reads(c)
+    _array_out_param(mangled, raw_i, c) =
+        raw_i in get(array_overloads, String(mangled), _NO_POSITIONS) ? nothing : _array_writes(c)
     # The pointer an array position is checked against at a strict position:
     # the placeholder's typed pointer where the module has one.
     _array_pointer_type(ap) = (jn = _sanitize_cpp_type_name(ap.key);
@@ -5338,7 +5411,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         function_param = (_, c) -> (fp = _function_param(c);
                                     fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)),
         view_param = (m, i, ct, c) -> _function_param(c) === nothing && _view_plan(m, i, c, ct) !== nothing,
-        array_param = (m, i, c) -> (ap = _array_param(m, i, c);
+        array_param = (m, i, c) -> (ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing));
                                     ap === nothing ? nothing : _array_strict(ap, _array_pointer_type(ap))))
 
     # What a pointer or reference return may be typed with (`_typed_pointer_return`).
@@ -5355,6 +5428,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # A move overload beside its copy overload: one Julia signature, and
         # the lvalue one is what a Julia caller means (`_rvalue_shadowed`).
         mangled in rvalue_shadowed && continue
+        # An overload that reads an array beside its twin that writes it
+        # (`_array_const_shadowed`).
+        mangled in array_const_shadowed && continue
         # The base-object constructor or destructor beside the complete-object
         # one: the same Julia name, and never the one a caller means.
         mangled in structor_skipped && continue
@@ -5397,7 +5473,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # So is an array built from a Julia vector (`_array_plan`), and one
         # returned by `const&` is read in that body.
         use_mlir_dispatch = use_mlir_dispatch ||
-                            any(((pi, p),) -> _array_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing,
+                            any(((pi, p),) -> _array_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing ||
+                                              _array_out_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing,
                                 enumerate(func["parameters"])) ||
                             _array_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
         # A virtual member function is reached through the object's vtable,
@@ -5592,6 +5669,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         function_params = Any[]                   # per parameter: nothing, or the plan of a `std::function` a Julia function is taken for
         view_plans = Any[]                        # per parameter: nothing, or the plan of a view of characters a string is taken for (`_view_param_plan`)
         array_params = Any[]                      # per parameter: nothing, or the plan of an array a Julia vector is taken for (`_array_plan`)
+        array_outs = Any[]                        # per parameter: nothing, or the plan of an array the function writes, read back into the Julia vector
 
         # The types this module emits that the function's own signature
         # names: its body is written with them (`pointer_arg(Ptr{state}, …)`,
@@ -5665,6 +5743,15 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             aplan = (splan isa Tuple || fparam !== nothing || vplan !== nothing) ? nothing :
                     _array_param(mangled, raw_i, String(get(param, "c_type", "")))
             push!(array_params, aplan)
+            # ...and one by a reference that is not `const`, which the
+            # function writes: the same copy in, and what it left is written
+            # back into the Julia vector after the call
+            # (`CxxArrays.array_inout`, `written!`).
+            wplan = (splan isa Tuple || fparam !== nothing || vplan !== nothing || aplan !== nothing) ? nothing :
+                    _array_out_param(mangled, raw_i, String(get(param, "c_type", "")))
+            push!(array_outs, wplan)
+            # (One spelling for the signature, whichever way the array goes.)
+            aplan === nothing && (aplan = wplan)
             let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing || aplan !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
                 push!(own_plans,
@@ -6009,15 +6096,41 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 invoke_names[ai] = "$sym.ptr"
                 invoke_pointer_types[ai] = nothing
             end
+            # An array the function writes (`array_outs`): `_rb_oN` is the
+            # C++ object built from a copy of the caller's `Vector`, or the
+            # argument as the position took it before (`CxxArrays.array_inout`).
+            # When the call has returned, what it left there is written back
+            # into the Julia vector (`written!`, around the call, so a call
+            # that throws writes nothing); what was built is ended either way.
+            # One `Vector` at two such positions is refused before anything
+            # is built (`distinct_outputs`).
+            out_syms = String[]
+            for (oi, wplan) in enumerate(array_outs)
+                wplan === nothing && continue
+                ownership_kinds[wplan.kind.id] = wplan.kind
+                sym = "_rb_o$(oi)"
+                push!(out_syms, sym)
+                was = something(pointer_types[oi], "Ptr{RepliBuild.JITManager.Opaque}")
+                string_setup *= "$sym = RepliBuild.CxxArrays.array_inout($(wplan.jtype), NTuple{$(wplan.kind.size), UInt8}, " *
+                                "$(_array_const(wplan.kind)), $(was), $(param_names[oi]))\n    "
+                invoke_names[oi] = "$sym.ptr"
+                invoke_pointer_types[oi] = nothing
+            end
+            length(out_syms) >= 2 &&
+                (string_setup = "RepliBuild.CxxArrays.distinct_outputs(" *
+                                join((param_names[oi] for (oi, w) in enumerate(array_outs) if w !== nothing), ", ") *
+                                ")\n    " * string_setup)
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
+            _written(call) = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms; init = call)
             _with_strings(call) = begin
-                held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms)
+                held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms)
                 isempty(held) && return call
-                kept = _checked("GC.@preserve $(join(held, " ")) $call")
+                kept = _written(_checked("GC.@preserve $(join(held, " ")) $call"))
                 ends = vcat(["RepliBuild.StdStrings.release!($s)" for s in string_syms],
                             ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms],
                             ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms],
-                            ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms])
+                            ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms],
+                            ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms])
                 isempty(ends) ? "($kept)" : "(try " * kept * " finally " * join(ends, "; ") * " end)"
             end
             invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,

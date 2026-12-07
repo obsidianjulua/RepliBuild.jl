@@ -208,8 +208,169 @@ probe("the_object_held") do p
     # A Ref of a Julia vector passes as the vector: how a returned container
     # was passed by reference while it was its bytes.
     check(p, "a Ref of a Julia vector", M.vec_sum(Ref(M.vec_iota(4))), 10)
-    # An out-parameter takes no Julia vector: the library would write a copy.
-    check(p, "an out-parameter", raised(() -> M.vec_append(Cint[1], 2)) isa MethodError, true)
+end
+
+compiled_refill(v, n) = (M.vec_refill(v, n); v)
+
+# A reference that is not const: the function writes the caller's vector.
+# C++ gets one built from the Julia vector, and what it left is written back.
+probe("an_out_parameter") do p
+    v = Cint[9, 9]
+    M.vec_append(v, 5)
+    check(p, "appended", v, Cint[9, 9, 5])
+    # A result longer than what was passed, shorter, empty, large.
+    M.vec_refill(v, 6)
+    check(p, "a longer result", v, Cint[1, 2, 3, 4, 5, 6])
+    M.vec_refill(v, 2)
+    check(p, "a shorter result", v, Cint[1, 2])
+    M.vec_clear(v)
+    check(p, "an empty result", v, Cint[])
+    M.vec_refill(v, BIG)
+    check(p, "a large result", (length(v), v[end], sum(Int, v)), (BIG, BIG, sum(1:BIG)))
+    # The caller's own vector is resized and overwritten, not replaced.
+    w = Cint[]
+    same = w
+    M.vec_refill(w, 3)
+    check(p, "the caller's own vector", (same === w, same), (true, Cint[1, 2, 3]))
+    check(p, "compiled", compiled_refill(Cint[7], 4), Cint[1, 2, 3, 4])
+    # A Vector of another element type: converted in, and the result
+    # converted back to its own type.
+    x = [10, 20]
+    M.vec_append(x, 30)
+    check(p, "a Vector{Int}", (x, typeof(x)), ([10, 20, 30], Vector{Int}))
+    a = Any[1, 2]
+    M.vec_append(a, 3)
+    check(p, "a Vector{Any}", (a, typeof(a)), (Any[1, 2, 3], Vector{Any}))
+    f = Float64[1.0]
+    M.vec_append(f, 2)
+    check(p, "a Vector{Float64}", f, [1.0, 2.0])
+    # An element that does not fit on the way in: before any C++ runs.
+    big = [2^40]
+    e = raised(() -> M.vec_append(big, 1))
+    check(p, "an element that does not fit", (e isa InexactError, big), (true, [2^40]))
+    # A result that does not fit the Julia vector's element type: an error
+    # after the call, with the vector as it was.
+    u = UInt8[1]
+    e = raised(() -> M.vec_append(u, -5))
+    check(p, "a result that does not fit", (e isa InexactError, u), (true, UInt8[1]))
+    # What Julia cannot resize is refused before the call, and says what to pass.
+    for bad in (1:3, view(Cint[1, 2, 3], 1:2))
+        e = raised(() -> M.vec_append(bad, 1))
+        (e isa ArgumentError && occursin("collect", e.msg)) || push!(p, "a $(typeof(bad)): $(e === nothing ? "no error" : typeof(e))")
+    end
+    check(p, "a tuple", raised(() -> M.vec_append((1, 2), 1)) isa MethodError, true)
+    # A value comes back too, and records are written in place.
+    path = [Pt(1, 1), Pt(2, 2), Pt(3, 3)]
+    check(p, "the return value", Int(M.vec_reverse(path)), 3)
+    check(p, "records", path, [Pt(3, 3), Pt(2, 2), Pt(1, 1)])
+    d = Cint[1, 2, 3]
+    check(p, "noexcept", (M.vec_drain(d), d), (6, Cint[]))
+    # A Ref of a Julia vector is the vector.
+    r = Cint[1]
+    M.vec_append(Ref(r), 2)
+    check(p, "a Ref of a Vector", r, Cint[1, 2])
+    acc = Cint[]
+    for i in 1:2000
+        M.vec_append(acc, i)
+        i % 500 == 0 && GC.gc()
+    end
+    check(p, "2000 appends", (length(acc), acc[end], sum(Int, acc)), (2000, 2000, sum(1:2000)))
+end
+
+probe("out_parameters_of_vectors_and_strings") do p
+    out = Vector{Vector{Pt}}()
+    M.vec_split([Pt(1, 2), Pt(3, 4)], out)
+    check(p, "vectors of vectors", (out, typeof(out)), ([[Pt(1, 2)], [Pt(3, 4)]], Vector{Vector{Pt}}))
+    M.vec_split(Pt[], out)
+    check(p, "emptied", out, Vector{Pt}[])
+    # What was in it is replaced: the inner vectors it held are not written.
+    old = [[Pt(9, 9), Pt(8, 8)], [Pt(7, 7)], Pt[]]
+    inner = old[1]
+    M.vec_split([Pt(5, 5)], old)
+    check(p, "replaced", (old, inner), ([[Pt(5, 5)]], [Pt(9, 9), Pt(8, 8)]))
+    a = Any[]
+    M.vec_split([Pt(1, 1)], a)
+    check(p, "a Vector{Any}", a, Any[[Pt(1, 1)]])
+    many = Vector{Vector{Pt}}()
+    M.vec_split([Pt(i, -i) for i in 1:5000], many)
+    check(p, "many paths", (length(many), many[5000]), (5000, [Pt(5000, -5000)]))
+    words = ["ab", "cde"]
+    M.vec_upper(words)
+    check(p, "strings", words, ["AB", "CDE", "DONE"])
+    e = raised(() -> M.vec_split([Pt(1, 1)], [Pt(1, 1)]))
+    check(p, "points where vectors of points are written", e isa ArgumentError, true)
+end
+
+# A call that throws writes nothing back, and what was built for it is ended.
+probe("an_out_parameter_and_a_throw") do p
+    v = Cint[4, 5]
+    e = raised(() -> M.vec_refill_checked(v, -1))
+    check(p, "the C++ exception", e !== nothing && occursin("out of range", sprint(showerror, e)), true)
+    check(p, "the vector is as it was", v, Cint[4, 5])
+    M.vec_refill_checked(v, 3)
+    check(p, "written when the call returns", v, Cint[1, 2, 3])
+    ok = true
+    for i in 1:500
+        ok &= raised(() -> M.vec_refill_checked(v, 1000)) !== nothing && v == Cint[1, 2, 3]
+    end
+    check(p, "500 throws", ok, true)
+end
+
+probe("two_out_parameters") do p
+    a = Cint[1, 2, 3]
+    b = Cint[9]
+    M.vec_exchange(a, b)
+    check(p, "both written", (a, b), (Cint[9], Cint[1, 2, 3]))
+    # One Julia vector at both: C++ would see one object, a wrapper two
+    # copies. Refused before anything is built, the vector as it was.
+    e = raised(() -> M.vec_exchange(a, a))
+    check(p, "one vector twice", (e isa ArgumentError, a), (true, Cint[9]))
+    e = raised(() -> M.vec_exchange(a, Ref(a)))
+    check(p, "and behind a Ref", e isa ArgumentError, true)
+    # One vector read and written in one call: the function reads a copy made
+    # before the call (C++ itself would have emptied it first).
+    v = Cint[1, 2]
+    M.vec_mirror(v, v)
+    check(p, "read and written", v, Cint[1, 1, 2, 2])
+    # A C++ object at one and a Julia vector at the other.
+    h = M.vec_iota_held(3)
+    M.vec_exchange(h, b)
+    check(p, "an object and a vector", (M.vec_sum(h), b), (6, Cint[1, 2, 3]))
+    # One C++ object at both is one object, as in C++.
+    M.vec_exchange(h, h)
+    check(p, "one object twice", M.vec_sum(h), 6)
+end
+
+# What such a position took before still passes, and is written where it is.
+probe("out_parameter_objects") do p
+    h = M.vec_iota_held(3)
+    M.vec_append(h, 40)
+    M.vec_append(Ref(h), 2)
+    check(p, "the held object", M.vec_sum(h), 48)
+    poly = M.vec_shared_poly()
+    M.vec_Poly_set(poly, [Pt(1, 1), Pt(2, 2)])
+    n = M.vec_reverse(M.vec_Poly_points_writable(poly))
+    check(p, "the library's own vector, by its address", (Int(n), M.vec_Poly_points(poly)), (2, [Pt(2, 2), Pt(1, 1)]))
+end
+
+probe("out_parameter_overloads") do p
+    # One that reads and one that writes, under one name: a Julia vector
+    # reaches the one that writes, as a vector that is not const does in C++.
+    t = Cint[1, 2, 3]
+    check(p, "the one that writes", (M.vec_tally(t), t), (2006, Cint[1, 2, 3, 6]))
+    check(p, "one method", length(methods(M.vec_tally)), 1)
+    # A pointer beside an array the function writes: the vector is the
+    # pointer's, as it was, and the object reaches the array's.
+    q = Cint[1, 2]
+    check(p, "the pointer's", (M.vec_place(q), q), (10, Cint[101, 2]))
+    check(p, "the array's, as an object", M.vec_place(M.vec_iota_held(2)), 23)
+    # A reference to a class beside a vector, with the same vector after it
+    # in both: each takes its own, and the last is written in both.
+    log = Cint[]
+    pt = Ref(Pt(1, 1))
+    check(p, "the class's", (M.vec_route(pt, log), pt[].x, log), (1, 2, Cint[1]))
+    path = [Pt(0, 0)]
+    check(p, "the vector's", (M.vec_route(path, log), path, log), (2, [Pt(0, 0), Pt(9, 9)], Cint[1, 2]))
 end
 
 probe("returned_by_reference") do p
@@ -259,6 +420,7 @@ probe("not_arrays") do p
         e = raised(() -> lib(f)(v))
         e isa MethodError || push!(p, "$f took a $(typeof(v)): $(e === nothing ? "no error" : typeof(e))")
     end
+    check(p, "vector<bool>& takes no Julia vector", raised(() -> M.vec_set_bits(Bool[], 3)) isa MethodError, true)
     b = M.vec_bits(5)
     check(p, "vector<bool> is the object", b isa RepliBuild.CxxObjects.Owned, true)
     check(p, "and passes", Int(M.vec_count_true(b)), 5)

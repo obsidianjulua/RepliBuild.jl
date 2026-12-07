@@ -80,6 +80,49 @@ std::size_t count_null(const std::vector<const Pt*>& ps) {
 }
 int at(const std::vector<int>& v, std::size_t i) { return v.at(i); }
 void append(std::vector<int>& v, int x) { v.push_back(x); }
+void refill(std::vector<int>& v, int n) {
+    v.clear();
+    for (int i = 1; i <= n; ++i) v.push_back(i);
+}
+void clear(std::vector<int>& v) { v.clear(); }
+std::size_t reverse(std::vector<Pt>& path) {
+    for (std::size_t i = 0, n = path.size(); i < n / 2; ++i) {
+        Pt t = path[i];
+        path[i] = path[n - 1 - i];
+        path[n - 1 - i] = t;
+    }
+    return path.size();
+}
+void split(const std::vector<Pt>& in, std::vector<std::vector<Pt> >& out) {
+    out.clear();
+    for (const Pt& p : in) out.push_back(std::vector<Pt>(1, p));
+}
+void upper(std::vector<std::string>& words) {
+    for (auto& w : words)
+        for (char& c : w)
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    words.push_back("DONE");
+}
+void refill_checked(std::vector<int>& v, int n) {
+    v.assign(3, -1);
+    if (n < 0 || n > 100) throw std::out_of_range("refill_checked: n is out of range");
+    refill(v, n);
+}
+void exchange(std::vector<int>& a, std::vector<int>& b) { a.swap(b); }
+void mirror(const std::vector<int>& from, std::vector<int>& to) {
+    to.clear();
+    for (int x : from) {
+        to.push_back(x);
+        to.push_back(x);
+    }
+}
+long drain(std::vector<int>& v) noexcept {
+    long s = 0;
+    for (int x : v) s += x;
+    v.clear();
+    return s;
+}
+void set_bits(std::vector<bool>& v, int n) { v.assign(static_cast<std::size_t>(n), true); }
 const void* where(const std::vector<int>& v) { return v.data(); }
 
 // ── Returns ─────────────────────────────────────────────────────────────────
@@ -138,6 +181,31 @@ int scale(std::vector<int> v) { return 4 * static_cast<int>(v.size()); }
 int scale(std::vector<long> v) { return 8 * static_cast<int>(v.size()); }
 int pick(const int* p) { return p ? 10 + *p : 0; }
 int pick(const std::vector<int>& v) { return 20 + static_cast<int>(v.size()); }
+int place(int* p) {
+    if (!p) return 0;
+    *p += 100;
+    return 10;
+}
+int place(std::vector<int>& v) {
+    v.push_back(7);
+    return 20 + static_cast<int>(v.size());
+}
+int tally(const std::vector<int>& v) { return 1000 + static_cast<int>(sum(v)); }
+int tally(std::vector<int>& v) {
+    int s = static_cast<int>(sum(v));
+    v.push_back(s);
+    return 2000 + s;
+}
+int route(Pt& p, std::vector<int>& log) {
+    p.x += 1;
+    log.push_back(1);
+    return 1;
+}
+int route(std::vector<Pt>& path, std::vector<int>& log) {
+    path.push_back(Pt{9, 9});
+    log.push_back(2);
+    return 2;
+}
 
 // ── What only looks like an array ───────────────────────────────────────────
 std::size_t count_true(const std::vector<bool>& v) {

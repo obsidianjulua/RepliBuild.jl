@@ -60,8 +60,27 @@ long both(const std::vector<int>& a, int k, const std::vector<int>& b);
 std::size_t count_null(const std::vector<const Pt*>& ps);
 // Throws std::out_of_range when `i` is past the end.
 int at(const std::vector<int>& v, std::size_t i);
-// An out-parameter: the library writes the caller's vector.
+// ── Out-parameters: the library writes the caller's vector ─────────────────
 void append(std::vector<int>& v, int x);
+// Replaces what is there with 1..n: the result may be longer or shorter.
+void refill(std::vector<int>& v, int n);
+void clear(std::vector<int>& v);
+// In place, and a value comes back too.
+std::size_t reverse(std::vector<Pt>& path);
+// One path per point of `in`, into `out`.
+void split(const std::vector<Pt>& in, std::vector<std::vector<Pt> >& out);
+void upper(std::vector<std::string>& words);
+// Writes n elements into `v`, then throws std::out_of_range when n is negative
+// or over 100: by then `v` has been changed.
+void refill_checked(std::vector<int>& v, int n);
+// Two the library writes: `a` gets what `b` had, and `b` what `a` had.
+void exchange(std::vector<int>& a, std::vector<int>& b);
+// Reads one and writes the other: `to` becomes each element of `from` twice.
+// It empties `to` first, so in C++ `mirror(v, v)` leaves `v` empty.
+void mirror(const std::vector<int>& from, std::vector<int>& to);
+long drain(std::vector<int>& v) noexcept;
+// Not an array of `bool`s: a Julia vector is not taken.
+void set_bits(std::vector<bool>& v, int n);
 // The address of the elements the function was given: never the caller's.
 const void* where(const std::vector<int>& v);
 
@@ -99,6 +118,18 @@ int scale(std::vector<long> v);
 // vector goes to the pointer, as it did, and never to both.
 int pick(const int* p);
 int pick(const std::vector<int>& v);
+// ...and the same beside an array the function writes.
+int place(int* p);
+int place(std::vector<int>& v);
+// One that reads the vector and one that writes it, under one name: C++ gives
+// a vector that is not const to the second, and so does a wrapper.
+int tally(const std::vector<int>& v);
+int tally(std::vector<int>& v);
+// A reference to a class beside a vector the function writes (the shape of
+// Clipper2's `Execute(…, PolyTree64&)` beside `Execute(…, Paths64&)`), with
+// the same vector after it in both.
+int route(Pt& p, std::vector<int>& log);
+int route(std::vector<Pt>& path, std::vector<int>& log);
 
 // ── What only looks like an array a Julia vector is copied into ─────────────
 std::size_t count_true(const std::vector<bool>& v);
