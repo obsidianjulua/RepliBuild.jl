@@ -34,7 +34,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 const VCL_DIR = joinpath(@__DIR__, "vectors_test")
 const VCL_PROBES = ["a_vector_by_reference", "a_vector_by_value", "records", "vectors_of_vectors", "strings", "enums",
                     "returned_by_value", "the_object_held", "an_out_parameter", "out_parameters_of_vectors_and_strings",
-                    "an_out_parameter_and_a_throw", "two_out_parameters", "out_parameter_objects",
+                    "an_out_parameter_and_a_return", "an_out_parameter_and_a_throw", "two_out_parameters", "out_parameter_objects",
                     "out_parameter_overloads", "returned_by_reference", "overloads", "not_arrays"]
 
 # Regenerated each run: it holds absolute, machine-local paths.
@@ -78,6 +78,11 @@ function vcl_check_probe(r, names)
         @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
     end
     @test sort!(collect(setdiff(keys(v), ("PROBE_DONE",)))) == sort(names)
+    # Whether a refused write-back left the returned object allocated is
+    # measured where the C library says what is allocated (glibc).
+    glibc = Sys.islinux() && Base.BinaryPlatforms.libc(Base.BinaryPlatforms.HostPlatform()) == "glibc"
+    @test !glibc || !occursin("allocation not measured", r.output)
+    glibc || @info "test_vectors_live: this host's C library does not report allocations; the returned object's end after a refused write-back was not measured"
 end
 
 if requires("vectors, live", :libJLCS, :clangxx)
@@ -223,6 +228,16 @@ if requires("vectors, live", :libJLCS, :clangxx)
                     eachmatch(r"\nfunction vec_route\([^\n]*\n.*?\nend\n"s, code)) == 2
         # `std::vector<bool>&` is no array of `bool`s: what it was.
         @test !occursin("CxxArrays", body("vec_set_bits"))
+        # One written and an object returned by value: the return is made a
+        # Julia value inside the `try`, before the vector is written back, so
+        # a write-back that raises leaves no C++ object unended.
+        made(value) = Regex("return GC\\.@preserve _rb_ret \\(try RepliBuild\\.CxxArrays\\.written!\\(_rb_o1, GC\\.@preserve _rb_o1 " *
+                            "\\(RepliBuild\\.JITManager\\.invoke[^\n]*; " * value * "[^\n]*\\)\\) finally RepliBuild\\.CxxArrays\\.settle!\\(_rb_o1\\) end\\)")
+        @test returns("vec_take_evens") == "Vector{Int32}"
+        @test occursin(made("RepliBuild\\.CxxArrays\\.take!\\(Vector\\{Int32\\}, _RB_ARR_\\d+, _rb_ret\\)"), body("vec_take_evens"))
+        @test occursin(made("RepliBuild\\.CxxObjects\\.born!\\(_rb_ret\\)"), body("vec_take_evens_held"))
+        # With nothing written the body is what it was: the call, then the return.
+        @test occursin(r"GC\.@preserve _rb_ret RepliBuild\.JITManager\.invoke[^\n]*\n\s*return RepliBuild\.CxxArrays\.take!\(", body("vec_iota"))
     end
 
     @testset "the wrapper: a vector where an array is returned" begin

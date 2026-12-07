@@ -884,6 +884,9 @@ end
     push!(fns, f1("tally", "_ZN3vec5tallyERSt6vectorIiSaIiEE", "$_VC_INT&", "Ref{$_VC_INT}"))
     push!(fns, f1("tally", "_ZN3vec5tallyERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}"))
     push!(fns, f1("set_bits", "_ZN3vec8set_bitsERSt6vectorIbSaIbEE", "$_VC_BOOL&", "Ref{$_VC_BOOL}"))
+    # One that writes a vector and returns one by value.
+    push!(fns, _vc_fn("_ZN3vec10take_evensERSt6vectorIiSaIiEE", "vec::take_evens(…)", _VC_INT,
+                      [("v", "$_VC_INT&", "Ref{$_VC_INT}")]; name = "take_evens"))
 
     dir = mktempdir()
     write(joinpath(dir, "replibuild.toml"), """
@@ -979,6 +982,19 @@ end
         @test !occursin("_ZN3vec5tallyERKSt6vectorIiSaIiEE", code)
     end
 
+    @testset "a vector written and an object returned: the return is made first" begin
+        # Inside the one `try`, the return becomes a Julia value (read and
+        # ended, or held) before the vector is written back: a write-back
+        # that raises then leaves no C++ object unended.
+        @test returns("take_evens") == "Vector{Int32}"
+        b = body("take_evens")
+        @test occursin(r"return GC\.@preserve _rb_ret \(try RepliBuild\.CxxArrays\.written!\(_rb_o1, GC\.@preserve _rb_o1 \(RepliBuild\.JITManager\.invoke\([^\n]*\); RepliBuild\.CxxArrays\.take!\(Vector\{Int32\}, _RB_ARR_8, _rb_ret\)\)\) finally RepliBuild\.CxxArrays\.settle!\(_rb_o1\) end\)", b)
+        @test !occursin("\n    return RepliBuild.CxxArrays.take!", b)
+        @test occursin("; RepliBuild.CxxObjects.born!(_rb_ret))) finally RepliBuild.CxxArrays.settle!(_rb_o1) end)", body("take_evens_held"))
+        # With nothing written the body is what it was: the call, then the return.
+        @test occursin(r"GC\.@preserve _rb_ret RepliBuild\.JITManager\.invoke\([^\n]*\)\n\s*return RepliBuild\.CxxArrays\.take!\(Vector\{Int32\}, _RB_ARR_8, _rb_ret\)", body("iota"))
+    end
+
     @testset "overloads" begin
         ks = sort!(sig("kind_of"))
         @test length(ks) == 2
@@ -1050,7 +1066,8 @@ end
                          Set(n for n in union(keys(da), keys(db)) if n != "dispatch_tier" && get(da, n, nothing) != get(db, n, nothing)))
         @test changed(code, asked) == Set(["sum", "sum_value", "sum_moved", "mean", "count_points", "kind_of", "quiet",
                                            "iota", "iota_held", "more", "vec_Poly_points", "vec_Poly_points_ptr", "names",
-                                           "append", "refill", "exchange", "split", "tally"])
+                                           "append", "refill", "exchange", "split", "tally",
+                                           "take_evens", "take_evens_held"])
         # ...and with no answer an out-parameter is the pointer position it was.
         @test occursin("pointer_arg", match(r"\nfunction append\([^\n]*\n(.*?)\nend\n"s, asked).captures[1])
     end

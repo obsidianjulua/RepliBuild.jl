@@ -81,6 +81,11 @@ void mirror(const std::vector<int>& from, std::vector<int>& to);
 long drain(std::vector<int>& v) noexcept;
 // The one place this vector type is named: n squares, 0 first.
 void squares(std::vector<unsigned short>& out, int n);
+// Writes one vector and returns another: the even numbers leave `v`.
+std::vector<int> take_evens(std::vector<int>& v);
+// Returns 256 numbers and appends 1000 to `v`: a result a vector of bytes
+// cannot hold, from a function that also returned an object.
+std::vector<int> widen(std::vector<int>& v);
 // Not an array of `bool`s: a Julia vector is not taken.
 void set_bits(std::vector<bool>& v, int n);
 // The address of the elements the function was given: never the caller's.

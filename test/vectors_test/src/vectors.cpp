@@ -126,6 +126,16 @@ void squares(std::vector<unsigned short>& out, int n) {
     out.clear();
     for (int i = 0; i < n; ++i) out.push_back(static_cast<unsigned short>(i * i));
 }
+std::vector<int> take_evens(std::vector<int>& v) {
+    std::vector<int> evens, odds;
+    for (int x : v) (x % 2 == 0 ? evens : odds).push_back(x);
+    v.swap(odds);
+    return evens;
+}
+std::vector<int> widen(std::vector<int>& v) {
+    v.push_back(1000);
+    return std::vector<int>(256, 7);
+}
 void set_bits(std::vector<bool>& v, int n) { v.assign(static_cast<std::size_t>(n), true); }
 const void* where(const std::vector<int>& v) { return v.data(); }
 

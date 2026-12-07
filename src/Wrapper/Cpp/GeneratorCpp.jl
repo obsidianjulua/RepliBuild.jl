@@ -6133,6 +6133,17 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                             ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms])
                 isempty(ends) ? "($kept)" : "(try " * kept * " finally " * join(ends, "; ") * " end)"
             end
+            # The two lines that end a body whose return is built in the
+            # caller's buffer (`_rb_ret`): the call, then `value`, which makes
+            # the return a Julia value (held, read, or taken). Where the
+            # function also writes an array, the return is made BEFORE the
+            # array is written back, inside the one `try`: written back first,
+            # a result that does not fit the caller's vector raised with the
+            # returned object never ended (measured: its storage stayed
+            # allocated, once per call). Every other body is what it was.
+            _placed_return(call, raw, value) = isempty(out_syms) ?
+                "    GC.@preserve _rb_ret $call\n    return $value" :
+                "    return GC.@preserve _rb_ret " * _with_strings("($raw; $value)")
             invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,
                                                   emitted_enum_base, invoke_pointer_types), ", ")
             jit_ret_type = return_type["julia_type"]
@@ -6273,20 +6284,18 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     push!(unheld_returns, julia_name)
                 end
             end
-            in_place_body(call) = owned_ret ?
+            in_place_body(call, raw) = owned_ret ?
                 ((string_plan isa String ?
                      "    # $(replace(string_plan, "returned as its raw bytes" => "returned as the C++ object, not read into a String"))\n" : "") *
                  "    " * string_setup * "_rb_ret = RepliBuild.CxxObjects.slot($own_holder, " *
                  "$(_ownership_const(own_ret)), LIBRARY_PATH)\n" *
-                 "    GC.@preserve _rb_ret $call\n" *
-                 "    return RepliBuild.CxxObjects.born!(_rb_ret)") :
+                 _placed_return(call, raw, "RepliBuild.CxxObjects.born!(_rb_ret)")) :
                 (string_plan isa String ? "    # $(string_plan)\n" : "") * unheld_note *
                 "    " * string_setup * "_rb_ret = RepliBuild.JITManager.return_slot($jit_ret_type)\n" *
-                "    GC.@preserve _rb_ret $call\n" *
-                (string_plan isa Tuple ?
-                    "    return RepliBuild.StdStrings.take_string!(_rb_ret, $(_reader_literal(string_plan[1])), " *
+                _placed_return(call, raw, string_plan isa Tuple ?
+                    "RepliBuild.StdStrings.take_string!(_rb_ret, $(_reader_literal(string_plan[1])), " *
                     "LIBRARY_PATH, $(repr(string_plan[2])), $(repr(julia_name)))" :
-                    "    return RepliBuild.JITManager.slot_value(_rb_ret)")
+                    "RepliBuild.JITManager.slot_value(_rb_ret)")
             in_place_args = isempty(invoke_args) ? "RepliBuild.JITManager.slot_address(_rb_ret)" :
                             "RepliBuild.JITManager.slot_address(_rb_ret), $invoke_args"
             # An array (a `std::vector`) the build's compiler described
@@ -6304,13 +6313,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             array_ref_ptr = array_by_ref && !("$(julia_name)_ptr" in library_function_names)
             array_held = array_by_value && owned_ret && !("$(julia_name)_held" in library_function_names)
             (array_by_ref || array_by_value) && (ownership_kinds[array_ret.kind.id] = array_ret.kind)
-            array_value_def(comment, call) = _array_value_wrapper_pair(
+            array_value_def(comment, call, raw) = _array_value_wrapper_pair(
                 julia_name, param_sig, comment,
                 "    " * string_setup * "_rb_ret = RepliBuild.CxxObjects.slot(NTuple{$(array_ret.kind.size), UInt8}, " *
                 "$(_ownership_const(array_ret.kind)), LIBRARY_PATH)\n" *
-                "    GC.@preserve _rb_ret $call\n" *
-                "    return RepliBuild.CxxArrays.take!($(array_ret.jtype), $(_array_const(array_ret.kind)), _rb_ret)",
-                array_held ? in_place_body(call) : nothing, array_ret;
+                _placed_return(call, raw, "RepliBuild.CxxArrays.take!($(array_ret.jtype), $(_array_const(array_ret.kind)), _rb_ret)"),
+                array_held ? in_place_body(call, raw) : nothing, array_ret;
                 doc_comment = _array_return_doc(doc_comment, array_ret.jtype))
 
             if config.compile.aot_thunks
@@ -6364,6 +6372,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     end
                 end
 
+                raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
                 if is_cstring_ret
                     _aot_head = "    # [Tier 2] Dispatch to MLIR AOT Thunk (Complex ABI / Packed / Union)\n    " * string_setup
@@ -6382,13 +6391,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         string_setup, invoke_call, array_ret;
                         doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr)
                 elseif array_by_value
-                    func_def = array_value_def("# [Tier 2] Dispatch to MLIR AOT Thunk, built in the caller's buffer", invoke_call)
+                    func_def = array_value_def("# [Tier 2] Dispatch to MLIR AOT Thunk, built in the caller's buffer", invoke_call, raw_call)
                 elseif in_place
                     func_def = """
                     $in_place_doc
                     function $julia_name($param_sig)
                         # [Tier 2] Dispatch to MLIR AOT Thunk, built in the caller's buffer
-                    $(in_place_body(invoke_call))
+                    $(in_place_body(invoke_call, raw_call))
                     end
                     """
                 else
@@ -6417,6 +6426,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     end
                 end
 
+                raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
                 if is_cstring_ret
                     _jit_head = "    # [Tier 2] Dispatch to MLIR JIT (Complex ABI / Packed / Union)\n    " * string_setup
@@ -6435,13 +6445,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         string_setup, invoke_call, array_ret;
                         doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr)
                 elseif array_by_value
-                    func_def = array_value_def("# [Tier 2] Dispatch to MLIR JIT, built in the caller's buffer", invoke_call)
+                    func_def = array_value_def("# [Tier 2] Dispatch to MLIR JIT, built in the caller's buffer", invoke_call, raw_call)
                 elseif in_place
                     func_def = """
                     $in_place_doc
                     function $julia_name($param_sig)
                         # [Tier 2] Dispatch to MLIR JIT, built in the caller's buffer
-                    $(in_place_body(invoke_call))
+                    $(in_place_body(invoke_call, raw_call))
                     end
                     """
                 else

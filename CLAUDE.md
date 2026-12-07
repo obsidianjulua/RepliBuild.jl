@@ -2672,6 +2672,18 @@ the test named when you touch the area.
       reads the copy made before the call.
     - What the position took still passes and is not copied (`array_inout`'s
       last arm: `pointer_arg` with the position's declared type).
+    - **Where the function also returns an object built in the caller's
+      buffer, the return is made a Julia value before the write-back**
+      (`_placed_return`: the call and the `born!`, `take!` or `take_string!`
+      are one expression, the argument of `written!`, inside the `try`).
+      Written back first, a result that did not fit the caller's vector
+      raised with the returned object never ended: 1063 bytes a call on the
+      fixture's `widen`, measured with glibc's `mallinfo2`, which the probe
+      now reads. A body with nothing written keeps its two statements, so no
+      other wrapper's text moves. Anything else that can raise between the
+      call and the return's `born!` has the same hole: `CxxFunctions.checked`
+      (a kept Julia error) is in that position, by reading, and is not
+      changed here.
   - **A function that reads a vector is not emitted beside its twin that
     writes it** (`_array_const_shadowed`: `f(const std::vector<T>&)` beside
     `f(std::vector<T>&)`, every other parameter equal). Both are one Julia

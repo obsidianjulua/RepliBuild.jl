@@ -306,6 +306,61 @@ probe("out_parameters_of_vectors_and_strings") do p
 end
 
 # A call that throws writes nothing back, and what was built for it is ended.
+# What the C library has allocated and not freed, where it says (glibc's
+# `mallinfo2`); `nothing` elsewhere.
+struct MallInfo2
+    arena::Csize_t; ordblks::Csize_t; smblks::Csize_t; hblks::Csize_t; hblkhd::Csize_t
+    usmblks::Csize_t; fsmblks::Csize_t; uordblks::Csize_t; fordblks::Csize_t; keepcost::Csize_t
+end
+function allocated()
+    Sys.islinux() || return nothing
+    libc = Base.Libc.Libdl.dlopen("libc.so.6"; throw_error = false)
+    libc === nothing && return nothing
+    f = Base.Libc.Libdl.dlsym(libc, :mallinfo2; throw_error = false)
+    f === nothing && return nothing
+    GC.gc(); GC.gc()
+    return Int(ccall(f, MallInfo2, ()).uordblks)
+end
+compiled_take_evens(v) = (M.vec_take_evens(v), v)
+function refused_widen(n, f)
+    k = 0
+    for _ in 1:n
+        u = UInt8[1]
+        k += (raised(() -> f(u)) isa InexactError) && u == UInt8[1]
+    end
+    return k
+end
+
+# A function that writes one vector and returns an object by value: the
+# return is made a Julia value before the vector is written back.
+probe("an_out_parameter_and_a_return") do p
+    v = Cint[1, 2, 3, 4, 5, 6]
+    e = M.vec_take_evens(v)
+    check(p, "the vector returned and the vector written", (e, v), (Cint[2, 4, 6], Cint[1, 3, 5]))
+    check(p, "compiled", compiled_take_evens(Cint[1, 2]), (Cint[2], Cint[1]))
+    x = [10, 11]
+    h = M.vec_take_evens_held(x)
+    check(p, "the object returned", (M.vec_sum(h), x), (10, [11]))
+    wide = Cint[1]
+    check(p, "both, where the result fits", (length(M.vec_widen(wide)), wide), (256, Cint[1, 1000]))
+    # A result the caller's vector cannot hold: raised when the call has
+    # returned, the vector as it was, and the object the function returned
+    # ended. Written back before the return was made a Julia value, each
+    # such call left the returned vector's 1024 bytes allocated.
+    n = 5000
+    refused_widen(200, M.vec_widen); refused_widen(200, M.vec_widen_held)
+    before = allocated()
+    check(p, "a result that does not fit", refused_widen(n, M.vec_widen), n)
+    check(p, "and with the object held", refused_widen(n, M.vec_widen_held), n)
+    after = allocated()
+    if before === nothing
+        println("NOTE allocation not measured: the C library does not say what is allocated")
+    else
+        per = (after - before) / 2n
+        per < 256 || push!(p, "each refused call left $(round(per; digits = 1)) bytes allocated")
+    end
+end
+
 probe("an_out_parameter_and_a_throw") do p
     v = Cint[4, 5]
     e = raised(() -> M.vec_refill_checked(v, -1))
