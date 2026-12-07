@@ -418,6 +418,9 @@ include("CxxObjects.jl")
 # A Julia function where C++ takes a `std::function`, and a `std::function`
 # called from Julia; wrappers name it.
 include("CxxFunctions.jl")
+# A Julia vector where C++ takes or returns an array (a `std::vector`), copied
+# each way by the functions the build compiled for the type; wrappers name it.
+include("CxxArrays.jl")
 
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
 include("RustRuntime.jl")

@@ -6587,6 +6587,9 @@ function compile_project(config::RepliBuildConfig)
                 nview = count(r -> Own.row_kind(r) === :view, oplan["rows"])
                 nview > 0 && println("  ownership: $(nview) type(s) taken as parameters that may be a view of characters: ",
                                      "asking the compiler, and compiling a function that builds one from a Julia string")
+                narr = count(r -> Own.row_kind(r) === :array, oplan["rows"])
+                narr > 0 && println("  ownership: $(narr) type(s) that may be an array (a std::vector): asking the compiler, ",
+                                    "and compiling a function that builds one from elements and one that reads them")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")

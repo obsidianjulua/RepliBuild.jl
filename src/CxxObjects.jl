@@ -176,6 +176,16 @@ function born!(o::Owned)
     return o
 end
 
+"""
+    live!(x) -> x
+
+`born!` for storage that never leaves the wrapper that made it: C++ has built
+the object, and the wrapper ends it itself when the call is over (`settle!`,
+`release!`). No finalizer is registered, so nothing ends it if the wrapper
+does not.
+"""
+live!(o::Owned) = (setfield!(o, :state, LIVE); o)
+
 # The finalizer, and `release!`. It must not throw and must not switch tasks:
 # a state check and one C call.
 function _end(o::Owned)
