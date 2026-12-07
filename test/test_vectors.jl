@@ -672,3 +672,204 @@ end
         @test _VC_CA.take!(Vector{Cint}, s, slot) == Cint[]
     end
 end
+
+# ── The wrapper, generated from metadata ────────────────────────────────────
+@testset "the wrapper: the signature, the body, the siblings" begin
+    f1(name, mangled, c, j; ret = "int") = _vc_fn(mangled, "vec::$name(…)", ret, [("a", c, j)]; name = name)
+    fns = Any[deepcopy(f) for f in _VC_FNS]
+    # Overloads: by what the vector holds; a pointer beside an array of the
+    # same elements; and a by-value pair.
+    push!(fns, f1("kind_of", "_ZN3vec7kind_ofERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}"))
+    push!(fns, f1("kind_of", "_ZN3vec7kind_ofERKSt6vectorIdSaIdEE", "const $_VC_DBL&", "Ref{$_VC_DBL}"))
+    push!(fns, f1("pick", "_ZN3vec4pickEPKi", "const int*", "Ptr{Cint}"))
+    push!(fns, f1("pick", "_ZN3vec4pickERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}"))
+    # A function C++ declares noexcept takes its vector the same way.
+    quiet = f1("quiet", "_ZN3vec5quietERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}")
+    quiet["is_noexcept"] = true
+    quiet["nounwind"] = true
+    push!(fns, quiet)
+    # A return by value whose `_held` name, and one by reference whose `_ptr`
+    # name, a function of the library has.
+    push!(fns, _vc_fn("_ZN3vec4moreEi", "vec::more(int)", _VC_INT, [("n", "int", "Cint")]; name = "more"))
+    push!(fns, _vc_fn("_ZN3vec9more_heldEi", "vec::more_held(int)", "int", [("n", "int", "Cint")]; name = "more_held"))
+    push!(fns, _vc_fn("_ZN3vec5namesEv", "vec::names()", "const $_VC_INT&", Tuple{String,String,String}[]; name = "names"))
+    push!(fns, _vc_fn("_ZN3vec9names_ptrEv", "vec::names_ptr()", "int", Tuple{String,String,String}[]; name = "names_ptr"))
+    # `std::vector<bool>` returned by value: held, as before.
+    push!(fns, _vc_fn("_ZN3vec4bitsEi", "vec::bits(int)", _VC_BOOL, [("n", "int", "Cint")]; name = "bits"))
+
+    dir = mktempdir()
+    write(joinpath(dir, "replibuild.toml"), """
+    [project]
+    name = "vec"
+    root = "$(escape_string(dir))"
+    [link]
+    enable_lto = false
+    [wrap]
+    language = "cpp"
+    [types]
+    strictness = "warn"
+    allow_unknown_structs = true
+    [cache]
+    enabled = false
+    """)
+    cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+    lib = abspath(first(filter(p -> occursin("libjulia", basename(p)), Base.Libc.Libdl.dllist())))
+    held(id, size) = Dict{String,Any}("size" => size, "align" => 8, "ends" => true, "copy" => true, "move" => true, "bitwise" => false,
+                                      "end_symbol" => "replibuild_own_end_$id", "copy_symbol" => "replibuild_own_copy_$id",
+                                      "move_symbol" => "replibuild_own_move_$id", "from" => "a row")
+    arrays = Dict{String,Any}(
+        _VC_INT => _vc_entry(8),
+        _VC_DBL => _vc_entry(5; kind = 4, size = 8, align = 8, type = "double"),
+        _VC_PT => _vc_entry(31; kind = 12, size = 16, align = 8, type = "vec::Pt"),
+        _VC_PTS => _vc_entry(22; depth = 2, strides = [24], kind = 12, size = 16, align = 8, type = "vec::Pt"))
+    own(arrays) = merge(Dict{String,Any}("types" => Dict{String,Any}(_VC_INT => held(8, 24), _VC_BOOL => held(0, 40)), "skipped" => Any[],
+                                         "not_arrays" => Any[Dict{String,Any}("key" => _VC_BOOL, "reason" => _VC_OU.NOT_AN_ARRAY)]),
+                        arrays === nothing ? Dict{String,Any}() : Dict{String,Any}("arrays" => arrays))
+    meta(o) = merge(Dict{String,Any}("functions" => deepcopy(fns), "globals" => Dict{String,Any}(),
+                                     "struct_definitions" => deepcopy(_VC_STRUCTS), "record_abi" => deepcopy(_VC_ABI)),
+                    o === nothing ? Dict{String,Any}() : Dict{String,Any}("ownership" => o))
+    gen(o) = (res = redirect_stdout(devnull) do
+                  _VC_W.generate_introspective_module_cpp(cfg, lib, meta(o), "Vec", _VC_W.create_type_registry(cfg), true)
+              end; res isa Tuple ? String(first(res)) : String(res))
+    code = gen(own(arrays))
+    ex = Meta.parseall(code)
+    @test !any(a -> a isa Expr && a.head in (:incomplete, :error), ex.args)
+    sig(name) = [String(m.captures[1]) for m in eachmatch(Regex("\nfunction " * name * "\\(([^\n]*)\\)(?:::[^\n]+)?\n"), code)]
+    body(name) = (m = match(Regex("\nfunction " * name * "\\([^\n]*\n(.*?)\nend\n", "s"), code);
+                  m === nothing ? "no function $name" : String(m.captures[1]))
+    returns(name) = (m = match(Regex("\nfunction " * name * "\\([^\n]*\\)::([^\n]+)\n"), code); m === nothing ? "" : String(m.captures[1]))
+
+    @testset "a vector by reference, by value and by rvalue reference" begin
+        @test sig("sum") == ["v::Any"]
+        b = body("sum")
+        @test occursin("_rb_a1 = RepliBuild.CxxArrays.array_arg(Vector{Int32}, NTuple{24, UInt8}, _RB_ARR_8, " *
+                       "Ptr{RepliBuild.JITManager.Opaque}, false, v)", b) ||
+              occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_8, Ptr\{\w+\}, false, v\)", b)
+        # Given to the call by its address, held for it, and ended after it
+        # whether it returns or throws.
+        @test occursin("(try GC.@preserve _rb_a1 RepliBuild.JITManager.invoke(", b)
+        @test occursin(", _rb_a1.ptr) finally RepliBuild.CxxObjects.settle!(_rb_a1) end)", b)
+        # By value: the same, and what the position took before still passes
+        # (`array_arg` is told it is by value, and copies an object given).
+        bv = body("sum_value")
+        @test occursin("RepliBuild.JITManager.ByValue{NTuple{24, UInt8}}, true, v)", bv)
+        @test !occursin("CxxObjects.byvalue(", bv)
+        @test occursin(", false, v)", body("sum_moved"))
+        @test occursin("array_arg(Vector{Vector{Pt}}, NTuple{24, UInt8}, _RB_ARR_22, ", body("count_points"))
+        # A function C++ declares noexcept takes the thunk too: one body builds the array.
+        @test occursin("RepliBuild.CxxArrays.array_arg(", body("quiet")) && occursin("JITManager.invoke(", body("quiet"))
+        # An out-parameter is what it was; so is a type the compiler refused.
+        @test !occursin("array_arg", body("append")) && !occursin("array_arg", body("count_true"))
+    end
+
+    @testset "overloads" begin
+        ks = sort!(sig("kind_of"))
+        @test length(ks) == 2
+        @test startswith(ks[1], "a::Union{AbstractVector{Cdouble}, ") && startswith(ks[2], "a::Union{AbstractVector{Int32}, ")
+        # A pointer beside an array of the same elements: the vector is the pointer's.
+        @test sort!(sig("pick")) == ["a::Any", "a::Union{Ptr{Cint}, Ref{Cint}, AbstractVector{Cint}}"]
+        @test !any(m -> occursin("array_arg", m.match), eachmatch(r"\nfunction pick\([^\n]*\n.*?\nend\n"s, code))
+    end
+
+    @testset "returned by value: the vector, and the object" begin
+        @test returns("iota") == "Vector{Int32}"
+        b = body("iota")
+        @test occursin("_rb_ret = RepliBuild.CxxObjects.slot(NTuple{24, UInt8}, _RB_OWN_8, LIBRARY_PATH)", b)
+        @test occursin("return RepliBuild.CxxArrays.take!(Vector{Int32}, _RB_ARR_8, _rb_ret)", b)
+        @test occursin("_thunk_inplace", b)
+        h = body("iota_held")
+        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", h) && !occursin("CxxArrays", h)
+        @test occursin("iota(n::Integer) -> Vector{Int32}\n", code)
+        @test occursin("- `Vector{Int32}`: a copy of the C++ array's elements.", code)
+        # A function of the library named `more_held`: `more` gets no sibling.
+        @test returns("more") == "Vector{Int32}"
+        @test length(sig("more_held")) == 1 && !occursin("born!", body("more_held"))
+        # What the compiler refused is held, as before, with no sibling.
+        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", body("bits")) && isempty(sig("bits_held"))
+        exports = code[first(findfirst("\nexport ", code)):end]
+        @test occursin(r"\biota_held\b", exports) && !occursin(r"\bbits_held\b", exports)
+    end
+
+    @testset "returned by const reference: the vector, and the address" begin
+        @test returns("vec_Poly_points") == "Vector{Pt}"
+        @test occursin("return RepliBuild.CxxArrays.read(Vector{Pt}, _RB_ARR_31, ptr)", body("vec_Poly_points"))
+        @test occursin("return RepliBuild.JITManager.invoke(", body("vec_Poly_points_ptr"))
+        # Not const: the address, as before.
+        @test length(sig("vec_Poly_points_writable")) == 1
+        @test returns("vec_Poly_points_writable") == "" && !occursin("CxxArrays", body("vec_Poly_points_writable"))
+        # A function of the library named `names_ptr`: `names` reads, and has no sibling.
+        @test returns("names") == "Vector{Int32}" && occursin("is not offered as `names_ptr`", body("names"))
+        @test length(sig("names_ptr")) == 1
+    end
+
+    @testset "the constants: one per array the text names, and its kind" begin
+        ids = sort!(unique(parse.(Int, [m.captures[1] for m in eachmatch(r"\b_RB_ARR_(\d+)\b", code)])))
+        @test ids == [5, 8, 22, 31]
+        for id in ids
+            @test occursin("\nconst _RB_ARR_$id = RepliBuild.CxxArrays.Shape(_RB_OWN_$id, 1, ", code)
+            @test occursin("\nconst _RB_OWN_$id = RepliBuild.CxxObjects.Kind(", code)
+        end
+        # Defined before the first function that names one.
+        @test first(findfirst("const _RB_ARR_8 = ", code)) < first(findfirst("\nfunction sum(", code))
+    end
+
+    @testset "with no answer from the compiler, the wrapper is what it was" begin
+        # Metadata from before arrays were asked about, and a build whose
+        # compiler described none: the same text, with no vector taken or read.
+        asked = gen(own(nothing))
+        for c in (gen(nothing), asked)
+            @test !occursin("CxxArrays", c) && !occursin("_RB_ARR_", c)
+            @test !occursin("iota_held", c) && !occursin("vec_Poly_points_ptr", c)
+        end
+        @test occursin("\nfunction sum(v::Any)\n", asked) && occursin("\nfunction iota(n::Integer)\n", asked)
+        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", match(r"\nfunction iota\([^\n]*\n(.*?)\nend\n"s, asked).captures[1])
+        # Only the functions with an array differ between the two wrappers.
+        methods_of(text) = (d = Dict{String,Set{String}}();
+                            for m in eachmatch(r"\nfunction (\w+)\([^\n]*\n.*?\nend\n"s, text)
+                                push!(get!(() -> Set{String}(), d, String(m.captures[1])), String(m.match))
+                            end; d)
+        # (`dispatch_tier` is the table of every function's tier: it lists the new siblings.)
+        changed(a, b) = (da = methods_of(a); db = methods_of(b);
+                         Set(n for n in union(keys(da), keys(db)) if n != "dispatch_tier" && get(da, n, nothing) != get(db, n, nothing)))
+        @test changed(code, asked) == Set(["sum", "sum_value", "sum_moved", "mean", "count_points", "kind_of", "quiet",
+                                           "iota", "iota_held", "more", "vec_Poly_points", "vec_Poly_points_ptr", "names"])
+    end
+
+    @testset "negative check: the plan neutered is the old wrapper" begin
+        @eval _VC_W _array_plan(::AbstractString, own_arrays, structs; kw...) = nothing
+        try
+            res = redirect_stdout(devnull) do
+                Base.invokelatest(_VC_W.generate_introspective_module_cpp, cfg, lib, meta(own(arrays)), "Vec",
+                                  _VC_W.create_type_registry(cfg), true)
+            end
+            neutered = res isa Tuple ? String(first(res)) : String(res)
+            @test !occursin("CxxArrays", neutered) && !occursin("iota_held", neutered)
+            @test occursin("\nfunction sum(v::Any)\n", neutered)
+        finally
+            src = read(joinpath(pkgdir(RepliBuild), "src", "Wrapper", "Cpp", "GeneratorCpp.jl"), String)
+            m = match(r"\nfunction _array_plan\(.*?\n            data_symbol = String\(get\(a, \"data_symbol\", \"\"\)\)\)\nend\n"s, src)
+            Base.include_string(_VC_W, String(m.match))
+        end
+        @test Base.invokelatest(_VC_W._array_plan, "const $_VC_INT&", arrays, _VC_STRUCTS) isa NamedTuple
+    end
+
+    @testset "negative check: without the overload rule, two methods take one vector" begin
+        @eval _VC_W _array_overload_positions(functions, ccall_param_type, vector_at) = Dict{String,Set{Int}}()
+        try
+            res = redirect_stdout(devnull) do
+                Base.invokelatest(_VC_W.generate_introspective_module_cpp, cfg, lib, meta(own(arrays)), "Vec",
+                                  _VC_W.create_type_registry(cfg), true)
+            end
+            loose = res isa Tuple ? String(first(res)) : String(res)
+            picks = [String(m.captures[1]) for m in eachmatch(r"\nfunction pick\(([^\n]*)\)\n", loose)]
+            # Both would take a `Vector{Cint}`: an ambiguity the rule is there to prevent.
+            @test count(s -> occursin("AbstractVector{Cint}", s) || occursin("AbstractVector{Int32}", s), picks) == 2
+        finally
+            src = read(joinpath(pkgdir(RepliBuild), "src", "Wrapper", "Cpp", "GeneratorCpp.jl"), String)
+            m = match(r"\nfunction _array_overload_positions\(.*?\n    return out\nend\n"s, src)
+            Base.include_string(_VC_W, String(m.match))
+        end
+        @test !isempty(Base.invokelatest(_VC_W._array_overload_positions,
+                                         Any[fns[end-7], fns[end-6]], (j, c) -> j, (c, ct) -> "AbstractVector{Int32}"))
+    end
+end

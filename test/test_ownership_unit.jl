@@ -164,9 +164,11 @@ end
     @test f[1]["expr"] == "std::function<int (int)>"
     @test f[1]["bytes"] == 32
 
-    # No more candidates than the cap, however many functions return a type.
+    # No more candidates than the cap, however many functions return a type,
+    # beside its own name: a `vector<…>` whose scope is not on record is
+    # written `std::` and its name (it may be an array, `plan`).
     many = Any[_ou_fn("_ZN3own1f$(i)Ev", "own::f$(i)()", vec) for i in 1:9]
-    @test length(_OU.plan(many, structs, abi)["candidates"]) == _OU.MAX_CANDIDATES
+    @test length(_OU.plan(many, structs, abi)["candidates"]) == _OU.MAX_CANDIDATES + 1
     # The same plan whatever order the functions come in.
     @test _OU.plan(reverse(functions), structs, abi; demangle = _ -> nothing) == p
 end
@@ -233,13 +235,15 @@ end
     take = Any[_ou_fn("_Z4takeSt6vectorIiSaIiEE", "take(std::vector<int, std::allocator<int> >)", "long";
                       params = Any[Dict{String,Any}("name" => "v", "c_type" => vec)])]
     q = _OU.plan(take, structs, Dict{String,Any}(vec => Dict{String,Any}("byte_size" => "0x18", "pass" => "reference", "empty" => false)))
-    @test [(r["expr"], r["headers"]) for r in q["candidates"]] == [("std::vector<int, std::allocator<int> >", ["<memory>", "<vector>"])]
+    # (A container's own header defines the allocator its name spells: an
+    # array's line leaves <memory> out, `plan`.)
+    @test [(r["expr"], r["headers"]) for r in q["candidates"]] == [("std::vector<int, std::allocator<int> >", ["<vector>"])]
     # The project's records a template argument names bring their header.
     vt = "vector<own::Tracked, std::allocator<own::Tracked> >"
     abi[vt] = Dict{String,Any}("byte_size" => "0x18", "pass" => "reference", "empty" => false, "scope" => "std")
     q = _OU.plan(Any[_ou_fn("_Z3allv", "all()", vt)], structs, abi)["candidates"]
     @test q[end]["expr"] == "std::vector<own::Tracked, std::allocator<own::Tracked> >"
-    @test q[end]["headers"] == ["/src/own.hpp", "<memory>", "<vector>"]
+    @test q[end]["headers"] == ["/src/own.hpp", "<vector>"]
 
     # A parameter written by name needs the header of the project's record it
     # names too: nothing else brings it in when no class declares the function.
@@ -306,12 +310,16 @@ end
     @test isempty(_OU.plan(both, structs, abi)["skipped"])
 
     # A parameter the demangled list does not line up with, or cannot spell.
-    for (dm, why) in (("own::Shape::take(std::vector<int, std::allocator<int> >, int) const", "cannot be written"),
+    for (dm, why) in (("own::Shape::take(std::list<int, std::allocator<int> >, int) const", "cannot be written"),
                       ("own::Shape::take((anonymous namespace)::V) const", "cannot be written"))
-        f = _ou_fn("_ZNK3own5Shape4takeX", dm, "long"; params = Any[_ou_this(), Dict{String,Any}("name" => "v", "c_type" => vec)])
+        f = _ou_fn("_ZNK3own5Shape4takeX", dm, "long"; params = Any[_ou_this(), Dict{String,Any}("name" => "v", "c_type" => lst)])
         q = _OU.plan(Any[f], structs, abi)
         @test isempty(q["candidates"])
         @test occursin(why, q["skipped"][1]["reason"])
+        # A `vector<…>` there still has a line: `std::` and its name, which the compile judges.
+        g = _ou_fn("_ZNK3own5Shape4takeX", dm, "long"; params = Any[_ou_this(), Dict{String,Any}("name" => "v", "c_type" => vec)])
+        q = _OU.plan(Any[g], structs, abi)
+        @test isempty(q["skipped"]) && [r["expr"] for r in q["candidates"]] == ["std::vector<int, std::allocator<int> >"]
     end
 end
 
