@@ -185,9 +185,9 @@ const LE = RepliBuild.LLVMEnvironment
         status = RepliBuild.check_environment(verbose=false)
         jlcs = only(t for t in status.tools if t.name == "libJLCS")
         # The doctor reports the library RepliBuild would load: a local build,
-        # else a prebuilt one (JLCS_jll's, or the artifact) when it is already
-        # in the depot (on a Linux runner Pkg put the JLL's there). A probe
-        # downloads nothing.
+        # else a prebuilt one (an installed JLCS_jll's, or the artifact) when
+        # it is already in the depot (it is on a CI runner whose cache holds
+        # the artifact). A probe downloads nothing.
         loc = RepliBuild.JLCSLibrary.locate(; install = false)
         # A missing library has no path in the report (`locate` names where a
         # local build would be).

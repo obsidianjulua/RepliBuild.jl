@@ -3,8 +3,9 @@
 # The dialect library used to be one path, src/mlir/build/libJLCS.<dlext>,
 # baked into MLIRNative as a constant. It now has three sources, chosen when
 # the library is first needed (RepliBuild.JLCSLibrary): a local build wins,
-# then the registered JLCS_jll when it is this RepliBuild's dialect and has a
-# library for the host, then the prebuilt `JLCS` artifact (LLVM and MLIR
+# then a JLCS_jll the environment happens to have (it is not a dependency),
+# when it is this RepliBuild's dialect, not older than JLL_MIN_VERSION and has
+# a library for the host, then the prebuilt `JLCS` artifact (LLVM and MLIR
 # linked in, like the JLL). REPLIBUILD_JLCS forces `local`, `jll`, `artifact`,
 # or a path.
 #
@@ -14,7 +15,7 @@
 
 using Test
 using RepliBuild
-import Libdl, TOML, Pkg
+import Libdl, TOML
 
 const _JL = RepliBuild.JLCSLibrary
 
@@ -59,6 +60,10 @@ end
         # A host neither has a library for is told once (Windows).
         noplat() = (ask!(:jll); _JL.Location(absent, :missing, _JL.NO_PLATFORM))
         @test _JL._decide(:auto, "", absent, noplat, none).note == _JL.NO_PLATFORM
+        # An environment with no JLCS_jll is the usual case and no reason.
+        nonejll() = (ask!(:jll); _JL.Location(absent, :missing, _JL.JLL_NOT_INSTALLED))
+        @test _JL._decide(:auto, "", absent, nonejll, artifact) == prebuilt
+        @test _JL._decide(:auto, "", absent, nonejll, none).note == _JL.NO_PLATFORM
 
         # Forced sources ignore the others.
         reset!()
@@ -131,6 +136,16 @@ os = "linux"
         # `expected` is the comparison's other side.
         @test occursin("is dialect ABI $want", _JL.jll_location(; install = true, root = this, expected = want + 1).note)
 
+        # Older than the floor: passed over too, by its version alone. The
+        # build number does not count (3.0.2+0 is 3.0.2).
+        old = _jl_fake_jll(joinpath(dir, "old"), "$want.0.4+7", _JL_ANYWHERE)
+        floor = VersionNumber("$want.0.5")
+        loc = _JL.jll_location(; install = true, root = old, floor)
+        @test loc.source === :missing
+        @test occursin("older than $floor", loc.note)
+        atfloor = _jl_fake_jll(joinpath(dir, "atfloor"), "$want.0.5+0", _JL_ANYWHERE)
+        @test occursin("not yet downloaded", _JL.jll_location(; install = false, root = atfloor, floor).note)
+
         # No library for this host; no version; no JLL at all.
         @test _JL.jll_location(; install = true, root = nowhere).note == _JL.NO_PLATFORM
         @test occursin("could not be read", _JL.jll_location(; install = true, root = broken).note)
@@ -144,21 +159,49 @@ os = "linux"
     end
 end
 
-@testset "JLCS_jll is a dependency, and this environment has it" begin
+# JLCS_jll is looked for, never depended on: a dependency would download it on
+# every Linux install, and tie the dialect's releases to publishing a JLL.
+@testset "JLCS_jll is not a dependency, and the floor is one file" begin
     project = TOML.parsefile(joinpath(pkgdir(RepliBuild), "Project.toml"))
-    @test get(project["deps"], "JLCS_jll", nothing) == string(_JL.JLL.uuid)
-    @test haskey(project["compat"], "JLCS_jll")
-    root = _JL.jll_root()
-    @test root !== nothing
-    @test isfile(joinpath(root, "Artifacts.toml"))
-    v = _JL.jll_version(root)
-    @test v isa VersionNumber
-    # The compat bound admits the installed JLL (Pkg resolved it).
-    @test v in Pkg.Versions.semver_spec(project["compat"]["JLCS_jll"])
-    # The JLL is built for Linux only: elsewhere it is passed over, and says why.
-    loc = _JL.jll_location(; install = false)
-    Sys.islinux() || @test loc.source === :missing
-    v.major == _JL.ABI_VERSION || @test occursin("is dialect ABI $(v.major)", loc.note)
+    @test !haskey(project["deps"], "JLCS_jll")
+    @test !haskey(get(project, "compat", Dict()), "JLCS_jll")
+    @test !haskey(get(project, "weakdeps", Dict()), "JLCS_jll")
+
+    # The floor: the file deps/build.jl reads too, and never above this tree's
+    # own dialect version (a floor above it would refuse the build it names).
+    @test _JL.JLL_MIN_VERSION_FILE == joinpath(pkgdir(RepliBuild), "src", "mlir", "JLL_MIN_VERSION")
+    @test _JL.JLL_MIN_VERSION == VersionNumber(strip(read(_JL.JLL_MIN_VERSION_FILE, String)))
+    own = VersionNumber(strip(read(joinpath(pkgdir(RepliBuild), "src", "mlir", "JLCS_VERSION"), String)))
+    @test _JL.JLL_MIN_VERSION <= own
+    @test occursin("\"JLL_MIN_VERSION\")", read(joinpath(pkgdir(RepliBuild), "deps", "build.jl"), String))
+end
+
+# The half that needs an installed JLCS_jll: CI's cells have none (it is not a
+# dependency), and there this records a skipped testset. On a box whose
+# environment has one it is read for real.
+const _JL_ROOT = _JL.jll_root()
+if _JL_ROOT === nothing
+    @testset "an installed JLCS_jll (skipped: this environment has none)" begin
+        @info "skipped: no JLCS_jll in this environment's load path"
+        @test_skip false
+    end
+else
+    @testset "an installed JLCS_jll" begin
+        @test isfile(joinpath(_JL_ROOT, "Artifacts.toml"))
+        v = _JL.jll_version(_JL_ROOT)
+        @test v isa VersionNumber
+        loc = _JL.jll_location(; install = false)
+        refused = _JL._jll_version_refusal(v, _JL.ABI_VERSION, _JL.JLL_MIN_VERSION)
+        if refused !== nothing
+            @test loc.source === :missing && loc.note == refused
+        elseif !Sys.islinux()
+            # The JLL is built for Linux only.
+            @test loc.source === :missing && loc.note == _JL.NO_PLATFORM
+        else
+            @test loc.source in (:jll, :missing)
+            loc.source === :jll && @test isfile(loc.path)
+        end
+    end
 end
 
 @testset "a probe never downloads and never throws" begin

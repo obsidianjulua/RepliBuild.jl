@@ -35,6 +35,7 @@ function _dbg_stage(dir::AbstractString, lib::Union{AbstractString, Nothing}; ab
     cp(joinpath(_DBG_ROOT, "deps", "build.jl"), joinpath(dir, "deps", "build.jl"))
     cp(joinpath(_DBG_ROOT, "src", "mlir", "windows_build.jl"), joinpath(mlir, "windows_build.jl"))
     abi && cp(joinpath(_DBG_ROOT, "src", "mlir", "ABI_VERSION"), joinpath(mlir, "ABI_VERSION"))
+    cp(joinpath(_DBG_ROOT, "src", "mlir", "JLL_MIN_VERSION"), joinpath(mlir, "JLL_MIN_VERSION"))
     # realpath: a local Linux build is a link to libJLCS.so.<version>.
     lib === nothing || cp(realpath(lib), joinpath(mlir, "build", "libJLCS." * Libdl.dlext))
     return joinpath(dir, "deps", "build.jl")
@@ -116,21 +117,28 @@ end
         end
     end
 
-    # No local build, and JLCS_jll is this dialect with a library for this
-    # host: Pkg downloaded that library before the script ran, and the script
-    # takes it, never building or fetching anything. Where the JLL has none
-    # (Windows) or is another dialect, the script goes on as before, and with
-    # `jll` asked for it never fetches the artifact. The JLL is read from the
-    # environment, as Pkg gives the script one.
-    @testset "JLCS_jll's library, when it is this dialect's, is taken" begin
-        has = RepliBuild.JLCSLibrary.jll_location(; install = false).source === :jll
-        mktempdir() do dir
-            r = _dbg_run(_dbg_stage(dir, nothing), dir; jlcs = "jll", project = Base.active_project())
-            @test !r.timedout
-            @test r.exitcode == 0
-            @test occursin("from JLCS_jll", r.output) == has
-            has || @info "JLCS_jll has no library of this dialect here; the script's JLL case did not run" output = r.output
+    # No local build, and the environment has a JLCS_jll of this dialect with
+    # a library for this host (Pkg downloads a JLL's library when it installs
+    # the package): the script takes it, never building or fetching anything.
+    # JLCS_jll is not a dependency, so where the environment has none (CI) the
+    # positive case is a skipped testset. With `jll` asked for the script never
+    # fetches the artifact, so neither case touches the network.
+    if RepliBuild.JLCSLibrary.jll_location(; install = false).source === :jll
+        @testset "an installed JLCS_jll's library, when it is this dialect's, is taken" begin
+            mktempdir() do dir
+                r = _dbg_run(_dbg_stage(dir, nothing), dir; jlcs = "jll", project = Base.active_project())
+                @test !r.timedout
+                @test r.exitcode == 0
+                @test occursin("from JLCS_jll", r.output)
+            end
         end
+    else
+        @testset "an installed JLCS_jll's library is taken (skipped: none of this dialect here)" begin
+            @info "skipped: this environment has no JLCS_jll of this dialect with a library for this host"
+            @test_skip false
+        end
+    end
+    @testset "no JLCS_jll to find: none is taken" begin
         # The same tree with no environment to find the JLL in: not taken. The
         # load path is that empty project and the standard library alone, so
         # a JLCS_jll in the user's default environment is not found either.

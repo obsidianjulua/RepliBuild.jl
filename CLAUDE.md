@@ -461,25 +461,28 @@ If you are asked to work on it:
   the system compiler, and Julia's libstdc++ must not come first for it. A new
   tool is one `PROVIDERS` row.
 - `Builder/JLCSLibrary.jl` — where libJLCS is: a local build
-  (`src/mlir/build/`) wins, then the registered `JLCS_jll` (a `[deps]` entry,
-  Linux only) when its major version is `ABI_VERSION` and it has a library for
-  the host, then the lazy `JLCS` artifact in `Artifacts.toml` (LLVM and MLIR
-  linked in, like the JLL; built by `deps/jlcs_jll/build_tarballs.jl`, entries
-  written by `write_artifacts_toml.jl`); `REPLIBUILD_JLCS` is `local`, `jll`,
-  `artifact` or a path (2026-12-06). **A JLL of another dialect is passed
-  over by its version, never an error**: that is how an ABI-bump branch runs
-  on its own release while General has the old JLL. **`JLCS_jll` is never
-  `import`ed**: its `__init__` dlopens its library, so loading it would put a
-  libJLCS in every process that loads RepliBuild and a second copy beside a
-  local build. `jll_location` reads its `Artifacts.toml` where
-  `Base.locate_package` finds it; `deps/build.jl`'s `jll_library` is the same
-  reading. Decided when the library is first needed, never at
+  (`src/mlir/build/`) wins, then a `JLCS_jll` **the environment happens to
+  have** when its major version is `ABI_VERSION`, it is not older than
+  `JLL_MIN_VERSION` (the file `src/mlir/JLL_MIN_VERSION`, which
+  `deps/build.jl` reads too) and it has a library for the host, then the lazy
+  `JLCS` artifact in `Artifacts.toml` (LLVM and MLIR linked in; built by
+  `deps/jlcs_jll/build_tarballs.jl`, entries written by
+  `write_artifacts_toml.jl`); `REPLIBUILD_JLCS` is `local`, `jll`, `artifact`
+  or a path. **`JLCS_jll` is not a dependency** (John, 2026-12-06: a lookup
+  on a box that has one is fine; nothing moves the dev flow toward
+  registering): no `[deps]` or `[compat]` entry, and a JLL that fails a
+  version check is passed over, never an error. **It is never `import`ed**:
+  its `__init__` dlopens its library, which would open a libJLCS before
+  anything asked and a second copy beside a local build. `jll_location`
+  reads its `Artifacts.toml` where `Base.locate_package` finds it;
+  `deps/build.jl`'s `jll_library` is the same reading. CI has no JLL, so the
+  tests' JLL halves are skipped testsets there. Decided when the library is first needed, never at
   precompile: `MLIRNative.libJLCS` is a `Libdl.LazyLibrary` for `ccall`, and
   **anything that needs the file as a path calls `MLIRNative.libJLCS_path()`**
   (`install = false` in a probe, which must not download). Splice the library
   into generated `ccall`s as `GlobalRef(MLIRNative, :libJLCS)`, never as a path.
   (`test_jlcs_library.jl`, `test_deps_build_gate.jl`, devtests
-  `test_jlcs_artifact_live.jl`, which runs both prebuilt sources.)
+  `test_jlcs_artifact_live.jl`, which runs each prebuilt source it finds.)
   **The dialect has an ABI version, one integer in `src/mlir/ABI_VERSION`**:
   CMake compiles it into `jlcs_abi_version()` and `JLCSLibrary.ABI_VERSION`
   reads the same file, so a build from this checkout always agrees, and a
@@ -492,17 +495,18 @@ If you are asked to work on it:
   republished artifact and `Artifacts.toml`: a published library of the old
   number is refused from that commit on. **An ABI bump is published from its
   own branch, before the merge** (2026-11-20): the pkg suite's Linux cells
-  have no local build, pass over the registered `JLCS_jll` (the old number)
-  and load the published library, so the branch's CI is red until its
-  `Artifacts.toml` names a release of the new number. Build the tarballs from
-  the branch, publish them under a new tag (`jlcs-v<VERSION>`), and commit
-  the regenerated `Artifacts.toml` to the branch; `main` keeps the release
-  its own file names, so neither waits on the other. The branch leaves
-  `JLCS_jll`'s compat as it is. **After the merge, Yggdrasil gets the new
-  version, and once General has it a pull request moves `JLCS_jll`'s compat
-  to it**: until then Linux users of that RepliBuild load the artifact.
+  have no local build and load the published library, so the branch's CI is
+  red until its `Artifacts.toml` names a release of the new number. Build
+  the tarballs from the branch, publish them under a new tag
+  (`jlcs-v<VERSION>`), and commit the regenerated `Artifacts.toml` to the
+  branch; `main` keeps the release its own file names, so neither waits on
+  the other. **A dialect change is released on this repository only.
+  Publishing a JLL to Yggdrasil is not a step of this or any procedure
+  here** (John, 2026-12-06): it happens only when John decides to, by hand;
+  nothing in this repository opens a Yggdrasil pull request, registers
+  anything, or needs a JLL to be registered in order to work.
   `deps/jlcs_jll/README.md` has the
-  publishing and Yggdrasil steps; `yggdrasil/build_tarballs.jl` is the same
+  publishing steps; `yggdrasil/build_tarballs.jl` is the same
   build as the local recipe from the dialect's release tag, and is the
   recipe merged as JuliaPackaging/Yggdrasil#15725. It is written to Yggdrasil's rules
   (its `AGENTS.md` and review checklist: platforms by `filter!` with what

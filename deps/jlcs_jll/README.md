@@ -30,38 +30,19 @@ the libJLCS it was linked against: across a soname change every AOT package
 is wrapped again, and RepliBuild refuses one that was not
 (`JITManager.open_thunks_library`).
 
-## Where RepliBuild takes the library from
+## How a dialect version is released
 
-`JLCS_jll` is registered in General (3.0.2+0, from JuliaPackaging/Yggdrasil#15725)
-and is a dependency in `Project.toml`. `src/Builder/JLCSLibrary.jl` picks, in
-order:
-
-1. a local build, `src/mlir/build/libJLCS.<dlext>`;
-2. `JLCS_jll`'s library, when the JLL's major version is `ABI_VERSION` and it
-   has a library for the host (x86-64 and AArch64 Linux, glibc and musl).
-   Pkg downloads it with RepliBuild, at `Pkg.add`;
-3. the lazy `JLCS` entry of `Artifacts.toml`, a release of this repository,
-   downloaded the first time Tier 2 needs it.
-
-`REPLIBUILD_JLCS` forces `local`, `jll`, `artifact` or a path. A JLL of
-another dialect ABI is passed over, never an error, so a branch that changes
-the ABI runs on its own release (below) while General still has the old JLL.
-RepliBuild never loads the `JLCS_jll` module: its `__init__` opens the
-library, which would put a libJLCS in every process that loads RepliBuild,
-beside a local build when there is one. It reads the JLL's `Artifacts.toml`
-where Pkg installed it instead.
-
-For glibc Linux the JLL and this repository's release are the same
-tarballs (same `sha256`, same tree hash), so the two sources are one
-directory under `~/.julia/artifacts`.
-
-## A release on this repository
-
-The `JLCS` artifact comes from a release of this repository. It is the route
-for a dialect version Yggdrasil does not have yet.
+**On this repository, and only here.** A version of the dialect is a release
+of this repository (`jlcs-v<VERSION>`), named by the lazy `JLCS` entry of
+`Artifacts.toml`, and that is the whole procedure. Publishing a JLL to
+Yggdrasil is not a step of it, or of any procedure here: it happens only
+when John decides to, by hand. Nothing in this repository opens a Yggdrasil
+pull request, registers anything, or needs a JLL to be registered in order
+to work.
 
 1. Bump `src/mlir/JLCS_VERSION` (and `ABI_VERSION` if the dialect's interface
-   changed), and `version` in `yggdrasil/build_tarballs.jl` to match.
+   changed), and `version` in `yggdrasil/build_tarballs.jl` to match (the
+   file is held equal to the local recipe; see below).
 2. Build, from an environment with BinaryBuilder on Julia 1.12:
    `julia +1.12 --project=<env> deps/jlcs_jll/build_tarballs.jl`
 3. `julia deps/jlcs_jll/write_artifacts_toml.jl https://github.com/obsidianjulua/RepliBuild.jl/releases/download/jlcs-v<VERSION>`
@@ -73,29 +54,54 @@ Run step 2 from this directory: the tarballs land in `./products`, which is
 where step 3 reads them.
 
 **A change of `ABI_VERSION` is published from its own branch, before it
-merges.** CI's Linux `runtests` cells have no local build. On such a branch
-the registered `JLCS_jll` is the old dialect and is passed over, so they load
-the published release, and the branch is red until its `Artifacts.toml`
-names a release of the new number. The release is a tag of its own and
-`main`'s `Artifacts.toml` still names the old one, so neither waits on the
-other: build from the branch, publish, commit `Artifacts.toml` to the branch.
-The branch keeps `JLCS_jll`'s compat bound as it was: no JLL of the new
-number exists yet for the resolver to find.
+merges.** CI's Linux `runtests` cells have no local build and load the
+published library, so the branch is red until its `Artifacts.toml` names a
+release of the new number. The release is a tag of its own and `main`'s
+`Artifacts.toml` still names the old one, so neither waits on the other:
+build from the branch, publish, commit `Artifacts.toml` to the branch.
 
-## A new `JLCS_jll` version
+## An installed `JLCS_jll`
 
-A JLL is not a repository you write: Yggdrasil builds the recipe and
-publishes `JuliaBinaryWrappers/JLCS_jll.jl` for you. The recipe is
-`J/JLCS/build_tarballs.jl` there, merged as JuliaPackaging/Yggdrasil#15725.
+`JLCS_jll` is registered in General (3.0.2+0, from
+JuliaPackaging/Yggdrasil#15725). It is **not** a dependency of RepliBuild:
+`Project.toml` has no entry for it, and no install downloads it. When a
+user's environment happens to have it, `src/Builder/JLCSLibrary.jl` uses it.
+The order is:
 
-`yggdrasil/build_tarballs.jl` is that recipe, kept here so the two builds
-stay one (`test_jlcs_abi_version.jl`). It is written to Yggdrasil's own rules
-(`AGENTS.md` and `.agents/skills/reviewing-prs/SKILL.md` in their
-repository; read them before changing it):
+1. a local build, `src/mlir/build/libJLCS.<dlext>`;
+2. an installed `JLCS_jll`'s library, when the JLL's major version is
+   `ABI_VERSION`, it is not older than `src/mlir/JLL_MIN_VERSION` (3.0.2, the
+   first with the register-slot fix), and it has a library for the host
+   (x86-64 and AArch64 Linux, glibc and musl);
+3. the lazy `JLCS` artifact, downloaded the first time Tier 2 needs it.
+
+`REPLIBUILD_JLCS` forces `local`, `jll`, `artifact` or a path. A JLL that
+fails the version checks is passed over, never an error, so an old or a
+newer JLL in someone's environment changes nothing. RepliBuild never loads
+the `JLCS_jll` module: its `__init__` opens the library, which would put a
+libJLCS in the process before anything asked for one, beside a local build
+when there is one. It finds the package as `using JLCS_jll` would and reads
+its `Artifacts.toml`. `deps/build.jl` makes the same reading, and fetches
+nothing when it finds one.
+
+For glibc Linux the 3.0.2 JLL and this repository's `jlcs-v3.0.2` release are
+the same tarballs (same `sha256`, same tree hash), so the two sources are one
+directory under `~/.julia/artifacts`. On musl only the JLL has a library.
+
+## The Yggdrasil recipe
+
+`yggdrasil/build_tarballs.jl` is the recipe Yggdrasil has as
+`J/JLCS/build_tarballs.jl` (JuliaPackaging/Yggdrasil#15725), kept here so the
+two builds stay one (`test_jlcs_abi_version.jl`). Keeping it in step is part
+of step 1 above; sending it to Yggdrasil is not, and is John's decision alone,
+made by hand. It is written to Yggdrasil's own rules (`AGENTS.md` and
+`.agents/skills/reviewing-prs/SKILL.md` in their repository; read them before
+changing it):
 
 - The source is the commit of the dialect's release tag, with
   `tag="jlcs-v$(version)"`, which their build checks the hash against. So a
-  new dialect version is tagged (the release above) before its recipe moves.
+  dialect version is tagged (the release above) before its recipe could go
+  there.
 - Platforms start from `supported_platforms()` and each exclusion is a
   `filter!` with a comment saying what breaks. What builds: x86-64 and
   AArch64 Linux, glibc and musl.
@@ -108,28 +114,14 @@ repository; read them before changing it):
   another `LLVM_full_jll` with the same sources is a new build of the same
   JLL version; a new soname (a new `ABI_VERSION`) is a new JLL version.
 
-Before a recipe change goes to Yggdrasil, in a checkout of it, with its own
-environment:
+To check a recipe change against Yggdrasil's build, when John has decided to
+send one, in a checkout of Yggdrasil with its own environment:
 
     cd J/JLCS
     julia --project=../.. build_tarballs.jl --verbose --deploy=local
 
 then load `~/.julia/dev/JLCS_jll` in a fresh environment on Julia 1.10 (the
 `julia_compat` floor) and on a current one, and run RepliBuild's Tier 2 tests
-with `REPLIBUILD_JLCS=<JLCS_jll.libJLCS_path>`, or `REPLIBUILD_JLCS=jll` in
-an environment that has the new JLL.
-
-For a later dialect change the loop is: bump, tag and release here (the
-section above; the branch runs on that release), move the recipe's `version`
-and commit, open the Yggdrasil PR, and once General has the new JLL move
-`JLCS_jll`'s compat bound in `Project.toml` to it (`"<ABI>.0.0"`, or the
-first version with a fix RepliBuild needs, as `"3.0.2"` is for the
-register-slot fix). From then on the JLL is what Linux users load. A new
-`JLCS_VERSION` inside one ABI goes the same way, compat bound included if
-RepliBuild needs that release's fix.
-
-Keep the release route and `Artifacts.toml`: they are how a branch runs
-before Yggdrasil has its JLL. The ABI check is what catches a RepliBuild
-paired with the wrong `JLCS_jll` if a bound is ever set wrong: a JLL whose
-major is not `ABI_VERSION` is passed over by its version, and a library that
-reports another ABI than its JLL's version says is refused before use.
+with `REPLIBUILD_JLCS=<JLCS_jll.libJLCS_path>`, or `REPLIBUILD_JLCS=jll` in an
+environment that has that JLL. A JLL is only ever an option for a user:
+RepliBuild's own releases of the dialect do not wait for one.

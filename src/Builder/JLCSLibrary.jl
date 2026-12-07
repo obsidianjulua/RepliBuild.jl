@@ -4,21 +4,19 @@
 #
 #   * a LOCAL BUILD, src/mlir/build/libJLCS.<dlext>, from src/mlir/build.sh
 #     against the system LLVM/MLIR (what `Pkg.build` makes when it can);
-#   * JLCS_jll, the registered binary package Yggdrasil builds from this
-#     repository's dialect (deps/jlcs_jll/yggdrasil/build_tarballs.jl): LLVM
-#     and MLIR linked in, so it needs neither on this machine. It is a
-#     dependency, so Pkg downloads its library with RepliBuild on every host
-#     it has one for (x86-64 and AArch64 Linux, glibc and musl);
-#   * the ARTIFACT `JLCS` in Artifacts.toml: the same build, published as a
-#     release of this repository (deps/jlcs_jll/build_tarballs.jl). Lazy:
-#     downloaded the first time it is needed. It is what a branch that changes
-#     the dialect's ABI runs on: such a branch publishes its own release long
-#     before Yggdrasil has a JLL of the new number.
+#   * JLCS_jll, a registered binary package of the same build (LLVM and MLIR
+#     linked in), WHEN THE ENVIRONMENT HAS ONE. It is not a dependency of
+#     RepliBuild: a user who adds it gets its library, on the hosts it has one
+#     for (x86-64 and AArch64 Linux, glibc and musl), and everyone else gets
+#     the artifact as before;
+#   * the ARTIFACT `JLCS` in Artifacts.toml: a release of this repository
+#     (deps/jlcs_jll/build_tarballs.jl). Lazy: downloaded the first time it is
+#     needed. A dialect change is released here, and only here.
 #
 # A local build wins when it exists: it is what someone working on the dialect
-# just built. Then JLCS_jll, when it is this RepliBuild's dialect and has a
-# library for this host. Then the artifact. A JLL of another dialect ABI is
-# passed over, never an error, or the branch above could not run at all.
+# just built. Then an installed JLCS_jll, when it is this RepliBuild's dialect,
+# not older than JLL_MIN_VERSION, and has a library for this host. Then the
+# artifact. A JLL that fails any of those is passed over, never an error.
 # `REPLIBUILD_JLCS` overrides the order: `local`, `jll` or `artifact` forces
 # one source, anything else is the path of a library to use as given.
 #
@@ -28,10 +26,11 @@
 # library of every other source (`verify_abi!`).
 #
 # JLCS_jll is never `import`ed. Its `__init__` opens its library, so loading it
-# would put a libJLCS into every process that loads RepliBuild, C users'
-# included, and beside a local build when there is one: two copies are two
-# exception buffers. RepliBuild reads the JLL's Artifacts.toml where Pkg
-# installed the package, which is all the JLL's own module reads.
+# would put a libJLCS into the process before anything asked for one, and
+# beside a local build when there is one: two copies are two exception
+# buffers. RepliBuild finds the package as `using JLCS_jll` would
+# (`Base.locate_package`) and reads its Artifacts.toml, which is all the JLL's
+# own module reads.
 #
 # The answer is decided at run time, never baked into the precompile cache: a
 # depot can move, and a local build can appear after the package was
@@ -62,9 +61,19 @@ const ARTIFACT_NAME = "JLCS"
 const JLL = Base.PkgId(Base.UUID("877f45f3-a578-51da-9d5b-2639a44f69e1"), "JLCS_jll")
 const JLL_ARTIFACT_NAME = "JLCS"
 
+# The oldest JLCS_jll taken: the first build of this dialect with a fix
+# RepliBuild needs (3.0.2, the register-slot fix). One file, read by
+# deps/build.jl too. Releases are made here, so nothing else pins a JLL's
+# version: there is no compat entry, since JLCS_jll is not a dependency.
+const JLL_MIN_VERSION_FILE = joinpath(SRC_DIR, "mlir", "JLL_MIN_VERSION")
+include_dependency(JLL_MIN_VERSION_FILE)
+const JLL_MIN_VERSION = VersionNumber(strip(read(JLL_MIN_VERSION_FILE, String)))
+
 # What either prebuilt source says on a host it has no library for. One text,
 # so a host neither has (Windows) is told once.
 const NO_PLATFORM = "no prebuilt libJLCS for this platform"
+# An environment with no JLCS_jll is the usual case, not a reason to report.
+const JLL_NOT_INSTALLED = "JLCS_jll is not installed in this environment"
 
 """
 Where libJLCS is. `source` is `:override`, `:local`, `:jll`, `:artifact`, or
@@ -178,24 +187,32 @@ function jll_version(root::Union{AbstractString, Nothing} = jll_root())::Union{V
     end
 end
 
-"""
-    jll_location(; install, root = jll_root(), expected = ABI_VERSION) -> Location
+# Why the JLCS_jll of version `v` is not taken, or `nothing`: another dialect
+# ABI (its major version), or older than the floor.
+function _jll_version_refusal(v::VersionNumber, expected::Int, floor::VersionNumber)::Union{String, Nothing}
+    v.major == expected ||
+        return "JLCS_jll $v is dialect ABI $(v.major), and this RepliBuild speaks dialect ABI $expected"
+    VersionNumber(v.major, v.minor, v.patch) < floor &&
+        return "JLCS_jll $v is older than $floor, the first with a fix this RepliBuild needs"
+    return nothing
+end
 
-JLCS_jll's library, when the JLL is dialect ABI `expected` (its major version)
-and has a library for this host. A JLL of another dialect is `:missing` with a
-note: passed over, never an error. With `install = false` nothing is
-downloaded.
+"""
+    jll_location(; install, root = jll_root(), expected = ABI_VERSION, floor = JLL_MIN_VERSION) -> Location
+
+The installed JLCS_jll's library, when the JLL is dialect ABI `expected` (its
+major version), not older than `floor`, and has a library for this host. Any
+other JLL, and an environment with none, is `:missing` with a note: passed
+over, never an error. With `install = false` nothing is downloaded.
 """
 function jll_location(; install::Bool, root::Union{AbstractString, Nothing} = jll_root(),
-                      expected::Int = ABI_VERSION)::Location
-    root === nothing &&
-        return Location(LOCAL_PATH, :missing, "JLCS_jll is not installed in this environment")
+                      expected::Int = ABI_VERSION, floor::VersionNumber = JLL_MIN_VERSION)::Location
+    root === nothing && return Location(LOCAL_PATH, :missing, JLL_NOT_INSTALLED)
     v = jll_version(root)
     v === nothing &&
         return Location(LOCAL_PATH, :missing, "the version of the JLCS_jll at $root could not be read")
-    v.major == expected ||
-        return Location(LOCAL_PATH, :missing,
-                        "JLCS_jll $v is dialect ABI $(v.major), and this RepliBuild speaks dialect ABI $expected")
+    refused = _jll_version_refusal(v, expected, floor)
+    refused === nothing || return Location(LOCAL_PATH, :missing, refused)
     toml = joinpath(root, "Artifacts.toml")
     hash = _artifact_hash(JLL_ARTIFACT_NAME, toml)
     hash === nothing && return Location(LOCAL_PATH, :missing, NO_PLATFORM)
@@ -206,18 +223,20 @@ end
     prebuilt_for_host() -> Bool
 
 Whether a prebuilt libJLCS of this dialect exists for this host, on disk or
-not: the JLL's, or the artifact's. Reads only TOML files.
+not: an installed JLL's, or the artifact's. Reads only TOML files.
 """
 function prebuilt_for_host()::Bool
     artifact_hash() === nothing || return true
     root = jll_root()
     v = jll_version(root)
-    return v !== nothing && v.major == ABI_VERSION &&
+    return v !== nothing && _jll_version_refusal(v, ABI_VERSION, JLL_MIN_VERSION) === nothing &&
            _artifact_hash(JLL_ARTIFACT_NAME, joinpath(root, "Artifacts.toml")) !== nothing
 end
 
-# Why neither prebuilt source gave a library, each reason once.
-_missing_note(notes::AbstractString...) = join(unique(filter(!isempty, collect(String, notes))), "; ")
+# Why neither prebuilt source gave a library, each reason once. An
+# environment with no JLCS_jll is not a reason.
+_missing_note(notes::AbstractString...) =
+    join(unique(filter(n -> !isempty(n) && n != JLL_NOT_INSTALLED, collect(String, notes))), "; ")
 
 # The order, with its inputs passed in: `jll` and `artifact` are called only
 # when they are the source the mode and the sources before them leave, since
@@ -345,8 +364,9 @@ function abi_problem(loc::Location; expected::Int = ABI_VERSION,
     elseif loc.source === :jll
         # Chosen because its version named this dialect, so the JLL's version
         # and its library disagree: a packaging fault, not a stale install.
-        "JLCS_jll's version names this RepliBuild's dialect and its library does not: set " *
-        "REPLIBUILD_JLCS=artifact, or build the dialect locally (src/mlir/build.sh), which takes precedence."
+        "JLCS_jll's version names this RepliBuild's dialect and its library does not: remove " *
+        "JLCS_jll from the environment or set REPLIBUILD_JLCS=artifact, or build the dialect " *
+        "locally (src/mlir/build.sh), which takes precedence."
     else
         "REPLIBUILD_JLCS names it: point it at a library built from this RepliBuild's src/mlir, or unset it."
     end

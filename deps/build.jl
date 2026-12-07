@@ -1,11 +1,12 @@
 # Make the JLCS MLIR dialect available at install time, when the machine can.
 #
 # The dialect library (`libJLCS.so`, `libJLCS.dll` on Windows) is not in the
-# package's tree. On Linux a prebuilt one, with LLVM and MLIR linked in, comes
-# from `JLCS_jll`, whose library Pkg downloads before this script runs, or from
-# the lazy `JLCS` artifact, which this script fetches so the first Tier 2 call
-# does not stop to download. Where there is no prebuilt one (Windows, or a
-# platform with no entry) it is built here against the system MLIR and LLVM.
+# package's tree. On Linux a prebuilt one, with LLVM and MLIR linked in, is the
+# lazy `JLCS` artifact: this script fetches it, so the first Tier 2 call does
+# not stop to download. An environment that has `JLCS_jll` (not a dependency:
+# a user adds it) already has the same library, and then nothing is fetched.
+# Where there is no prebuilt one (Windows, or a platform with no entry) it is
+# built here against the system MLIR and LLVM.
 # Without this script the gap landed on the user at the worst possible moment:
 # `Pkg.add` succeeded, `using RepliBuild` succeeded, and the first call that
 # reached Tier 2 raised "JLCS dialect library not found — build it first" from
@@ -142,21 +143,25 @@ end
 
 haveit(prog) = Sys.which(prog) !== nothing
 
-# JLCS_jll's library, when the JLL is this tree's dialect and Pkg installed its
-# library for this host: Pkg downloads a JLL's library with the package, before
-# this script runs. Read without loading the JLL, whose `__init__` would open
-# the library in this process; the same reading as JLCSLibrary.jll_location.
-# The JLL's major version is its dialect ABI. Any failure is `false`.
+# An installed JLCS_jll's library, when the JLL is this tree's dialect, not
+# older than src/mlir/JLL_MIN_VERSION, and Pkg installed its library for this
+# host (Pkg downloads a JLL's library with the package). Found the way `using
+# JLCS_jll` would find it, without loading it: its `__init__` would open the
+# library in this process. The same reading as JLCSLibrary.jll_location; the
+# JLL's major version is its dialect ABI. Any failure, and an environment with
+# no JLCS_jll, is `false`.
 function jll_library()
     try
         want = expected_abi()
         want === nothing && return false
+        floor = VersionNumber(strip(read(joinpath(MLIR_DIR, "JLL_MIN_VERSION"), String)))
         entry = Base.locate_package(Base.PkgId(Base.UUID("877f45f3-a578-51da-9d5b-2639a44f69e1"), "JLCS_jll"))
         entry === nothing && return false
         root = dirname(dirname(entry))
         TOML = Base.require(Base.PkgId(Base.UUID("fa267f1f-6049-4f14-aa54-33bafae1ed76"), "TOML"))
         version = VersionNumber(Base.invokelatest(TOML.parsefile, joinpath(root, "Project.toml"))["version"])
         version.major == want || return false
+        VersionNumber(version.major, version.minor, version.patch) < floor && return false
         Artifacts = Base.require(Base.PkgId(Base.UUID("56f22d72-fd6d-98f1-02f0-08ddc0907c33"), "Artifacts"))
         hash = Base.invokelatest(Artifacts.artifact_hash, "JLCS", joinpath(root, "Artifacts.toml"))
         hash === nothing && return false

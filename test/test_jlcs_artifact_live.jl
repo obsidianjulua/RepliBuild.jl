@@ -1,17 +1,18 @@
 # test_jlcs_artifact_live.jl — the prebuilt libJLCS, loaded and run.
 #
-# Two prebuilt sources, one build: JLCS_jll, the registered binary package,
-# and the `JLCS` artifact, a release of this repository. Both are a libJLCS
-# with LLVM and MLIR linked in (deps/jlcs_jll/build_tarballs.jl, and its
-# Yggdrasil copy). This runs the dialect through each in a child with
-# REPLIBUILD_JLCS set to it, whatever local build is beside it: the library
-# must come from that source, load with every symbol resolved, depend on no
-# LLVM or MLIR library, and parse, lower and JIT a module.
+# Two prebuilt sources, one build: the `JLCS` artifact, a release of this
+# repository, and a JLCS_jll the environment has installed (it is not a
+# dependency). Both are a libJLCS with LLVM and MLIR linked in
+# (deps/jlcs_jll/build_tarballs.jl, and its Yggdrasil copy). This runs the
+# dialect through each in a child with REPLIBUILD_JLCS set to it, whatever
+# local build is beside it: the library must come from that source, load with
+# every symbol resolved, depend on no LLVM or MLIR library, and parse, lower
+# and JIT a module.
 #
 # A source is skipped where it has no library for the host or it cannot be
-# fetched (offline, or a release not yet published), and the JLL also where it
-# is another dialect (a branch that changed the dialect's ABI runs on the
-# artifact until Yggdrasil has its JLL).
+# fetched (offline, or a release not yet published). The JLL is skipped also
+# where the environment has none, which is CI, or one of another dialect or
+# older than JLL_MIN_VERSION.
 
 using Test
 using RepliBuild

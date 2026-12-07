@@ -116,17 +116,22 @@ is why that directory goes on `PATH`. Check with `clang++ --version`.
 
 The last piece is RepliBuild's own C++ support library, `libJLCS` (messages
 also call it "the JLCS dialect"). On x86-64 and AArch64 Linux `Pkg.add`
-downloads it ready-made, as the package `JLCS_jll`, and you install nothing
-for it. The check shows it as
+downloads it ready-made, and you install nothing for it. The check shows it as
 
 ```
-OK   libJLCS        prebuilt (JLCS_jll v3.0.2+0, LLVM and MLIR linked in)
+OK   libJLCS        prebuilt (JLCS artifact, LLVM and MLIR linked in)
 ```
 
-A development version of RepliBuild can need a newer `libJLCS` than the
-registered `JLCS_jll` has. It then downloads its own copy the first time a
-C++ wrapper needs it, or at `Pkg.build("RepliBuild")`, and the check shows
-`prebuilt (JLCS artifact, …)`.
+If the download was skipped (no network during `Pkg.add`), it is fetched the
+first time a C++ wrapper needs it, or by `Pkg.build("RepliBuild")`.
+
+The same library is also published as the package `JLCS_jll`. You do not need
+it. If your environment has it (`Pkg.add("JLCS_jll")`), RepliBuild uses its
+copy, and the check shows `prebuilt (JLCS_jll v3.0.2+0, …)`. On most Linux
+machines that is the same file RepliBuild would download. On Linux with musl
+(Alpine), RepliBuild has no download of its own, and `JLCS_jll` is the only
+ready-made copy. RepliBuild ignores a `JLCS_jll` that is older than it needs or
+made for a different RepliBuild, and downloads its own copy instead.
 
 !!! note "The 4.5 releases use the system's programs for everything"
     This manual describes RepliBuild 4.6, which needs Julia 1.13 or newer. On Julia
@@ -216,7 +221,7 @@ C++ — Tier 2 (MLIR thunks) ~
   OK   clang++        Clang 23.1.5
        /usr/bin/clang++
   …
-  OK   libJLCS        prebuilt (JLCS_jll v3.0.2+0, LLVM and MLIR linked in)
+  OK   libJLCS        prebuilt (JLCS artifact, LLVM and MLIR linked in)
        ~/.julia/artifacts/…/lib/libJLCS.so
 ```
 
@@ -286,7 +291,7 @@ for a normal setup.
 | `REPLIBUILD_TOOLS` | Which copy of `readelf`, `nm`, `objdump`, `c++filt`, `git`, `cmake`, `ninja`, `llvm-dwarfdump` and the C linker is tried first. `jll`: RepliBuild's own (the default on Linux, except for `llvm-dwarfdump`). `system`: the one on `PATH` (the default on Windows, and for `llvm-dwarfdump` everywhere). The other is used when the first is missing or cannot start. For the C linker, `system` means the compiler's own default linker. Any other value is an error. |
 | `REPLIBUILD_TOOL_<NAME>` | The path of one program, used as given: `REPLIBUILD_TOOL_GIT`, `_CMAKE`, `_NINJA`, `_READELF`, `_NM`, `_OBJDUMP`, `_CXXFILT`, `_LD_LLD` (the C linker, Linux), `_LLVM_DWARFDUMP`, `_CARGO`, `_RUSTC`. |
 | `LLVM_CONFIG` | The path of the `llvm-config` whose LLVM compiles C++, when it is not on `PATH`. |
-| `REPLIBUILD_JLCS` | `jll` for the prebuilt `libJLCS` from `JLCS_jll`, `artifact` for RepliBuild's own download of the same library, `local` for the one you built, or the path of a library file. Unset, the one you built is used, then `JLCS_jll`'s, then RepliBuild's own download. |
+| `REPLIBUILD_JLCS` | `artifact` for the prebuilt `libJLCS`, `jll` for the copy from the `JLCS_jll` package (when your environment has it), `local` for the one you built, or the path of a library file. Unset: the one you built, then `JLCS_jll`'s, then the prebuilt download. |
 | `MSYS2_ROOT` | Windows: where MSYS2 is installed, when not `C:\msys64`. |
 | `REPLIBUILD_C_SYSROOT` | Windows: the directory holding the C headers and libraries, when not MSYS2's `clang64`. |
 | `REPLIBUILD_OBJDUMP` | Windows: the path of a GNU `objdump`, when not MSYS2's. |
