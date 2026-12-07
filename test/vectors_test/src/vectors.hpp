@@ -79,6 +79,8 @@ void exchange(std::vector<int>& a, std::vector<int>& b);
 // It empties `to` first, so in C++ `mirror(v, v)` leaves `v` empty.
 void mirror(const std::vector<int>& from, std::vector<int>& to);
 long drain(std::vector<int>& v) noexcept;
+// The one place this vector type is named: n squares, 0 first.
+void squares(std::vector<unsigned short>& out, int n);
 // Not an array of `bool`s: a Julia vector is not taken.
 void set_bits(std::vector<bool>& v, int n);
 // The address of the elements the function was given: never the caller's.

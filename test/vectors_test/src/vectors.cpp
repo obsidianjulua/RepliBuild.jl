@@ -122,6 +122,10 @@ long drain(std::vector<int>& v) noexcept {
     v.clear();
     return s;
 }
+void squares(std::vector<unsigned short>& out, int n) {
+    out.clear();
+    for (int i = 0; i < n; ++i) out.push_back(static_cast<unsigned short>(i * i));
+}
 void set_bits(std::vector<bool>& v, int n) { v.assign(static_cast<std::size_t>(n), true); }
 const void* where(const std::vector<int>& v) { return v.data(); }
 

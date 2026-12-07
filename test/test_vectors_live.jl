@@ -119,6 +119,8 @@ if requires("vectors, live", :libJLCS, :clangxx)
         @test (arrays[strs]["depth"], arrays[strs]["text"], arrays[strs]["leaf"]["kind"], arrays[strs]["builds"]) == (2, true, 13, true)
         @test described(vec("vec::Color"))[3:4] == (4, 8)
         @test described(vec("unsigned char"))[3:4] == (1, 3)
+        # Named by the library at one out-parameter and nowhere else.
+        @test described(vec("unsigned short")) == (1, Any[], 2, 3, false, true, true)
         @test described(vec("const vec::Pt *"))[3:4] == (sizeof(Ptr), 5)
         # Described, and not plain data: no Julia vector is its elements.
         @test described(vec("vec::Token"))[6:7] == (false, false)
@@ -195,6 +197,8 @@ if requires("vectors, live", :libJLCS, :clangxx)
         @test occursin("array_inout(Vector{Int32}, NTuple{24, UInt8}, _RB_ARR_", body("vec_append"))
         @test occursin("array_inout(Vector{Pt}, ", body("vec_reverse"))
         @test occursin("array_inout(Vector{String}, ", body("vec_upper"))
+        # A vector type the library names only where it writes one.
+        @test occursin("array_inout(Vector{UInt16}, ", body("vec_squares"))
         # One read and one written in one call.
         @test occursin("array_arg(Vector{Pt}, ", body("vec_split")) && occursin("array_inout(Vector{Vector{Pt}}, ", body("vec_split"))
         @test occursin("array_arg(Vector{Int32}, ", body("vec_mirror")) && occursin("_rb_o2 = RepliBuild.CxxArrays.array_inout(", body("vec_mirror"))
@@ -250,7 +254,7 @@ if requires("vectors, live", :libJLCS, :clangxx)
         end
         # A constant per array type the text names, and the kind it is made of.
         ids = sort!(unique(String[m.captures[1] for m in eachmatch(r"\b_RB_ARR_(\d+)\b", code)]))
-        @test length(ids) == 10
+        @test length(ids) == 11
         for id in ids
             @test occursin("\nconst _RB_ARR_$id = RepliBuild.CxxArrays.Shape(_RB_OWN_$id, ", code)
             @test occursin("\nconst _RB_OWN_$id = RepliBuild.CxxObjects.Kind(", code)

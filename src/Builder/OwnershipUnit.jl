@@ -60,9 +60,9 @@
 # name of a second instantiation (`fn_facts`), so a wrapper never reads a
 # signature off a spelling: `RepliBuild.CxxFunctions` is the Julia side.
 #
-# A type a function takes by value, by `const&` or by `&&`, or returns by value
-# or by `const&`, that may be an ARRAY (`FunctionGen.array_key`: a
-# `std::vector`) gets two more functions on its row (`ARRAY_PREAMBLE`):
+# A type a function takes by value or by a reference, or returns by value or
+# by `const&`, that may be an ARRAY (`FunctionGen.array_key`: a `std::vector`)
+# gets two more functions on its row (`ARRAY_PREAMBLE`):
 #
 #     replibuild_own_arrmake_<n>(d, p, len)      construct at d from len elements at p
 #     replibuild_own_arrdata_<n>(o, level, out)  where the elements of the object
@@ -389,9 +389,9 @@ DWARF did not give is described from its demangled name, which writes
 candidate of a key no DWARF signature spells is marked `inferred`, and the
 compiler says which keys are one type (`merged`).
 
-A type that may be an array (`FunctionGen.array_key`: a parameter by value,
-by `const&` or by `&&`, a return by value or by `const&`) has a key in those
-positions, named the same ways with the reference left on (the row cuts it,
+A type that may be an array (`FunctionGen.array_key`: a parameter by value
+or by a reference, `const` or not, a return by value or by `const&`) has a key
+in those positions, named the same ways with the reference left on (the row cuts it,
 `arr_of`), and marked `array`, with `array_key`, the name its answers are
 filed under; one nothing crosses by value is `array_only`: the row exists for
 its two functions alone (`checked!`). A `vector<…>` no declaration names is
@@ -536,11 +536,12 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     is_view = true
                 end
             end
-            # A type that may be an array, by value, by `const&` or by `&&`:
-            # filed under the type itself; its line keeps the reference,
-            # which the row cuts.
+            # A type that may be an array, by value or by a reference (one
+            # that is not `const` is an out-parameter, which is built from
+            # the caller's elements and read back): filed under the type
+            # itself; its line keeps the reference, which the row cuts.
             let akey = FG.array_key(pc)
-                if akey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref)
+                if akey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref)
                     pkey === nothing && ((pkey, pc) = (akey, akey))
                     get!(arr_keys, pkey, akey)
                 end

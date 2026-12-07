@@ -140,10 +140,11 @@ const _VC_FNS = Any[
     @test only_ == Dict(_VC_INT => false, _VC_DBL => true, _VC_PT => true, _VC_PTS => true, _VC_BOOL => true)
     exprs(k) = String[c["expr"] for c in cands if c["key"] == k]
     # Named by the function that returns it, by a parameter's spelling with
-    # its reference left on (the row cuts it), and by its own name.
+    # its reference left on (the row cuts it: `const&`, `&` and `&&` are one
+    # type, and the best few lines are kept), and by its own name.
     @test exprs(_VC_INT) == ["decltype(replibuild_force::own_args<int>::m(&vec::iota))",
                              "std::vector<int, std::allocator<int> > const&",
-                             "std::vector<int, std::allocator<int> >&&", "std::$_VC_INT"]
+                             "std::vector<int, std::allocator<int> >&", "std::$_VC_INT"]
     @test "std::vector<double, std::allocator<double> > const&" in exprs(_VC_DBL)
     @test "std::$_VC_DBL" in exprs(_VC_DBL)
     @test any(e -> occursin("mc(&vec::Poly::points)", e), exprs(_VC_PT))
@@ -161,12 +162,18 @@ const _VC_FNS = Any[
                                 [("v", "const $shared&", "Ref{$shared}")]; name = "g")],
                      Dict{String,Any}(), Dict{String,Any}())
     @test all(c -> "<memory>" in c["headers"] && "<vector>" in c["headers"], p2["candidates"])
-    # An out-parameter alone nominates nothing, and neither does a pointer.
-    p3 = _VC_OU.plan(Any[_VC_FNS[4],
-                         _vc_fn("_ZN3vec1hEPKSt6vectorIiSaIiEE", "vec::h(std::vector<int, std::allocator<int> > const*)", "int",
-                                [("v", "const $_VC_INT*", "Ptr{Cvoid}")]; name = "h")],
-                     Dict{String,Any}(), Dict{String,Any}())
-    @test isempty(p3["candidates"]) && isempty(p3["skipped"])
+    # An out-parameter alone nominates its type, for the two functions
+    # alone (it is built from the caller's elements and read back); a
+    # pointer nominates nothing.
+    p3 = _VC_OU.plan(Any[_VC_FNS[4]], Dict{String,Any}(), Dict{String,Any}())
+    @test unique(String[c["key"] for c in p3["candidates"]]) == [_VC_INT]
+    @test all(c -> get(c, "array", false) == true && get(c, "array_only", false) == true, p3["candidates"])
+    @test String[c["expr"] for c in p3["candidates"]] ==
+          ["std::vector<int, std::allocator<int> >&", "std::$_VC_INT"]
+    p3b = _VC_OU.plan(Any[_vc_fn("_ZN3vec1hEPKSt6vectorIiSaIiEE", "vec::h(std::vector<int, std::allocator<int> > const*)", "int",
+                                 [("v", "const $_VC_INT*", "Ptr{Cvoid}")]; name = "h")],
+                      Dict{String,Any}(), Dict{String,Any}())
+    @test isempty(p3b["candidates"]) && isempty(p3b["skipped"])
     # A reference that is not const is no return a wrapper reads.
     p4 = _VC_OU.plan(Any[_VC_FNS[8]], _VC_STRUCTS, _VC_ABI)
     @test isempty(p4["candidates"])

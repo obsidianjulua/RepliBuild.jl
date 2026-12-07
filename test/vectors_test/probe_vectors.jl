@@ -233,6 +233,10 @@ probe("an_out_parameter") do p
     M.vec_refill(w, 3)
     check(p, "the caller's own vector", (same === w, same), (true, Cint[1, 2, 3]))
     check(p, "compiled", compiled_refill(Cint[7], 4), Cint[1, 2, 3, 4])
+    # A vector type the library names nowhere but at this parameter.
+    q = UInt16[7, 7, 7, 7, 7, 7]
+    M.vec_squares(q, 4)
+    check(p, "a type named only here", q, UInt16[0, 1, 4, 9])
     # A Vector of another element type: converted in, and the result
     # converted back to its own type.
     x = [10, 20]
