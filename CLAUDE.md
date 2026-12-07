@@ -1292,8 +1292,17 @@ the test named when you touch the area.
   **The converse holds too** (2026-11-18): a C wrapper's by-value open-enum
   parameter is `Union{E, Integer}`, converted with `E(x)`
   (`_open_enum_type_names`; the varargs path reads the parameter's
-  `open_enum` mark). Bitmask aliases, pointers to enums and graph-imported
-  enums are unchanged, and C++ keeps the enum strict inside an overload set.
+  `open_enum` mark). Pointers to enums and graph-imported enums are
+  unchanged, and C++ keeps the enum strict inside an overload set.
+  **A bitmask enum's parameter is an integer parameter** (2026-12-06,
+  `_bitflag_enum_type_bases`): `_C_INTEGER_PARAM`, converted by
+  `_integer_arg_conversion` to the integer the alias names, so a value that
+  does not fit is an `InexactError`; the varargs path's fixed parameters read
+  the `bitflag_base` mark. Typed as the alias (`const VTermModifier = Cuint`)
+  it took exactly `UInt32`, and libvterm's `vterm_keyboard_key(vt, KEY_ENTER,
+  0)` was a `MethodError`. C++ was left: its relaxed spelling of the position
+  is `::Any`, which `ccall` converts and range-checks itself, and inside an
+  overload set the enum stays strict. (`test_bitflag_enum_params.jl`.)
 - **A by-value `char` is the host's `char`, and a bitfield has its declared
   type's sign** (2026-11-18). The metadata spells `char` as `UInt8` (pointer
   positions rely on it), so a by-value `char` parameter was `zeroext` and a

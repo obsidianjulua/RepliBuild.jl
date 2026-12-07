@@ -3893,6 +3893,33 @@ function _open_enum_type_names(chunks)::Set{String}
 end
 
 """
+    _bitflag_enum_type_bases(chunks) -> Dict{String,String}
+
+The enum types of an enum section that are bitmasks, emitted as an integer
+alias (`_bitflag_enum_chunk`, decided on the same values the renderer decides
+on), each with the integer type it is an alias of; an alias of one included.
+
+A C wrapper's parameter of such a type takes any integer, as one of the C
+integer types does (`_C_INTEGER_PARAM`), converted to that type by
+`_integer_arg_conversion`, which range-checks (2026-12-06). It was the alias
+itself, which is exactly the integer type: libvterm's `vterm_keyboard_key(vt,
+KEY_ENTER, 0)` was a `MethodError`, since `mod::VTermModifier` is
+`mod::UInt32` and `0` is an `Int`, while every plain integer and open-enum
+parameter beside it took the `0`.
+"""
+function _bitflag_enum_type_bases(chunks)::Dict{String,String}
+    out = Dict{String,String}()
+    for c in chunks
+        c isa _PendingEnum && !isempty(c.members) && _is_bitflag_enum(last.(c.members)) &&
+            (out[c.name] = c.julia_underlying)
+    end
+    for c in chunks
+        c isa _PendingEnumAlias && haskey(out, c.canonical) && (out[c.name] = out[c.canonical])
+    end
+    return out
+end
+
+"""
     _bitfield_signed_type(member, dwarf_structs) -> Union{Nothing,String}
 
 The Julia type a SIGNED bitfield is read as, or `nothing` for one read as

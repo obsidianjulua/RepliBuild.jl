@@ -3177,6 +3177,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # The enums this module emits as open enums: a parameter of one takes an
     # integer too, converted to the enum, as C converts one implicitly.
     open_enum_names = _open_enum_type_names(enum_chunks)
+    # The bitmask enums, integer aliases (`_bitflag_enum_chunk`): a parameter
+    # of one is an integer parameter, converted to the integer it is an alias of.
+    bitflag_enum_bases = _bitflag_enum_type_bases(enum_chunks)
 
     # =========================================================================
     # PER-FUNCTION BY-VALUE RECORD VERDICT — one answer for both emission paths
@@ -3649,8 +3652,11 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 p["name"] == "varargs..." && continue
                 p["julia_type"] = _ccall_param_type(String(something(get(p, "julia_type", nothing), "Ptr{Cvoid}")),
                                                     String(something(get(p, "c_type", nothing), "")))
-                # An open enum takes an integer too, as in the plain path.
+                # An open enum takes an integer too, as in the plain path, and
+                # a bitmask enum is an integer parameter.
                 p["julia_type"] in open_enum_names && (p["open_enum"] = true)
+                haskey(bitflag_enum_bases, p["julia_type"]) &&
+                    (p["bitflag_base"] = bitflag_enum_bases[p["julia_type"]])
             end
             va_return = copy(return_type)
             va_return["julia_type"] = _resolve_forward_ptr(get(va_return, "julia_type", "Cvoid"),
@@ -3771,6 +3777,13 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 # the enum's own constructor (any value of its width), as C
                 # converts an integer to an enum implicitly.
                 push!(julia_param_types, "Union{$actual_c_type, Integer}")
+                push!(needs_conversion, true)
+            elseif haskey(bitflag_enum_bases, actual_c_type)
+                # A bitmask enum is an integer alias (`const VTermModifier =
+                # Cuint`), so typed as itself it took only that exact integer
+                # type and `0` was a `MethodError`. It is an integer
+                # parameter, converted below to the integer it is an alias of.
+                push!(julia_param_types, _C_INTEGER_PARAM)
                 push!(needs_conversion, true)
             elseif startswith(actual_c_type, "Ptr{")
                 # Relax pointer types to Any to allow Managed wrappers via Base.unsafe_convert
@@ -3986,8 +3999,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 converted_name = "$(name)_c"
                 push!(ccall_param_names, converted_name)
 
-                # Generate range-checked conversion
-                conversion_code *= "    $converted_name = $(_integer_arg_conversion(c_type, name))\n"
+                # Generate range-checked conversion (a bitmask enum's to the
+                # integer it is an alias of)
+                conversion_code *= "    $converted_name = $(_integer_arg_conversion(get(bitflag_enum_bases, c_type, c_type), name))\n"
             elseif cstring_args[i] !== nothing
                 # A string with `Cstring` semantics, bound to a name: the
                 # llvmcall paths below derive their own names from these.

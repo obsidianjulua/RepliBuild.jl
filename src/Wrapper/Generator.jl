@@ -2067,6 +2067,12 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
             # constructor, as in GeneratorC's plain path.
             push!(fixed_julia_sig_types, "Union{$julia_type, Integer}")
             push!(fixed_convert, "$julia_type($safe_name)")
+        elseif lang === :c && get(param, "bitflag_base", nothing) !== nothing
+            # A bitmask enum (an integer alias) is an integer parameter,
+            # converted to the integer it is an alias of, as in GeneratorC's
+            # plain path (`_bitflag_enum_type_bases`).
+            push!(fixed_julia_sig_types, _C_INTEGER_PARAM)
+            push!(fixed_convert, _integer_arg_conversion(String(param["bitflag_base"]), safe_name))
         elseif startswith(julia_type, "Ptr{")
             push!(fixed_julia_sig_types, "Any")
             # A pointer to plain `char` (a format string): `Cstring` semantics

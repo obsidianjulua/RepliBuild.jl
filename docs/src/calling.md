@@ -147,7 +147,8 @@ prints as `ml_status(0x00000007)` because it has no name. Values combine with
 the enum.
 
 An enum whose values are bit flags is a plain integer type with named
-constants.
+constants. Combine them with `|`; an argument of that type in a C wrapper
+takes any integer that fits, `0` for "none" included.
 
 When a value's name is also the name of a type, a function or another enum's
 value in the same module, it gets its enum's name in front: with a C++ class
