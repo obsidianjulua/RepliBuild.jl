@@ -4,8 +4,9 @@
 # baked into MLIRNative as a constant. It now has three sources, chosen when
 # the library is first needed (RepliBuild.JLCSLibrary): a local build wins,
 # then a JLCS_jll the environment happens to have (it is not a dependency),
-# when it is this RepliBuild's dialect, not older than JLL_MIN_VERSION and has
-# a library for the host, then the prebuilt `JLCS` artifact (LLVM and MLIR
+# when it is this RepliBuild's dialect, not older than this checkout's own
+# JLCS_VERSION and has a library for the host, then the prebuilt `JLCS`
+# artifact (LLVM and MLIR
 # linked in, like the JLL). REPLIBUILD_JLCS forces `local`, `jll`, `artifact`,
 # or a path.
 #
@@ -136,15 +137,30 @@ os = "linux"
         # `expected` is the comparison's other side.
         @test occursin("is dialect ABI $want", _JL.jll_location(; install = true, root = this, expected = want + 1).note)
 
-        # Older than the floor: passed over too, by its version alone. The
+        # Older than this checkout's own dialect version (the default floor,
+        # src/mlir/JLCS_VERSION): passed over too, by its version alone, so a
+        # JLL is never older than the library RepliBuild itself names. Equal
+        # or newer is taken (here: as far as "not yet downloaded"), and the
         # build number does not count (3.0.2+0 is 3.0.2).
-        old = _jl_fake_jll(joinpath(dir, "old"), "$want.0.4+7", _JL_ANYWHERE)
-        floor = VersionNumber("$want.0.5")
-        loc = _JL.jll_location(; install = true, root = old, floor)
-        @test loc.source === :missing
-        @test occursin("older than $floor", loc.note)
-        atfloor = _jl_fake_jll(joinpath(dir, "atfloor"), "$want.0.5+0", _JL_ANYWHERE)
-        @test occursin("not yet downloaded", _JL.jll_location(; install = false, root = atfloor, floor).note)
+        own = _JL.DIALECT_VERSION
+        @test own.major == want
+        below = own.patch > 0 ? VersionNumber(own.major, own.minor, own.patch - 1) :
+                own.minor > 0 ? VersionNumber(own.major, own.minor - 1, 99) : nothing
+        if below === nothing
+            @test_skip false     # JLCS_VERSION is <major>.0.0: nothing of this ABI is older
+        else
+            older_jll = _jl_fake_jll(joinpath(dir, "below"), "$below+7", _JL_ANYWHERE)
+            loc = _JL.jll_location(; install = true, root = older_jll)
+            @test loc.source === :missing
+            @test occursin("older than $own, this RepliBuild's own dialect version", loc.note)
+        end
+        for (tag, v) in (("equal", "$own+0"), ("newer", "$(own.major).$(own.minor).$(own.patch + 1)+0"))
+            jll = _jl_fake_jll(joinpath(dir, tag), v, _JL_ANYWHERE)
+            @test occursin("not yet downloaded", _JL.jll_location(; install = false, root = jll).note)
+        end
+        # `floor` is the comparison's other side.
+        @test occursin("older than $(want).9.0",
+                       _JL.jll_location(; install = true, root = this, floor = VersionNumber("$want.9.0")).note)
 
         # No library for this host; no version; no JLL at all.
         @test _JL.jll_location(; install = true, root = nowhere).note == _JL.NO_PLATFORM
@@ -161,19 +177,21 @@ end
 
 # JLCS_jll is looked for, never depended on: a dependency would download it on
 # every Linux install, and tie the dialect's releases to publishing a JLL.
-@testset "JLCS_jll is not a dependency, and the floor is one file" begin
+@testset "JLCS_jll is not a dependency, and its floor is the dialect's own version" begin
     project = TOML.parsefile(joinpath(pkgdir(RepliBuild), "Project.toml"))
     @test !haskey(project["deps"], "JLCS_jll")
     @test !haskey(get(project, "compat", Dict()), "JLCS_jll")
     @test !haskey(get(project, "weakdeps", Dict()), "JLCS_jll")
 
-    # The floor: the file deps/build.jl reads too, and never above this tree's
-    # own dialect version (a floor above it would refuse the build it names).
-    @test _JL.JLL_MIN_VERSION_FILE == joinpath(pkgdir(RepliBuild), "src", "mlir", "JLL_MIN_VERSION")
-    @test _JL.JLL_MIN_VERSION == VersionNumber(strip(read(_JL.JLL_MIN_VERSION_FILE, String)))
-    own = VersionNumber(strip(read(joinpath(pkgdir(RepliBuild), "src", "mlir", "JLCS_VERSION"), String)))
-    @test _JL.JLL_MIN_VERSION <= own
-    @test occursin("\"JLL_MIN_VERSION\")", read(joinpath(pkgdir(RepliBuild), "deps", "build.jl"), String))
+    # The floor is src/mlir/JLCS_VERSION, which every release bumps: no
+    # separate file to remember to move. deps/build.jl reads the same file.
+    mlir = joinpath(pkgdir(RepliBuild), "src", "mlir")
+    @test _JL.DIALECT_VERSION_FILE == joinpath(mlir, "JLCS_VERSION")
+    @test _JL.DIALECT_VERSION == VersionNumber(strip(read(joinpath(mlir, "JLCS_VERSION"), String)))
+    @test _JL.DIALECT_VERSION.major == _JL.ABI_VERSION
+    @test !isfile(joinpath(mlir, "JLL_MIN_VERSION"))
+    build = read(joinpath(pkgdir(RepliBuild), "deps", "build.jl"), String)
+    @test occursin("floor = VersionNumber(strip(read(joinpath(MLIR_DIR, \"JLCS_VERSION\"), String)))", build)
 end
 
 # The half that needs an installed JLCS_jll: CI's cells have none (it is not a
@@ -191,7 +209,7 @@ else
         v = _JL.jll_version(_JL_ROOT)
         @test v isa VersionNumber
         loc = _JL.jll_location(; install = false)
-        refused = _JL._jll_version_refusal(v, _JL.ABI_VERSION, _JL.JLL_MIN_VERSION)
+        refused = _JL._jll_version_refusal(v, _JL.ABI_VERSION, _JL.DIALECT_VERSION)
         if refused !== nothing
             @test loc.source === :missing && loc.note == refused
         elseif !Sys.islinux()

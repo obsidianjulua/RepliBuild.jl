@@ -70,9 +70,11 @@ The order is:
 
 1. a local build, `src/mlir/build/libJLCS.<dlext>`;
 2. an installed `JLCS_jll`'s library, when the JLL's major version is
-   `ABI_VERSION`, it is not older than `src/mlir/JLL_MIN_VERSION` (3.0.2, the
-   first with the register-slot fix), and it has a library for the host
-   (x86-64 and AArch64 Linux, glibc and musl);
+   `ABI_VERSION`, it is not older than this checkout's own
+   `src/mlir/JLCS_VERSION`, and it has a library for the host (x86-64 and
+   AArch64 Linux, glibc and musl). Every release bumps `JLCS_VERSION`, so a
+   JLL is never older than the library RepliBuild itself names, and there is
+   no separate floor to move;
 3. the lazy `JLCS` artifact, downloaded the first time Tier 2 needs it.
 
 `REPLIBUILD_JLCS` forces `local`, `jll`, `artifact` or a path. A JLL that
@@ -86,7 +88,10 @@ nothing when it finds one.
 
 For glibc Linux the 3.0.2 JLL and this repository's `jlcs-v3.0.2` release are
 the same tarballs (same `sha256`, same tree hash), so the two sources are one
-directory under `~/.julia/artifacts`. On musl only the JLL has a library.
+directory under `~/.julia/artifacts`. On musl only the JLL has a library,
+so there a JLL older than this RepliBuild's dialect version means no
+prebuilt library and the local build, exactly as with no JLL: the price of
+never running an older library without a word.
 
 ## The Yggdrasil recipe
 

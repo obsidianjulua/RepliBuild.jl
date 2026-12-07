@@ -12,7 +12,7 @@
 # A source is skipped where it has no library for the host or it cannot be
 # fetched (offline, or a release not yet published). The JLL is skipped also
 # where the environment has none, which is CI, or one of another dialect or
-# older than JLL_MIN_VERSION.
+# older than this checkout's own JLCS_VERSION.
 
 using Test
 using RepliBuild

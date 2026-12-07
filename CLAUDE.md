@@ -462,9 +462,11 @@ If you are asked to work on it:
   tool is one `PROVIDERS` row.
 - `Builder/JLCSLibrary.jl` — where libJLCS is: a local build
   (`src/mlir/build/`) wins, then a `JLCS_jll` **the environment happens to
-  have** when its major version is `ABI_VERSION`, it is not older than
-  `JLL_MIN_VERSION` (the file `src/mlir/JLL_MIN_VERSION`, which
-  `deps/build.jl` reads too) and it has a library for the host, then the lazy
+  have** when its major version is `ABI_VERSION`, it is not older than this
+  checkout's own `src/mlir/JLCS_VERSION` (`DIALECT_VERSION`; every release
+  bumps it, so a JLL is never older than the library `Artifacts.toml` names
+  and there is no floor to move; `deps/build.jl` reads the same file) and it
+  has a library for the host, then the lazy
   `JLCS` artifact in `Artifacts.toml` (LLVM and MLIR linked in; built by
   `deps/jlcs_jll/build_tarballs.jl`, entries written by
   `write_artifacts_toml.jl`); `REPLIBUILD_JLCS` is `local`, `jll`, `artifact`
@@ -476,7 +478,9 @@ If you are asked to work on it:
   anything asked and a second copy beside a local build. `jll_location`
   reads its `Artifacts.toml` where `Base.locate_package` finds it;
   `deps/build.jl`'s `jll_library` is the same reading. CI has no JLL, so the
-  tests' JLL halves are skipped testsets there. Decided when the library is first needed, never at
+  tests' JLL halves are skipped testsets there. On musl, which has no
+  artifact, an older JLL means no prebuilt library, as with none: the price
+  of never running an older library silently. Decided when the library is first needed, never at
   precompile: `MLIRNative.libJLCS` is a `Libdl.LazyLibrary` for `ccall`, and
   **anything that needs the file as a path calls `MLIRNative.libJLCS_path()`**
   (`install = false` in a probe, which must not download). Splice the library

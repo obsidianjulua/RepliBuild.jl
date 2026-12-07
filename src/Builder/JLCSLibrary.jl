@@ -15,8 +15,12 @@
 #
 # A local build wins when it exists: it is what someone working on the dialect
 # just built. Then an installed JLCS_jll, when it is this RepliBuild's dialect,
-# not older than JLL_MIN_VERSION, and has a library for this host. Then the
-# artifact. A JLL that fails any of those is passed over, never an error.
+# not older than this checkout's own JLCS_VERSION (so never older than the
+# library the artifact names, with nothing to bump), and has a library for
+# this host. Then the artifact. A JLL that fails any of those is passed over,
+# never an error. On musl, which has no artifact, an older JLL therefore
+# means no prebuilt library, as with none: the price of never running an
+# older library without a word.
 # `REPLIBUILD_JLCS` overrides the order: `local`, `jll` or `artifact` forces
 # one source, anything else is the path of a library to use as given.
 #
@@ -56,18 +60,21 @@ const ABI_VERSION = parse(Int, strip(read(ABI_VERSION_FILE, String)))
 const ARTIFACTS_TOML = joinpath(dirname(SRC_DIR), "Artifacts.toml")
 const ARTIFACT_NAME = "JLCS"
 
-# The registered JLL (Project.toml's [deps]), and the name its Artifacts.toml
-# gives the library: the recipe's name, as for every JLL.
+# JLCS_jll's package id (its registered UUID and name), looked up only where
+# the environment has the package: it is not a dependency. And the name its
+# Artifacts.toml gives the library: the recipe's name, as for every JLL.
 const JLL = Base.PkgId(Base.UUID("877f45f3-a578-51da-9d5b-2639a44f69e1"), "JLCS_jll")
 const JLL_ARTIFACT_NAME = "JLCS"
 
-# The oldest JLCS_jll taken: the first build of this dialect with a fix
-# RepliBuild needs (3.0.2, the register-slot fix). One file, read by
-# deps/build.jl too. Releases are made here, so nothing else pins a JLL's
-# version: there is no compat entry, since JLCS_jll is not a dependency.
-const JLL_MIN_VERSION_FILE = joinpath(SRC_DIR, "mlir", "JLL_MIN_VERSION")
-include_dependency(JLL_MIN_VERSION_FILE)
-const JLL_MIN_VERSION = VersionNumber(strip(read(JLL_MIN_VERSION_FILE, String)))
+# The oldest JLCS_jll taken: this checkout's own dialect version, the file
+# CMake builds the library's version from and every release bumps. A JLL is
+# then never older than the library RepliBuild itself names, and there is no
+# separate floor to remember to move (a JLL left behind by a release with a
+# fix, the 3.0.1 register-slot case, is passed over). deps/build.jl reads the
+# same file. There is no compat entry: JLCS_jll is not a dependency.
+const DIALECT_VERSION_FILE = joinpath(SRC_DIR, "mlir", "JLCS_VERSION")
+include_dependency(DIALECT_VERSION_FILE)
+const DIALECT_VERSION = VersionNumber(strip(read(DIALECT_VERSION_FILE, String)))
 
 # What either prebuilt source says on a host it has no library for. One text,
 # so a host neither has (Windows) is told once.
@@ -188,17 +195,18 @@ function jll_version(root::Union{AbstractString, Nothing} = jll_root())::Union{V
 end
 
 # Why the JLCS_jll of version `v` is not taken, or `nothing`: another dialect
-# ABI (its major version), or older than the floor.
+# ABI (its major version), or older than `floor` (DIALECT_VERSION). The build
+# number does not count: 3.0.2+0 is 3.0.2.
 function _jll_version_refusal(v::VersionNumber, expected::Int, floor::VersionNumber)::Union{String, Nothing}
     v.major == expected ||
         return "JLCS_jll $v is dialect ABI $(v.major), and this RepliBuild speaks dialect ABI $expected"
     VersionNumber(v.major, v.minor, v.patch) < floor &&
-        return "JLCS_jll $v is older than $floor, the first with a fix this RepliBuild needs"
+        return "JLCS_jll $v is older than $floor, this RepliBuild's own dialect version"
     return nothing
 end
 
 """
-    jll_location(; install, root = jll_root(), expected = ABI_VERSION, floor = JLL_MIN_VERSION) -> Location
+    jll_location(; install, root = jll_root(), expected = ABI_VERSION, floor = DIALECT_VERSION) -> Location
 
 The installed JLCS_jll's library, when the JLL is dialect ABI `expected` (its
 major version), not older than `floor`, and has a library for this host. Any
@@ -206,7 +214,7 @@ other JLL, and an environment with none, is `:missing` with a note: passed
 over, never an error. With `install = false` nothing is downloaded.
 """
 function jll_location(; install::Bool, root::Union{AbstractString, Nothing} = jll_root(),
-                      expected::Int = ABI_VERSION, floor::VersionNumber = JLL_MIN_VERSION)::Location
+                      expected::Int = ABI_VERSION, floor::VersionNumber = DIALECT_VERSION)::Location
     root === nothing && return Location(LOCAL_PATH, :missing, JLL_NOT_INSTALLED)
     v = jll_version(root)
     v === nothing &&
@@ -229,7 +237,7 @@ function prebuilt_for_host()::Bool
     artifact_hash() === nothing || return true
     root = jll_root()
     v = jll_version(root)
-    return v !== nothing && _jll_version_refusal(v, ABI_VERSION, JLL_MIN_VERSION) === nothing &&
+    return v !== nothing && _jll_version_refusal(v, ABI_VERSION, DIALECT_VERSION) === nothing &&
            _artifact_hash(JLL_ARTIFACT_NAME, joinpath(root, "Artifacts.toml")) !== nothing
 end
 

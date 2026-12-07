@@ -144,8 +144,8 @@ end
 haveit(prog) = Sys.which(prog) !== nothing
 
 # An installed JLCS_jll's library, when the JLL is this tree's dialect, not
-# older than src/mlir/JLL_MIN_VERSION, and Pkg installed its library for this
-# host (Pkg downloads a JLL's library with the package). Found the way `using
+# older than this tree's src/mlir/JLCS_VERSION, and Pkg installed its library
+# for this host (Pkg downloads a JLL's library with the package). Found the way `using
 # JLCS_jll` would find it, without loading it: its `__init__` would open the
 # library in this process. The same reading as JLCSLibrary.jll_location; the
 # JLL's major version is its dialect ABI. Any failure, and an environment with
@@ -154,7 +154,7 @@ function jll_library()
     try
         want = expected_abi()
         want === nothing && return false
-        floor = VersionNumber(strip(read(joinpath(MLIR_DIR, "JLL_MIN_VERSION"), String)))
+        floor = VersionNumber(strip(read(joinpath(MLIR_DIR, "JLCS_VERSION"), String)))
         entry = Base.locate_package(Base.PkgId(Base.UUID("877f45f3-a578-51da-9d5b-2639a44f69e1"), "JLCS_jll"))
         entry === nothing && return false
         root = dirname(dirname(entry))

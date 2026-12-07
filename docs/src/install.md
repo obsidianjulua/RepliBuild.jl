@@ -130,8 +130,10 @@ it. If your environment has it (`Pkg.add("JLCS_jll")`), RepliBuild uses its
 copy, and the check shows `prebuilt (JLCS_jll v3.0.2+0, …)`. On most Linux
 machines that is the same file RepliBuild would download. On Linux with musl
 (Alpine), RepliBuild has no download of its own, and `JLCS_jll` is the only
-ready-made copy. RepliBuild ignores a `JLCS_jll` that is older than it needs or
-made for a different RepliBuild, and downloads its own copy instead.
+ready-made copy. RepliBuild ignores a `JLCS_jll` that is older than the copy it
+would download, or made for a different RepliBuild, and downloads its own copy
+instead. On musl there is no copy to download, so an older `JLCS_jll` there is
+the same as none: build `libJLCS` yourself, as below.
 
 !!! note "The 4.5 releases use the system's programs for everything"
     This manual describes RepliBuild 4.6, which needs Julia 1.13 or newer. On Julia

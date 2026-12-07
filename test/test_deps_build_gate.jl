@@ -35,7 +35,7 @@ function _dbg_stage(dir::AbstractString, lib::Union{AbstractString, Nothing}; ab
     cp(joinpath(_DBG_ROOT, "deps", "build.jl"), joinpath(dir, "deps", "build.jl"))
     cp(joinpath(_DBG_ROOT, "src", "mlir", "windows_build.jl"), joinpath(mlir, "windows_build.jl"))
     abi && cp(joinpath(_DBG_ROOT, "src", "mlir", "ABI_VERSION"), joinpath(mlir, "ABI_VERSION"))
-    cp(joinpath(_DBG_ROOT, "src", "mlir", "JLL_MIN_VERSION"), joinpath(mlir, "JLL_MIN_VERSION"))
+    cp(joinpath(_DBG_ROOT, "src", "mlir", "JLCS_VERSION"), joinpath(mlir, "JLCS_VERSION"))
     # realpath: a local Linux build is a link to libJLCS.so.<version>.
     lib === nothing || cp(realpath(lib), joinpath(mlir, "build", "libJLCS." * Libdl.dlext))
     return joinpath(dir, "deps", "build.jl")
