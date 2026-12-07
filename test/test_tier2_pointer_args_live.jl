@@ -99,12 +99,18 @@ if requires("pointer arguments of a Tier 2 call, live", :libJLCS, :clangxx)
         @test occursin(pa("Ptr{UInt8}", "p"), body("count_byte"))          # `unsigned char*` is data
         @test occursin(pa("Cstring", "s"), body("cstr_len"))               # `char*` is a C string
         @test occursin(pa("Cstring", "s"), body("overloaded_ptr"))
-        @test occursin(pa("Ptr{$jm.Opaque}", "v"), body("vec_sum"))
+        # A `std::vector` of plain data: the position is told to
+        # `CxxArrays.array_arg`, which copies a Julia vector's elements into a
+        # C++ one and asks `pointer_arg` about anything else, with the same
+        # declared type as before.
+        @test occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_\d+, Ptr\{RepliBuild\.JITManager\.Opaque\}, false, v\)",
+                       body("vec_sum"))
         # A container by value: the build asked its compiler about the type, so the
-        # wrapper makes the temporary C++ would (`CxxObjects.byvalue`, which asks
+        # wrapper makes the temporary C++ would (a copy of a Julia vector's
+        # elements, or `CxxObjects.byvalue` of an object given, which asks
         # `pointer_arg` what `v` may be) and never lends the caller's bytes.
-        @test occursin(r"_rb_v1 = RepliBuild\.CxxObjects\.byvalue\(NTuple\{24, UInt8\}, _RB_OWN_\d+, LIBRARY_PATH, v\)", body("vec_sum_val"))
-        @test occursin("finally RepliBuild.CxxObjects.settle!(_rb_v1) end", body("vec_sum_val"))
+        @test occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_\d+, [^\n]*, true, v\)", body("vec_sum_val"))
+        @test occursin("finally RepliBuild.CxxObjects.settle!(_rb_a1) end", body("vec_sum_val"))
         @test occursin(pa("Ptr{$jm.Opaque}", "s") * ", " * pa("Cstring", "x"), body("str_append"))
         # A `std::string` the wrapper builds is not a pointer argument of the caller's.
         @test occursin("RepliBuild.StdStrings.string_arg(s, ", body("str_size_ref"))
@@ -125,7 +131,7 @@ if requires("pointer arguments of a Tier 2 call, live", :libJLCS, :clangxx)
              "c_strings", "overloads_still_dispatch",
              "string_is_not_a_void_pointer_or_an_object", "array_of_another_type_is_refused",
              "scalar_does_not_select_the_char_pointer_overload", "julia_function_is_not_a_function_pointer",
-             "struct_value_is_not_this", "julia_vector_is_not_a_std_vector",
+             "struct_value_is_not_this", "julia_vector_is_copied_into_a_std_vector",
              "ref_to_a_julia_object_is_not_c_data"]
     @testset "every case, from a child" begin
         r = run_isolated(`$(joinpath(POINTER_ARG_DIR, "probe_pointer_arg.jl")) $wrapper`)

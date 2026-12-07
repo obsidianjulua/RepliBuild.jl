@@ -133,9 +133,11 @@ end
 # B9: the value the library returned for a container is what a by-value
 # parameter takes, and a pointer or `Ref` to an existing container still is.
 probe("container_by_value_takes_the_returned_value") do p
-    v = M.vec_iota(5)
-    # What the library returned is the C++ object, held where C++ built it.
-    v isa M.RepliBuild.CxxObjects.Owned{NTuple{24, UInt8}} || push!(p, "vec_iota returned a $(typeof(v))")
+    # A `std::vector` of plain data comes back as a Julia vector, and under
+    # the name with `_held` as what it was before: the C++ object, held where
+    # C++ built it.
+    v = M.vec_iota_held(5)
+    v isa M.RepliBuild.CxxObjects.Owned{NTuple{24, UInt8}} || push!(p, "vec_iota_held returned a $(typeof(v))")
     (got = M.vec_sum_val(v)) == 10 || push!(p, "vec_sum_val(value) = $got")
     # By value it was copied: the caller's object passes again, and by reference as itself.
     (got = (M.vec_sum_val(v), M.vec_sum(v))) == (10, 10) || push!(p, "by value again, then by reference: $got")
@@ -216,11 +218,18 @@ probe("struct_value_is_not_this") do p
     refused!(p, "a tuple of the class's bytes as `this`", () -> M.Vec3_length((1.0, 2.0, 2.0)))
 end
 
-probe("julia_vector_is_not_a_std_vector") do p
-    refused!(p, "a Vector{Cint} for `const std::vector<int>&`", () -> M.vec_sum(Cint[1, 2, 3]))
-    refused!(p, "a Vector{Cint} for `std::vector<int>` by value", () -> M.vec_sum_val(Cint[1, 2, 3]))
-    refused!(p, "the bare bytes for `const std::vector<int>&`", () -> M.vec_sum(M.vec_iota(3)[]))
+# A Julia vector is no `std::vector`: its memory was once read as the object.
+# Since 2026-12-07 its ELEMENTS are copied into one for the call, by the
+# function the build compiled for the type (test_vectors_live.jl), so the
+# library reads a real `std::vector` and answers right.
+probe("julia_vector_is_copied_into_a_std_vector") do p
+    (got = M.vec_sum(Cint[1, 2, 3])) == 6 || push!(p, "a Vector{Cint} for `const std::vector<int>&`: $got")
+    (got = M.vec_sum_val(Cint[1, 2, 3])) == 6 || push!(p, "a Vector{Cint} for `std::vector<int>` by value: $got")
+    (got = M.vec_iota(3)) == Cint[0, 1, 2] || push!(p, "vec_iota(3) = $got")
+    # What is neither a vector nor the object is refused as before.
+    refused!(p, "the bare bytes for `const std::vector<int>&`", () -> M.vec_sum(M.vec_iota_held(3)[]))
     refused!(p, "bytes of another size for `std::vector<int>` by value", () -> M.vec_sum_val(ntuple(_ -> 0x00, 16)))
+    refused!(p, "a number for `const std::vector<int>&`", () -> M.vec_sum(3))
 end
 
 probe("ref_to_a_julia_object_is_not_c_data") do p

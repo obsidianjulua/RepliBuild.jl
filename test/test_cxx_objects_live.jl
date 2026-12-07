@@ -79,8 +79,10 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
                         length(ks) == 1 ? "NTuple{$(own_types[ks[1]]["size"]), UInt8}" : "no single type $prefix")
 
     @testset "the wrapper" begin
-        # Held in place: the storage, born once C++ has built into it.
-        held = ("own_iota" => bytes_of("vector<int"), "own_Shape_points" => bytes_of("vector<int"),
+        # Held in place: the storage, born once C++ has built into it. A
+        # `std::vector` of plain data is held under the name with `_held`:
+        # the name itself reads it into a Julia vector (test_vectors_live.jl).
+        held = ("own_iota_held" => bytes_of("vector<int"), "own_Shape_points_held" => bytes_of("vector<int"),
                 "own_Shape_index" => bytes_of("map<int, int"), chain => bytes_of("list<int"),
                 "own_Shape_boxed" => bytes_of("unique_ptr<own::Tracked"), "own_Shape_tracked" => "Tracked",
                 "own_Shape_token" => "Token", "own_Shape_broken" => "Tracked")
@@ -97,13 +99,26 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
             b = only(body(f))
             @test (f, occursin("CxxObjects", b)) == (f, false)
         end
+        for f in ("own_iota", "own_Shape_points")
+            b = only(body(f))
+            @test (f, occursin("return RepliBuild.CxxArrays.take!(Vector{Int32}, _RB_ARR_", b)) == (f, true)
+        end
         # By value: a temporary the wrapper makes (a container), or the
         # caller's value or object lent to the thunk (a class with a layout).
-        for f in ("own_Shape_take", "own_Shape_keep", "own_Shape_adopt", "own_Shape_fail")
+        for f in ("own_Shape_adopt",)
             b = only(body(f))
             @test (f, occursin(r"_rb_v2 = RepliBuild\.CxxObjects\.byvalue\(NTuple\{\d+, UInt8\}, _RB_OWN_\d+, LIBRARY_PATH, \w+\)", b)) == (f, true)
             @test (f, occursin("finally RepliBuild.CxxObjects.settle!(_rb_v2) end", b)) == (f, true)
             @test (f, occursin("ByValue", b)) == (f, false)
+        end
+        # ...and for a `std::vector` of plain data, a temporary built from a
+        # Julia vector's elements, or a copy of an object given, as before
+        # (`CxxArrays.array_arg` is told the position is by value).
+        for f in ("own_Shape_take", "own_Shape_keep", "own_Shape_fail")
+            b = only(body(f))
+            @test (f, occursin(r"_rb_a2 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{\d+, UInt8\}, _RB_ARR_\d+, [^\n]*, true, \w+\)", b)) == (f, true)
+            @test (f, occursin("finally RepliBuild.CxxObjects.settle!(_rb_a2) end", b)) == (f, true)
+            @test (f, occursin("CxxObjects.byvalue(", b)) == (f, false)
         end
         for (f, T) in ("own_Shape_see" => "Tracked", "own_Shape_redeem" => "Token")
             b = only(body(f))
@@ -117,7 +132,7 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
         @test occursin("RepliBuild.CxxObjects.Owned{$(bytes_of("unique_ptr<own::Tracked"))}", only(body("own_boxed_value")))
         # One constant per kind a call site names, each defined once.
         named = sort!(unique(String[m.match for m in eachmatch(r"\b_RB_OWN_\d+\b", join(vcat((body(String(f)) for f in
-                    ("own_iota", "own_Shape_points", "own_Shape_index", chain, "own_Shape_boxed",
+                    ("own_iota_held", "own_Shape_points_held", "own_Shape_index", chain, "own_Shape_boxed",
                      "own_Shape_tracked", "own_Shape_token", "own_Shape_take", "own_Shape_see", "own_Shape_redeem"))...)))]))
         defined = String[m.captures[1] for m in eachmatch(r"^const (_RB_OWN_\d+) = RepliBuild\.CxxObjects\.Kind\("m, code)]
         @test length(named) == 6                       # vector, map, list, unique_ptr, Tracked, Token

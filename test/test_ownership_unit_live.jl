@@ -131,7 +131,9 @@ if requires("The ownership unit, live", :clangxx)
     @testset "nothing of the unit is the library's API" begin
         unit = joinpath(OWN_DIR, ".replibuild_cache", "replibuild_own.cpp")
         @test isfile(unit)
-        @test count(l -> startswith(l, "RB_OWN_ROW("), eachline(unit)) == length(types)
+        # One row a type, whatever kind of row it is (a `std::vector` has an array row).
+        @test count(l -> occursin(r"^RB_OWN_(?:[A-Z]+_)?ROW\(", l), eachline(unit)) == length(types)
+        @test count(l -> startswith(l, "RB_OWN_ARRAY_ROW("), eachline(unit)) == 1
         @test !any(f -> occursin("replibuild", String(f["mangled"])) || occursin("replibuild", String(get(f, "demangled", ""))),
                    md["functions"])
         @test !any(k -> occursin("own<", k) || occursin("own_args", k) || occursin("own_facts", k),

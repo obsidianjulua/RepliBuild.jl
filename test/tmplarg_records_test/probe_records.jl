@@ -61,7 +61,9 @@ end
 probe("vector_bool_size") do p
     # (`x[]` is the bytes of the object a return hands back.)
     check(p, "sizeof the returned value", sizeof(M.vb_make(1)[]), M.vb_sizeof())
-    check(p, "a vector<int> is still its own size", sizeof(M.vp_make()[]), M.vi_sizeof())
+    # (A vector of plain data comes back as a Julia vector; `_held` is the object.)
+    check(p, "a vector<int> is still its own size", sizeof(M.vp_make_held()[]), M.vi_sizeof())
+    check(p, "and is a Julia vector of pointers", (M.vp_make() isa Vector{Ptr{Cvoid}}, length(M.vp_make())), (true, 3))
 end
 
 # Enough bits to need more than one word, and a second vector after it: a
