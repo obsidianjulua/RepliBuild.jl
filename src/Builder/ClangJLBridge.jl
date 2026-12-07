@@ -310,8 +310,9 @@ optimized away (unused enums, constants, etc.).
 Dictionary with:
 - `enums`: Dict{String, Vector{Tuple{String,Int}}} - enum name => [(member, value), ...]
 - `anon_enum_constants`: Vector{Tuple{String,String,Int128}} - the constants of
-  the anonymous enums (`enum { A, B = 4 };`), as (name, Julia integer type the
-  compiler gives the enum, value), in declaration order
+  the anonymous enums (`enum { A, B = 4 };`), as (name, Julia type, value), in
+  declaration order: `Cint` when every value of the enum fits one, else the
+  integer type the compiler gives the enum
 - `constants`: Dict{String, Any} - #define constants
 - `typedefs`: Dict{String, String} - typedef mappings
 - `structs`: Vector{String} - struct names found in headers
@@ -516,18 +517,27 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
                     if k == Clang.CXCursor_EnumDecl
                         in_scope(Clang.get_filename(child)) || continue
                         # An anonymous enum (`enum { A, B = 4 };`) declares
-                        # constants and no type: they are kept apart, with the
-                        # integer type the compiler gives the enum. A typedef'd
+                        # constants and no type: they are kept apart. Each is a
+                        # `Cint`, the type C gives an enumeration constant,
+                        # when every value of its enum fits one; else the
+                        # integer type the compiler gives the enum. That type
+                        # is a host's choice (`unsigned int` on Linux for an
+                        # all-positive enum, `int` on Windows), so one header
+                        # would give `Cuint` here and `Cint` there. A typedef'd
                         # one is spelled by its typedef and is not anonymous.
                         if Clang.LibClang.clang_Cursor_isAnonymous(child) != 0
-                            jt = get(julia_int, int_kind(child), nothing)
-                            jt === nothing && continue
+                            consts = Tuple{String,Any}[]
                             for ec in Clang.children(child)
                                 Clang.kind(ec) == Clang.CXCursor_EnumConstantDecl || continue
-                                n = Clang.spelling(ec)
+                                push!(consts, (Clang.spelling(ec), enum_value(child, ec)))
+                            end
+                            jt = all(c -> typemin(Int32) <= c[2] <= typemax(Int32), consts) ? "Cint" :
+                                 get(julia_int, int_kind(child), nothing)
+                            jt === nothing && continue
+                            for (n, v) in consts
                                 n in anon_seen && continue
                                 push!(anon_seen, n)
-                                push!(anon, (n, jt, string(enum_value(child, ec))))
+                                push!(anon, (n, jt, string(v)))
                             end
                             continue
                         end

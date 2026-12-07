@@ -9,9 +9,8 @@
 #     `MethodError`. It takes any integer now, range-checked
 #     (`_bitflag_enum_type_bases`).
 #   * `enum { UL_OFF, UL_SINGLE, … };` has no name, and its constants were
-#     bound nowhere. They are bound now, each of the integer type the compiler
-#     gives the enum, and a struct tag of one's name keeps its type
-#     (`_anon_enum_constants_chunk`).
+#     bound nowhere. They are bound now, each a `Cint` as C gives them, and a
+#     struct tag of one's name keeps its type (`_anon_enum_constants_chunk`).
 #
 # This builds test/header_enums_test as C and as C++ (one source) in a
 # temporary copy, wraps it and asks from a child. The library-free halves are
@@ -81,8 +80,8 @@ function header_enums_check(lang)
     @test isfile(wrapper)
     @testset "the text and the report" begin
         text = isfile(wrapper) ? read(wrapper, String) : ""
-        @test occursin(r"^const UL_CURLY = Cuint\(3\)$"m, text)
-        @test occursin(r"^const SHAPE_BAR = Cuint\(3\)$"m, text)
+        @test occursin(r"^const UL_CURLY = Cint\(3\)$"m, text)
+        @test occursin(r"^const SHAPE_BAR = Cint\(3\)$"m, text)
         @test !occursin(r"^const tag ="m, text)
         @test occursin("`tag` is left out: a struct this module defines has the name", said)
         lang == "c" && @test occursin(r"^function key_press\(key::Union\{Integer, Base\.Enum\}, mods::Union\{Integer, Base\.Enum\}\)"m, text)

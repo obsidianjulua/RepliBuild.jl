@@ -45,8 +45,8 @@ probe("anonymous_constants_bound") do p
     # The values C has, through the library.
     G.SHAPE_BAR == G.shape_bar() || push!(p, "SHAPE_BAR vs C")
     G.UL_CURLY == G.ul_curly() || push!(p, "UL_CURLY vs C")
-    # The integer type the compiler gives the enum: no value is negative.
-    typeof(G.UL_CURLY) === Cuint || push!(p, "typeof(UL_CURLY) = $(typeof(G.UL_CURLY))")
+    # C's type for an enumeration constant, whatever the host gives the enum.
+    typeof(G.UL_CURLY) === Cint || push!(p, "typeof(UL_CURLY) = $(typeof(G.UL_CURLY))")
 end
 
 probe("struct_tag_keeps_its_name") do p

@@ -1918,9 +1918,12 @@ the test named when you touch the area.
   **An anonymous enum's constants are bound** (2026-12-06,
   `anon_enum_constants`, `_anon_enum_constants_chunk`, both generators).
   `enum { A, B = 4 };` has no type to emit; the walk keeps its constants in
-  declaration order with the Julia name of the integer type Clang gives the
-  enum (`getEnumDeclIntegerType`, so an all-positive one is `Cuint`), a value
-  past `Int64` as `Int128`. They are bound after the enum section, against
+  declaration order, each a `Cint` (C's type for an enumeration constant)
+  when every value of its enum fits one, else the integer type Clang gives
+  the enum (`getEnumDeclIntegerType`), a value past `Int64` as `Int128`.
+  Never the compiler's type for a small enum: it is a host's choice
+  (`unsigned int` on Linux for an all-positive enum, `int` on Windows), so
+  one header's constants would differ by host. They are bound after the enum section, against
   everything bound by then: a name taken (by a record, a function, an enum
   type, another enum's member) is left out and named in the wrap report,
   never moved and never rebinding, so a named enum's member keeps its name;

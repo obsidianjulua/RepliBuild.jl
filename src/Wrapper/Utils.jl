@@ -1801,8 +1801,9 @@ end
 
 Bind the constants of a library's anonymous enums (`enum { A, B = 4 };`,
 `ClangJLBridge`'s `anon_enum_constants`, in declaration order) as
-`const A = Cuint(0)`, each of the integer type the compiler gives its enum
-(2026-12-06). Clang spells such an enum `(unnamed enum at …)`, the walk
+`const A = Cint(0)`: a `Cint`, the type C gives an enumeration constant,
+unless a value of the enum does not fit one, which keeps the integer type the
+compiler gives the enum (2026-12-06; the type is the walk's answer). Clang spells such an enum `(unnamed enum at …)`, the walk
 skipped it, and libvterm's 17 `VTERM_PROP_*`, `VTERM_UNDERLINE_*` and
 `VTERM_BASELINE_*` constants, which give its fields and properties their
 meaning, were bound nowhere.
@@ -1864,8 +1865,8 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     # =============================================================================
     # Constants of anonymous enums (from headers)
     # =============================================================================
-    # `enum { A, B = 4 };` declares constants and no type. Each is of the
-    # integer type the compiler gives its enum.
+    # `enum { A, B = 4 };` declares constants and no type. Each is a `Cint`,
+    # as C gives them, unless a value of its enum does not fit one.
 
     $(join(lines, "\n"))
 

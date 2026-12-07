@@ -151,9 +151,10 @@ constants. Combine them with `|`; an argument of that type in a C wrapper
 takes any integer that fits, `0` for "none" included.
 
 An enum with no name, `enum { UL_OFF, UL_SINGLE };`, gives its values as
-constants of the integer type the compiler gives it (`UL_SINGLE` is
-`Cuint(1)`). A value whose name the module already uses for something else
-is left out, and `wrap` says which.
+constants of type `Cint`, as C gives them (`UL_SINGLE` is `Cint(1)`); one
+with a value too large for a `Cint` keeps the integer type the compiler gives
+it. A value whose name the module already uses for something else is left
+out, and `wrap` says which.
 
 When a value's name is also the name of a type, a function or another enum's
 value in the same module, it gets its enum's name in front: with a C++ class

@@ -6,9 +6,10 @@
 # name too, and the walk's data is keyed by enum name. So libvterm's
 # `VTERM_PROP_CURSORSHAPE_*`, `VTERM_PROP_MOUSE_*`, `VTERM_UNDERLINE_*` and
 # `VTERM_BASELINE_*`, which give its fields and properties their meaning, were
-# bound nowhere. The walk now keeps them (`anon_enum_constants`), each with the
-# integer type Clang gives its enum, from the project's own headers only, and
-# both generators bind them after the enum section, against everything the
+# bound nowhere. The walk now keeps them (`anon_enum_constants`), from the
+# project's own headers only, each a `Cint` (C's type for an enumeration
+# constant) unless a value of its enum does not fit one, which keeps the
+# integer type the compiler gives the enum, and both generators bind them after the enum section, against everything the
 # module binds by then (`_anon_enum_constants_chunk`): a constant whose name is
 # taken is left out and reported, and a named enum's member keeps its name.
 #
@@ -38,23 +39,30 @@ _ae_g(m, s) = Base.invokelatest(getfield, m, s)
             enum { WIDE = 0x100000000 };
             enum { TOP = 0xFFFFFFFFFFFFFFFFull };
             enum : unsigned char { SMALL = 7 };
+            enum { HIGH = 0x80000000u };
             namespace ns { enum { IN_NS = 9 }; }
             struct S { enum { MEMBER_SCOPED = 5 } k; };
             """)
         r = AE_CJB.extract_header_types([h], String[])
         anon = r["anon_enum_constants"]
         names = first.(anon)
-        # Declaration order, each with the integer type of its enum (an
-        # `unsigned int` enum when no value is negative, as clang lays it out).
-        @test anon[1:2] == [("A", "Cuint", 0), ("B", "Cuint", 4)]
+        # Declaration order, each a `Cint` where every value of its enum fits
+        # one: clang gives an all-positive enum `unsigned int` on Linux and
+        # `int` on Windows, and C gives the constants `int`, so the type does
+        # not follow the host.
+        @test anon[1:2] == [("A", "Cint", 0), ("B", "Cint", 4)]
         @test ("NEG", "Cint", -1) in anon && ("POS", "Cint", 3) in anon
-        @test ("WIDE", "Culong", 4294967296) in anon || ("WIDE", "Clonglong", 4294967296) in anon ||
-              ("WIDE", "Culonglong", 4294967296) in anon || ("WIDE", "Clong", 4294967296) in anon
+        @test ("SMALL", "Cint", 7) in anon              # an `unsigned char` enum's too
+        @test ("IN_NS", "Cint", 9) in anon              # namespaces are walked
+        # An enum with a value no `Cint` holds keeps the compiler's type.
+        high = only(filter(c -> c[1] == "HIGH", anon))
+        @test high[3] == 2147483648 && high[2] != "Cint"
+        @test high[2] in ("Cuint", "Clong", "Culong", "Clonglong", "Culonglong")
+        wide = only(filter(c -> c[1] == "WIDE", anon))
+        @test wide[3] == 4294967296 && wide[2] in ("Clong", "Culong", "Clonglong", "Culonglong")
         top = only(filter(c -> c[1] == "TOP", anon))
         @test top[3] == Int128(typemax(UInt64))         # past Int64, read whole
         @test top[2] in ("Culong", "Culonglong")
-        @test ("SMALL", "Cuchar", 7) in anon
-        @test ("IN_NS", "Cuint", 9) in anon             # namespaces are walked
         # Only the project's headers, and a typedef'd enum is a named one.
         @test !("FOREIGN_A" in names)
         @test !("T1" in names) && haskey(r["enums"], "Tdef")
@@ -96,7 +104,7 @@ function ae_module(lang)
             "__enum__Named" => Dict{String,Any}("kind" => "enum", "underlying_type" => "int", "julia_type" => "Cint",
                 "byte_size" => "0x4", "enumerators" => Any[ae_ent("B", 1), ae_ent("N2", 2), ae_ent("SAME", 3)])),
         "header_anon_enum_constants" => Tuple{String,String,Int128}[
-            ("A", "Cuint", 0), ("B", "Cuint", 4), ("SAME", "Cint", 3),
+            ("A", "Cint", 0), ("B", "Cint", 4), ("SAME", "Cint", 3),
             ("takes", "Cint", 5),                         # the name of a function
             ("Named", "Cint", 6),                         # the name of an enum type
             ("NEG", "Cint", -1), ("TOP", "Culonglong", Int128(typemax(UInt64))),
@@ -121,15 +129,15 @@ end
     @test AE_W._assert_no_duplicate_toplevel_names(code, name) === nothing
 
     # Bound, with the compiler's type and the value.
-    @test _ae_g(M, :A) === Cuint(0)
+    @test _ae_g(M, :A) === Cint(0)
     @test _ae_g(M, :NEG) === Cint(-1)
     @test _ae_g(M, :TOP) === typemax(Culonglong)
-    @test occursin(r"^const A = Cuint\(0\)$"m, code)
+    @test occursin(r"^const A = Cint\(0\)$"m, code)
 
     # A named enum's member keeps its name and value.
     Named = _ae_g(M, :Named)
     @test _ae_g(M, :B) === Named(1)
-    @test !occursin("const B = Cuint", code)
+    @test !occursin("const B = Cint", code)
     # The same constant is not bound twice.
     @test _ae_g(M, :SAME) === Named(3)
     @test count(l -> occursin(r"^const SAME\b", l), split(code, '\n')) == 1
