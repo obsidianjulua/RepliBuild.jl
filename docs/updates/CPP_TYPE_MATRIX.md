@@ -16,17 +16,27 @@ Everything from "The measurement" on is the tool's output, unedited.
 
 ## What it shows
 
-Measured 2026-12-05 with a Julia string taken where C++ takes a view of
-characters (RepliBuild 4.6.1 plus unreleased changes), Julia 1.13, Linux
-x86-64, clang 23 with libstdc++ 16,
+Measured 2026-12-07 with a Julia vector taken and returned where C++ has a
+`std::vector` of plain data (RepliBuild 4.6.1 plus unreleased changes), Julia
+1.13, Linux x86-64, clang 23 with libstdc++ 16,
 thunks compiled at load. Not measured: thunks compiled ahead of time, libc++,
 AArch64, Windows. First measured 2026-11-23; what each measurement found and
 has since been fixed is at the end of this section.
 
-**No case is wrong and none kills the process.** 205 cases: 132 work, 30 are
-handles, 15 take no plain Julia value, 4 are refused, 21 have nothing to
-pass, 3 are errors (explained below). The measurement of 2026-12-04 had 203
-cases and 128 working. Two rows moved and nothing else: a `String` at a
+**No case is wrong and none kills the process.** 216 cases: 148 work, 26 are
+handles, 16 take no plain Julia value, 4 are refused, 19 have nothing to
+pass, 3 are errors (explained below). The measurement of 2026-12-05 had 205
+cases: 132, 30, 15, 4, 21 and 3. The six `std::vector` rows moved and nothing
+else: a Julia `Vector` goes in by value, by `const&` and by `&&` (it was not
+taken); a vector returned by value is a Julia `Vector` (it was a handle), of
+numbers, of a library struct, of strings and of vectors; a `Vector{String}`
+and a `Vector{Vector{Int}}` are values Julia makes (there was no way); and a
+`const std::vector<int>&` return is a `Vector`, a case added with this
+measurement. Eleven cases were added, all in the `vector` family: they try
+what was not there to try. `std::vector<bool>` did not move, by the build's
+compiler's answer, and one added case says so (a `Vector{Bool}` is not
+taken). The measurement of 2026-12-04 had 203
+cases and 128 working. Two rows moved then and nothing else: a `String` at a
 `std::string_view` parameter went from not taken to working (one more case
 tries it by reference, with a NUL inside and as a `SubString`), and a
 `const std::string&` return went from a handle to a `String` (one more
@@ -40,11 +50,29 @@ in a `std::function`'s call. The measurement of 2026-11-27 had 193 cases: 111, 3
 and 3; every case that moved then is in the `function` family, which also
 gained five. The measurement of 2026-11-24 had 10 wrong.
 
-The coverage tool reads these wrappers as 97.75% bound: 174 of 178 functions,
+The coverage tool reads these wrappers as 97.79% bound: 177 of 181 functions,
 4 refused. That counts a function whose thunk the wrapper invokes. The matrix
 asks what a user can do with it.
 
 ### Works with a Julia value
+
+Arrays, since 2026-12-07. A Julia vector goes in where C++ takes a
+`std::vector` of plain data by value, by `const&` or by `&&`, and one
+returned by value or by `const&` is a Julia `Vector`: of numbers, of a library
+struct, of other vectors, of strings.
+
+- **The elements are copied each way**, by two functions the build compiles
+  for the type. A vector of another element type is converted first (a
+  `Vector{Int}` or a range for `std::vector<int>`), and an element that does
+  not fit is an error before C++ runs.
+- **The C++ object is still there** under the name with `_held` (what the
+  function returned before), and the address of a vector the library keeps
+  under the name with `_ptr`.
+- **An out-parameter is not converted**: a `std::vector<int>&` the library
+  writes takes a `CppVector` or a held object, and a Julia vector there is a
+  `MethodError`.
+- **`std::vector<bool>` is not an array of `bool`s** and stays a handle; so
+  would a vector of what is not plain data.
 
 Text. A `String` goes in where C++ takes `std::string_view`, by value or
 by `const&` (since 2026-12-05: a view over the Julia string's own bytes for
@@ -81,8 +109,8 @@ durations and time points, `std::bitset`, `std::string_view`, `std::span`,
 made from Julia but the last.
 
 - **No Julia value converts**, but a `String` for a `string_view` parameter
-  (above). A `ComplexF64`, a `Tuple`, a `Vector` is a `MethodError`: the
-  struct has to be built.
+  (above). A `ComplexF64`, a `Tuple`, and a `Vector` for a `std::span` or a
+  `std::initializer_list`, is a `MethodError`: the struct has to be built.
 - **A view is built by hand** from a pointer and a length (`span`,
   `initializer_list`, and a `string_view` where the struct is wanted), and
   the caller keeps the Julia object alive. A `string_view` a function
@@ -95,10 +123,12 @@ made from Julia but the last.
 `std::vector<int>`, `<double>` and of a library struct, `std::map<int, int>`
 and `std::unordered_map<int, int>`: `create_std_…()` gives an object that
 behaves like a Julia collection, and the library takes it by value or by
-reference.
+reference. For a vector this is what an out-parameter takes; anywhere else a
+Julia vector does (above).
 
 - `std::vector<std::string>`, `std::vector<std::vector<int>>`, `std::set`,
-  `std::deque`, `std::list` get no constructor.
+  `std::deque`, `std::list` get no constructor. (The first two need none
+  where a function reads them: a Julia vector is the value.)
 - `std::map<std::string, int>` gets one whose keys are `Ptr{Cvoid}`: a `String`
   key is a `MethodError`.
 - An empty `create_std_basic_string_char()` is zeroed memory, not a
@@ -107,7 +137,8 @@ reference.
 
 ### Held where C++ built it: a handle that is ended
 
-Everything that owns memory and comes back by value: every container, the
+Everything that owns memory and comes back by value, but a `std::vector` of
+plain data (above): every other container, `std::vector<bool>`, the
 smart pointers, `std::optional<std::string>`, `std::any`,
 `std::filesystem::path`, wide strings, a `std::pair` holding a string. Since
 2026-11-27 each is the C++ object itself, kept in the storage the call built
@@ -128,7 +159,7 @@ it in, and Julia runs its destructor when it collects the object or at
   leaves the use count at 1 and the caller's pointer whole; a `unique_ptr`
   passed by value is deleted when the call returns and is spent, and passing
   it again is an `ArgumentError`.
-- **Nothing reads what is inside** from Julia (a vector's elements, an
+- **Nothing reads what is inside** from Julia (a map's entries, an
   optional's string): that is why these cells say OPAQUE and not WORKS. A
   record's fields do read, where it has them: a `std::weak_ptr`'s object
   pointer, a `std::pair`'s `second`.
@@ -224,9 +255,9 @@ Fixed on 2026-12-02:
 
 ## The measurement
 
-Measured 2026-12-05 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
+Measured 2026-12-07 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-205 cases: 132 works, 30 opaque, 15 not taken, 4 refused, 21 no way, 3 error.
+216 cases: 148 works, 26 opaque, 16 not taken, 4 refused, 19 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -284,12 +315,12 @@ Measured 2026-12-05 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | `std::unique_ptr<int[]>` |  |  |  | OPAQUE |  |  |
 | `std::variant<int, double>` | NO WAY | REFUSED | NO WAY | REFUSED |  |  |
 | `std::variant<int, std::string>` |  |  | NO WAY | REFUSED |  |  |
-| `std::vector<int>` | WORKS | WORKS | WORKS | OPAQUE |  | takes a Julia Vector: NOT TAKEN |
-| `std::vector<double>` | WORKS |  |  | OPAQUE |  |  |
-| `std::vector<P2> (a library struct)` | WORKS |  |  | OPAQUE |  |  |
-| `std::vector<std::string>` | NO WAY |  |  | OPAQUE |  |  |
-| `std::vector<std::vector<int>>` | NO WAY |  |  | OPAQUE |  |  |
-| `std::vector<bool>` | NO WAY |  |  | OPAQUE |  |  |
+| `std::vector<int>` | WORKS | WORKS | WORKS, NOT TAKEN | WORKS | WORKS, OPAQUE | takes a Julia Vector: WORKS |
+| `std::vector<double>` | WORKS |  | WORKS | WORKS |  |  |
+| `std::vector<P2> (a library struct)` | WORKS |  | WORKS | WORKS |  |  |
+| `std::vector<std::string>` | WORKS |  | WORKS | WORKS |  |  |
+| `std::vector<std::vector<int>>` | WORKS |  |  | WORKS |  |  |
+| `std::vector<bool>` | NO WAY |  |  | OPAQUE |  | takes a Julia Vector: NOT TAKEN |
 | `std::wstring` | NO WAY |  | WORKS | OPAQUE |  | takes a Julia String: NOT TAKEN; intact after the return: WORKS |
 | `std::u16string` |  |  |  | OPAQUE |  | intact after the return: WORKS |
 | `std::u8string` |  |  |  | NO WAY |  |  |
@@ -551,21 +582,32 @@ Measured 2026-12-05 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 ### vector
 
 - `std::vector<int>`, make: **WORKS** — create_std_vector_int(), push!, indexing
-- `std::vector<int>`, takes a Julia Vector: **NOT TAKEN** — a Vector{Cint}: no method pointer_arg(::DataType, ::Vector{Int32})
+- `std::vector<int>`, takes a Julia Vector: **WORKS** — a Vector{Cint}
+- `std::vector<int>`, pass by reference: **WORKS** — const std::vector<int>&: a Vector{Cint}, a Vector{Int} (converted), an empty one; the elements are copied
 - `std::vector<int>`, pass by reference: **WORKS** — const std::vector<int>&, a CppVector
-- `std::vector<int>`, pass by reference: **WORKS** — std::vector<int>& the library grows
+- `std::vector<int>`, pass by reference: **WORKS** — std::vector<int>&&, a Vector{Cint}: the function takes the copy
+- `std::vector<int>`, pass by reference: **WORKS** — std::vector<int>& the library grows: a CppVector, or the object a `_held` function returned
+- `std::vector<int>`, pass by reference: **NOT TAKEN** — a Vector{Cint} at std::vector<int>& (an out-parameter): no method pointer_arg(::DataType, ::Vector{Int32})
 - `std::vector<int>`, pass by value: **WORKS** — a CppVector, passed twice
-- `std::vector<int>`, return by value: **OPAQUE** — comes back as the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{24, UInt8}}: it passes back by value (a copy) and by reference, and its elements cannot be read from Julia
+- `std::vector<int>`, pass by value: **WORKS** — a Vector{Cint} and a range; the caller's vector is untouched
+- `std::vector<int>`, return by value: **WORKS** — a Vector{Cint}, a copy of the elements; it passes back by value and by reference
+- `std::vector<int>`, return by value: **WORKS** — `vec_make_held`: the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{24, UInt8}}, which an out-parameter writes into
+- `std::vector<int>`, return by reference: **WORKS** — const std::vector<int>&: a Vector{Cint}, a copy; `vec_kept_ptr` is the address
+- `std::vector<int>`, return by reference: **OPAQUE** — std::vector<int>&: the address, a Ptr{Nothing}; it passes where the type is taken
 - `std::vector<double>`, make: **WORKS**
-- `std::vector<double>`, return by value: **OPAQUE** — the C++ object
+- `std::vector<double>`, pass by reference: **WORKS** — a Vector{Float64}, and a Vector{Int} converted
+- `std::vector<double>`, return by value: **WORKS** — a Vector{Float64}
 - `std::vector<P2> (a library struct)`, make: **WORKS**
-- `std::vector<P2> (a library struct)`, return by value: **OPAQUE** — the C++ object
-- `std::vector<std::string>`, make: **NO WAY** — no create function in the wrapper; the entry is in [types] templates and gets no constructor
-- `std::vector<std::string>`, return by value: **OPAQUE** — the C++ object; the strings cannot be read from Julia
-- `std::vector<std::vector<int>>`, make: **NO WAY** — no create function in the wrapper; the entry is in [types] templates and gets no constructor
-- `std::vector<std::vector<int>>`, return by value: **OPAQUE** — the C++ object
+- `std::vector<P2> (a library struct)`, pass by reference: **WORKS** — a Vector{P2} of the wrapper's struct
+- `std::vector<P2> (a library struct)`, return by value: **WORKS** — a Vector{P2}
+- `std::vector<std::string>`, make: **WORKS** — a Vector{String} is the value: no constructor function is needed
+- `std::vector<std::string>`, pass by reference: **WORKS** — any vector of strings
+- `std::vector<std::string>`, return by value: **WORKS** — a Vector{String}
+- `std::vector<std::vector<int>>`, make: **WORKS** — a Vector of Vectors is the value: no constructor function is needed
+- `std::vector<std::vector<int>>`, return by value: **WORKS** — a Vector{Vector{Cint}}
 - `std::vector<bool>`, make: **NO WAY** — no create function in the wrapper; not in [types] templates
-- `std::vector<bool>`, return by value: **OPAQUE** — the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{40, UInt8}}
+- `std::vector<bool>`, takes a Julia Vector: **NOT TAKEN** — a Vector{Bool}: no method pointer_arg(::DataType, ::Vector{Bool})
+- `std::vector<bool>`, return by value: **OPAQUE** — the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{40, UInt8}}: std::vector<bool> packs its elements into bits and is no array of them
 
 ### wide_string
 
@@ -606,14 +648,14 @@ Measured 2026-12-05 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 | tm_string_view | 5/5 | 100.0 | 0 | 5 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
 | tm_unique_ptr | 10/10 | 100.0 | 0 | 10 | 0 | 0 | 2 |  | 2/0/0/3/0 | 4.6.1 |
 | tm_variant | 2/5 | 40.0 | 0 | 2 | 3 | 0 | 0 |  | 0/0/0/2/0 | 4.6.1 |
-| tm_vector | 24/24 | 100.0 | 0 | 24 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
+| tm_vector | 27/27 | 100.0 | 0 | 27 | 0 | 0 | 0 |  | 1/0/0/0/0 | 4.6.1 |
 | tm_wide_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 0/0/0/0/0 | 4.6.1 |
 
 libraries measured: 22 of 22 rows
-surface (unique mangled, net of exclusions, not-exported and earlier-bound): 180
+surface (unique mangled, net of exclusions, not-exported and earlier-bound): 183
 expected drops (several C++ entry points behind one Julia method, by design): 2
-callable (surface less expected): 178
-bound:   174/178 = 97.75%  (tier 3: 0, tier 2: 174)
+callable (surface less expected): 181
+bound:   177/181 = 97.79%  (tier 3: 0, tier 2: 177)
 traps:   4   dropped: 0   unexported: 0
 pure virtuals (no symbol, called through the vtable): 0 bound of 0 in the surface
 thunks in a manifest nothing invokes: 0   thunks invoked outside the surface (STL members): 0
@@ -638,5 +680,5 @@ trapped records (functions each blocks):
   1  span<const int, 3UL>
   1  variant<int, std::__cxx11::basic_string<char, std::char_traits<char>,…
 
-cpp coverage: 174/178 (97.75%), traps 4, dropped 0, expected 2
+cpp coverage: 177/181 (97.79%), traps 4, dropped 0, expected 2
 ```
