@@ -77,6 +77,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | What you see | What it means |
 |:-------------|:--------------|
 | `invalid type '…' in [wrap.varargs.f]` | `[wrap.varargs]` takes Julia's type names (`Cint`, `Cstring`), not C's. |
+| `'Any' cannot name a variadic argument in [wrap.varargs.f]` | Write `"Ptr{Cvoid}"` for a pointer. The function is then called `f_PtrCvoid`, not `f_Any`, and takes the same arguments. |
 | `must be a list of type lists` | Write `f = [["Cint"]]`, not `f = ["Cint"]`. |
 | `[wrap.varargs] … is unversioned`, on every `wrap` | Add `proven_at` with the dependency's commit ([Variadic functions](toml.md#Variadic-functions)). A project without a git dependency cannot, and keeps the warning. |
 | `Varargs function 'f' has no overloads configured` | `f` takes `...` and has no `[wrap.varargs]` entry. Only its fixed arguments can be passed. |

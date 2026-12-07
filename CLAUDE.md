@@ -1292,8 +1292,17 @@ the test named when you touch the area.
   **The converse holds too** (2026-11-18): a C wrapper's by-value open-enum
   parameter is `Union{E, Integer}`, converted with `E(x)`
   (`_open_enum_type_names`; the varargs path reads the parameter's
-  `open_enum` mark). Bitmask aliases, pointers to enums and graph-imported
-  enums are unchanged, and C++ keeps the enum strict inside an overload set.
+  `open_enum` mark). Pointers to enums and graph-imported enums are
+  unchanged, and C++ keeps the enum strict inside an overload set.
+  **A bitmask enum's parameter is an integer parameter** (2026-12-06,
+  `_bitflag_enum_type_bases`): `_C_INTEGER_PARAM`, converted by
+  `_integer_arg_conversion` to the integer the alias names, so a value that
+  does not fit is an `InexactError`; the varargs path's fixed parameters read
+  the `bitflag_base` mark. Typed as the alias (`const VTermModifier = Cuint`)
+  it took exactly `UInt32`, and libvterm's `vterm_keyboard_key(vt, KEY_ENTER,
+  0)` was a `MethodError`. C++ was left: its relaxed spelling of the position
+  is `::Any`, which `ccall` converts and range-checks itself, and inside an
+  overload set the enum stays strict. (`test_bitflag_enum_params.jl`.)
 - **A by-value `char` is the host's `char`, and a bitfield has its declared
   type's sign** (2026-11-18). The metadata spells `char` as `UInt8` (pointer
   positions rely on it), so a by-value `char` parameter was `zeroext` and a
@@ -1515,9 +1524,14 @@ the test named when you touch the area.
 - **`Any` is never a foreign-call type**, in either position: as a return it
   dereferences an integer as a Julia object, and as an argument it passes the box
   (`jl_value_t*`) instead of the value. `_assert_no_any_ccall_return` and
-  `_assert_no_any_ccall_argument` refuse both. The one exemption is a variadic
-  `@ccall` argument, which is the user's explicit `[wrap.varargs]` declaration.
-  `::Any` in a Julia signature is normal. (`test_wrapper_type_bindings.jl`.)
+  `_assert_no_any_ccall_argument` refuse both. **There is no exemption**
+  (2026-12-06): a variadic `@ccall` argument was one, as the recipe's own
+  `[wrap.varargs]` line, and the Hub's lua listed `["Any"]` for
+  `lua_pushfstring`'s `%p`, which printed the box's address and never the
+  pointer. `_validate_vararg_type` refuses `Any` by name and says
+  `"Ptr{Cvoid}"`; a hard refusal, not a deprecation (a recipe with the line
+  does not wrap until it is changed). `::Any` in a Julia signature is normal.
+  (`test_wrapper_type_bindings.jl`, `test_varargs_any_refused.jl`.)
   On the Tier 2 path GeneratorCpp resolves an `Any` return through the
   cv-stripped C spelling (`FunctionGen._strip_top_cv`; DWARF spells
   `key_value_pair::key()`'s return `const basic_string_view<char>`), and a
@@ -1864,7 +1878,17 @@ the test named when you touch the area.
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be
-  sanitized, because `$` in a const table breaks the load.
+  sanitized, because `$` in a const table breaks the load. **A member is keyed by
+  the field the emitted struct has** (2026-12-06): `_layout_chunk` reads the
+  fields off the final text (`_emitted_struct_fields`) and takes the
+  generator's own field namer (`make_c_identifier`, `make_cpp_identifier`) as
+  `field_name`. Keyed by the C spelling, cjson's `member_offset(:cJSON, :type_)`
+  was refused for the field `fieldnames` shows. Where the two differ the C
+  spelling stays a second key of the same offset (it worked up to 4.6.1) and
+  `STRUCT_MEMBER_C_NAMES` says which, so the error lists the struct's own
+  names; with no such member the text is what it was. A byte blob or union is
+  read by `getproperty` at the C spelling and keeps it.
+  (`test_member_offset_names.jl`, devtests `test_member_offset_names_live.jl`.)
 - Build identity: wrappers carry `LIBRARY_SHA` (sha256 of the file — not a build ID,
   which an ELF link carries only when asked) and `BUILD_GENERATOR`, and warn on drift.
   **Links are reproducible**, so the same IR gives the same `LIBRARY_SHA`: every link
@@ -1886,7 +1910,27 @@ the test named when you touch the area.
   lies under a named header's directory or an include dir. Clang.jl's libclang is
   the running Julia's LLVM generation, so anything it pulls in from system
   headers (libstdc++'s `errc`) would make the wrapper follow the Julia release.
+  **A value is read signed or unsigned as its enum's integer type is**
+  (2026-12-06, the walk's `enum_value`, from the canonical type of
+  `getEnumDeclIntegerType`), never through `Clang.value`, which read a
+  negative enumerator of an `int` enum as unsigned (`-1` as 4294967295).
   (`test_header_enum_provenance.jl`.)
+  **An anonymous enum's constants are bound** (2026-12-06,
+  `anon_enum_constants`, `_anon_enum_constants_chunk`, both generators).
+  `enum { A, B = 4 };` has no type to emit; the walk keeps its constants in
+  declaration order, each a `Cint` (C's type for an enumeration constant)
+  when every value of its enum fits one, else the integer type Clang gives
+  the enum (`getEnumDeclIntegerType`), a value past `Int64` as `Int128`.
+  Never the compiler's type for a small enum: it is a host's choice
+  (`unsigned int` on Linux for an all-positive enum, `int` on Windows), so
+  one header's constants would differ by host. They are bound after the enum section, against
+  everything bound by then: a name taken (by a record, a function, an enum
+  type, another enum's member) is left out and named in the wrap report,
+  never moved and never rebinding, so a named enum's member keeps its name;
+  a name the screen refuses is left out the same way. A typedef'd anonymous
+  enum is spelled by its typedef and stays a named one; an enum nested in a
+  struct is not walked, as for named ones. Not exported, like every header
+  enum. (`test_anon_enum_constants.jl`, devtests `test_header_enums_live.jl`.)
 - **The wrapper file is `julia/<module name>.jl`, and the module name has one
   derivation**, `ConfigurationManager.module_name_for` (`[wrap] module_name`, else
   CamelCase of `[project] name`), behind `get_module_name` and
@@ -1907,6 +1951,15 @@ the test named when you touch the area.
   `module 3x` parses as a module named `3`, so `_assert_wrapper_parses` also
   requires the module name to be a Symbol, and `get_module_name` never starts
   one with a digit (abi_fuzz M1).
+- **A template change that is meant to be whitespace only is shown so on
+  regenerated wrappers**: the parsed text with every line number removed,
+  `remove_linenums!` AND the one each macro call (`@doc`, `GC.@preserve`)
+  keeps as its second argument, is equal before and after. Comments do not
+  reach the parse; a docstring does, so a docstring change is not formatting.
+  `__init__` is written from its steps through `_init_function` (both
+  generators), never by interpolating snippets into a template at their own
+  columns; a snippet spliced into a body is brought to column 0 first
+  (`_column0`) and indented there. (`test_wrapper_text_layout.jl`.)
 
 - **Every top-level name a wrapper binds from a library identifier passes the
   name screen** (2026-11-18, `Wrapper/NameScreen.jl`). It asks Julia

@@ -41,3 +41,26 @@ const _CJB = RepliBuild.ClangJLBridge
         @test !haskey(enums, "Foreign")      # declared outside every scope dir
     end
 end
+
+# An enumerator is read signed or unsigned as its enum's integer type is
+# (2026-12-06). `Clang.value` took the signedness from the constant's type,
+# which is the enum itself, and read a negative enumerator of a plain `int`
+# enum as unsigned: `M1 = -1` came back as 4294967295, and the supplementary
+# enum was emitted as a `UInt32` enum holding that value.
+@testset "header enums: a value is read as its enum's integer type" begin
+    mktempdir() do dir
+        h = joinpath(dir, "values.h")
+        write(h, """
+            enum Neg { M1 = -1, M2 = 2 };
+            enum Wide { W1 = 1, W2 = 0x80000000 };
+            enum Byte : unsigned char { B1 = 200 };
+            enum SByte : signed char { C1 = -100 };
+            """)
+        enums = _CJB.extract_header_types([h], String[])["enums"]
+        @test haskey(enums, "Neg")           # the walk ran
+        @test sort(get(enums, "Neg", Tuple{String,Int}[])) == [("M1", -1), ("M2", 2)]
+        @test get(enums, "Wide", Tuple{String,Int}[]) == [("W1", 1), ("W2", 2147483648)]
+        @test get(enums, "Byte", Tuple{String,Int}[]) == [("B1", 200)]
+        @test get(enums, "SByte", Tuple{String,Int}[]) == [("C1", -100)]
+    end
+end

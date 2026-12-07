@@ -1412,7 +1412,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     _imported(k) = !_emits_type(k, get(dwarf_structs, k, nothing))
     imported_jl_names = Set{String}(_imported_type_names(dwarf_structs, _sanitize_c_type_name))
     # `__init__` checks the owners' manifests when there are any.
-    _imports_init = isempty(imported_jl_names) ? "" : "\n            _check_type_imports()"
+    _imports_init = isempty(imported_jl_names) ? "" : "\n_check_type_imports()"
 
     # Every record and enum is declared under `_sanitize_c_type_name` of its C
     # name, so a signature must spell it the same way. The metadata spells it
@@ -1775,6 +1775,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     union!(dwarf_defined_names, (_sanitize_c_type_name(n) for n in enum_names))
 
     if !isempty(all_forward_decls)
+        # The banner is taken back below when every candidate is filtered out.
+        forward_banner_at = length(struct_chunks) + 1
         push!(struct_chunks, """
         # =============================================================================
         # Forward Declarations (Opaque + Ptr-referenced types)
@@ -1809,6 +1811,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
             push!(struct_chunks, "struct $s_name end\n")
         end
         push!(struct_chunks, "\n")
+        length(struct_chunks) == forward_banner_at + 1 &&
+            deleteat!(struct_chunks, forward_banner_at:length(struct_chunks))
     end
 
     if !isempty(struct_types)
@@ -2395,6 +2399,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             if byte_size <= 16 && _float_risk && !_all_float
                                 push!(abi_class_risk, julia_struct_name)
                             end
+                            blob_header_at = length(struct_chunks) + 1
                             push!(struct_chunks, """
                             # Anonymous C $kind: $struct_name ($member_count members,
                             # $byte_size-byte opaque region, alignment $_region_align)
@@ -2412,6 +2417,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             push!(blob_struct_names, julia_struct_name)
                             blob_struct_sizes[julia_struct_name] = byte_size
                             blob_float_risk[julia_struct_name] = _float_risk
+                            blob_header_at = length(struct_chunks) + 1
                             push!(struct_chunks, """
                             # C struct: $struct_name ($member_count members, byte blob for ABI safety)
                             struct $julia_struct_name
@@ -2638,8 +2644,11 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                             end
                         end
 
+                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches)
                         if !isempty(_accessor_branches)
-                            accessor_code = join(_accessor_branches, "\n")
+                            # Each branch is column-0 text; indented here to sit
+                            # in the function body (whitespace only).
+                            accessor_code = replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")
                             push!(struct_chunks, """
                             function Base.getproperty(x::$julia_struct_name, s::Symbol)
                                 s === :_data && return getfield(x, :_data)
@@ -3168,6 +3177,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # The enums this module emits as open enums: a parameter of one takes an
     # integer too, converted to the enum, as C converts one implicitly.
     open_enum_names = _open_enum_type_names(enum_chunks)
+    # The bitmask enums, integer aliases (`_bitflag_enum_chunk`): a parameter
+    # of one is an integer parameter, converted to the integer it is an alias of.
+    bitflag_enum_bases = _bitflag_enum_type_bases(enum_chunks)
 
     # =========================================================================
     # PER-FUNCTION BY-VALUE RECORD VERDICT — one answer for both emission paths
@@ -3640,8 +3652,11 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 p["name"] == "varargs..." && continue
                 p["julia_type"] = _ccall_param_type(String(something(get(p, "julia_type", nothing), "Ptr{Cvoid}")),
                                                     String(something(get(p, "c_type", nothing), "")))
-                # An open enum takes an integer too, as in the plain path.
+                # An open enum takes an integer too, as in the plain path, and
+                # a bitmask enum is an integer parameter.
                 p["julia_type"] in open_enum_names && (p["open_enum"] = true)
+                haskey(bitflag_enum_bases, p["julia_type"]) &&
+                    (p["bitflag_base"] = bitflag_enum_bases[p["julia_type"]])
             end
             va_return = copy(return_type)
             va_return["julia_type"] = _resolve_forward_ptr(get(va_return, "julia_type", "Cvoid"),
@@ -3763,6 +3778,13 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 # converts an integer to an enum implicitly.
                 push!(julia_param_types, "Union{$actual_c_type, Integer}")
                 push!(needs_conversion, true)
+            elseif haskey(bitflag_enum_bases, actual_c_type)
+                # A bitmask enum is an integer alias (`const VTermModifier =
+                # Cuint`), so typed as itself it took only that exact integer
+                # type and `0` was a `MethodError`. It is an integer
+                # parameter, converted below to the integer it is an alias of.
+                push!(julia_param_types, _C_INTEGER_PARAM)
+                push!(needs_conversion, true)
             elseif startswith(actual_c_type, "Ptr{")
                 # Relax pointer types to Any to allow Managed wrappers via Base.unsafe_convert
                 push!(julia_param_types, "Any")
@@ -3819,10 +3841,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
 
             Wrapper for `$demangled`
 
-            # Arguments
-            $(join(arg_docs, "\n"))
-
-            # Returns
+            $(_arguments_doc(arg_docs))# Returns
             - `$doc_ret`"""
 
             # Add callback documentation if any
@@ -3980,8 +3999,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 converted_name = "$(name)_c"
                 push!(ccall_param_names, converted_name)
 
-                # Generate range-checked conversion
-                conversion_code *= "    $converted_name = $(_integer_arg_conversion(c_type, name))\n"
+                # Generate range-checked conversion (a bitmask enum's to the
+                # integer it is an alias of)
+                conversion_code *= "    $converted_name = $(_integer_arg_conversion(get(bitflag_enum_bases, c_type, c_type), name))\n"
             elseif cstring_args[i] !== nothing
                 # A string with `Cstring` semantics, bound to a name: the
                 # llvmcall paths below derive their own names from these.
@@ -4022,7 +4042,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 ptr_name = "__ptr_$(arg_name)"
                 push!(llvmcall_arg_names, ptr_name)
                 push!(llvmcall_ref_args, arg_name)
-                push!(llvmcall_conversion_lines, "        $ptr_name = Base.unsafe_convert(Ptr{$inner_type}, $arg_name)")
+                push!(llvmcall_conversion_lines, "$ptr_name = Base.unsafe_convert(Ptr{$inner_type}, $arg_name)")
             elseif m_ptr !== nothing
                 # Ptr{T} params: the Julia signature is relaxed to ::Any,
                 # so callers may pass Ref{T} or Vector{T}. ccall auto-converts
@@ -4033,8 +4053,8 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 cc_name = "__cc_$(arg_name)"
                 push!(llvmcall_arg_names, ptr_name)
                 push!(llvmcall_ref_args, cc_name)  # preserve cconvert result (holds the GC root)
-                push!(llvmcall_conversion_lines, "        $cc_name = Base.cconvert($pt, $arg_name)")
-                push!(llvmcall_conversion_lines, "        $ptr_name = Base.unsafe_convert($pt, $cc_name)")
+                push!(llvmcall_conversion_lines, "$cc_name = Base.cconvert($pt, $arg_name)")
+                push!(llvmcall_conversion_lines, "$ptr_name = Base.unsafe_convert($pt, $cc_name)")
             else
                 push!(llvmcall_param_types, pt)
                 push!(llvmcall_arg_names, arg_name)
@@ -4528,9 +4548,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # Unbuffer C stdout so printf output is visible in the Julia REPL.
     # Must be in __init__ (not module body) for precompilation safety.
     # Build-identity check, shared by every __init__ variant below.
-    _identity_snippet = """
-            _check_build_identity()$(_imports_init)
-    """
+    _identity_snippet = "_check_build_identity()" * _imports_init
 
     # Pre-load [ingest] extra_link_libs. Must precede every dlopen below,
     # so it is spliced at the TOP of each __init__ variant, not appended
@@ -4562,15 +4580,19 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 @debug "could not unbuffer the C runtime's stdout" exception=e
             end"""
 
-    # Generate initialization block
+    # Generate initialization block. `__init__` is written from its steps at
+    # one indentation (`_init_function`); a template would leave each
+    # interpolated snippet at its own column.
     init_block = if config.compile.aot_thunks
         """
         # Library handles for manual management if needed
         const LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
         const THUNKS_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 
-        function __init__()
-$_preload_snippet            # Load main library explicitly to ensure symbols are available
+        """ * _init_function([
+            _preload_snippet,
+            """
+            # Load main library explicitly to ensure symbols are available
             LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
 
             # Load AOT thunks library if it was successfully generated
@@ -4582,29 +4604,32 @@ $_preload_snippet            # Load main library explicitly to ensure symbols ar
             elseif $requires_jit
                 @warn "AOT Thunks library not found, but advanced FFI features are required. These features will fail at runtime."
             end
-        $_identity_snippet$_setvbuf_snippet
-        end
-        """
+            """,
+            _identity_snippet,
+            _setvbuf_snippet]) * "\n"
     else
         if requires_jit
-            """
-            function __init__()
-$_preload_snippet                # Initialize the global JIT context with this library's vtables
+            _init_function([
+                _preload_snippet,
+                """
+                # Initialize the global JIT context with this library's vtables
                 RepliBuild.JITManager.initialize_global_jit(LIBRARY_PATH)
-            $_identity_snippet$_setvbuf_snippet
-            end
-            """
+                """,
+                _identity_snippet,
+                _setvbuf_snippet]) * "\n"
         else
             """
             # Library handle for manual management if needed
             const LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 
-            function __init__()
-$_preload_snippet                # Load library explicitly to ensure symbols are available
+            """ * _init_function([
+                _preload_snippet,
+                """
+                # Load library explicitly to ensure symbols are available
                 LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
-            $_identity_snippet$_setvbuf_snippet
-            end
-            """
+                """,
+                _identity_snippet,
+                _setvbuf_snippet]) * "\n"
         end
     end
 
@@ -4647,7 +4672,9 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
                     _layout_chunk(dwarf_structs,
                                   setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
                                           imported_jl_names),
-                                  _sanitize_c_type_name)
+                                  _sanitize_c_type_name;
+                                  field_name = make_c_identifier,
+                                  fields = _emitted_struct_fields(_structs * _unions))
 
     # The enum section last, against every other top-level name the module
     # binds, read off the text it will be written with (minus the enums and
@@ -4670,7 +4697,12 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
         enum_raw_names,
         union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
               Set{String}(Iterators.flatten(values(enum_member_names)))))
-    _enums = join(rendered_enums) * _legacy_enum_alias_chunk(legacy_enum_aliases)
+    # The constants of anonymous enums, against everything bound by now
+    # (`_anon_enum_constants_chunk`).
+    _enums = join(rendered_enums) * _legacy_enum_alias_chunk(legacy_enum_aliases) *
+             _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
+                                        enum_member_names, _sanitize_c_type_name;
+                                        also = first.(legacy_enum_aliases))
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an

@@ -1797,6 +1797,83 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
 end
 
 """
+    _anon_enum_constants_chunk(constants, taken, chunks, finals, sanitize; also) -> String
+
+Bind the constants of a library's anonymous enums (`enum { A, B = 4 };`,
+`ClangJLBridge`'s `anon_enum_constants`, in declaration order) as
+`const A = Cint(0)`: a `Cint`, the type C gives an enumeration constant,
+unless a value of the enum does not fit one, which keeps the integer type the
+compiler gives the enum (2026-12-06; the type is the walk's answer). Clang spells such an enum `(unnamed enum at …)`, the walk
+skipped it, and libvterm's 17 `VTERM_PROP_*`, `VTERM_UNDERLINE_*` and
+`VTERM_BASELINE_*` constants, which give its fields and properties their
+meaning, were bound nowhere.
+
+Rendered after the enum section, against everything the module binds by
+then: `taken` (the rest of its text), the enum types, every enumerator as
+bound (`finals`, from `_render_enum_chunks`), and `also`. A constant whose
+name is taken is left out, never moved and never rebinding anything, so a
+named enum's member keeps its name; one an emitted enum already binds with
+the same value is that constant, and is said so. A name the screen refuses
+(`_screen_enumerator`) is left out too, since an anonymous constant has no
+enum name to be prefixed with. Each one left out is named in the wrap
+report. Returns `""` when there is nothing to bind.
+"""
+function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, finals::AbstractDict,
+                                    sanitize; also = ())::String
+    isempty(constants) && return ""
+    # Each enumerator as bound, with its enum and value.
+    enumerator_of = Dict{String,Tuple{String,Any}}()
+    for c in chunks
+        c isa _PendingEnum || continue
+        names = get(finals, c.name, String[])
+        for (i, (_, v)) in enumerate(c.members)
+            i <= length(names) && (enumerator_of[names[i]] = (c.name, v))
+        end
+    end
+    bound = Set{String}(String.(keys(taken)))
+    union!(bound, _pending_enum_type_names(chunks))
+    union!(bound, String.(also))
+    lines = String[]
+    notes = String[]
+    for (name, jt, value) in constants
+        raw = String(name)
+        n = String(sanitize(raw))
+        if haskey(enumerator_of, n)
+            (enum, v) = enumerator_of[n]
+            push!(notes, v == value ? "`$raw` is bound already, as an enumerator of `$enum`" :
+                                      "`$raw` (= $value) is left out: an enumerator of `$enum` (= $v) has the name")
+            continue
+        end
+        if n in bound
+            what = haskey(taken, n) ? _describe_binding(taken[n]) * " this module defines" : "an enum type"
+            push!(notes, "`$raw` is left out: $what has the name")
+            continue
+        end
+        why = _screen_enumerator(n)
+        if why !== nothing
+            push!(notes, "`$raw` is left out: $(_screen_why(why, n))")
+            continue
+        end
+        push!(bound, n)
+        push!(lines, "const $n = $jt($value)")
+    end
+    isempty(notes) ||
+        @info "wrap: $(length(lines)) constant(s) of anonymous enums bound, $(length(notes)) not: " *
+              join(notes, "; ")
+    isempty(lines) && return ""
+    return """
+    # =============================================================================
+    # Constants of anonymous enums (from headers)
+    # =============================================================================
+    # `enum { A, B = 4 };` declares constants and no type. Each is a `Cint`,
+    # as C gives them, unless a value of its enum does not fit one.
+
+    $(join(lines, "\n"))
+
+    """
+end
+
+"""
     _library_sha256(path) -> String
 
 SHA-256 of a library file as lowercase hex, or `""` if it cannot be read.
@@ -1873,6 +1950,46 @@ function _defined_type_names(source::AbstractString)::Set{String}
         end
     end
     return names
+end
+
+"""
+    _emitted_struct_fields(source) -> Dict{String,Set{String}}
+
+The field names of every `struct` and `mutable struct` the emitted text
+defines, by type name: what `fieldnames` will answer once the module loads.
+Read off the parsed text like `_defined_type_names`, so the layout table
+(`_layout_chunk`) keys a member by the field the struct really has, never by
+a second derivation of it. Text that does not parse gives no fields.
+"""
+function _emitted_struct_fields(source::AbstractString)::Dict{String,Set{String}}
+    out = Dict{String,Set{String}}()
+    ex = try
+        Meta.parseall(source)
+    catch
+        return out
+    end
+    function walk(x)
+        x isa Expr || return
+        if x.head in (:toplevel, :module, :block)
+            foreach(walk, x.args)
+        elseif x.head === :struct
+            head = x.args[2]
+            head isa Expr && head.head === :(<:) && (head = head.args[1])
+            head isa Symbol || return
+            names = Set{String}()
+            for f in x.args[3].args
+                f isa Expr && f.head === :const && (f = f.args[1])
+                if f isa Symbol
+                    push!(names, string(f))
+                elseif f isa Expr && f.head === :(::) && length(f.args) == 2 && f.args[1] isa Symbol
+                    push!(names, string(f.args[1]))
+                end
+            end
+            out[string(head)] = names
+        end
+    end
+    walk(ex)
+    return out
 end
 
 """
@@ -2746,6 +2863,82 @@ function _link_dir_preload_snippet(config)
 end
 
 """
+    _arguments_doc(arg_docs) -> String
+
+A wrapper docstring's `# Arguments` section, ending in a blank line, or
+nothing for a function with no parameters (2026-12-06): the heading was
+written over nothing, followed by two blank lines (the lua audit counted 51
+such functions, its `LUA_*` constants). Both generators' docstrings.
+"""
+_arguments_doc(arg_docs) =
+    isempty(arg_docs) ? "" : "# Arguments\n" * join(arg_docs, "\n") * "\n\n"
+
+"""
+    _note_members_left_out!(chunks, at, members, branches)
+
+A byte blob's header comment counts its members, and its `getproperty` reads
+only the ones it has a branch for: a member of a type no accessor can load
+(a `long double`) has none, and nothing said so. lua's `luaL_Buffer_init`
+said "4 members" and had accessors for three (the audit, 2026-12-05). This
+writes the names that have no accessor on a comment line of their own above
+`struct` in `chunks[at]`. A comment: nothing the module does changes.
+"""
+function _note_members_left_out!(chunks, at::Integer, members, branches)
+    read = Set{String}(m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b))
+    left = String[]
+    for m in members
+        n = get(m, "name", nothing)
+        (n === nothing || isempty(String(n))) && continue
+        String(n) in read || push!(left, String(n))
+    end
+    isempty(left) && return nothing
+    chunk = chunks[at]
+    i = findfirst("\nstruct ", chunk)
+    i === nothing && return nothing
+    chunks[at] = chunk[1:first(i)] * "# Left out, no accessor: " * join(left, ", ") * "\n" *
+                 chunk[(first(i) + 1):end]
+    return nothing
+end
+
+"""
+    _column0(s) -> String
+
+`s` with the indentation its non-blank lines share taken off, its blank lines
+emptied and no trailing newline: a snippet ready to be indented where it goes.
+"""
+function _column0(s::AbstractString)::String
+    lines = split(chomp(String(s)), '\n')
+    ind = typemax(Int)
+    for l in lines
+        isempty(strip(l)) && continue
+        ind = min(ind, length(l) - length(lstrip(l, ' ')))
+    end
+    ind == typemax(Int) && return ""
+    return join((isempty(strip(l)) ? "" : String(l[(ind + 1):end]) for l in lines), "\n")
+end
+
+"""
+    _init_function(steps) -> String
+
+The text of a wrapper's `__init__` from its steps, in order: each step is
+brought to column 0 (`_column0`) and indented four spaces under
+`function __init__()`, and an empty step is left out. Both generators write
+`__init__` this way. The steps used to be interpolated into one triple-quoted
+template at three different columns, so one function had four indentation
+levels and its last line left trailing spaces that the next section's banner
+was written after (the lua and cjson audits, 2026-12-05). Whitespace only:
+the parsed code is the same.
+"""
+function _init_function(steps)::String
+    body = String[]
+    for step in steps
+        t = _column0(step)
+        isempty(t) || push!(body, replace(t, r"^(?=.)"m => "    "))
+    end
+    return "function __init__()\n" * join(body, "\n") * "\nend\n"
+end
+
+"""
     _aot_fptr_const_name!(taken, mangled) -> String
 
 Name the wrapper constant holding `mangled`'s resolved AOT thunk address.
@@ -3319,12 +3512,18 @@ SILENTLY — 100 of imgui's 262 declared structs, 29 of tinyxml2's 42, i.e.
 precisely the templated types whose size a caller cannot compute any other way.
 """
 function _layout_chunk(dwarf_structs, emitted_names, sanitize;
-                       aliases::AbstractVector{<:Pair} = Pair{String,String}[])::String
+                       aliases::AbstractVector{<:Pair} = Pair{String,String}[],
+                       field_name::Union{Nothing,Function} = nothing,
+                       fields::AbstractDict = Dict{String,Set{String}}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
 
     sizes = String[]
     offsets = String[]
+    # Per struct, the C spelling of each member whose field Julia names
+    # differently, and that field (`type` => `type_`): see `member_key` below.
+    c_names = String[]
+    alias_c_names = String[]
     # A class-nested type's qualified name (`_nested_type_aliases`) keys the
     # same facts, after the names the tables always had.
     alias_of = Dict{String,Vector{String}}()
@@ -3346,6 +3545,9 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
         end
 
         members = String[]
+        own_keys = Set{String}()
+        spelled = Tuple{String,String,Int}[]     # (C spelling, field, offset)
+        struct_fields = get(fields, name, nothing)
         for m in get(info, "members", [])
             m isa AbstractDict || continue
             raw = String(get(m, "name", ""))
@@ -3358,21 +3560,72 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             # function body, so it only bites the caller who asks for that
             # field. This table is evaluated eagerly, so it must be clean.)
             mn = _sanitize_type_name_for_layout(raw)
-            (isempty(mn) || !(isletter(mn[1]) || mn[1] == '_')) && continue
+            # The key is the name the struct gives the member (2026-12-06).
+            # A struct of fields names it through the generator's own
+            # identifier function (`field_name`: C's `type` is the field
+            # `type_`), and this table used to key the C spelling, so
+            # `member_offset(:cJSON, :type_)` was refused for the field
+            # `fieldnames` shows. The C spelling stays a key of the same
+            # offset: it worked up to 4.6.1. A byte blob reads its members
+            # at the C spelling, and keeps it: the field name counts only
+            # where the emitted struct has that field.
+            key = mn
+            if field_name !== nothing && struct_fields !== nothing
+                f = String(field_name(replace(raw, '$' => '_')))
+                f in struct_fields && !(f in own_keys) && (key = f)
+            end
+            (isempty(key) || !(isletter(key[1]) || key[1] == '_')) && continue
             off = try _num(get(m, "offset", -1)) catch; -1 end
             off < 0 && continue
-            push!(members, ":$(mn) => $(off)")
+            key in own_keys && continue
+            push!(own_keys, key)
+            push!(members, ":$(key) => $(off)")
+            key == mn || push!(spelled, (mn, key, off))
+        end
+        # The C spellings, after the struct's own names; never one that is
+        # also a field's name, nor one `:` would read as a Bool.
+        renamed = String[]
+        for (c, f, off) in spelled
+            (isempty(c) || !(isletter(c[1]) || c[1] == '_')) && continue
+            (c in own_keys || c in ("true", "false")) && continue
+            push!(own_keys, c)
+            push!(members, ":$(c) => $(off)")
+            push!(renamed, ":$(c) => :$(f)")
         end
         isempty(members) || push!(offsets, "    :$(name) => Dict{Symbol,Int}($(join(members, ", "))),")
+        isempty(renamed) || push!(c_names, "    :$(name) => Dict{Symbol,Symbol}($(join(renamed, ", "))),")
         if !isempty(members)
             for a in get(alias_of, name, String[])
                 push!(alias_offsets, "    :$(a) => Dict{Symbol,Int}($(join(members, ", "))),")
+                isempty(renamed) ||
+                    push!(alias_c_names, "    :$(a) => Dict{Symbol,Symbol}($(join(renamed, ", "))),")
             end
         end
     end
     isempty(sizes) && return ""
     append!(sizes, sort!(alias_sizes))
     append!(offsets, sort!(alias_offsets))
+    append!(c_names, sort!(alias_c_names))
+
+    # Where a member's field has another name than its C spelling, the table
+    # of those spellings, and an error that lists the names the struct has.
+    # Without one, the text is what it always was.
+    c_names_table = isempty(c_names) ? "" : """
+
+    # Members whose Julia field is not their C name (C's `type` is the field
+    # `type_`). STRUCT_OFFSETS has both names, and `member_offset` takes both.
+    const STRUCT_MEMBER_C_NAMES = Dict{Symbol,Dict{Symbol,Symbol}}(
+    $(join(c_names, "\n"))
+    )
+    """
+    members_listed = isempty(c_names) ?
+        "Base.join(Base.sort(Base.string.(Base.keys(ms))), \", \")" :
+        "Base.join(Base.sort(Base.string.(Base.setdiff(Base.keys(ms), Base.keys(Base.get(STRUCT_MEMBER_C_NAMES, s, Base.Dict{Symbol,Symbol}()))))), \", \")"
+    member_doc = isempty(c_names) ? "" : """
+
+    `member` is the field's name; a member's C name works too where Julia
+    names the field differently (`STRUCT_MEMBER_C_NAMES`).
+    """
 
     return """
     # ── Layout facts (from DWARF, as emitted) ────────────────────────────────
@@ -3388,7 +3641,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
     const STRUCT_OFFSETS = Dict{Symbol,Dict{Symbol,Int}}(
     $(join(offsets, "\n"))
     )
-
+    $(c_names_table)
     \"\"\"
         struct_size(name) -> Int
 
@@ -3408,7 +3661,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
 
     Byte offset of `member` within a wrapped struct. For structs with named
     Julia fields prefer `getproperty`; this is for reading through a raw pointer.
-    \"\"\"
+    $(member_doc)\"\"\"
     function member_offset(name, member)
         s = Base.Symbol(name); m = Base.Symbol(member)
         Base.haskey(STRUCT_OFFSETS, s) || Base.error(Base.string(
@@ -3416,7 +3669,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
         ms = STRUCT_OFFSETS[s]
         Base.haskey(ms, m) || Base.error(Base.string(
             "member_offset: ", s, " has no member ", m, ". Members: ",
-            Base.join(Base.sort(Base.string.(Base.keys(ms))), ", ")))
+            $(members_listed)))
         return ms[m]
     end
 
@@ -3714,6 +3967,33 @@ function _open_enum_type_names(chunks)::Set{String}
         c isa _PendingEnumAlias && c.canonical in open && push!(open, c.name)
     end
     return open
+end
+
+"""
+    _bitflag_enum_type_bases(chunks) -> Dict{String,String}
+
+The enum types of an enum section that are bitmasks, emitted as an integer
+alias (`_bitflag_enum_chunk`, decided on the same values the renderer decides
+on), each with the integer type it is an alias of; an alias of one included.
+
+A C wrapper's parameter of such a type takes any integer, as one of the C
+integer types does (`_C_INTEGER_PARAM`), converted to that type by
+`_integer_arg_conversion`, which range-checks (2026-12-06). It was the alias
+itself, which is exactly the integer type: libvterm's `vterm_keyboard_key(vt,
+KEY_ENTER, 0)` was a `MethodError`, since `mod::VTermModifier` is
+`mod::UInt32` and `0` is an `Int`, while every plain integer and open-enum
+parameter beside it took the `0`.
+"""
+function _bitflag_enum_type_bases(chunks)::Dict{String,String}
+    out = Dict{String,String}()
+    for c in chunks
+        c isa _PendingEnum && !isempty(c.members) && _is_bitflag_enum(last.(c.members)) &&
+            (out[c.name] = c.julia_underlying)
+    end
+    for c in chunks
+        c isa _PendingEnumAlias && haskey(out, c.canonical) && (out[c.name] = out[c.canonical])
+    end
+    return out
 end
 
 """

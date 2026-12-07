@@ -90,9 +90,10 @@ end
         @test occursin(promoted, err.msg)
     end
 
-    # The promoted spellings, pointers and strings all stay legal
+    # The promoted spellings, pointers and strings all stay legal (`Any` is
+    # refused: test_varargs_any_refused.jl)
     for ok in ("Cint", "Cuint", "Cdouble", "Cstring", "Csize_t", "Clonglong",
-               "Ptr{Cvoid}", "Ptr{MyStruct}", "Any")
+               "Ptr{Cvoid}", "Ptr{MyStruct}")
         @test W._validate_vararg_type("myfmt", ok) === nothing
     end
 
@@ -117,7 +118,6 @@ end
     @test W._vararg_sig_type("Cdouble") == "Real"
     @test W._vararg_sig_type("Cstring") == "Union{AbstractString,Cstring}"
     @test W._vararg_sig_type("Ptr{Cvoid}") == "Any"
-    @test W._vararg_sig_type("Any")     == "Any"
 
     params = [Dict{String,Any}("name" => "fmt", "julia_type" => "Cstring"),
               Dict{String,Any}("name" => "varargs...", "julia_type" => "")]

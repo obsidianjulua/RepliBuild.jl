@@ -562,14 +562,13 @@ end
         return ccall((:f, LIBRARY_PATH), Cint, (Ptr{Cvoid}, Ptr{Cvoid}), x, y)
     end
     """))
-    # The VARIADIC `Any` is the user's own `[wrap.varargs]` declaration (Hub lua
-    # formats an object address through `lua_pushfstring(L, "%p", …)`), not a
-    # derived type.
-    @test isempty(offenders("""
+    # A VARIADIC `Any` is flagged too (2026-12-06): `[wrap.varargs]` refuses
+    # it, and a slot typed `Any` passes the box (test_varargs_any_refused.jl).
+    @test offenders("""
     function lua_pushfstring_Any(L::Any, fmt::Any, va_1::Any)
         ptr = @ccall LIBRARY_PATH.var"lua_pushfstring"(L::Ptr{lua_State}, fmt::Ptr{UInt8}; va_1::Any)::Cstring
     end
-    """))
+    """) == [("lua_pushfstring_Any", "@ccall")]
     # `Any` as a RETURN type is the sibling guard's, not this one's.
     @test isempty(offenders("function r()\n    ccall((:r, LIBRARY_PATH), Any, (Cint,), 1)\nend\n"))
     # JIT dispatch is not a foreign call.

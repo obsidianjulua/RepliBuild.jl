@@ -349,8 +349,8 @@ return type in front of the argument tuple can itself contain commas
 The three eager forms the generators emit:
 
   * `ccall((:sym, LIB), R, (A, B), …)`
-  * `@ccall LIB.var"sym"(a::A, b::B; va::V)::R` — fixed arguments only; the
-    variadic ones are the user's own `[wrap.varargs]` declaration
+  * `@ccall LIB.var"sym"(a::A, b::B; va::V)::R` — the fixed arguments and the
+    variadic ones after `;` alike
   * `Base.llvmcall((ir, "sym"), R, Tuple{A, B}, …)` — Tier 1 slices
 """
 function _any_foreign_call_arguments(wrapper_content::AbstractString)
@@ -387,17 +387,22 @@ function _any_foreign_call_arguments(wrapper_content::AbstractString)
             call = x.args[end]
             call isa Expr && call.head === :(::) && (call = call.args[1])
             if call isa Expr && call.head === :call
-                # Fixed arguments only. The variadic ones (after `;`, an
-                # Expr(:parameters)) are not derived — they are exactly what the
-                # user declared in `[wrap.varargs]`, from an allowlist that
-                # includes `Any` on purpose: Hub lua passes a Julia object to
-                # `lua_pushfstring(L, "%p", …)` to format its address, and
-                # test_deep.jl checks that. The fixed arguments come from DWARF
-                # like every other parameter, so they are where an unresolved
-                # type can hide.
-                fixed = [a for a in call.args[2:end]
-                         if !(a isa Expr && a.head === :parameters)]
-                any(a -> a isa Expr && a.head === :(::) && is_any(a.args[end]), fixed) &&
+                # The fixed arguments and the variadic ones (after `;`, an
+                # Expr(:parameters)) alike. The variadic types are the recipe's
+                # own `[wrap.varargs]` lines, and `_validate_vararg_type` refuses
+                # `Any` there since 2026-12-06: it used to be allowed, and Hub
+                # lua's `lua_pushfstring_Any(L, "%p", Ptr{Cvoid}(0x1234))`
+                # printed the address of the box, never 0x1234. No exemption
+                # is left: an `Any` here is a bug wherever it came from.
+                args = Any[]
+                for a in call.args[2:end]
+                    if a isa Expr && a.head === :parameters
+                        append!(args, a.args)
+                    else
+                        push!(args, a)
+                    end
+                end
+                any(a -> a isa Expr && a.head === :(::) && is_any(a.args[end]), args) &&
                     push!(offenders, (fn, "@ccall"))
             end
         end
@@ -1583,7 +1588,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # Rust has no C headers — skip Clang.jl header extraction entirely
     # use_clang_jl = false skips AST-based extraction (DWARF-only path)
     include_dirs = get(metadata, "include_dirs", String[])
-    empty_header_types = Dict("enums" => Dict(), "constants" => Dict(), "typedefs" => Dict(), "structs" => String[])
+    empty_header_types = Dict("enums" => Dict(), "anon_enum_constants" => Tuple{String,String,Int128}[],
+                              "constants" => Dict(), "typedefs" => Dict(), "structs" => String[])
 
     # [wrap] headers scopes the Clang.jl walk. Without it the `else` branch
     # below discovers every header at the top level of every `-I` the build
@@ -1674,6 +1680,16 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             metadata["header_enums"] = header_types["enums"]
         else
             merge!(metadata["header_enums"], header_types["enums"])
+        end
+    end
+    # The constants of anonymous enums, in declaration order: both generators
+    # bind them after their enum section (`_anon_enum_constants_chunk`).
+    anon = get(header_types, "anon_enum_constants", nothing)
+    if anon !== nothing && !isempty(anon)
+        have = get!(() -> Tuple{String,String,Int128}[], metadata, "header_anon_enum_constants")
+        seen = Set{String}(first.(have))
+        for c in anon
+            first(c) in seen || (push!(have, c); push!(seen, first(c)))
         end
     end
 
@@ -1875,7 +1891,7 @@ float varargs correctly when leftover AL happens to be nonzero.
 # neither the TOML entry nor the function. Validate here, at wrap time, with
 # an error that names both.
 const _VARARG_ALLOWED_TYPES = Set([
-    "Any", "Cstring", "Cwstring",
+    "Cstring", "Cwstring",
     "Cint", "Cuint",
     "Clong", "Culong", "Clonglong", "Culonglong",
     "Cintmax_t", "Cuintmax_t", "Csize_t", "Cssize_t", "Cptrdiff_t", "Cwchar_t",
@@ -1906,6 +1922,23 @@ const _VARARG_PROMOTED_TO = Dict(
 )
 
 function _validate_vararg_type(func_name::String, t::String)
+    # `Any` in a `@ccall` slot is not "whatever the caller passes": it passes
+    # the Julia object itself, its `jl_value_t*`. So the C function reads the
+    # address of the box, never the value: Hub lua's
+    # `lua_pushfstring_Any(L, "%p", Ptr{Cvoid}(0x1234))` printed a heap address
+    # with no error (audit, 2026-12-05). No value Julia holds crosses a variadic
+    # slot correctly that way, so it is refused, not deprecated.
+    if t == "Any"
+        error("""
+            RepliBuild: 'Any' cannot name a variadic argument in [wrap.varargs.$func_name].
+            A @ccall slot typed Any passes the Julia object's own address (a
+            jl_value_t*), not its value, so the call succeeds and the C function
+            reads the wrong thing. For a C pointer (`%p`, `void *`) use "Ptr{Cvoid}":
+                $func_name = [["Ptr{Cvoid}"]]
+            The overload still takes a Ptr, a Ref or an array, and passes the
+            address it holds.
+            """)
+    end
     if haskey(_VARARG_PROMOTED_TO, t)
         promoted = _VARARG_PROMOTED_TO[t]
         error("""
@@ -1940,7 +1973,6 @@ end
 function _vararg_sig_type(t::String)
     (t == "Cstring" || t == "Cwstring") && return "Union{AbstractString,$t}"
     startswith(t, "Ptr{") && return "Any"
-    t == "Any" && return "Any"
     t in ("Cdouble", "Float64") && return "Real"
     return "Integer"   # every remaining allowed type is an integer type
 end
@@ -2046,6 +2078,12 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
             # constructor, as in GeneratorC's plain path.
             push!(fixed_julia_sig_types, "Union{$julia_type, Integer}")
             push!(fixed_convert, "$julia_type($safe_name)")
+        elseif lang === :c && get(param, "bitflag_base", nothing) !== nothing
+            # A bitmask enum (an integer alias) is an integer parameter,
+            # converted to the integer it is an alias of, as in GeneratorC's
+            # plain path (`_bitflag_enum_type_bases`).
+            push!(fixed_julia_sig_types, _C_INTEGER_PARAM)
+            push!(fixed_convert, _integer_arg_conversion(String(param["bitflag_base"]), safe_name))
         elseif startswith(julia_type, "Ptr{")
             push!(fixed_julia_sig_types, "Any")
             # A pointer to plain `char` (a format string): `Cstring` semantics

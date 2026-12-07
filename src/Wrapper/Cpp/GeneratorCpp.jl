@@ -2066,7 +2066,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     _imported(k) = !_emits_type(k, get(dwarf_structs, k, nothing))
     imported_jl_names = Set{String}(_imported_type_names(dwarf_structs, _sanitize_cpp_type_name))
     # `__init__` checks the owners' manifests when there are any.
-    _imports_init = isempty(imported_jl_names) ? "" : "\n            _check_type_imports()"
+    _imports_init = isempty(imported_jl_names) ? "" : "\n_check_type_imports()"
 
     # =============================================================================
     # AUTOMATIC FINALIZER GENERATION (Memory Safety)
@@ -2719,6 +2719,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     union!(dwarf_defined_names, (_sanitize_cpp_type_name(e) for e in enum_names))
 
     if !isempty(all_forward_decls)
+        # The banner is taken back below when every candidate is filtered out.
+        forward_banner_at = length(struct_chunks) + 1
         push!(struct_chunks, """
         # =============================================================================
         # Forward Declarations (Opaque + Ptr-referenced types)
@@ -2756,6 +2758,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             push!(placeholder_struct_names, s_name)
         end
         push!(struct_chunks, "\n")
+        length(struct_chunks) == forward_banner_at + 1 &&
+            deleteat!(struct_chunks, forward_banner_at:length(struct_chunks))
     end
 
     # A factory class's Julia type (the idiomatic section) is defined after
@@ -3702,6 +3706,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         member_count = length(members)
                         push!(blob_struct_names, julia_struct_name)
                         jl_layouts[julia_struct_name] = (byte_size, 1)
+                        blob_header_at = length(struct_chunks) + 1
                         push!(struct_chunks, """
                         # C++ struct: $struct_name ($member_count members, byte blob for ABI safety)
                         struct $julia_struct_name
@@ -3885,8 +3890,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                 end
                             end
                         end
+                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches)
                         if !isempty(_accessor_branches)
-                            accessor_code = join(_accessor_branches, "\n")
+                            # Each branch is column-0 text; indented here to sit
+                            # in the function body (whitespace only).
+                            accessor_code = replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")
                             push!(struct_chunks, """
                             function Base.getproperty(x::$julia_struct_name, s::Symbol)
                                 s === :_data && return getfield(x, :_data)
@@ -5329,10 +5337,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
             Wrapper for `$demangled`$(_deleting_destructor_doc(mangled, julia_name, class_name in d0_only_classes))$(vtable_only ? _PURE_VIRTUAL_DOC : "")
 
-            # Arguments
-            $(join(arg_docs, "\n"))
-
-            # Returns
+            $(_arguments_doc(arg_docs))# Returns
             - `$doc_ret`"""
 
             # Add callback documentation if any
@@ -5921,7 +5926,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 ptr_name = "__ptr_$(arg_name)"
                 push!(llvmcall_arg_names, ptr_name)
                 push!(llvmcall_ref_args, arg_name)
-                push!(llvmcall_conversion_lines, "        $ptr_name = Base.unsafe_convert(Ptr{$inner_type}, $arg_name)")
+                push!(llvmcall_conversion_lines, "$ptr_name = Base.unsafe_convert(Ptr{$inner_type}, $arg_name)")
             elseif m_ptr !== nothing
                 # Ptr{T} params: the Julia signature is relaxed to ::Any,
                 # so callers may pass Ref{T} or Vector{T}. ccall auto-converts
@@ -5931,8 +5936,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 cc_name = "__cc_$(arg_name)"
                 push!(llvmcall_arg_names, ptr_name)
                 push!(llvmcall_ref_args, cc_name)  # preserve cconvert result (holds the GC root)
-                push!(llvmcall_conversion_lines, "        $cc_name = Base.cconvert($pt, $arg_name)")
-                push!(llvmcall_conversion_lines, "        $ptr_name = Base.unsafe_convert($pt, $cc_name)")
+                push!(llvmcall_conversion_lines, "$cc_name = Base.cconvert($pt, $arg_name)")
+                push!(llvmcall_conversion_lines, "$ptr_name = Base.unsafe_convert($pt, $cc_name)")
             else
                 push!(llvmcall_param_types, pt)
                 push!(llvmcall_arg_names, arg_name)
@@ -6611,15 +6616,20 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 @debug "could not unbuffer the C runtime's stdout" exception=e
             end"""
 
-    # Generate initialization block
+    # Generate initialization block. `__init__` is written from its steps at
+    # one indentation (`_init_function`); a template would leave each
+    # interpolated snippet at its own column.
+    _identity_snippet = "_check_build_identity()" * _imports_init
     init_block = if config.compile.aot_thunks
         """
         # Library handles for manual management if needed
         const LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
         const THUNKS_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 
-        function __init__()
-$_preload_snippet            # Load main library explicitly to ensure symbols are available
+        """ * _init_function([
+            _preload_snippet,
+            """
+            # Load main library explicitly to ensure symbols are available
             LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
 
             # Load AOT thunks library if it was successfully generated
@@ -6645,32 +6655,31 @@ $_preload_snippet            # Load main library explicitly to ensure symbols ar
                 RepliBuild.JITManager.warn_missing_thunks(_missing, THUNKS_LIBRARY_PATH)
             end
 
-            _check_build_identity()$(_imports_init)
-        $_setvbuf_snippet
-        end
-        """
+            """ * _identity_snippet,
+            _setvbuf_snippet]) * "\n"
     else
         if requires_jit
-            """
-            function __init__()
-$_preload_snippet                # Initialize this library's JIT engine (one engine per binary)
+            _init_function([
+                _preload_snippet,
+                """
+                # Initialize this library's JIT engine (one engine per binary)
                 RepliBuild.JITManager.initialize_global_jit(LIBRARY_PATH)
-                _check_build_identity()$(_imports_init)
-            $_setvbuf_snippet
-            end
-            """
+                """,
+                _identity_snippet,
+                _setvbuf_snippet]) * "\n"
         else
             """
             # Library handle for manual management if needed
             const LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 
-            function __init__()
-$_preload_snippet                # Load library explicitly to ensure symbols are available
+            """ * _init_function([
+                _preload_snippet,
+                """
+                # Load library explicitly to ensure symbols are available
                 LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
-                _check_build_identity()$(_imports_init)
-            $_setvbuf_snippet
-            end
-            """
+                """,
+                _identity_snippet,
+                _setvbuf_snippet]) * "\n"
         end
     end
 
@@ -6715,7 +6724,9 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
               imported_jl_names))
     introspection = _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
-                                  aliases = _nested_aliases) *
+                                  aliases = _nested_aliases,
+                                  field_name = make_cpp_identifier,
+                                  fields = _emitted_struct_fields(_structs)) *
                     _nested_type_alias_chunk(_nested_aliases)
 
     # Also derived from the FINAL text: the thunk-address slots the emitted call
@@ -6786,7 +6797,11 @@ $_preload_snippet                # Load library explicitly to ensure symbols are
                             _toplevel_names(own_text))
     taken = _toplevel_names(own_text * imports_section)
     (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken)
-    _enums = join(rendered_enums)
+    # The constants of anonymous enums, against everything bound by now
+    # (`_anon_enum_constants_chunk`).
+    _enums = join(rendered_enums) *
+             _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
+                                        enum_member_names, _sanitize_cpp_type_name)
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an

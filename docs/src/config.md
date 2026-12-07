@@ -87,12 +87,18 @@ arguments, in **Julia's** names for C types. Fixed arguments are not listed.
 | `<function name>` | The list of combinations. Not a list of lists: error. |
 | `proven_at` | The dependency commit the combinations were checked against. Absent: `wrap` warns. Different from the dependency's `commit`: error. |
 
-Allowed type names: `Cstring`, `Cwstring`, `Cchar`, `Cuchar`, `Cshort`,
-`Cushort`, `Cint`, `Cuint`, `Clong`, `Culong`, `Clonglong`, `Culonglong`,
-`Cintmax_t`, `Cuintmax_t`, `Csize_t`, `Cssize_t`, `Cptrdiff_t`, `Cwchar_t`,
-`Cfloat`, `Cdouble`, `Cintptr_t`, `Cuintptr_t`, `Bool`, `Any`, the sized
-`Int8`…`Int64`, `UInt8`…`UInt64`, `Float32`, `Float64`, and `Ptr{Name}`.
-Anything else is an error naming the entry.
+Allowed type names: `Cstring`, `Cwstring`, `Cint`, `Cuint`, `Clong`,
+`Culong`, `Clonglong`, `Culonglong`, `Cintmax_t`, `Cuintmax_t`, `Csize_t`,
+`Cssize_t`, `Cptrdiff_t`, `Cwchar_t`, `Cdouble`, `Cintptr_t`, `Cuintptr_t`,
+`Int`, `Int32`, `Int64`, `Int128`, `UInt`, `UInt32`, `UInt64`, `UInt128`,
+`Float64`, and `Ptr{Name}`. A pointer (`%p`, `void *`) is `Ptr{Cvoid}`.
+Anything else is an error naming the entry:
+
+- a type C widens in these arguments (`Cfloat`, `Float32`, `Cchar`, `Cshort`,
+  `Bool`, `Int8`, `UInt16`, …): the error names the type to use instead
+  (`Cdouble` or `Cint`);
+- `Any`: it would pass the Julia object itself, not its value. Use
+  `Ptr{Cvoid}` for a pointer.
 
 ```toml
 [wrap.varargs]

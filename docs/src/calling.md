@@ -147,7 +147,14 @@ prints as `ml_status(0x00000007)` because it has no name. Values combine with
 the enum.
 
 An enum whose values are bit flags is a plain integer type with named
-constants.
+constants. Combine them with `|`; an argument of that type in a C wrapper
+takes any integer that fits, `0` for "none" included.
+
+An enum with no name, `enum { UL_OFF, UL_SINGLE };`, gives its values as
+constants of type `Cint`, as C gives them (`UL_SINGLE` is `Cint(1)`); one
+with a value too large for a `Cint` keeps the integer type the compiler gives
+it. A value whose name the module already uses for something else is left
+out, and `wrap` says which.
 
 When a value's name is also the name of a type, a function or another enum's
 value in the same module, it gets its enum's name in front: with a C++ class
@@ -302,6 +309,11 @@ These are not exported; call them with the module's name. They take the
 numbers from the compiled library, so use them rather than writing a size or
 offset into your code. An unknown name raises an error; `M.STRUCT_SIZES` and
 `M.STRUCT_OFFSETS` hold every name they know.
+
+A member is named as the struct's field is. Where that differs from the C
+name, both work: C's `int type;` is the field `type_`, and
+`M.member_offset(:cJSON, :type_)` and `M.member_offset(:cJSON, :type)` give
+the same offset.
 
 `M.LIBRARY_PATH` is the library file the wrapper calls, and
 `M.BUILD_GENERATOR` the RepliBuild version that wrote it.
