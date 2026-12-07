@@ -457,6 +457,18 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
                       p = _norm(path);
                       any(d -> p == d || startswith(p, d * sep), scope))
 
+    # An enumerator's value, read signed or unsigned as its enum's integer
+    # type is (the canonical type: `enum : uint8_t` names a typedef).
+    # `Clang.value` takes the signedness from the constant's own type, which is
+    # the enum, and reads a negative enumerator of a plain `int` enum as
+    # unsigned: `-1` came back as 4294967295 (2026-12-06).
+    signed_kinds = (Clang.CXType_Bool, Clang.CXType_Char_S, Clang.CXType_SChar, Clang.CXType_Short,
+                    Clang.CXType_Int, Clang.CXType_Long, Clang.CXType_LongLong, Clang.CXType_Int128)
+    int_kind(decl) = Clang.kind(Clang.getCanonicalType(Clang.getEnumDeclIntegerType(decl)))
+    enum_value(decl, ec) = int_kind(decl) in signed_kinds ?
+        Clang.LibClang.clang_getEnumConstantDeclValue(ec) :
+        Clang.LibClang.clang_getEnumConstantDeclUnsignedValue(ec)
+
     enums = Dict{String,Vector{Tuple{String,Int}}}()
     idx = Clang.Index()
 
@@ -490,7 +502,7 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
                         members = Tuple{String,Int}[]
                         for ec in Clang.children(child)
                             Clang.kind(ec) == Clang.CXCursor_EnumConstantDecl || continue
-                            push!(members, (Clang.spelling(ec), Int(Clang.value(ec))))
+                            push!(members, (Clang.spelling(ec), Int(enum_value(child, ec))))
                         end
                         !isempty(members) && (enums[enum_name] = members)
                     elseif k == Clang.CXCursor_Namespace || k == Clang.CXCursor_LinkageSpec

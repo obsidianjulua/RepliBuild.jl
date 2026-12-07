@@ -1910,6 +1910,10 @@ the test named when you touch the area.
   lies under a named header's directory or an include dir. Clang.jl's libclang is
   the running Julia's LLVM generation, so anything it pulls in from system
   headers (libstdc++'s `errc`) would make the wrapper follow the Julia release.
+  **A value is read signed or unsigned as its enum's integer type is**
+  (2026-12-06, the walk's `enum_value`, from the canonical type of
+  `getEnumDeclIntegerType`), never through `Clang.value`, which read a
+  negative enumerator of an `int` enum as unsigned (`-1` as 4294967295).
   (`test_header_enum_provenance.jl`.)
 - **The wrapper file is `julia/<module name>.jl`, and the module name has one
   derivation**, `ConfigurationManager.module_name_for` (`[wrap] module_name`, else
