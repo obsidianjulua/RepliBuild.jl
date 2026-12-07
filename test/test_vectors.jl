@@ -12,9 +12,12 @@
 #     its name.
 #   * GeneratorCpp acts on that entry (`_array_plan`): a parameter by value,
 #     by `const&` or by `&&` takes a Julia vector, a return by value or by
-#     `const&` is one. Where another overload takes a Julia vector of the same
-#     elements at the position, the array takes none there
-#     (`_array_overload_positions`).
+#     `const&` is one, and a reference that is not `const` takes a `Vector`
+#     the function's result is written back into. Where another overload
+#     takes a Julia vector of the same elements at the position as something
+#     else, the array takes none there (`_array_overload_positions`); an
+#     overload that reads a vector is not wrapped beside its twin that writes
+#     it (`_array_const_shadowed`).
 #   * `RepliBuild.CxxArrays` is what the wrapper calls: the elements are
 #     copied each way by the two functions the build compiled for the type.
 #
@@ -427,20 +430,62 @@ end
                   f("lone", "_ZN3vec4loneERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}"),
                   f("anyp", "_ZN3vec4anypEPv", "void*", "Ptr{Cvoid}"),
                   f("anyp", "_ZN3vec4anypERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}")]
-        # What a position takes a Julia vector as at a strict position: an
-        # array's own vector type, a pointer's `AbstractVector{T}`.
-        at(c, ct) = startswith(c, "const vector<int") ? "AbstractVector{Int32}" :
-                    startswith(c, "const vector<double") ? "AbstractVector{Float64}" :
-                    startswith(c, "const vector<long") ? "AbstractVector{Int64}" :
-                    ct == "Ptr{Cint}" ? "AbstractVector{Int32}" : nothing
+        # A pointer beside an array the function writes, and two overloads
+        # with the same array at their last position (the shape of Clipper2's
+        # `Execute(…, PolyTree64&, Paths64&)` beside `Execute(…, Paths64&, Paths64&)`).
+        push!(fns, f("place", "_ZN3vec5placeEPi", "int*", "Ptr{Cint}"),
+                   f("place", "_ZN3vec5placeERSt6vectorIiSaIiEE", "$_VC_INT&", "Ref{$_VC_INT}"),
+                   _vc_fn("_ZN3vec5routeERNS_2PtERSt6vectorIiSaIiEE", "vec::route(…)", "int",
+                          [("p", "Pt&", "Ref{Pt}"), ("log", "$_VC_INT&", "Ref{$_VC_INT}")]; name = "route"),
+                   _vc_fn("_ZN3vec5routeERSt6vectorINS_2PtESaIS1_EERS0_IiSaIiEE", "vec::route(…)", "int",
+                          [("path", "$_VC_PT&", "Ref{$_VC_PT}"), ("log", "$_VC_INT&", "Ref{$_VC_INT}")]; name = "route"))
+        # What a position takes a Julia vector as at a strict position, and
+        # what takes it: an array's own vector type under its key, a pointer's
+        # `AbstractVector{T}` as a pointer.
+        key_of(c) = _VC_FG.array_key(c)
+        at(c, ct) = occursin("vector<int", c) ? ("AbstractVector{Int32}", key_of(c)) :
+                    occursin("vector<double", c) ? ("AbstractVector{Float64}", key_of(c)) :
+                    occursin("vector<long", c) ? ("AbstractVector{Int64}", key_of(c)) :
+                    occursin("vector<vec::Pt", c) ? ("AbstractVector{Pt}", key_of(c)) :
+                    ct == "Ptr{Cint}" ? ("AbstractVector{Int32}", "pointer") : nothing
         got = _VC_W._array_overload_positions(fns, (j, c) -> j, at)
-        # The vector goes to the pointer, as it did; two arrays of one Julia
-        # element type take none; two of different elements both take theirs,
-        # and so does an array beside a `void*`.
-        @test got == Dict("_ZN3vec4pickEPKi" => Set([1]), "_ZN3vec4pickERKSt6vectorIiSaIiEE" => Set([1]),
+        # The vector goes to the pointer, as it did (the array is what yields,
+        # read or written); two array TYPES of one Julia element type take
+        # none; two of different elements both take theirs; so does an array
+        # beside a `void*`, and the same array at one position of two overloads.
+        @test got == Dict("_ZN3vec4pickERKSt6vectorIiSaIiEE" => Set([1]),
+                          "_ZN3vec5placeERSt6vectorIiSaIiEE" => Set([1]),
                           "_ZN3vec4sameERKSt6vectorIlSaIlEE" => Set([1]), "_ZN3vec4sameERKSt6vectorIxSaIxEE" => Set([1]))
         # One function listed twice is one.
         @test isempty(_VC_W._array_overload_positions(Any[fns[7], fns[7]], (j, c) -> j, at))
+    end
+
+    @testset "one that reads beside one that writes" begin
+        f(name, mangled, params) = _vc_fn(mangled, "vec::$name(…)", "int", params; name = name)
+        reads(c) = _VC_FG.array_key(c) !== nothing && _VC_FG.array_position(c) in (:value, :const_ref, :rvalue_ref)
+        writes(c) = _VC_FG.array_key(c) !== nothing && _VC_FG.array_position(c) === :ref
+        shadowed(fns) = _VC_W._array_const_shadowed(fns, writes, reads)
+        r = f("tally", "_ZN3vec5tallyERKSt6vectorIiSaIiEE", [("v", "const $_VC_INT&", "Ref{$_VC_INT}")])
+        w = f("tally", "_ZN3vec5tallyERSt6vectorIiSaIiEE", [("v", "$_VC_INT&", "Ref{$_VC_INT}")])
+        # C++ gives a vector that is not const to the overload that may write
+        # it: that one is wrapped, whichever comes first in the metadata.
+        @test shadowed(Any[r, w]) == Set(["_ZN3vec5tallyERKSt6vectorIiSaIiEE"])
+        @test shadowed(Any[w, r]) == Set(["_ZN3vec5tallyERKSt6vectorIiSaIiEE"])
+        # By value beside the reference, and with other parameters the same.
+        v = f("tally", "_ZN3vec5tallyESt6vectorIiSaIiEE", [("v", _VC_INT, _VC_INT)])
+        @test shadowed(Any[v, w]) == Set(["_ZN3vec5tallyESt6vectorIiSaIiEE"])
+        r2 = f("log", "_ZN3vec3logEiRKSt6vectorIiSaIiEE", [("n", "int", "Cint"), ("v", "const $_VC_INT&", "Ref{$_VC_INT}")])
+        w2 = f("log", "_ZN3vec3logEiRSt6vectorIiSaIiEE", [("n", "int", "Cint"), ("v", "$_VC_INT&", "Ref{$_VC_INT}")])
+        @test shadowed(Any[r2, w2]) == Set(["_ZN3vec3logEiRKSt6vectorIiSaIiEE"])
+        # Not twins: another parameter differs, another name, another element,
+        # or nothing writes.
+        l2 = f("log", "_ZN3vec3logElRSt6vectorIiSaIiEE", [("n", "long", "Clong"), ("v", "$_VC_INT&", "Ref{$_VC_INT}")])
+        @test isempty(shadowed(Any[r2, l2]))
+        @test isempty(shadowed(Any[r, f("other", "_ZN3vec5otherERSt6vectorIiSaIiEE", [("v", "$_VC_INT&", "Ref{$_VC_INT}")])]))
+        @test isempty(shadowed(Any[r, f("tally", "_ZN3vec5tallyERSt6vectorIdSaIdEE", [("v", "$_VC_DBL&", "Ref{$_VC_DBL}")])]))
+        @test isempty(shadowed(Any[r, v]))
+        # A type that takes no Julia vector either way is left to what it was.
+        @test isempty(_VC_W._array_const_shadowed(Any[r, w], _ -> false, _ -> false))
     end
 end
 
@@ -535,6 +580,18 @@ function _vc_shape(; depth = 1, strides = Int[], text = false, leaf = 4)
     s.process = _VC_CO._PROCESS[]
     return s
 end
+
+# What a C++ function does to the vector it was given: other elements, and as
+# many as it likes.
+function _vc_leave!(p::Ptr{Cvoid}, v::Vector{Cint})
+    f = unsafe_load(Ptr{_VCFake}(p))
+    Libc.free(f.data)
+    buf = Libc.malloc(max(4 * length(v), 1))
+    isempty(v) || GC.@preserve v unsafe_copyto!(Ptr{Cint}(buf), pointer(v), length(v))
+    unsafe_store!(Ptr{_VCFake}(p), _VCFake(buf, length(v), 1))
+    return nothing
+end
+@noinline _vc_build_and_drop(s) = (_VC_CA.array_arg(Vector{Cint}, NTuple{24, UInt8}, s, Ptr{Cvoid}, false, Cint[1, 2]); nothing)
 
 @testset "the runtime" begin
     T = NTuple{24, UInt8}
@@ -671,6 +728,116 @@ end
         GC.@preserve slot _vc_make(Ptr{Cvoid}(pointer_from_objref(slot)), C_NULL, Csize_t(0))
         @test _VC_CA.take!(Vector{Cint}, s, slot) == Cint[]
     end
+    @testset "a vector the function writes" begin
+        s = _vc_shape()
+        inout(x; P = Ptr{Cvoid}) = _VC_CA.array_inout(Vector{Cint}, T, s, P, x)
+        (made, ended) = (_VC_MADE[], _VC_ENDED[])
+        x = Cint[1, 2, 3]
+        a = inout(x)
+        @test a isa _VC_CA.InOut{T,Vector{Cint}} && a.target === x && a.temp !== nothing
+        # C++ gets a vector of its own, built from a copy of the elements.
+        f = unsafe_load(Ptr{_VCFake}(a.ptr))
+        @test f.n == 3 && f.data != Ptr{Cvoid}(pointer(x)) && unsafe_wrap(Array, Ptr{Cint}(f.data), 3) == Cint[1, 2, 3]
+        # When the call has returned, what it left is written back: the
+        # caller's own vector, resized.
+        _vc_leave!(a.ptr, Cint[7, 8, 9, 10, 11])
+        @test _VC_CA.written!(a, :result) === :result
+        @test x == Cint[7, 8, 9, 10, 11] && a.target === x
+        _VC_CA.settle!(a)
+        @test (_VC_MADE[] - made, _VC_ENDED[] - ended) == (1, 1)
+        _VC_CA.settle!(a)                                  # settled twice: ended once
+        @test _VC_ENDED[] - ended == 1
+        for want in (Cint[5], Cint[], collect(Cint, 1:1000))
+            a = inout(x)
+            _vc_leave!(a.ptr, want)
+            _VC_CA.written!(a, nothing)
+            _VC_CA.settle!(a)
+            @test x == want
+        end
+        # A call that throws never reaches `written!`: the vector is as it
+        # was, and what was built is ended all the same.
+        x = Cint[1, 2]
+        ended = _VC_ENDED[]
+        a = inout(x)
+        _vc_leave!(a.ptr, Cint[9, 9, 9])
+        _VC_CA.settle!(a)
+        @test x == Cint[1, 2] && _VC_ENDED[] - ended == 1
+        # A Vector of another element type: converted in, and the result
+        # converted back to its own type.
+        y = [10, 20]
+        a = inout(y)
+        @test unsafe_wrap(Array, Ptr{Cint}(unsafe_load(Ptr{_VCFake}(a.ptr)).data), 2) == Cint[10, 20]
+        _vc_leave!(a.ptr, Cint[1, 2, 3])
+        _VC_CA.written!(a, 0)
+        _VC_CA.settle!(a)
+        @test y == [1, 2, 3] && y isa Vector{Int}
+        z = Any[1]
+        a = inout(z)
+        _vc_leave!(a.ptr, Cint[4, 5])
+        _VC_CA.written!(a, 0)
+        _VC_CA.settle!(a)
+        @test z == Any[4, 5] && z isa Vector{Any}
+        # An element that does not fit on the way in: nothing is built.
+        made = _VC_MADE[]
+        @test_throws InexactError inout([2^40])
+        @test_throws MethodError inout(Any["text"])
+        @test _VC_MADE[] == made
+        # A result that does not fit the Julia vector's element type: that
+        # error, with the vector as it was.
+        u = UInt8[1]
+        a = inout(u)
+        _vc_leave!(a.ptr, Cint[-5])
+        @test_throws InexactError _VC_CA.written!(a, nothing)
+        @test u == UInt8[1]
+        _VC_CA.settle!(a)
+        # A Ref of a Vector is the vector.
+        r = Cint[1]
+        a = inout(Ref(r))
+        @test a.target === r
+        _VC_CA.settle!(a)
+        # What Julia cannot resize is refused before anything is built.
+        made = _VC_MADE[]
+        for bad in (1:3, view(Cint[1, 2, 3], 1:2), Ref(1:3))
+            e = try inout(bad); nothing catch err; err end
+            @test e isa ArgumentError && occursin("collect", e.msg)
+        end
+        @test _VC_MADE[] == made
+        # What the position took before passes as it did: the library writes
+        # that object where it is, and nothing is built, written back or ended.
+        p = Ptr{Cvoid}(UInt(0x1000))
+        ended = _VC_ENDED[]
+        a = inout(p; P = Ptr{RepliBuild.JITManager.Opaque})
+        @test (a.ptr, a.temp, a.target) == (p, nothing, nothing)
+        @test _VC_CA.written!(a, 5) == 5
+        _VC_CA.settle!(a)
+        cv = RepliBuild.STLWrappers.CppVector{Cint}(p, false, Dict{String,String}(); byte_size = 24)
+        a = inout(cv; P = Ptr{RepliBuild.JITManager.Opaque})
+        @test (a.ptr, a.temp, a.target) == (p, nothing, nothing)
+        @test (_VC_MADE[], _VC_ENDED[]) == (made, ended)
+        @test_throws MethodError inout(3; P = Ptr{RepliBuild.JITManager.Opaque})
+        @test_throws MethodError inout((1, 2); P = Ptr{RepliBuild.JITManager.Opaque})
+    end
+    @testset "one vector at two parameters the function writes" begin
+        v = Cint[1]
+        p = Ptr{Cvoid}(UInt(0x1000))
+        @test _VC_CA.distinct_outputs(v, Cint[1]) === nothing
+        @test _VC_CA.distinct_outputs(v, p, 3, "x", 1:2) === nothing
+        @test_throws ArgumentError _VC_CA.distinct_outputs(v, v)
+        @test_throws ArgumentError _VC_CA.distinct_outputs(Cint[2], v, Ref(v))
+        # One C++ object at both is one object, as in C++.
+        @test _VC_CA.distinct_outputs(p, p) === nothing
+    end
+    @testset "built and never settled: ended when collected" begin
+        # An argument after it was refused before the call was made: nothing
+        # settles what was built, and nothing may leak.
+        s = _vc_shape()
+        ended = _VC_ENDED[]
+        _vc_build_and_drop(s)
+        for _ in 1:4
+            GC.gc(true)
+        end
+        @test _VC_ENDED[] - ended == 1
+    end
 end
 
 # ── The wrapper, generated from metadata ────────────────────────────────────
@@ -696,6 +863,20 @@ end
     push!(fns, _vc_fn("_ZN3vec9names_ptrEv", "vec::names_ptr()", "int", Tuple{String,String,String}[]; name = "names_ptr"))
     # `std::vector<bool>` returned by value: held, as before.
     push!(fns, _vc_fn("_ZN3vec4bitsEi", "vec::bits(int)", _VC_BOOL, [("n", "int", "Cint")]; name = "bits"))
+    # Vectors the function writes: one, two, a pointer beside one, and one
+    # that reads beside its twin that writes (the reader last, where the
+    # dedup would have kept it).
+    push!(fns, _vc_fn("_ZN3vec6refillERSt6vectorIiSaIiEEi", "vec::refill(…)", "void",
+                      [("v", "$_VC_INT&", "Ref{$_VC_INT}"), ("n", "int", "Cint")]; name = "refill"))
+    push!(fns, _vc_fn("_ZN3vec8exchangeERSt6vectorIiSaIiEES3_", "vec::exchange(…)", "void",
+                      [("a", "$_VC_INT&", "Ref{$_VC_INT}"), ("b", "$_VC_INT&", "Ref{$_VC_INT}")]; name = "exchange"))
+    push!(fns, _vc_fn("_ZN3vec5splitERKSt6vectorINS_2PtESaIS1_EERS0_IS3_SaIS3_EE", "vec::split(…)", "void",
+                      [("from", "const $_VC_PT&", "Ref{$_VC_PT}"), ("out", "$_VC_PTS&", "Ref{$_VC_PTS}")]; name = "split"))
+    push!(fns, f1("place", "_ZN3vec5placeEPi", "int*", "Ptr{Cint}"))
+    push!(fns, f1("place", "_ZN3vec5placeERSt6vectorIiSaIiEE", "$_VC_INT&", "Ref{$_VC_INT}"))
+    push!(fns, f1("tally", "_ZN3vec5tallyERSt6vectorIiSaIiEE", "$_VC_INT&", "Ref{$_VC_INT}"))
+    push!(fns, f1("tally", "_ZN3vec5tallyERKSt6vectorIiSaIiEE", "const $_VC_INT&", "Ref{$_VC_INT}"))
+    push!(fns, f1("set_bits", "_ZN3vec8set_bitsERSt6vectorIbSaIbEE", "$_VC_BOOL&", "Ref{$_VC_BOOL}"))
 
     dir = mktempdir()
     write(joinpath(dir, "replibuild.toml"), """
@@ -758,8 +939,37 @@ end
         @test occursin("array_arg(Vector{Vector{Pt}}, NTuple{24, UInt8}, _RB_ARR_22, ", body("count_points"))
         # A function C++ declares noexcept takes the thunk too: one body builds the array.
         @test occursin("RepliBuild.CxxArrays.array_arg(", body("quiet")) && occursin("JITManager.invoke(", body("quiet"))
-        # An out-parameter is what it was; so is a type the compiler refused.
-        @test !occursin("array_arg", body("append")) && !occursin("array_arg", body("count_true"))
+        # A type the compiler refused is what it was.
+        @test !occursin("CxxArrays", body("count_true")) && !occursin("CxxArrays", body("set_bits"))
+    end
+
+    @testset "a vector the function writes" begin
+        @test sig("append") == ["v::Any, x::Integer"]
+        b = body("append")
+        @test occursin(r"_rb_o1 = RepliBuild\.CxxArrays\.array_inout\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_8, Ptr\{[\w.]+\}, v\)", b)
+        # Written back around the call, so only when it returned; ended in
+        # the `finally`, so also when it threw.
+        @test occursin("(try RepliBuild.CxxArrays.written!(_rb_o1, GC.@preserve _rb_o1 RepliBuild.JITManager.invoke(", b)
+        @test occursin(", _rb_o1.ptr, Cint(x))) finally RepliBuild.CxxArrays.settle!(_rb_o1) end)", b)
+        @test !occursin("array_arg", b) && !occursin("pointer_arg", b)
+        # One read and one written in one call.
+        sp = body("split")
+        @test occursin("_rb_a1 = RepliBuild.CxxArrays.array_arg(Vector{Pt}, ", sp)
+        @test occursin("_rb_o2 = RepliBuild.CxxArrays.array_inout(Vector{Vector{Pt}}, NTuple{24, UInt8}, _RB_ARR_22, ", sp)
+        @test occursin("finally RepliBuild.CxxObjects.settle!(_rb_a1); RepliBuild.CxxArrays.settle!(_rb_o2) end)", sp)
+        @test !occursin("distinct_outputs", sp)
+        # Two written: one vector at both is refused before anything is
+        # built, and both are written back.
+        ex = body("exchange")
+        @test startswith(lstrip(split(ex, '\n')[2]), "RepliBuild.CxxArrays.distinct_outputs(a, b)")
+        @test occursin("RepliBuild.CxxArrays.written!(_rb_o2, RepliBuild.CxxArrays.written!(_rb_o1, GC.@preserve _rb_o1 _rb_o2 ", ex)
+        # A pointer beside an array the function writes: the vector is the pointer's.
+        @test sort!(sig("place")) == ["a::Any", "a::Union{Ptr{Cint}, Ref{Cint}, AbstractVector{Cint}}"]
+        @test !any(m -> occursin("CxxArrays", m.match), eachmatch(r"\nfunction place\([^\n]*\n.*?\nend\n"s, code))
+        # One that reads beside its twin that writes: the one that writes.
+        @test sig("tally") == ["a::Any"]
+        @test occursin("array_inout", body("tally")) && occursin("_ZN3vec5tallyERSt6vectorIiSaIiEE_thunk", body("tally"))
+        @test !occursin("_ZN3vec5tallyERKSt6vectorIiSaIiEE", code)
     end
 
     @testset "overloads" begin
@@ -832,7 +1042,10 @@ end
         changed(a, b) = (da = methods_of(a); db = methods_of(b);
                          Set(n for n in union(keys(da), keys(db)) if n != "dispatch_tier" && get(da, n, nothing) != get(db, n, nothing)))
         @test changed(code, asked) == Set(["sum", "sum_value", "sum_moved", "mean", "count_points", "kind_of", "quiet",
-                                           "iota", "iota_held", "more", "vec_Poly_points", "vec_Poly_points_ptr", "names"])
+                                           "iota", "iota_held", "more", "vec_Poly_points", "vec_Poly_points_ptr", "names",
+                                           "append", "refill", "exchange", "split", "tally"])
+        # ...and with no answer an out-parameter is the pointer position it was.
+        @test occursin("pointer_arg", match(r"\nfunction append\([^\n]*\n(.*?)\nend\n"s, asked).captures[1])
     end
 
     @testset "negative check: the plan neutered is the old wrapper" begin
@@ -869,7 +1082,31 @@ end
             m = match(r"\nfunction _array_overload_positions\(.*?\n    return out\nend\n"s, src)
             Base.include_string(_VC_W, String(m.match))
         end
-        @test !isempty(Base.invokelatest(_VC_W._array_overload_positions,
-                                         Any[fns[end-7], fns[end-6]], (j, c) -> j, (c, ct) -> "AbstractVector{Int32}"))
+        picks = Any[f for f in fns if f["name"] == "pick"]
+        @test !isempty(Base.invokelatest(_VC_W._array_overload_positions, picks, (j, c) -> j,
+                                         (c, ct) -> ("AbstractVector{Int32}", ct == "Ptr{Cint}" ? "pointer" : "an array")))
+    end
+
+    @testset "negative check: without the twin rule, the one that reads is what is kept" begin
+        @eval _VC_W _array_const_shadowed(functions, writes, reads) = Set{String}()
+        try
+            res = redirect_stdout(devnull) do
+                Base.invokelatest(_VC_W.generate_introspective_module_cpp, cfg, lib, meta(own(arrays)), "Vec",
+                                  _VC_W.create_type_registry(cfg), true)
+            end
+            loose = res isa Tuple ? String(first(res)) : String(res)
+            kept = match(r"\nfunction tally\([^\n]*\n(.*?)\nend\n"s, loose).captures[1]
+            # The dedup keeps the last of the two, which reads: a Julia vector
+            # would reach a function that writes nothing back.
+            @test length(collect(eachmatch(r"\nfunction tally\(", loose))) == 1
+            @test !occursin("array_inout", kept) && occursin("_ZN3vec5tallyERKSt6vectorIiSaIiEE_thunk", kept)
+        finally
+            src = read(joinpath(pkgdir(RepliBuild), "src", "Wrapper", "Cpp", "GeneratorCpp.jl"), String)
+            m = match(r"\nfunction _array_const_shadowed\(.*?\n    return out\nend\n"s, src)
+            Base.include_string(_VC_W, String(m.match))
+        end
+        twins = Any[f for f in fns if f["name"] == "tally"]
+        @test Base.invokelatest(_VC_W._array_const_shadowed, twins, c -> endswith(c, ">&") && !startswith(c, "const"),
+                                c -> startswith(c, "const")) == Set(["_ZN3vec5tallyERKSt6vectorIiSaIiEE"])
     end
 end

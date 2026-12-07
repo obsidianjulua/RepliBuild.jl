@@ -13,7 +13,11 @@
 #   * the types that only look like such an array are not: `std::vector<bool>`,
 #     a library class named `vector` whose `data()` hands out no elements, a
 #     vector of what is not plain data. The compiler says so;
-#   * an out-parameter and a pointer are what they were.
+#   * a `std::vector<T>&` the function writes takes a Julia `Vector`, which
+#     is overwritten with what the function left once the call has returned:
+#     longer, shorter, empty; nothing when the call throws; vectors of vectors
+#     and of strings; one vector at two such positions refused;
+#   * a pointer to a vector is what it was.
 #
 # Needs clang++ and libJLCS.
 # =============================================================================
@@ -29,7 +33,9 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 
 const VCL_DIR = joinpath(@__DIR__, "vectors_test")
 const VCL_PROBES = ["a_vector_by_reference", "a_vector_by_value", "records", "vectors_of_vectors", "strings", "enums",
-                    "returned_by_value", "the_object_held", "returned_by_reference", "overloads", "not_arrays"]
+                    "returned_by_value", "the_object_held", "an_out_parameter", "out_parameters_of_vectors_and_strings",
+                    "an_out_parameter_and_a_throw", "two_out_parameters", "out_parameter_objects",
+                    "out_parameter_overloads", "returned_by_reference", "overloads", "not_arrays"]
 
 # Regenerated each run: it holds absolute, machine-local paths.
 function vcl_toml(aot::Bool)
@@ -162,8 +168,6 @@ if requires("vectors, live", :libJLCS, :clangxx)
         @test occursin("_rb_a1 = ", body("vec_both")) && occursin("_rb_a3 = ", body("vec_both"))
         # A function C++ declares noexcept takes one the same way: one body.
         @test occursin("JITManager.invoke(", body("vec_mean"))
-        # An out-parameter is what it was.
-        @test !occursin("array_arg", body("vec_append"))
         # Told apart by what the vector holds, where an overload set disagrees.
         @test sort!([first(split(s, ",")) for s in sigs("vec_kind_of")]) ==
               ["v::Union{AbstractVector{Cdouble}", "v::Union{AbstractVector{Int32}"]
@@ -177,6 +181,44 @@ if requires("vectors, live", :libJLCS, :clangxx)
         for f in ("vec_count_true", "vec_count_tokens", "vec_sum_long", "vec_block_size", "vec_deque_size")
             @test !occursin("array_arg", body(f))
         end
+    end
+
+    @testset "the wrapper: a vector the function writes" begin
+        for f in ("vec_append", "vec_refill", "vec_clear", "vec_reverse", "vec_upper", "vec_refill_checked", "vec_drain")
+            b = body(f)
+            @test (f, occursin("_rb_o1 = RepliBuild.CxxArrays.array_inout(", b)) == (f, true)
+            # Written back around the call, so only when it returned; what
+            # was built is ended whether it returned or threw.
+            @test (f, occursin(r"\(try RepliBuild\.CxxArrays\.written!\(_rb_o1, GC\.@preserve _rb_o1 .* finally RepliBuild\.CxxArrays\.settle!\(_rb_o1\) end\)", b)) == (f, true)
+            @test (f, occursin("array_arg", b)) == (f, false)
+        end
+        @test occursin("array_inout(Vector{Int32}, NTuple{24, UInt8}, _RB_ARR_", body("vec_append"))
+        @test occursin("array_inout(Vector{Pt}, ", body("vec_reverse"))
+        @test occursin("array_inout(Vector{String}, ", body("vec_upper"))
+        # One read and one written in one call.
+        @test occursin("array_arg(Vector{Pt}, ", body("vec_split")) && occursin("array_inout(Vector{Vector{Pt}}, ", body("vec_split"))
+        @test occursin("array_arg(Vector{Int32}, ", body("vec_mirror")) && occursin("_rb_o2 = RepliBuild.CxxArrays.array_inout(", body("vec_mirror"))
+        @test !occursin("distinct_outputs", body("vec_mirror"))
+        # Two written: one vector at both is refused before anything is built.
+        b = body("vec_exchange")
+        @test occursin("RepliBuild.CxxArrays.distinct_outputs(a, b)\n", b)
+        @test findfirst("distinct_outputs", b)[1] < findfirst("array_inout", b)[1]
+        @test occursin("written!(_rb_o2, RepliBuild.CxxArrays.written!(_rb_o1, ", b)
+        # One that reads and one that writes under one name: the one that
+        # writes is wrapped, and it is the only method.
+        @test sigs("vec_tally") == ["v::Any"]
+        @test occursin("array_inout", body("vec_tally")) && occursin("_ZN3vec5tallyERSt6vectorIiSaIiEE_thunk", body("vec_tally"))
+        @test !occursin("_ZN3vec5tallyERKSt6vectorIiSaIiEE", code)
+        # A pointer beside an array the function writes: the vector is the pointer's.
+        @test sort!(sigs("vec_place")) == ["p::Union{Ptr{Cint}, Ref{Cint}, AbstractVector{Cint}}", "v::Any"]
+        @test count(m -> occursin("array_inout", m.match), eachmatch(r"\nfunction vec_place\([^\n]*\n.*?\nend\n"s, code)) == 0
+        # A reference to a class beside a vector, the same vector after it in
+        # both: both take a Julia vector there.
+        @test sort!(sigs("vec_route")) == ["p::Ref{Pt}, log::Any", "path::Any, log::Any"]
+        @test count(m -> occursin(r"_rb_o2 = RepliBuild\.CxxArrays\.array_inout\(Vector\{Int32\}", m.match),
+                    eachmatch(r"\nfunction vec_route\([^\n]*\n.*?\nend\n"s, code)) == 2
+        # `std::vector<bool>&` is no array of `bool`s: what it was.
+        @test !occursin("CxxArrays", body("vec_set_bits"))
     end
 
     @testset "the wrapper: a vector where an array is returned" begin
