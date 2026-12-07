@@ -501,6 +501,10 @@ it to the library, or the API uses an instantiation of the library's own
 template (`fmt::basic_memory_buffer<char>`), and the type is missing from the
 wrapper.
 
+You do not need this to pass a Julia vector to a function that takes a
+`std::vector` of numbers or plain structs, or to get one back: that works
+with no entry ([Call the wrapper](calling.md#std::vector)).
+
 A template is compiled only for the type arguments somebody uses. List the
 ones you want:
 
