@@ -125,6 +125,16 @@ OK   libJLCS        prebuilt (JLCS artifact, LLVM and MLIR linked in)
 If the download was skipped (no network during `Pkg.add`), it is fetched the
 first time a C++ wrapper needs it, or by `Pkg.build("RepliBuild")`.
 
+The same library is also published as the package `JLCS_jll`. You do not need
+it. If your environment has it (`Pkg.add("JLCS_jll")`), RepliBuild uses its
+copy, and the check shows `prebuilt (JLCS_jll v3.0.2+0, …)`. On most Linux
+machines that is the same file RepliBuild would download. On Linux with musl
+(Alpine), RepliBuild has no download of its own, and `JLCS_jll` is the only
+ready-made copy. RepliBuild ignores a `JLCS_jll` that is older than the copy it
+would download, or made for a different RepliBuild, and downloads its own copy
+instead. On musl there is no copy to download, so an older `JLCS_jll` there is
+the same as none: build `libJLCS` yourself, as below.
+
 !!! note "The 4.5 releases use the system's programs for everything"
     This manual describes RepliBuild 4.6, which needs Julia 1.13 or newer. On Julia
     1.12, `Pkg.add` installs a 4.5 release. Those bring only the C compiler:
@@ -283,7 +293,7 @@ for a normal setup.
 | `REPLIBUILD_TOOLS` | Which copy of `readelf`, `nm`, `objdump`, `c++filt`, `git`, `cmake`, `ninja`, `llvm-dwarfdump` and the C linker is tried first. `jll`: RepliBuild's own (the default on Linux, except for `llvm-dwarfdump`). `system`: the one on `PATH` (the default on Windows, and for `llvm-dwarfdump` everywhere). The other is used when the first is missing or cannot start. For the C linker, `system` means the compiler's own default linker. Any other value is an error. |
 | `REPLIBUILD_TOOL_<NAME>` | The path of one program, used as given: `REPLIBUILD_TOOL_GIT`, `_CMAKE`, `_NINJA`, `_READELF`, `_NM`, `_OBJDUMP`, `_CXXFILT`, `_LD_LLD` (the C linker, Linux), `_LLVM_DWARFDUMP`, `_CARGO`, `_RUSTC`. |
 | `LLVM_CONFIG` | The path of the `llvm-config` whose LLVM compiles C++, when it is not on `PATH`. |
-| `REPLIBUILD_JLCS` | `artifact` for the prebuilt `libJLCS`, `local` for the one you built, or the path of a library file. |
+| `REPLIBUILD_JLCS` | `artifact` for the prebuilt `libJLCS`, `jll` for the copy from the `JLCS_jll` package (when your environment has it), `local` for the one you built, or the path of a library file. Unset: the one you built, then `JLCS_jll`'s, then the prebuilt download. |
 | `MSYS2_ROOT` | Windows: where MSYS2 is installed, when not `C:\msys64`. |
 | `REPLIBUILD_C_SYSROOT` | Windows: the directory holding the C headers and libraries, when not MSYS2's `clang64`. |
 | `REPLIBUILD_OBJDUMP` | Windows: the path of a GNU `objdump`, when not MSYS2's. |

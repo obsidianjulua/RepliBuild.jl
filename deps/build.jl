@@ -3,9 +3,11 @@
 # The dialect library (`libJLCS.so`, `libJLCS.dll` on Windows) is not in the
 # package's tree. On Linux a prebuilt one, with LLVM and MLIR linked in, is the
 # lazy `JLCS` artifact: this script fetches it, so the first Tier 2 call does
-# not stop to download. Where there is no prebuilt one (Windows, or a platform
-# with no entry) it is built here against the system MLIR and LLVM. Without
-# this script the gap landed on the user at the worst possible moment:
+# not stop to download. An environment that has `JLCS_jll` (not a dependency:
+# a user adds it) already has the same library, and then nothing is fetched.
+# Where there is no prebuilt one (Windows, or a platform with no entry) it is
+# built here against the system MLIR and LLVM.
+# Without this script the gap landed on the user at the worst possible moment:
 # `Pkg.add` succeeded, `using RepliBuild` succeeded, and the first call that
 # reached Tier 2 raised "JLCS dialect library not found — build it first" from
 # inside a read-only depot.
@@ -141,6 +143,34 @@ end
 
 haveit(prog) = Sys.which(prog) !== nothing
 
+# An installed JLCS_jll's library, when the JLL is this tree's dialect, not
+# older than this tree's src/mlir/JLCS_VERSION, and Pkg installed its library
+# for this host (Pkg downloads a JLL's library with the package). Found the way `using
+# JLCS_jll` would find it, without loading it: its `__init__` would open the
+# library in this process. The same reading as JLCSLibrary.jll_location; the
+# JLL's major version is its dialect ABI. Any failure, and an environment with
+# no JLCS_jll, is `false`.
+function jll_library()
+    try
+        want = expected_abi()
+        want === nothing && return false
+        floor = VersionNumber(strip(read(joinpath(MLIR_DIR, "JLCS_VERSION"), String)))
+        entry = Base.locate_package(Base.PkgId(Base.UUID("877f45f3-a578-51da-9d5b-2639a44f69e1"), "JLCS_jll"))
+        entry === nothing && return false
+        root = dirname(dirname(entry))
+        TOML = Base.require(Base.PkgId(Base.UUID("fa267f1f-6049-4f14-aa54-33bafae1ed76"), "TOML"))
+        version = VersionNumber(Base.invokelatest(TOML.parsefile, joinpath(root, "Project.toml"))["version"])
+        version.major == want || return false
+        VersionNumber(version.major, version.minor, version.patch) < floor && return false
+        Artifacts = Base.require(Base.PkgId(Base.UUID("56f22d72-fd6d-98f1-02f0-08ddc0907c33"), "Artifacts"))
+        hash = Base.invokelatest(Artifacts.artifact_hash, "JLCS", joinpath(root, "Artifacts.toml"))
+        hash === nothing && return false
+        return Base.invokelatest(Artifacts.artifact_exists, hash)
+    catch
+        return false
+    end
+end
+
 # The prebuilt library: the `JLCS` artifact in Artifacts.toml, a libJLCS with
 # LLVM and MLIR linked in (deps/jlcs_jll/build_tarballs.jl). True when it is
 # on disk for this host after this call. It is lazy, so nothing fetched it at
@@ -238,12 +268,17 @@ function main()
     usable_library() && return println("RepliBuild: JLCS dialect already built and loadable.")
 
     # A prebuilt library needs no system LLVM or MLIR. `REPLIBUILD_JLCS=local`
-    # asks for the local build instead (the choice RepliBuild itself reads).
-    # A local build that is there and unusable is built again: RepliBuild
-    # takes the local file before the artifact (JLCSLibrary._decide), so
-    # fetching the prebuilt one beside it would change nothing.
-    if !isfile(LIB_PATH) && lowercase(get(ENV, "REPLIBUILD_JLCS", "")) != "local" && prebuilt_library()
-        return println("RepliBuild: using the prebuilt JLCS dialect (no system LLVM/MLIR needed).")
+    # asks for the local build instead, and `jll` or `artifact` for one of the
+    # two prebuilt sources (the choice RepliBuild itself reads). A local build
+    # that is there and unusable is built again: RepliBuild takes the local
+    # file before either (JLCSLibrary._decide), so a prebuilt one beside it
+    # would change nothing.
+    mode = lowercase(strip(get(ENV, "REPLIBUILD_JLCS", "")))
+    if !isfile(LIB_PATH) && mode != "local"
+        mode != "artifact" && jll_library() &&
+            return println("RepliBuild: using the prebuilt JLCS dialect from JLCS_jll (no system LLVM/MLIR needed).")
+        mode != "jll" && prebuilt_library() &&
+            return println("RepliBuild: using the prebuilt JLCS dialect (no system LLVM/MLIR needed).")
     end
 
     missing = filter(!haveit, ["cmake", "mlir-tblgen", "llvm-config"])

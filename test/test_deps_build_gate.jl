@@ -27,16 +27,17 @@ const _DBG_ROOT = pkgdir(RepliBuild)
 const _DBG_BUILT = "already built and loadable"
 
 # A tree shaped like the package around deps/build.jl, with `lib` as its
-# local libJLCS. `abi = false` leaves out src/mlir/ABI_VERSION.
-function _dbg_stage(dir::AbstractString, lib::AbstractString; abi::Bool = true)
+# local libJLCS (`nothing`: none). `abi = false` leaves out src/mlir/ABI_VERSION.
+function _dbg_stage(dir::AbstractString, lib::Union{AbstractString, Nothing}; abi::Bool = true)
     mlir = joinpath(dir, "src", "mlir")
     mkpath(joinpath(dir, "deps"))
     mkpath(joinpath(mlir, "build"))
     cp(joinpath(_DBG_ROOT, "deps", "build.jl"), joinpath(dir, "deps", "build.jl"))
     cp(joinpath(_DBG_ROOT, "src", "mlir", "windows_build.jl"), joinpath(mlir, "windows_build.jl"))
     abi && cp(joinpath(_DBG_ROOT, "src", "mlir", "ABI_VERSION"), joinpath(mlir, "ABI_VERSION"))
+    cp(joinpath(_DBG_ROOT, "src", "mlir", "JLCS_VERSION"), joinpath(mlir, "JLCS_VERSION"))
     # realpath: a local Linux build is a link to libJLCS.so.<version>.
-    cp(realpath(lib), joinpath(mlir, "build", "libJLCS." * Libdl.dlext))
+    lib === nothing || cp(realpath(lib), joinpath(mlir, "build", "libJLCS." * Libdl.dlext))
     return joinpath(dir, "deps", "build.jl")
 end
 
@@ -45,10 +46,20 @@ end
 #
 # With a limit: the script opens a file that may not be a library, and on
 # Windows that can be a box on the screen waiting for a click.
-function _dbg_run(script::AbstractString, dir::AbstractString; timeout::Real = 240)
+#
+# `jlcs` is the REPLIBUILD_JLCS the script sees: `local` unless a case asks for
+# a prebuilt source, and then `jll`, which never fetches the artifact. Pkg runs
+# the script in an environment that has the package's dependencies; `project`
+# gives it one (`nothing`: none, as before).
+function _dbg_run(script::AbstractString, dir::AbstractString; timeout::Real = 240,
+                  jlcs::AbstractString = "local",
+                  project::Union{AbstractString, Nothing} = nothing,
+                  env::Vector{Pair{String, String}} = Pair{String, String}[])
     out = joinpath(dir, "out.txt")
-    cmd = addenv(`$(Base.julia_cmd()) --startup-file=no $script`,
-                 "MSYS2_ROOT" => joinpath(dir, "no-msys2"), "REPLIBUILD_JLCS" => "local")
+    julia = project === nothing ? `$(Base.julia_cmd()) --startup-file=no` :
+                                  `$(Base.julia_cmd()) --startup-file=no --project=$project`
+    cmd = addenv(`$julia $script`,
+                 "MSYS2_ROOT" => joinpath(dir, "no-msys2"), "REPLIBUILD_JLCS" => jlcs, env...)
     # One handle for both streams, as `run_isolated` has. The script writes to
     # stdout (`println`) and to stderr (`@info`); given the path twice, each
     # stream had its own handle writing from offset 0, and where the script
@@ -103,6 +114,40 @@ end
             @test r.exitcode == 0
             @test occursin("does not load", r.output)
             @test !occursin(_DBG_BUILT, r.output)
+        end
+    end
+
+    # No local build, and the environment has a JLCS_jll of this dialect with
+    # a library for this host (Pkg downloads a JLL's library when it installs
+    # the package): the script takes it, never building or fetching anything.
+    # JLCS_jll is not a dependency, so where the environment has none (CI) the
+    # positive case is a skipped testset. With `jll` asked for the script never
+    # fetches the artifact, so neither case touches the network.
+    if RepliBuild.JLCSLibrary.jll_location(; install = false).source === :jll
+        @testset "an installed JLCS_jll's library, when it is this dialect's, is taken" begin
+            mktempdir() do dir
+                r = _dbg_run(_dbg_stage(dir, nothing), dir; jlcs = "jll", project = Base.active_project())
+                @test !r.timedout
+                @test r.exitcode == 0
+                @test occursin("from JLCS_jll", r.output)
+            end
+        end
+    else
+        @testset "an installed JLCS_jll's library is taken (skipped: none of this dialect here)" begin
+            @info "skipped: this environment has no JLCS_jll of this dialect with a library for this host"
+            @test_skip false
+        end
+    end
+    @testset "no JLCS_jll to find: none is taken" begin
+        # The same tree with no environment to find the JLL in: not taken. The
+        # load path is that empty project and the standard library alone, so
+        # a JLCS_jll in the user's default environment is not found either.
+        mktempdir() do dir
+            empty = mkpath(joinpath(dir, "empty-env"))
+            r = _dbg_run(_dbg_stage(dir, nothing), dir; jlcs = "jll", project = empty,
+                         env = ["JULIA_LOAD_PATH" => "@" * (Sys.iswindows() ? ";" : ":") * "@stdlib"])
+            @test r.exitcode == 0
+            @test !occursin("from JLCS_jll", r.output)
         end
     end
 

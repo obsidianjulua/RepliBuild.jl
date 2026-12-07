@@ -35,10 +35,10 @@ import Libdl
 # the extension changes — so a hardcoded ".so" pointed at a file that the build
 # had just successfully produced under a different name.
 #
-# Where the library is (a local build, or the `JLCS` artifact) is decided when
-# it is first opened, by `JLCSLibrary`: `libJLCS` is what `ccall` names, and
-# `libJLCS_path()` is the same answer as a path, for everything that links
-# against the file, opens it by hand or asks whether it exists.
+# Where the library is (a local build, `JLCS_jll`, or the `JLCS` artifact) is
+# decided when it is first opened, by `JLCSLibrary`: `libJLCS` is what `ccall`
+# names, and `libJLCS_path()` is the same answer as a path, for everything that
+# links against the file, opens it by hand or asks whether it exists.
 import ..JLCSLibrary
 const libJLCS = Libdl.LazyLibrary(Libdl.LazyLibraryPath(JLCSLibrary.LoadPath()))
 

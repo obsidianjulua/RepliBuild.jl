@@ -79,9 +79,10 @@ What a machine needs to **run** a wrapper it did not build:
 | C | RepliBuild, as a Julia dependency | The same |
 | C++ | The same. Nothing else to install | MSYS2 CLANG64 with the MLIR package, `C:\msys64\clang64\bin` on `PATH`, and `Pkg.build("RepliBuild")` ([Set up](install.md#Windows)) |
 
-On Linux, RepliBuild downloads its C++ support library by itself, and brings
-a copy of `llvm-dwarfdump`, which a C++ wrapper runs when it loads, for
-machines that have no LLVM. On Windows the support library is built on each
+On Linux, RepliBuild downloads its C++ support library by itself (or uses the
+one from the `JLCS_jll` package, when the environment has it), and brings a
+copy of `llvm-dwarfdump`, which a C++ wrapper runs when it loads, for machines
+that have no LLVM. On Windows the support library is built on each
 machine.
 
 Do not strip the library. A C++ wrapper reads information from it when it
