@@ -309,6 +309,9 @@ optimized away (unused enums, constants, etc.).
 # Returns
 Dictionary with:
 - `enums`: Dict{String, Vector{Tuple{String,Int}}} - enum name => [(member, value), ...]
+- `anon_enum_constants`: Vector{Tuple{String,String,Int128}} - the constants of
+  the anonymous enums (`enum { A, B = 4 };`), as (name, Julia integer type the
+  compiler gives the enum, value), in declaration order
 - `constants`: Dict{String, Any} - #define constants
 - `typedefs`: Dict{String, String} - typedef mappings
 - `structs`: Vector{String} - struct names found in headers
@@ -318,6 +321,7 @@ function extract_header_types(headers::Vector{String}, include_dirs::Vector=Stri
     if isempty(headers)
         return Dict(
             "enums" => Dict{String,Vector{Tuple{String,Int}}}(),
+            "anon_enum_constants" => Tuple{String,String,Int128}[],
             "constants" => Dict{String,Any}(),
             "typedefs" => Dict{String,String}(),
             "structs" => String[],
@@ -328,6 +332,7 @@ function extract_header_types(headers::Vector{String}, include_dirs::Vector=Stri
 
     result = Dict(
         "enums" => Dict{String,Vector{Tuple{String,Int}}}(),
+        "anon_enum_constants" => Tuple{String,String,Int128}[],
         "constants" => Dict{String,Any}(),
         "typedefs" => Dict{String,String}(),
         "structs" => String[],
@@ -469,7 +474,20 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
         Clang.LibClang.clang_getEnumConstantDeclValue(ec) :
         Clang.LibClang.clang_getEnumConstantDeclUnsignedValue(ec)
 
+    # The Julia name of an enum's integer type, by its canonical kind.
+    julia_int = Dict(Clang.CXType_Bool => "Bool", Clang.CXType_Char_S => "Cchar",
+                     Clang.CXType_Char_U => "Cchar", Clang.CXType_SChar => "Int8",
+                     Clang.CXType_UChar => "Cuchar", Clang.CXType_Short => "Cshort",
+                     Clang.CXType_UShort => "Cushort", Clang.CXType_Int => "Cint",
+                     Clang.CXType_UInt => "Cuint", Clang.CXType_Long => "Clong",
+                     Clang.CXType_ULong => "Culong", Clang.CXType_LongLong => "Clonglong",
+                     Clang.CXType_ULongLong => "Culonglong", Clang.CXType_Int128 => "Int128",
+                     Clang.CXType_UInt128 => "UInt128")
+
     enums = Dict{String,Vector{Tuple{String,Int}}}()
+    # An anonymous enum's constants, in declaration order: (name, type, value).
+    anon = Tuple{String,String,String}[]
+    anon_seen = Set{String}()
     idx = Clang.Index()
 
     for header in headers
@@ -490,12 +508,29 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
             has_errors && continue
             root = Clang.getTranslationUnitCursor(tu)
 
-            # Inline walk (same logic as _walk_enums!)
+            # Inline walk (`_walk_enums!` below is not called; this one also
+            # keeps anonymous enums' constants)
             function walk!(enums, cursor)
                 for child in Clang.children(cursor)
                     k = Clang.kind(child)
                     if k == Clang.CXCursor_EnumDecl
                         in_scope(Clang.get_filename(child)) || continue
+                        # An anonymous enum (`enum { A, B = 4 };`) declares
+                        # constants and no type: they are kept apart, with the
+                        # integer type the compiler gives the enum. A typedef'd
+                        # one is spelled by its typedef and is not anonymous.
+                        if Clang.LibClang.clang_Cursor_isAnonymous(child) != 0
+                            jt = get(julia_int, int_kind(child), nothing)
+                            jt === nothing && continue
+                            for ec in Clang.children(child)
+                                Clang.kind(ec) == Clang.CXCursor_EnumConstantDecl || continue
+                                n = Clang.spelling(ec)
+                                n in anon_seen && continue
+                                push!(anon_seen, n)
+                                push!(anon, (n, jt, string(enum_value(child, ec))))
+                            end
+                            continue
+                        end
                         enum_name = Clang.spelling(child)
                         (isempty(enum_name) || startswith(enum_name, "(") || !occursin(r"^[A-Za-z_]\\w*\$", enum_name)) && continue
                         haskey(enums, enum_name) && continue
@@ -520,6 +555,10 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
             println("ENUM\t\$(k)\t\$(m)\t\$(val)")
         end
     end
+    # ...and ANON\ttype\tname\tvalue per anonymous enum constant, in order.
+    for (n, jt, val) in anon
+        println("ANON\t\$(jt)\t\$(n)\t\$(val)")
+    end
     """
 
     project_dir = PROJECT_ROOT
@@ -532,6 +571,12 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
         # Parse line-based format: ENUM\tname\tMEMBER\tvalue
         for line in split(output, '\n')
             parts = split(line, '\t')
+            if length(parts) == 4 && parts[1] == "ANON"
+                # A value may not fit `Int64` (an unsigned 64-bit enum's).
+                push!(result["anon_enum_constants"],
+                      (String(parts[3]), String(parts[2]), parse(Int128, parts[4])))
+                continue
+            end
             length(parts) == 4 && parts[1] == "ENUM" || continue
             enum_name = String(parts[2])
             member_name = String(parts[3])

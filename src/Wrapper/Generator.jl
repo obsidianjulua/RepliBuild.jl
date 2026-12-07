@@ -1588,7 +1588,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # Rust has no C headers — skip Clang.jl header extraction entirely
     # use_clang_jl = false skips AST-based extraction (DWARF-only path)
     include_dirs = get(metadata, "include_dirs", String[])
-    empty_header_types = Dict("enums" => Dict(), "constants" => Dict(), "typedefs" => Dict(), "structs" => String[])
+    empty_header_types = Dict("enums" => Dict(), "anon_enum_constants" => Tuple{String,String,Int128}[],
+                              "constants" => Dict(), "typedefs" => Dict(), "structs" => String[])
 
     # [wrap] headers scopes the Clang.jl walk. Without it the `else` branch
     # below discovers every header at the top level of every `-I` the build
@@ -1679,6 +1680,16 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             metadata["header_enums"] = header_types["enums"]
         else
             merge!(metadata["header_enums"], header_types["enums"])
+        end
+    end
+    # The constants of anonymous enums, in declaration order: both generators
+    # bind them after their enum section (`_anon_enum_constants_chunk`).
+    anon = get(header_types, "anon_enum_constants", nothing)
+    if anon !== nothing && !isempty(anon)
+        have = get!(() -> Tuple{String,String,Int128}[], metadata, "header_anon_enum_constants")
+        seen = Set{String}(first.(have))
+        for c in anon
+            first(c) in seen || (push!(have, c); push!(seen, first(c)))
         end
     end
 

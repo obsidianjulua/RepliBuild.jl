@@ -6797,7 +6797,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                             _toplevel_names(own_text))
     taken = _toplevel_names(own_text * imports_section)
     (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken)
-    _enums = join(rendered_enums)
+    # The constants of anonymous enums, against everything bound by now
+    # (`_anon_enum_constants_chunk`).
+    _enums = join(rendered_enums) *
+             _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
+                                        enum_member_names, _sanitize_cpp_type_name)
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an

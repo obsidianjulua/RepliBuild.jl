@@ -4697,7 +4697,12 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         enum_raw_names,
         union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
               Set{String}(Iterators.flatten(values(enum_member_names)))))
-    _enums = join(rendered_enums) * _legacy_enum_alias_chunk(legacy_enum_aliases)
+    # The constants of anonymous enums, against everything bound by now
+    # (`_anon_enum_constants_chunk`).
+    _enums = join(rendered_enums) * _legacy_enum_alias_chunk(legacy_enum_aliases) *
+             _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
+                                        enum_member_names, _sanitize_c_type_name;
+                                        also = first.(legacy_enum_aliases))
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an

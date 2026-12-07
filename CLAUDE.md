@@ -1915,6 +1915,19 @@ the test named when you touch the area.
   `getEnumDeclIntegerType`), never through `Clang.value`, which read a
   negative enumerator of an `int` enum as unsigned (`-1` as 4294967295).
   (`test_header_enum_provenance.jl`.)
+  **An anonymous enum's constants are bound** (2026-12-06,
+  `anon_enum_constants`, `_anon_enum_constants_chunk`, both generators).
+  `enum { A, B = 4 };` has no type to emit; the walk keeps its constants in
+  declaration order with the Julia name of the integer type Clang gives the
+  enum (`getEnumDeclIntegerType`, so an all-positive one is `Cuint`), a value
+  past `Int64` as `Int128`. They are bound after the enum section, against
+  everything bound by then: a name taken (by a record, a function, an enum
+  type, another enum's member) is left out and named in the wrap report,
+  never moved and never rebinding, so a named enum's member keeps its name;
+  a name the screen refuses is left out the same way. A typedef'd anonymous
+  enum is spelled by its typedef and stays a named one; an enum nested in a
+  struct is not walked, as for named ones. Not exported, like every header
+  enum. (`test_anon_enum_constants.jl`, devtests `test_header_enums_live.jl`.)
 - **The wrapper file is `julia/<module name>.jl`, and the module name has one
   derivation**, `ConfigurationManager.module_name_for` (`[wrap] module_name`, else
   CamelCase of `[project] name`), behind `get_module_name` and

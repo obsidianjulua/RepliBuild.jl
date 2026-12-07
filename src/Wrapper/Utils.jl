@@ -1797,6 +1797,82 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
 end
 
 """
+    _anon_enum_constants_chunk(constants, taken, chunks, finals, sanitize; also) -> String
+
+Bind the constants of a library's anonymous enums (`enum { A, B = 4 };`,
+`ClangJLBridge`'s `anon_enum_constants`, in declaration order) as
+`const A = Cuint(0)`, each of the integer type the compiler gives its enum
+(2026-12-06). Clang spells such an enum `(unnamed enum at …)`, the walk
+skipped it, and libvterm's 17 `VTERM_PROP_*`, `VTERM_UNDERLINE_*` and
+`VTERM_BASELINE_*` constants, which give its fields and properties their
+meaning, were bound nowhere.
+
+Rendered after the enum section, against everything the module binds by
+then: `taken` (the rest of its text), the enum types, every enumerator as
+bound (`finals`, from `_render_enum_chunks`), and `also`. A constant whose
+name is taken is left out, never moved and never rebinding anything, so a
+named enum's member keeps its name; one an emitted enum already binds with
+the same value is that constant, and is said so. A name the screen refuses
+(`_screen_enumerator`) is left out too, since an anonymous constant has no
+enum name to be prefixed with. Each one left out is named in the wrap
+report. Returns `""` when there is nothing to bind.
+"""
+function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, finals::AbstractDict,
+                                    sanitize; also = ())::String
+    isempty(constants) && return ""
+    # Each enumerator as bound, with its enum and value.
+    enumerator_of = Dict{String,Tuple{String,Any}}()
+    for c in chunks
+        c isa _PendingEnum || continue
+        names = get(finals, c.name, String[])
+        for (i, (_, v)) in enumerate(c.members)
+            i <= length(names) && (enumerator_of[names[i]] = (c.name, v))
+        end
+    end
+    bound = Set{String}(String.(keys(taken)))
+    union!(bound, _pending_enum_type_names(chunks))
+    union!(bound, String.(also))
+    lines = String[]
+    notes = String[]
+    for (name, jt, value) in constants
+        raw = String(name)
+        n = String(sanitize(raw))
+        if haskey(enumerator_of, n)
+            (enum, v) = enumerator_of[n]
+            push!(notes, v == value ? "`$raw` is bound already, as an enumerator of `$enum`" :
+                                      "`$raw` (= $value) is left out: an enumerator of `$enum` (= $v) has the name")
+            continue
+        end
+        if n in bound
+            what = haskey(taken, n) ? _describe_binding(taken[n]) * " this module defines" : "an enum type"
+            push!(notes, "`$raw` is left out: $what has the name")
+            continue
+        end
+        why = _screen_enumerator(n)
+        if why !== nothing
+            push!(notes, "`$raw` is left out: $(_screen_why(why, n))")
+            continue
+        end
+        push!(bound, n)
+        push!(lines, "const $n = $jt($value)")
+    end
+    isempty(notes) ||
+        @info "wrap: $(length(lines)) constant(s) of anonymous enums bound, $(length(notes)) not: " *
+              join(notes, "; ")
+    isempty(lines) && return ""
+    return """
+    # =============================================================================
+    # Constants of anonymous enums (from headers)
+    # =============================================================================
+    # `enum { A, B = 4 };` declares constants and no type. Each is of the
+    # integer type the compiler gives its enum.
+
+    $(join(lines, "\n"))
+
+    """
+end
+
+"""
     _library_sha256(path) -> String
 
 SHA-256 of a library file as lowercase hex, or `""` if it cannot be read.
