@@ -18,3 +18,5 @@ int vecb_count(const std::vector<bool>& v) { int s = 0; for (bool b : v) s += b;
 const std::vector<int>& vec_kept() { static const std::vector<int> v = {3, 4, 5}; return v; }
 std::vector<int>& vec_kept_writable() { static std::vector<int> v = {7}; return v; }
 int vec_sum_moved(std::vector<int>&& v) { std::vector<int> mine(static_cast<std::vector<int>&&>(v)); int s = 0; for (int x : mine) s += x; return s; }
+void vecs_fill(std::vector<std::string>& out, int n) { out.assign((size_t)n, "xy"); }
+void vecv_fill(std::vector<std::vector<int>>& out, int n) { out.clear(); for (int i = 1; i <= n; i++) out.push_back(std::vector<int>((size_t)i, i)); }

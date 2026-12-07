@@ -2572,9 +2572,13 @@ the test named when you touch the area.
 - **An array is known by what it has, and its elements are copied by the
   build's functions** (2026-12-07, `CxxArrays`, `OwnershipUnit.ARRAY_PREAMBLE`).
   A `std::vector` of plain data taken by value, by `const&` or by `&&` takes a
-  Julia vector; one returned by value or by `const&` is a Julia `Vector`.
+  Julia vector; one taken by a reference that is not `const` takes a Julia
+  `Vector` and is written back into it; one returned by value or by `const&`
+  is a Julia `Vector`.
   - **A name only nominates.** `FunctionGen.array_key` picks a `vector<…>` by
-    its name in those positions (a library may have a `vector` of its own).
+    its name in those positions (a library may have a `vector` of its own);
+    `OwnershipUnit.plan` nominates a parameter by value or by any reference,
+    so a type a library names only where it writes one has its row.
     Step 4d gives each an `array` row, and the compiler states in an
     instantiation's name (`arr_facts`, `arr_leaf`) whether the type is a
     contiguous array (`data()` of a const one gives a pointer to objects,
@@ -2614,8 +2618,10 @@ the test named when you touch the area.
     stated. Anything else is described and not carried, with the reason in a
     `wrap:` line (`array_refusals`).
   - **The elements are copied each way**: C++ owns its storage. A parameter is
-    built before the call (`CxxArrays.array_arg`, into storage with no
-    finalizer) and ended in the `finally` (`CxxObjects.settle!`); a by-value
+    built before the call (`CxxArrays.array_arg`, into storage that is born
+    there, `_built`: a later argument that throws while it is being prepared
+    leaves the collector to end it) and ended in the `finally`
+    (`CxxObjects.settle!`); a by-value
     return is built in the caller's buffer, read and ended
     (`CxxArrays.take!`); a `const&` return is read where the library keeps it
     (`CxxArrays.read`). A leaf vector of the right element type is passed
@@ -2635,12 +2641,43 @@ the test named when you touch the area.
     through its `array_param` predicate. So `f(std::vector<int>)` and
     `f(std::vector<double>)` are two methods told apart by `eltype`.
   - **An array takes no Julia vector where another overload of the name takes
-    a vector of the same elements at that position**
+    a vector of the same elements at that position as something else**
     (`_array_overload_positions`: a pointer to them, whose strict spelling
-    names `AbstractVector{T}`; another array of one Julia element type,
+    names `AbstractVector{T}`; another array TYPE of one Julia vector type,
     compared through `_concrete_sig_type`). The vector goes to the pointer, as
     it did. The rule for text (`_text_overload_positions`), for the same
-    reason.
+    reason. **The same array type at one position of two overloads is no
+    disagreement**: clipper2's `Execute(…, Paths64&)` beside `Execute(…,
+    PolyTree64&, Paths64&)`, and both take a Julia vector there. Flagged, as
+    first written, they took none.
+  - **An out-parameter is copied in, called, and copied back** (John,
+    2026-12-07: "Have it continue with its recommendation.";
+    `CxxArrays.array_inout`, `written!`, `settle!`, the body's `_rb_o<i>`).
+    A non-`const` `std::vector<T>&` is built from the caller's `Vector`, and
+    after the call the caller's own vector is resized and overwritten
+    (`_write_back!`).
+    - `written!` wraps the call's value, so it runs only when the call
+      returned: a call that throws writes nothing back, and `settle!` in the
+      `finally` ends the temporary either way.
+    - Only a `Vector`, or a `Ref` of one, is written back. A range or a view
+      is an `ArgumentError` saying to `collect` (`_refuse_out`): it cannot be
+      resized. A `Vector` of another element type has the result converted to
+      its own type FIRST, so a result that does not fit raises with the vector
+      untouched.
+    - One Julia vector at two such positions of one call is an
+      `ArgumentError` before anything is built (`distinct_outputs`, the
+      body's first statement, written only where a function has two): C++
+      would see one object and the wrapper would pass two copies. The same
+      vector at a `const&` and at an out position is allowed, and the function
+      reads the copy made before the call.
+    - What the position took still passes and is not copied (`array_inout`'s
+      last arm: `pointer_arg` with the position's declared type).
+  - **A function that reads a vector is not emitted beside its twin that
+    writes it** (`_array_const_shadowed`: `f(const std::vector<T>&)` beside
+    `f(std::vector<T>&)`, every other parameter equal). Both are one Julia
+    signature; C++ gives a vector that is not `const` to the second, and a
+    Julia vector is never `const`. The `T&&` rule's shape (`_rvalue_shadowed`),
+    with a `wrap:` line counting them.
   - **The return type changed, and the object stays reachable**: a by-value
     return also has `<name>_held` (the old body: the `Owned` object), a
     `const&` return `<name>_ptr`, neither where the library has a function of
@@ -2652,8 +2689,8 @@ the test named when you touch the area.
     `<memory>` out** where a container's own header is among its headers (the
     header defines the allocator the name spells): under `-fstandalone-debug`
     `<memory>` brought `_Lock_policy` and its enumerators into the wrapper.
-  - Not changed: a non-`const` `std::vector<T>&` (an out-parameter) and a
-    pointer to a vector take what they took.
+  - Not changed: a pointer to a vector, and a `std::vector<bool>&`, take what
+    they took.
   - **The two functions are the design, not a way around the dialect.** The
     constructor from elements is an inline template member: a library has it
     only where one of its files instantiated it, and exports it only by its
@@ -4310,8 +4347,8 @@ DWARF-resolved destructors — **is** built.)
   Julia layout in the wrapper) gets a method table but no `CppVector` factory,
   with a warning (2026-11-13; clipper2's `Paths64`/`PathsD`). A factory needs
   an element type `CppVector{T}` can hold. (A Julia `Vector{Vector{T}}` goes
-  where one is taken by value or by `const&` since 2026-12-07; the factory is
-  still what an out-parameter would need.)
+  where one is taken by value or by any reference, an out-parameter included,
+  since 2026-12-07.)
 - **Boost is wrapped a library at a time** (2026-10-31): Hub `boostfilesystem`,
   `boostcharconv`, `boostjson`, each `boostorg/boost` with `submodules` set to
   the closure `tools/boostdep/depinst/depinst.py` computes (the guide's Boost
@@ -4320,17 +4357,17 @@ DWARF-resolved destructors — **is** built.)
   since 2026-11-13, above.)
 - Arrays, what is left (2026-12-07; John chose arrays after text, and this is
   what the first pull request did not build).
-  - **An out-parameter**: a `std::vector<T>&` that is not `const` takes no
-    Julia vector (the Hub has 22 such functions: clipper2's
-    `Clipper64::Execute(…, Paths64&)`, `ClipperOffset::Execute(double,
-    Paths64&)`, `Triangulate`; llama.cpp's `gguf_write_to_buf`). It takes a
-    `CppVector` or the object a `<name>_held` function returned, and there is
-    no `CppVector` for a vector of vectors, so clipper2's class API has no
-    way to hand its results to Julia. The two ways, John's to choose: copy
-    the Julia vector in, call, read the C++ vector back into it (`resize!`,
-    `copyto!`; the caller's vector is changed in place, at the cost of a copy
-    each way); or leave it and give a maker of a held vector. The first needs
-    nothing the unit does not already compile.
+  - **Of out-parameters** (built 2026-12-07 as copy in, call, copy back): a
+    function that KEEPS the address of the vector it was given holds a
+    temporary that is gone when the call returns (true of a `const&` too; a
+    held object is what such a function needs). The elements are copied
+    twice a call. A `std::vector<bool>&` takes no Julia vector. No Hub
+    package has a reader beside its writing twin, or a pointer overload
+    beside an out vector: both rules are measured on the fixture alone.
+    clipper2's `Clipper64` cannot be made from Julia at all (its constructor
+    is implicit, which the inline-constructor pass skips), so its `Execute`
+    was called through `ClipperD` and `ClipperOffset`; llama.cpp's three
+    such functions were not called.
   - **Views**: `std::span<const T>` and `std::span<T>`. The compiler's
     question already answers for one (the flags' view and writes bits,
     `arrmake` builds one over the caller's memory and checks `data()` gives

@@ -29,9 +29,13 @@ case(VI, "pass by reference") do
     works((length(v), v[2]), (2, Cint(40)), "std::vector<int>& the library grows: a CppVector, or the object a `_held` function returned")
 end
 case(VI, "pass by reference") do
-    takes(nothing, "a Vector{Cint} at std::vector<int>& (an out-parameter)") do
-        M.vec_push(Cint[2], 40)
-    end
+    v = Cint[2]
+    same = v
+    M.vec_push(v, 40)
+    w = [2, 5]
+    M.vec_push(w, 40)
+    works((v, same === v, w), (Cint[2, 40], true, [2, 5, 40]),
+          "std::vector<int>& the library grows (an out-parameter): the caller's Vector{Cint} is written back after the call; a Vector{Int} too")
 end
 case(VI, "pass by value") do
     v = M.create_std_vector_int(); push!(v, 2); push!(v, 5)
@@ -93,6 +97,11 @@ end
 case(VS, "pass by reference") do
     works(M.vecs_total(split("one two three")), 11, "any vector of strings")
 end
+case(VS, "pass by reference") do
+    out = ["old"]
+    M.vecs_fill(out, 3)
+    works(out, ["xy", "xy", "xy"], "std::vector<std::string>& the library fills: the caller's Vector{String}")
+end
 case(VS, "return by value") do
     works(fn(:vecs_make)(3), ["ab", "ab", "ab"], "a Vector{String}")
 end
@@ -100,6 +109,11 @@ end
 const VV = "std::vector<std::vector<int>>"
 case(VV, "make") do
     works(M.vecv_total([[1, 2], Int[], [3]]), 6, "a Vector of Vectors is the value: no constructor function is needed")
+end
+case(VV, "pass by reference") do
+    out = Vector{Vector{Cint}}()
+    M.vecv_fill(out, 3)
+    works(out, [Cint[1], Cint[2, 2], Cint[3, 3, 3]], "std::vector<std::vector<int>>& the library fills: the caller's Vector{Vector{Cint}}")
 end
 case(VV, "return by value") do
     works(M.vecv_make(3), [Cint[1, 2], Cint[1, 2], Cint[1, 2]], "a Vector{Vector{Cint}}")
