@@ -53,12 +53,18 @@ to work.
 Run step 2 from this directory: the tarballs land in `./products`, which is
 where step 3 reads them.
 
-**A change of `ABI_VERSION` is published from its own branch, before it
-merges.** CI's Linux `runtests` cells have no local build and load the
-published library, so the branch is red until its `Artifacts.toml` names a
-release of the new number. The release is a tag of its own and `main`'s
-`Artifacts.toml` still names the old one, so neither waits on the other:
-build from the branch, publish, commit `Artifacts.toml` to the branch.
+**When: with a version of RepliBuild, not per branch.** A change of
+`ABI_VERSION` is slated for the next version and is not held for a release
+(John, 2026-12-07: "it shouldn't be gated but slated for the next version
+when its time to do that"; until then the rule here was to publish from
+the branch before it merged). A branch that moves `ABI_VERSION` does step 1
+and stops there: it builds the library locally (`src/mlir/build.sh`), is
+judged on that build, creates no release and no tag, and lists the new
+libJLCS version in `docs/updates/NEXT_RELEASE.md`. CI's Linux `runtests`
+cells have no local build and load the published library, so they are red
+on that branch until steps 2 to 4 are run, when the version is cut. The
+release is a tag of its own, so cutting it changes nothing for a checkout
+whose `Artifacts.toml` still names the old one.
 
 ## An installed `JLCS_jll`
 

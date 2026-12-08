@@ -495,16 +495,38 @@ If you are asked to work on it:
   `check_library`; the doctor reports it). **Bump it with any change to what
   Julia generates for the dialect or calls in it** (an op, an attribute or
   statement, a thunk convention, a C API signature), together with
-  `src/mlir/JLCS_VERSION` (the binary's own version, a new major), a rebuilt and
-  republished artifact and `Artifacts.toml`: a published library of the old
-  number is refused from that commit on. **An ABI bump is published from its
-  own branch, before the merge** (2026-11-20): the pkg suite's Linux cells
-  have no local build and load the published library, so the branch's CI is
-  red until its `Artifacts.toml` names a release of the new number. Build
-  the tarballs from the branch, publish them under a new tag
-  (`jlcs-v<VERSION>`), and commit the regenerated `Artifacts.toml` to the
-  branch; `main` keeps the release its own file names, so neither waits on
-  the other. **A dialect change is released on this repository only.
+  `src/mlir/JLCS_VERSION` (the binary's own version, a new major): a published
+  library of the old number is refused from that commit on, so the new
+  number needs a republished artifact and `Artifacts.toml` before an install
+  with no local build works again. When that happens is the next rule.
+  **Editing the dialect is ordinary work, and an ABI bump is slated for the
+  next version, never gated** (John, 2026-12-07: "Theres no hard rule to not
+  edit the dialect. Agreed on the abi change but it shouldn't be gated but
+  slated for the next version when its time to do that". This replaces
+  "published from its own branch, before the merge", 2026-11-20.)
+  - Change the dialect wherever that serves the caller better than helper
+    functions and Julia-side marshalling, with the Julia side and the
+    dialect designed together (John: "its better to model them both,
+    whatever is best for the end user to call and use the libraries").
+    Leave it alone where helpers give the caller the same thing. A brief
+    for a session never says the dialect must not change.
+  - A branch that moves the ABI bumps both files, builds with
+    `src/mlir/build.sh` and is judged on that local build: its unit and dev
+    files, the type matrix, Hub copies. It creates no release and no tag,
+    and nobody is asked for one in the middle of the work.
+  - The release belongs to the version. The new libJLCS is a line in
+    `docs/updates/NEXT_RELEASE.md`, and its tarballs are built, published
+    under `jlcs-v<VERSION>` and written to `Artifacts.toml` when that
+    version is cut (the steps are in `deps/jlcs_jll/README.md`).
+  - Until then the pkg suite's Linux cells are red on that branch: they
+    have no local build and load the published library, which is of the
+    old number. The pull request says so, and keeps any part that needs no
+    ABI change separable, so that part can merge at once.
+  - Pull requests here merge green, so by default such a branch lands when
+    its release is cut. Merging one earlier is John's call, made then: he
+    has not said, so do not assume either way.
+
+  **A dialect change is released on this repository only.
   Publishing a JLL to Yggdrasil is not a step of this or any procedure
   here** (John, 2026-12-06): it happens only when John decides to, by hand;
   nothing in this repository opens a Yggdrasil pull request, registers
@@ -3511,8 +3533,9 @@ evidence for it is a run on plain calls.
   tarballs, and musl ones besides). 3.0.2 is 3.0.1 with the register-slot fix; the published
   3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
   `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay. The next
-  change to the dialect's ABI needs a new release before its branch's CI can
-  be green (`JLCSLibrary` above).
+  change to the dialect's ABI is slated for the next version: its release
+  is cut then, and until then its branch's Linux pkg cells are red
+  (`JLCSLibrary` above).
 - **`RustDWARF` builds a unit's DIE tree only when the unit names a wanted
   symbol**, and resolves after the tree is built, so DIE order cannot matter.
   Types are keyed by SCOPED name (`core::option::Option<i32>::Some`); two
