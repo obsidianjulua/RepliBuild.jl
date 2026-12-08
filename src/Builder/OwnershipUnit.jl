@@ -60,6 +60,20 @@
 # name of a second instantiation (`fn_facts`), so a wrapper never reads a
 # signature off a spelling: `RepliBuild.CxxFunctions` is the Julia side.
 #
+# A type a function takes by value or by a reference, or returns by value or
+# by `const&`, that may be an ARRAY (`FunctionGen.array_key`: a `std::vector`)
+# gets two more functions on its row (`ARRAY_PREAMBLE`):
+#
+#     replibuild_own_arrmake_<n>(d, p, len)      construct at d from len elements at p
+#     replibuild_own_arrdata_<n>(o, level, out)  where the elements of the object
+#                                                at o are, and how many
+#
+# and the compiler states whether the type is a contiguous array, how many
+# levels of arrays it is (a `std::vector` of `std::vector`s is two), what its
+# last level holds and whether one can be built from elements (`arr_facts`,
+# `arr_leaf`). A wrapper then takes a Julia vector there and returns one:
+# `RepliBuild.CxxArrays` is the Julia side.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -94,16 +108,18 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, and the view builder a `view` row adds."
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, and the two an `array` row adds."
 row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
                  get(r, "view", false) == true ? ("end", "copy", "move", "view") :
+                 get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array` it is marked, else plain."
 row_kind(r) = get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
-              get(r, "view", false) == true ? :view : :plain
+              get(r, "view", false) == true ? :view :
+              get(r, "array", false) == true ? :array : :plain
 
 """
 The convention a `function` row's two functions and its context follow
@@ -114,6 +130,15 @@ a wrapper written for another, since the same words would be read wrong.
 Change any of those and this number changes with it.
 """
 const FN_VERSION = 2
+
+"""
+The convention an `array` row's two functions follow (`ARRAY_PREAMBLE`): what
+`arrmake` and `arrdata` take, what the elements of a level of arrays are handed
+over as (`arr_in`), and what the facts' flags and codes mean. The unit states
+it in each row's facts and `RepliBuild.CxxArrays` serves the numbers it knows
+(`CxxArrays.SERVED`). Change any of those and this number changes with it.
+"""
+const ARRAY_VERSION = 1
 
 """
     string_keys(functions, record_abi) -> Vector{String}
@@ -363,6 +388,14 @@ DWARF did not give is described from its demangled name, which writes
 `std::function<int (int)>` where the DWARF writes `function<int (int)>`. A
 candidate of a key no DWARF signature spells is marked `inferred`, and the
 compiler says which keys are one type (`merged`).
+
+A type that may be an array (`FunctionGen.array_key`: a parameter by value
+or by a reference, `const` or not, a return by value or by `const&`) has a key
+in those positions, named the same ways with the reference left on (the row cuts it,
+`arr_of`), and marked `array`, with `array_key`, the name its answers are
+filed under; one nothing crosses by value is `array_only`: the row exists for
+its two functions alone (`checked!`). A `vector<…>` no declaration names is
+written `std::` and its DWARF name.
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
     # A declared member's symbol => the record that declares it.
@@ -414,6 +447,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     unnamed = Dict{String,String}()      # key => why no line could name it
     fn_set = Set{String}()               # the keys that name a std::function, in any position
     view_set = Set{String}()             # the keys that may be a view of characters (a parameter's)
+    arr_keys = Dict{String,String}()     # a key that may be an array => the name its answers are filed under
     by_value = Set{String}()             # the keys some function crosses by value
     # The keys a signature read from the DWARF spells. One only a demangled
     # name spells (`parameters_source: inferred`) is that name's spelling of a
@@ -452,6 +486,14 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             if fkey !== nothing
                 rkey === nothing && ((rkey, ret_c) = (fkey, fkey))
                 push!(fn_set, rkey)
+            end
+        end
+        # An array returned by value or by `const&`: the row is named by the
+        # same function, and filed under the type itself.
+        let akey = FG.array_key(ret_c)
+            if akey !== nothing && FG.array_position(ret_c) in (:value, :const_ref)
+                rkey === nothing && ((rkey, ret_c) = (akey, akey))
+                get!(arr_keys, rkey, akey)
             end
         end
         if rkey !== nothing
@@ -494,6 +536,16 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     is_view = true
                 end
             end
+            # A type that may be an array, by value or by a reference (one
+            # that is not `const` is an out-parameter, which is built from
+            # the caller's elements and read back): filed under the type
+            # itself; its line keeps the reference, which the row cuts.
+            let akey = FG.array_key(pc)
+                if akey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref)
+                    pkey === nothing && ((pkey, pc) = (akey, akey))
+                    get!(arr_keys, pkey, akey)
+                end
+            end
             pkey === nothing && continue
             String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
@@ -526,6 +578,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         # either: it is in `std`, and the compile judges the line.
         if named === nothing && key in view_set && startswith(key, "basic_string_view<")
             spelled = "std::" * key
+            _spellable(spelled) && (named = (spelled, true))
+        end
+        # A `vector<…>` taken by reference alone has none either.
+        if named === nothing && haskey(arr_keys, key)
+            spelled = startswith(key, "vector<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
         if named === nothing
@@ -575,8 +632,27 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # exists for its builder alone (`checked!`).
                 key in by_value || (w["view_only"] = true)
             end
+            if haskey(arr_keys, key)
+                w["array"] = true
+                w["array_key"] = arr_keys[key]
+                # Named only as an array: with no by-value crossing the row
+                # exists for its two functions alone (`checked!`).
+                key in by_value || (w["array_only"] = true)
+            end
             push!(candidates, w)
         end
+    end
+    # The header of a standard container defines the allocator its name
+    # spells, so an array's line leaves `<memory>` to a line that names what
+    # only it declares: under `-fstandalone-debug` every type of a header the
+    # unit includes reaches the library's debug information, and from there
+    # the wrapper. (Once the lines are merged: one reached two ways has the
+    # headers of both.)
+    for w in candidates
+        get(w, "array", false) == true || continue
+        (any(h -> startswith(h, "<") && h != "<memory>", w["headers"]) &&
+         !occursin(r"\b(?:shared_ptr|unique_ptr|weak_ptr|default_delete)\b", String(w["expr"]))) &&
+            (w["headers"] = String[h for h in w["headers"] if h != "<memory>"])
     end
     skipped = Dict{String,Any}[Dict{String,Any}("key" => k, "reason" => unnamed[k])
                                for k in sort!(collect(keys(unnamed))) if !haskey(found, k)]
@@ -750,6 +826,241 @@ template <unsigned long long N, unsigned long long Flags> void view_facts() {}
     extern "C" { \
     RB_OWN_EXPORT int replibuild_own_view_##n(void* d, const char* p, std::size_t len) { \
         return replibuild_force::own_view<__VA_ARGS__>::from(d, p, len); } }
+"""
+
+"""
+The C++ a unit with an `array` row (`FunctionGen.array_key`) adds after the
+preamble, and only such a unit: the question whether a type is a contiguous
+array and of what, the function that builds one from elements, the one that
+says where an object's elements are, and the row that compiles both beside
+the other three. Written apart, like `STRING_PREAMBLE`, so that every other
+unit's text is what it was.
+
+An array is known by what it has, never by its name. `data()` of a const one
+gives a pointer to objects and `size()` a count: `std::vector<bool>` has no
+`data()`, a `std::deque` neither, and a class whose `data()` gives a `void*`
+or an iterator hands out no elements. What the pointer points at is the
+ELEMENT. An element that is itself such an array and is not trivially
+copyable is one more LEVEL (`std::vector<std::vector<T>>`,
+`std::vector<std::string>`); the last level's element is the LEAF, and Julia
+copies leaves only where the compiler says they are trivially copyable.
+
+`arr_facts<n, version, flags, codes>` states it in its name. `flags`: 1 the
+type is an array; 2 one can be built from elements (`ARR_BUILDS`: the last
+level by the type's own constructor from a pointer and a count or from two
+pointers, a level of arrays as that many default elements each then assigned);
+4 it is a view (trivially copyable and destructible, so it owns no elements);
+8 its last level is text (a string that owns its characters); 16 the leaf is
+trivially copyable; 32 a const one hands out a pointer its elements can be
+written through. `codes`: the number of levels, the size of an object of each
+level under the first, then the leaf's size, alignment and kind (1 `bool`,
+2 and 3 a signed and an unsigned integer, 4 floating point, 5 a pointer, 8 and
+9 an enum, 12 a class or union, 13 plain `char`, 15 anything else).
+`arr_leaf<n, leaf>` states which type the leaf is.
+
+A constructor is taken at its word only as far as the compiler can check it:
+after building, the object is asked how many elements it holds, and one that
+does not hold what it was given (two pointers that meant storage and its
+capacity) is ended and refused.
+
+The unit includes no header for any of it: a row that names a `std::vector`
+has brought its own.
+"""
+const ARRAY_PREAMBLE = raw"""
+// ── A contiguous array: built from elements Julia holds, and read back ──────
+// (see OwnershipUnit.ARRAY_PREAMBLE and RepliBuild.CxxArrays; convention 1)
+//
+// A type is an array by what it has, never by its name: `data()` of a const
+// one gives a pointer to objects and `size()` a count. Its element is what
+// that pointer points at. An element that is itself such an array and is not
+// plain data (a `std::vector` of `std::vector`s, of `std::string`s) is one more
+// LEVEL; the last level's element is the LEAF. `arr_facts<n, version, flags,
+// codes>` and `arr_leaf<n, leaf>` are instantiated so that their NAMES state
+// what the compiler found; the two functions build one from elements and give
+// the data and count of an object at any level.
+#include <cstddef>
+
+namespace replibuild_force {
+
+template <class...> struct arr_void { typedef void type; };
+template <class T> T&& arr_val();
+
+// One level: is T an array, what it holds, and whether a const one hands out
+// a pointer the elements can be written through (a view that is not of const).
+template <class T, class = void> struct arr_is {
+    enum : bool { value = false, writes = false };
+    typedef void elem;
+};
+template <class T> struct arr_is<T, typename arr_void<
+        decltype(arr_val<const T&>().data()),
+        decltype(static_cast<std::size_t>(arr_val<const T&>().size()))>::type> {
+    typedef typename std::remove_cv<decltype(arr_val<const T&>().data())>::type ptr;
+    typedef typename std::remove_pointer<ptr>::type pointee;
+    typedef typename std::remove_cv<pointee>::type elem;
+    enum : bool { value = std::is_pointer<ptr>::value && std::is_object<pointee>::value,
+                  writes = std::is_pointer<ptr>::value && std::is_object<pointee>::value && !std::is_const<pointee>::value };
+};
+// Whether T's element is one more level: an array that is not plain data.
+template <class T, bool = arr_is<T>::value> struct arr_nests { enum : bool { value = false }; };
+template <class T> struct arr_nests<T, true> {
+    enum : bool { value = arr_is<typename arr_is<T>::elem>::value &&
+                          !std::is_trivially_copyable<typename arr_is<T>::elem>::value };
+};
+// A view: nothing to end and its bytes are the object, so it owns no elements.
+template <class T> struct arr_view {
+    enum : bool { value = std::is_trivially_copyable<T>::value && std::is_trivially_destructible<T>::value };
+};
+// A level that is text: a string that owns its characters (it has traits and
+// an allocator, and holds `char`).
+template <class T, class = void> struct arr_text { enum : bool { value = false }; };
+template <class T> struct arr_text<T, typename arr_void<typename T::traits_type, typename T::allocator_type>::type> {
+    enum : bool { value = std::is_same<typename arr_is<T>::elem, char>::value };
+};
+
+// A leaf's kind: 1 bool, 2 signed integer, 3 unsigned integer, 4 floating
+// point, 5 pointer, 8 enum (signed), 9 enum (unsigned), 12 class or union,
+// 13 plain char, 15 anything else.
+template <class E, bool = std::is_enum<E>::value> struct arr_enum_signed { enum : bool { value = false }; };
+template <class E> struct arr_enum_signed<E, true> {
+    enum : bool { value = std::is_signed<typename std::underlying_type<E>::type>::value };
+};
+template <class E> struct arr_kind {
+    enum : unsigned long long { value =
+        std::is_same<E, bool>::value ? 1ull :
+        std::is_same<E, char>::value ? 13ull :
+        std::is_integral<E>::value ? (std::is_signed<E>::value ? 2ull : 3ull) :
+        std::is_floating_point<E>::value ? 4ull :
+        std::is_enum<E>::value ? (arr_enum_signed<E>::value ? 8ull : 9ull) :
+        std::is_pointer<E>::value ? 5ull :
+        (std::is_class<E>::value || std::is_union<E>::value) ? 12ull : 15ull };
+};
+
+// What a level's elements are handed over as, and given back as: where they
+// are and how many. For a level whose elements are arrays, `p` points at one
+// `arr_in` per element.
+struct arr_in { const void* p; std::size_t n; };
+template <class T> struct arr_guard { T* p; ~arr_guard() { if (p) p->~T(); } };
+
+// Building one level. The last level is built from its plain elements by the
+// type's own constructor, from a pointer and a count or from two pointers,
+// and is then asked how many it holds: a constructor that meant something
+// else by those arguments built another object, which is ended and refused.
+// 0: built; 2: not built, and nothing is left.
+template <class T, bool Nested = arr_nests<T>::value> struct arr_level {
+    typedef typename arr_is<T>::elem E;
+    typedef typename arr_is<T>::ptr P;             // `const E*`, or `E*` for a view its elements are written through
+    typedef std::integral_constant<int,
+        !std::is_trivially_copyable<E>::value ? 0 :
+        std::is_constructible<T, P, std::size_t>::value ? 1 :
+        std::is_constructible<T, P, P>::value ? 2 : 0> how;
+    enum : bool { can = how::value != 0 };
+    static int at_(std::integral_constant<int, 1>, void* d, P p, std::size_t n) { ::new (d) T(p, n); return 0; }
+    static int at_(std::integral_constant<int, 2>, void* d, P p, std::size_t n) { ::new (d) T(p, p + n); return 0; }
+    static int at_(std::integral_constant<int, 0>, void*, P, std::size_t) { return 2; }
+    static int at(void* d, const void* p, std::size_t n) {
+        if (at_(how(), d, static_cast<P>(const_cast<void*>(p)), n)) return 2;
+        T* t = static_cast<T*>(d);
+        const T* c = t;
+        if (static_cast<std::size_t>(c->size()) != n ||
+            (arr_view<T>::value && n && static_cast<const void*>(c->data()) != p)) { t->~T(); return 2; }
+        return 0;
+    }
+};
+// A level of arrays: as many default elements as it is to hold, each then
+// given the element built by its own level.
+template <class T> struct arr_level<T, true> {
+    typedef typename arr_is<T>::elem E;
+    enum : bool { can = std::is_constructible<T, std::size_t>::value && arr_is<T>::value && !arr_view<T>::value &&
+                        std::is_same<decltype(arr_val<T&>().data()), E*>::value &&
+                        std::is_move_assignable<E>::value && arr_level<E>::can };
+    static int at_(std::true_type, void* d, const void* p, std::size_t n) {
+        const arr_in* in = static_cast<const arr_in*>(p);
+        T* t = ::new (d) T(n);
+        arr_guard<T> whole = { t };
+        if (static_cast<std::size_t>(static_cast<const T*>(t)->size()) != n) return 2;
+        E* e = t->data();
+        for (std::size_t i = 0; i < n; ++i) {
+            alignas(E) unsigned char buf[sizeof(E)];
+            int rc = arr_level<E>::at(buf, in[i].p, in[i].n);
+            if (rc) return rc;
+            arr_guard<E> one = { static_cast<E*>(static_cast<void*>(buf)) };
+            e[i] = static_cast<E&&>(*one.p);
+        }
+        whole.p = 0;
+        return 0;
+    }
+    static int at_(std::false_type, void*, const void*, std::size_t) { return 2; }
+    static int at(void* d, const void* p, std::size_t n) { return at_(std::integral_constant<bool, can>(), d, p, n); }
+};
+
+// The data and count of the object at `o`, which is `level` levels under T.
+template <class T, bool Nested = arr_nests<T>::value> struct arr_read {
+    static int at(const void* o, std::size_t level, arr_in* out) {
+        if (level) return 2;
+        const T& t = *static_cast<const T*>(o);
+        out->p = t.data();
+        out->n = static_cast<std::size_t>(t.size());
+        return 0;
+    }
+};
+template <class T> struct arr_read<T, true> {
+    static int at(const void* o, std::size_t level, arr_in* out) {
+        if (level) return arr_read<typename arr_is<T>::elem>::at(o, level - 1, out);
+        const T& t = *static_cast<const T*>(o);
+        out->p = t.data();
+        out->n = static_cast<std::size_t>(t.size());
+        return 0;
+    }
+};
+
+// The shape as numbers: how many levels; the size of an object of each level
+// under the first; then the leaf's size, alignment and kind.
+template <unsigned long long...> struct arr_codes {};
+template <class T, bool Nested = arr_nests<T>::value, unsigned long long... S> struct arr_desc {
+    typedef typename arr_is<T>::elem leaf;
+    typedef arr_codes<sizeof...(S) + 1, S..., sizeof(leaf), alignof(leaf), arr_kind<leaf>::value> codes;
+    enum : bool { text = arr_text<T>::value, plain = std::is_trivially_copyable<leaf>::value };
+};
+template <class T, unsigned long long... S> struct arr_desc<T, true, S...>
+    : arr_desc<typename arr_is<T>::elem, arr_nests<typename arr_is<T>::elem>::value, S..., sizeof(typename arr_is<T>::elem)> {};
+
+// flags: 1 it is an array; 2 one can be built from elements; 4 it is a view;
+// 8 its last level is text; 16 its leaf is plain data; 32 a const one hands
+// out a pointer its elements can be written through.
+template <class T, bool = arr_is<T>::value> struct arr {           // no array: nothing is built or read
+    enum : unsigned long long { flags = 0 };
+    typedef arr_codes<> codes;
+    typedef void leaf;
+    static int make(void*, const void*, std::size_t) { return 2; }
+    static int data(const void*, std::size_t, arr_in*) { return 2; }
+};
+template <class T> struct arr<T, true> {
+    enum : unsigned long long { flags =
+        1ull | (arr_level<T>::can ? 2ull : 0ull) | (arr_view<T>::value ? 4ull : 0ull) |
+        (arr_desc<T>::text ? 8ull : 0ull) | (arr_desc<T>::plain ? 16ull : 0ull) | (arr_is<T>::writes ? 32ull : 0ull) };
+    typedef typename arr_desc<T>::codes codes;
+    typedef typename arr_desc<T>::leaf leaf;
+    static int make(void* d, const void* p, std::size_t n) { return arr_level<T>::at(d, p, n); }
+    static int data(const void* o, std::size_t level, arr_in* out) { return arr_read<T>::at(o, level, out); }
+};
+// The type a row's line named, with a reference cut.
+template <class T> struct arr_of { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags, class Codes> void arr_facts() {}
+template <unsigned long long N, class Leaf> void arr_leaf() {}
+
+}  // namespace replibuild_force
+
+#define RB_OWN_ARR(...) replibuild_force::arr<replibuild_force::arr_of<__VA_ARGS__>::type>
+#define RB_OWN_ARRAY_ROW(n, ...) \
+    RB_OWN_ROW(n, replibuild_force::arr_of<__VA_ARGS__>::type) \
+    template void replibuild_force::arr_facts<n, 1, RB_OWN_ARR(__VA_ARGS__)::flags, RB_OWN_ARR(__VA_ARGS__)::codes>(); \
+    template void replibuild_force::arr_leaf<n, RB_OWN_ARR(__VA_ARGS__)::leaf>(); \
+    extern "C" { \
+    RB_OWN_EXPORT int replibuild_own_arrmake_##n(void* d, const void* p, std::size_t len) { \
+        RB_OWN_TRY { return RB_OWN_ARR(__VA_ARGS__)::make(d, p, len); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT int replibuild_own_arrdata_##n(const void* o, std::size_t level, replibuild_force::arr_in* out) { \
+        return RB_OWN_ARR(__VA_ARGS__)::data(o, level, out); } }
 """
 
 """
@@ -1118,7 +1429,8 @@ The unit: one `#include` per header, the preamble, and one `RB_OWN_ROW` line
 per row, `RB_OWN_STRING_ROW` for a `string` row (after `STRING_PREAMBLE`,
 which only a unit with one has), `RB_OWN_FN_ROW` for a `function` row (after
 `FN_PREAMBLE`, likewise) and `RB_OWN_VIEW_ROW` for a `view` row (after
-`VIEW_PREAMBLE`, likewise; `row_kind`). Every row is exactly one line, which
+`VIEW_PREAMBLE`, likewise) and `RB_OWN_ARRAY_ROW` for an `array` row (after
+`ARRAY_PREAMBLE`, likewise; `row_kind`). Every row is exactly one line, which
 is how a compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
@@ -1145,11 +1457,15 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, VIEW_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :array, rows)
+        print(io, ARRAY_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
-              kind === :view ? "RB_OWN_VIEW_ROW" : "RB_OWN_ROW"
+              kind === :view ? "RB_OWN_VIEW_ROW" : kind === :array ? "RB_OWN_ARRAY_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
     return String(take!(io))
@@ -1159,7 +1475,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -1206,6 +1522,71 @@ end
 
 # What a `view` row's flags say (`own_view<T>::flags` in `VIEW_PREAMBLE`).
 const VIEW_IS = 0x01     # the row's type is a view of characters a wrapper can build
+
+"""
+    arr_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per `array` row id: `(version, flags, codes)`,
+read off the mangled names of the `replibuild_force::arr_facts<n, version,
+flags, arr_codes<…>>` instantiations it defines (`ARRAY_PREAMBLE`). `codes` is
+empty for a type the compiler says is no array.
+"""
+function arr_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :flags, :codes),Tuple{Int,Int,Vector{Int}}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force9arr_factsIL[a-z](\d+)EL[a-z](\d+)EL[a-z](\d+)ENS_9arr_codesIJ((?:L[a-z]\d+E)*)EEEEEvv\"?\(", line)
+        m === nothing && continue
+        codes = Int[parse(Int, c.captures[1]) for c in eachmatch(r"L[a-z](\d+)E", m.captures[4])]
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), flags = parse(Int, m.captures[3]),
+                                         codes = codes)
+    end
+    return out
+end
+
+"""
+    arr_leaves(ir_path; demangle) -> Dict{Int,String}
+
+The leaf type each `array` row id states, as C++ writes it
+(`Clipper2Lib::Point<long>`): the second argument of the
+`replibuild_force::arr_leaf<n, leaf>` instantiation the compiled unit defines,
+read from the symbol's demangled name. The whole symbol is demangled, never
+the type cut out of it: a mangled name's substitutions count from its start.
+A row whose symbol the demangler cannot read has no entry, and neither has a
+type that is no array (its leaf is `void`).
+"""
+function arr_leaves(ir_path::AbstractString; demangle = Compiler._demangle)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force8arr_leafIL[a-z](\d+)E[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        dm = demangle(String(s.captures[1]))
+        dm === nothing && continue
+        m = match(r"arr_leaf<(.*)>\(\)\s*$"s, String(dm))
+        m === nothing && continue
+        parts = Compiler._split_depth0_commas(String(m.captures[1]))
+        length(parts) >= 2 || continue
+        leaf = String(strip(join(parts[2:end], ", ")))
+        (isempty(leaf) || leaf == "void") && continue
+        out[parse(Int, s.captures[2])] = leaf
+    end
+    return out
+end
+
+# What an `array` row's `flags` say (`arr<T>::flags` in `ARRAY_PREAMBLE`).
+const ARR_IS     = 0x01  # the row's type is a contiguous array
+const ARR_BUILDS = 0x02  # one can be built from elements
+const ARR_VIEW   = 0x04  # it is a view: it owns no elements
+const ARR_TEXT   = 0x08  # its last level is a string that owns its characters
+const ARR_PLAIN  = 0x10  # its leaf is trivially copyable
+const ARR_WRITES = 0x20  # a const one hands out a pointer its elements can be written through
+
+"Why a type the build asked about is no array a Julia vector is taken for (`checked!`)."
+const NOT_AN_ARRAY = "the build's compiler says it is no contiguous array (`data()` of one gives no pointer to " *
+                     "its elements, or it has no `size()`)"
 
 """
     fn_facts(ir_path) -> Dict{Int,NamedTuple}
@@ -1524,12 +1905,20 @@ states about its call (`fn_facts`); one the compiler says is no
 value, and is skipped when the row was written for the two alone. A `view`
 row takes the compiler's answer the same way (`view_facts`): one that is no
 view of characters keeps its three functions when something crosses the type
-by value, and is skipped when the row was written for the builder alone.
+by value, and is skipped when the row was written for the builder alone. So
+does an `array` row (`arr_facts`, `arr_leaves`): what the compiler found is
+kept as `arr` (the convention's version, the flags, the codes, the leaf's
+type); one that is no array keeps its three functions when something crosses
+the type by value and is skipped when the row was written for the two alone,
+and either way the plan's `not_arrays` names it with the reason.
 """
-function checked!(plan::AbstractDict, ir_path::AbstractString)
+function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compiler._demangle)
     stated = facts(ir_path)
     fn_stated = fn_facts(ir_path)
     view_stated = view_facts(ir_path)
+    arr_stated = arr_facts(ir_path)
+    arr_leaf = isempty(arr_stated) ? Dict{Int,String}() : arr_leaves(ir_path; demangle)
+    not_arrays = get!(() -> Dict{String,Any}[], plan, "not_arrays")
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
@@ -1559,6 +1948,19 @@ function checked!(plan::AbstractDict, ir_path::AbstractString)
             elseif get(r, "view_only", false) == true
                 return "its line named no view of characters (built from a `const char*` and a count, " *
                        "read by `data()` and `size()`, trivially copyable)"
+            end
+        end
+        # An `array` row: the compiler says whether the line named a
+        # contiguous array (the name only nominated it), and of what.
+        if row_kind(r) === :array
+            af = get(arr_stated, id, nothing)
+            if af !== nothing && (af.flags & ARR_IS) != 0 && af.version == ARRAY_VERSION &&
+               length(af.codes) >= 4 && af.codes[1] >= 1 && length(af.codes) == af.codes[1] + 3
+                r["arr"] = Dict{String,Any}("version" => af.version, "flags" => af.flags, "codes" => af.codes,
+                                            "leaf" => get(arr_leaf, id, nothing))
+            else
+                push!(not_arrays, Dict{String,Any}("key" => String(get(r, "array_key", r["key"])), "reason" => NOT_AN_ARRAY))
+                get(r, "array_only", false) == true && return NOT_AN_ARRAY
             end
         end
         want = get(r, "bytes", nothing)
@@ -1608,6 +2010,18 @@ the compiler says is a view of characters, with its `size` and `align` and
 `_view_param_plan` reads. A row written for that alone (`view_only`) has no
 entry in `types`: a view is its bytes, and nothing about it is held or ended.
 
+`arrays`, only where there is one: per key (`FunctionGen.array_key`) a type the
+compiler says is a contiguous array, self-contained: the convention's
+`version`, the object's `size` and `align`, `ends`, `copy`, `move` and the
+three functions' names as in `types`, `make_symbol` and `data_symbol`, what
+the flags say (`builds`, `view`, `text`, `plain`, `writes`), `depth` (the
+number of levels), `strides` (the size of an object of each level under the
+first) and `leaf` (`size`, `align`, `kind`, and `type`, its C++ name, or
+`nothing` where the demangler could not read it), which GeneratorCpp's
+`_array_plan` reads. A row written for that alone (`array_only`) has no entry
+in `types`. `not_arrays`, only where there is one: the types the build asked
+about and the compiler said are no array, each with the reason.
+
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
 with. The unit's own debug info can give a type a layout it had none of
@@ -1617,6 +2031,7 @@ its key then changes from its spelling to its table entry.
 function metadata(plan::AbstractDict, structs, record_abi)
     types = Dict{String,Any}()
     views = Dict{String,Any}()
+    arrays = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
@@ -1627,7 +2042,26 @@ function metadata(plan::AbstractDict, structs, record_abi)
                 "size" => Int(r["size"]), "align" => Int(r["align"]),
                 "symbol" => helper("view", id), "from" => String(r["from"]))
         end
-        get(r, "view_only", false) == true && continue
+        arr = get(r, "arr", nothing)
+        if arr isa AbstractDict
+            codes = Int[Int(c) for c in arr["codes"]]
+            depth = codes[1]
+            aflags = Int(arr["flags"])
+            arrays[String(get(r, "array_key", r["key"]))] = Dict{String,Any}(
+                "version" => Int(arr["version"]), "size" => Int(r["size"]), "align" => Int(r["align"]),
+                "ends" => (flags & ENDS) != 0, "copy" => (flags & COPYABLE) != 0, "move" => (flags & MOVABLE) != 0,
+                "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
+                "move_symbol" => helper("move", id),
+                "make_symbol" => helper("arrmake", id), "data_symbol" => helper("arrdata", id),
+                "builds" => (aflags & ARR_BUILDS) != 0, "view" => (aflags & ARR_VIEW) != 0,
+                "text" => (aflags & ARR_TEXT) != 0, "plain" => (aflags & ARR_PLAIN) != 0,
+                "writes" => (aflags & ARR_WRITES) != 0,
+                "depth" => depth, "strides" => codes[2:depth],
+                "leaf" => Dict{String,Any}("size" => codes[depth + 1], "align" => codes[depth + 2],
+                                           "kind" => codes[depth + 3], "type" => get(arr, "leaf", nothing)),
+                "from" => String(r["from"]))
+        end
+        (get(r, "view_only", false) == true || get(r, "array_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
@@ -1668,6 +2102,13 @@ function metadata(plan::AbstractDict, structs, record_abi)
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
     isempty(views) || (out["views"] = views)
+    isempty(arrays) || (out["arrays"] = arrays)
+    not_arrays = Dict{String,Any}[]
+    for n in sort!(Any[n for n in get(plan, "not_arrays", Any[]) if n isa AbstractDict]; by = n -> String(n["key"]))
+        (haskey(arrays, String(n["key"])) || any(m -> m["key"] == n["key"], not_arrays)) && continue
+        push!(not_arrays, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
+    end
+    isempty(not_arrays) || (out["not_arrays"] = not_arrays)
     return out
 end
 

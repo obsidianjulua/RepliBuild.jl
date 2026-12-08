@@ -451,8 +451,9 @@ method is checked before the C++ function runs. Each accepts:
 
 Anything else is a `MethodError`, before any C++ runs: a bare struct where the
 object goes, a Julia function where a function pointer goes, a
-`Vector{Float64}` for a `const int*`, a Julia `Vector` or a `Ref{String}` where
-a `std::vector` or `std::string` goes.
+`Vector{Float64}` for a `const int*`, a `Ref{String}` where a `std::string`
+goes. (A `std::vector` parameter takes a Julia vector: see
+[std::vector](@ref "std::vector").)
 
 A string passed for a `const char*` must not contain a zero byte; one that
 does is an `ArgumentError`. A `std::string` parameter has no such limit. A
@@ -605,9 +606,172 @@ of the library that does: Julia cannot assign one.
 
 A wrapper made by an earlier RepliBuild gets this on a re-wrap.
 
+## std::vector
+
+- A parameter declared `std::vector<T>`, `const std::vector<T>&` or
+  `std::vector<T>&&` takes a Julia vector.
+- A parameter declared `std::vector<T>&`, which the function fills or
+  changes, takes a Julia `Vector`, and what the function left there is in it
+  when the call returns.
+- A function returning `std::vector<T>` or `const std::vector<T>&` returns a
+  Julia `Vector`.
+
+No TOML entry is needed. `T` is plain data: a number, an enum, a pointer, or a
+struct of the library that is plain data. It can also be another vector of
+those, or a `std::string`:
+
+| C++ | Julia |
+|:----|:------|
+| `std::vector<int>` | `Vector{Int32}` |
+| `std::vector<double>` | `Vector{Float64}` |
+| `std::vector<Pt>` (a library struct) | `Vector{Pt}` |
+| `std::vector<std::vector<Pt>>` | `Vector{Vector{Pt}}` |
+| `std::vector<std::string>` | `Vector{String}` |
+
+```julia
+M.vec_sum(Cint[1, 2, 3])                 # 6      (long sum(const std::vector<int>&))
+M.vec_sum([1, 2, 3])                     # 6: a Vector{Int} is converted
+M.vec_sum(1:100)                         # 5050: any vector will do
+M.vec_sum_value([4, 5])                  # 9      (long sum_value(std::vector<int>))
+
+sq = [M.Pt(0, 0), M.Pt(10, 0), M.Pt(10, 10), M.Pt(0, 10)]
+M.vec_twice_area(sq)                     # 200    (long twice_area(const std::vector<Pt>&))
+M.vec_count_points([sq, sq[1:2]])        # 6      (size_t count_points(const std::vector<std::vector<Pt>>&))
+M.vec_total_chars(["ab", "cde"])         # 5      (size_t total_chars(const std::vector<std::string>&))
+
+M.vec_iota(5)                            # Int32[1, 2, 3, 4, 5]        (std::vector<int> iota(int))
+M.vec_square(7)                          # 4-element Vector{Pt}        (std::vector<Pt> square(long))
+M.vec_grid(2, 1)                         # 2-element Vector{Vector{Pt}}
+```
+
+- **The elements are copied, each way.** C++ gets a `std::vector` of its own,
+  built from your elements and destroyed when the call returns. What comes
+  back is a Julia `Vector` holding a copy; the C++ vector is destroyed once it
+  has been read. A change the function makes to a vector it takes by value,
+  by `const&` or by `&&` does not reach yours.
+- **A vector of another element type is converted first**, element by
+  element: `[1, 2, 3]` and `1:3` pass where `std::vector<int>` is taken. An
+  element that does not fit is an error before any C++ runs
+  (`M.vec_sum([2^40])` is an `InexactError`), as for a number.
+- An enum's elements come back as integers, and go in as either.
+
+### A vector the function fills or changes
+
+A parameter declared `std::vector<T>&`, with no `const`, is one the function
+writes. Pass a Julia `Vector`: C++ gets a `std::vector` built from it, and
+when the call returns your vector is resized and overwritten with what the
+function left.
+
+```julia
+v = Cint[9, 9]
+M.vec_append(v, 5)                       # void append(std::vector<int>&, int)
+v                                        # Int32[9, 9, 5]
+M.vec_refill(v, 2)                       # void refill(std::vector<int>&, int): 1..n
+v                                        # Int32[1, 2]
+
+paths = Vector{Vector{M.Pt}}()
+M.vec_split(sq, paths)                   # void split(const std::vector<Pt>&, std::vector<std::vector<Pt>>&)
+length(paths)                            # 4: one path per point
+
+words = ["ab", "cd"]
+M.vec_upper(words)                       # void upper(std::vector<std::string>&)
+words                                    # ["AB", "CD", "DONE"]
+```
+
+- **It is your vector that changes**, the same object, longer or shorter as
+  the function left it. So it has to be a `Vector` (or a `Ref` holding one):
+  a range or a view cannot be resized, and passing one is an `ArgumentError`
+  that says to `collect` it first.
+- **A `Vector` of another element type passes.** Its elements are converted
+  on the way in, and the result is converted back into the vector's own type:
+  `x = [10, 20]; M.vec_append(x, 30)` leaves `x` a `Vector{Int}` holding
+  `[10, 20, 30]`. Where a result does not fit that type
+  (`M.vec_append(UInt8[1], 300)`), the call raises after C++ ran and the
+  vector is left as it was.
+- **If the call throws, your vector is as it was**, whatever the function had
+  already done to its own.
+- **One vector at two parameters the function writes is an `ArgumentError`**,
+  raised before anything runs: C++ would see one vector at both, and the
+  wrapper would hand it two. The same vector at a parameter the function
+  reads and one it writes is fine; the function reads a copy made before the
+  call.
+- A C++ vector passes there too and is written where it is, with no copy:
+  one a `_held` function returned (below), one from `create_std_vector_…()`
+  ([Containers](@ref)), or an address the library gave you. A function that
+  keeps the vector's address for later needs one of these: the vector built
+  from a Julia `Vector` is destroyed when the call returns.
+
+### What is not converted
+
+- `std::vector<bool>`, which C++ packs into bits, and a vector whose elements
+  are not plain data (a class with a destructor or a copy constructor of its
+  own, other than a vector or a string). These stay C++ objects, as before.
+- A pointer to a vector (`std::vector<T>*`).
+
+`wrap` lists the vector types it found and does not convert, with the reason.
+
+### The C++ vector itself
+
+A function that returns a vector by value also comes with the name plus
+`_held`, which returns the C++ object instead of copying it out. Julia holds
+it where C++ built it ([Objects returned by value](@ref)), and it passes
+wherever the vector type is taken, an out-parameter included:
+
+```julia
+h = M.vec_iota_held(4)                   # the std::vector<int> itself
+M.vec_append(h, 40)                      # void append(std::vector<int>&, int): writes into h
+M.vec_sum(h)                             # 50
+```
+
+A function that returns `const std::vector<T>&` hands out a vector the library
+still owns. The wrapper copies its elements into a Julia `Vector` when you
+call; the same name with `_ptr` returns the address of the library's own
+vector, which passes wherever the type is taken:
+
+```julia
+poly = M.vec_shared_poly()               # Poly& shared_poly()
+M.vec_Poly_set(poly, sq)                 # void Poly::set(const std::vector<Pt>&)
+M.vec_Poly_points(poly)                  # 4-element Vector{Pt}   (const std::vector<Pt>& Poly::points() const)
+M.vec_twice_area(M.vec_Poly_points_ptr(poly))    # 200: the library's own vector, not a copy
+```
+
+### Overloads
+
+Where two C++ functions of one name differ only in what their vector holds,
+the Julia vector's element type picks one, and it has to match exactly:
+
+```julia
+M.vec_kind_of(Cint[1, 2])                # int kind_of(const std::vector<int>&)
+M.vec_kind_of([1.0, 2.0])                # int kind_of(const std::vector<double>&)
+M.vec_kind_of(Float32[1])                # ERROR: MethodError
+```
+
+Where one overload takes a vector and another a pointer to the same element
+type (`f(const std::vector<int>&)` beside `f(const int*)`, or
+`f(std::vector<int>&)` beside `f(int*)`), a Julia vector goes to the pointer,
+as it did before wrappers converted vectors. Pass a C++ vector to reach the
+other.
+
+Where one overload reads a vector and another of the same name writes it
+(`int tally(const std::vector<int>&)` beside `int tally(std::vector<int>&)`),
+the wrapper has the second alone. C++ gives a vector that is not `const` to
+that one, and a Julia vector is never `const`:
+
+```julia
+t = Cint[1, 2, 3]
+M.vec_tally(t)                           # 2006: int tally(std::vector<int>&), which appends the sum
+t                                        # Int32[1, 2, 3, 6]
+```
+
+A library built by an earlier RepliBuild gets all of this on a rebuild, not on
+a re-wrap. Code that used the object a vector-returning function gave back now
+gets a `Vector`: use the `_held` name where you need the object.
+
 ## Containers
 
-List the containers you want to create in
+A function that reads a `std::vector` of plain data takes a Julia vector
+([std::vector](@ref "std::vector")). To build a container up in C++ instead,
+and hand it to functions that change it, list it in
 [`[types] templates`](toml.md#C-templates-and-containers). Each gets a
 constructor function, and behaves like a Julia collection:
 
@@ -626,13 +790,15 @@ supported this way.
 
 ### Objects returned by value
 
-A function that returns a `std::vector<int>` by value (or a map, a list, a
-`unique_ptr`, a `shared_ptr`, or a library class with a destructor) returns
-the C++ object itself. Julia holds it where C++ built it, and runs its
-destructor when the object is collected:
+A function that returns a `std::map` by value (or a list, a `unique_ptr`, a
+`shared_ptr`, or a library class with a destructor) returns the C++ object
+itself. Julia holds it where C++ built it, and runs its destructor when the
+object is collected. A `std::vector` of plain data comes back as a Julia
+`Vector` ([std::vector](@ref "std::vector")); the same function with `_held`
+after its name returns the object, which is what the examples here use:
 
 ```julia
-v = M.own_iota(5)            # std::vector<int> iota(int)
+v = M.own_iota_held(5)       # std::vector<int> iota(int), as the C++ object
 M.own_sum(v)                 # long sum(const std::vector<int>&): 10
 M.own_append(v, 7)           # void append(std::vector<int>&, int): writes into v
 M.own_sum(v)                 # 17
@@ -675,7 +841,7 @@ Where a function takes such a type by value, it gets a **copy**, made by the
 type's own copy constructor, and your object stays yours:
 
 ```julia
-v = M.own_iota(100)
+v = M.own_iota_held(100)
 M.own_Shape_keep(shape, v)   # long Shape::keep(std::vector<int>): the library keeps its copy
 M.own_sum(v)                 # 4950: v is untouched
 ```

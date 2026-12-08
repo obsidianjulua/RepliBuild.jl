@@ -1,0 +1,450 @@
+# CxxArrays.jl — a Julia vector where C++ takes or returns an array.
+#
+# A C++ function that takes a `std::vector<T>` wants an object that owns its
+# elements, and one that returns a `std::vector<T>` hands back such an object.
+# Julia's `Vector{T}` is not one: its memory is Julia's. So the elements are
+# COPIED each way, by functions the build compiled into the wrapped library
+# for the type (`Builder/OwnershipUnit.jl`, `ARRAY_PREAMBLE`):
+#
+#     replibuild_own_arrmake_<n>(d, p, len)      construct at d from len elements at p
+#     replibuild_own_arrdata_<n>(o, level, out)  where the elements of the object
+#                                                at o are, and how many
+#
+# The type's own constructor builds it and its own `data()` and `size()` say
+# where the elements are: nothing here reads a `std::vector`'s layout, so
+# libstdc++, libc++ and a library's own array class are the same code.
+#
+# What the build's compiler said about the type is a `Shape`, one per type in a
+# generated wrapper. An array of arrays (`std::vector<std::vector<T>>`) has
+# more than one LEVEL: its elements are handed over as one `In` (a pointer and
+# a count) per inner array, and read back level by level. A level that is a
+# string is a `String` on this side.
+#
+# The Julia type a wrapper names for an array says all of it: `Vector{Cint}`,
+# `Vector{Vector{Point64}}`, `Vector{String}`. Its last element type is the
+# LEAF, plain bits of the size the compiler stated.
+#
+# Generated wrappers name this module. It loads after `CxxObjects`, whose
+# storage (`Owned`) and by-value argument (`Passed`) it uses.
+
+module CxxArrays
+
+import Libdl
+import ..CxxObjects
+import ..CxxObjects: Kind, Owned, Passed
+import ..JITManager
+
+"""
+The convention of the two functions a `Shape` names (`OwnershipUnit.ARRAY_VERSION`,
+which is this number): what `arrmake` and `arrdata` take, and what a level of
+arrays is handed over as (`In`).
+"""
+const CONVENTION = 1
+
+"The conventions this runtime serves. A wrapper is generated only for metadata of one of them (`GeneratorCpp._array_plan`)."
+const SERVED = 1:1
+
+"What a level's elements are handed over as, and given back as: where they are and how many (`arr_in` in the unit)."
+struct In
+    p::Ptr{Cvoid}
+    n::Csize_t
+end
+
+"""
+    Shape(kind, version, depth, strides, text, leaf_size, make_symbol, data_symbol, library)
+
+One array type of a wrapped library, as the build's compiler described it (the
+metadata's `ownership`, `arrays`): its ownership `kind` (size, and the function
+that ends one), how many levels of arrays it is (`depth`), the size of an
+object of each level under the first (`strides`), whether its last level is a
+string (`text`), the size of a leaf, and the two functions the build compiled
+for it. Their addresses are found in `library` at first use (`resolve!`),
+never when the wrapper is written or precompiled.
+"""
+mutable struct Shape
+    const kind::Kind
+    const version::Int
+    const depth::Int
+    const strides::Vector{Int}
+    const text::Bool
+    const leaf_size::Int
+    const make_symbol::String
+    const data_symbol::String
+    const library::String
+    maker::Ptr{Cvoid}
+    reader::Ptr{Cvoid}
+    process::UInt
+    Shape(kind::Kind, version, depth, strides, text, leaf_size, make_symbol, data_symbol, library) =
+        new(kind, Int(version), Int(depth), Int[Int(s) for s in strides], Bool(text), Int(leaf_size),
+            String(make_symbol), String(data_symbol), String(library), C_NULL, C_NULL, UInt(0))
+end
+
+const _LOCK = ReentrantLock()
+
+"""
+    resolve!(shape) -> shape
+
+Find `shape`'s two functions, and its kind's three, in its library, once per
+process. A library built before the wrapper asked for them is an error that
+says to build again.
+"""
+function resolve!(s::Shape)
+    s.process == CxxObjects._PROCESS[] && return s
+    lock(_LOCK) do
+        s.process == CxxObjects._PROCESS[] && return
+        CxxObjects.resolve!(s.kind, s.library)
+        handle = Libdl.dlopen(s.library)
+        find(sym) = begin
+            p = Libdl.dlsym(handle, Symbol(sym); throw_error = false)
+            p === nothing && error("RepliBuild: `$(s.library)` has no `$sym`, the function its wrapper builds or reads a " *
+                                   "C++ `$(s.kind.name)` with. The wrapper and the library are not from the same " *
+                                   "build: run RepliBuild.build and RepliBuild.wrap again.")
+            Ptr{Cvoid}(p)
+        end
+        s.maker = find(s.make_symbol)
+        s.reader = find(s.data_symbol)
+        s.process = CxxObjects._PROCESS[]
+    end
+    return s
+end
+
+# ── The Julia type of an array ───────────────────────────────────────────────
+
+# A level: an array of what follows, or a string.
+_is_level(::Type{<:Vector}) = true
+_is_level(::Type{String}) = true
+_is_level(::Type) = false
+
+_depth(::Type{Vector{E}}) where {E} = _is_level(E) ? 1 + _depth(E) : 1
+_depth(::Type{String}) = 1
+_leaf(::Type{Vector{E}}) where {E} = _is_level(E) ? _leaf(E) : E
+_leaf(::Type{String}) = UInt8
+_ends_in_text(::Type{Vector{E}}) where {E} = _is_level(E) && _ends_in_text(E)
+_ends_in_text(::Type{String}) = true
+
+@noinline _refuse_shape(@nospecialize(J), s::Shape) =
+    error("RepliBuild: the wrapper passes a C++ `$(s.kind.name)` as `$J`, and the library says it is $(s.depth) " *
+          "level(s) of arrays over $(s.text ? "text" : "elements of $(s.leaf_size) byte(s)"). The wrapper and the " *
+          "library are not from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+
+# `J` is what `shape` describes: as many levels, a leaf of plain bits of the
+# size the compiler stated, text where it said text.
+function _checked(::Type{J}, s::Shape) where {J}
+    L = _leaf(J)
+    (_depth(J) == s.depth && isbitstype(L) && sizeof(L) == s.leaf_size && _ends_in_text(J) == s.text &&
+     length(s.strides) == s.depth - 1) || _refuse_shape(J, s)
+    return resolve!(s)
+end
+
+# ── A Julia vector given where C++ takes an array ────────────────────────────
+
+"""
+    is_object(x) -> Bool
+
+Whether the `AbstractVector` `x` is itself a C++ object, passed as it is and
+never copied element by element: the STL wrapper's `CppVector`, which is a
+`std::vector`. Any other `AbstractVector` is elements.
+"""
+is_object(x) = false
+
+_elements(x) = x isa AbstractVector && !is_object(x)
+
+@noinline _refuse_elements(@nospecialize(J), @nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given where C++ takes an array whose elements are passed as `$J`: " *
+                        (J === String ? "a string goes there." : "a vector goes there.")))
+
+@noinline _build_failed(s::Shape, rc, n) =
+    error(rc == 1 ? "building a C++ `$(s.kind.name)` from $n element(s) threw a C++ exception (out of memory, or more " *
+                    "elements than the type holds); nothing was built and the function was not called." :
+                    "a C++ `$(s.kind.name)` was not built from $n element(s) (status $rc): the type's constructor did " *
+                    "not make an array of them. Nothing was built and the function was not called.")
+
+# One element as the leaf type `E`: what `convert` gives, so an integer that
+# does not fit is an `InexactError` as it is for a scalar parameter. An
+# enumerator is its integer, as a scalar parameter takes one.
+_element(::Type{E}, e) where {E} = convert(E, e)::E
+_element(::Type{E}, e::Base.Enum) where {E<:Integer} = E(e)::E
+
+function _converted(::Type{E}, x) where {E}
+    v = Vector{E}(undef, length(x))
+    i = 0
+    for e in x
+        i += 1
+        @inbounds v[i] = _element(E, e)
+    end
+    return v
+end
+
+# What the builder is given for `x`, as elements of `J`: where they are and
+# how many. Everything the pointer leads to is pushed to `keep`, which the
+# caller preserves across the call. A leaf vector of the right element type is
+# passed where it is; any other is converted first, element by element
+# (`_element`: an element that does not fit is the conversion's error).
+function _lower!(keep::Vector{Any}, ::Type{Vector{E}}, x) where {E}
+    x isa AbstractVector || _refuse_elements(Vector{E}, x)
+    if _is_level(E)
+        n = length(x)
+        ins = Vector{In}(undef, n)
+        i = 0
+        for xi in x
+            i += 1
+            (p, m) = _lower!(keep, E, xi)
+            @inbounds ins[i] = In(p, m)
+        end
+        push!(keep, ins)
+        return (Ptr{Cvoid}(pointer(ins)), n)
+    end
+    v = x isa Vector{E} ? x : _converted(E, x)
+    push!(keep, v)
+    return (Ptr{Cvoid}(pointer(v)), length(v))
+end
+function _lower!(keep::Vector{Any}, ::Type{String}, x)
+    x isa AbstractString || _refuse_elements(String, x)
+    s = x isa String ? x : String(x)::String
+    push!(keep, s)
+    return (Ptr{Cvoid}(pointer(s)), sizeof(s))
+end
+
+# The C++ object built from the Julia vector `x`, in storage of its own.
+# `CxxObjects.settle!` ends it after the call. It is born like any object
+# Julia holds, so that one a wrapper never settles (an argument after it was
+# refused before the call was made) is ended when Julia collects it.
+function _built(::Type{J}, ::Type{T}, s::Shape, x) where {J,T}
+    _checked(J, s)
+    keep = Any[]
+    (p, n) = _lower!(keep, J, x)
+    o = CxxObjects.slot(T, s.kind, s.library)
+    rc = GC.@preserve keep o ccall(s.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), pointer_from_objref(o), p, n)
+    rc == 0 || _build_failed(s, rc, n)
+    CxxObjects.born!(o)
+    return Passed{T}(pointer_from_objref(o), o, o, nothing)
+end
+
+"""
+    array_arg(J, T, shape, P, by_value, x) -> CxxObjects.Passed{T}
+
+What a wrapper passes where C++ takes an array by value, by `const&` or by
+`&&`, for the Julia argument `x`:
+
+  * a Julia vector (any `AbstractVector` that is not itself a C++ object,
+    `is_object`; or a `Ref` of one): a C++ object of `shape`, built by the
+    function the build compiled for the type from a copy of `x`'s elements.
+    C++ owns its storage, so the copy is the point; `CxxObjects.settle!` ends
+    it after the call. `J` is the Julia type the elements are passed as
+    (`Vector{Cint}`, `Vector{Vector{Point64}}`, `Vector{String}`): a vector of
+    another element type is converted to it first, and an element that does
+    not fit is the conversion's error, before any C++ runs;
+  * anything else, as the position took it before: by value what
+    `CxxObjects.byvalue` takes (an object Julia holds, which C++ copies; a
+    `CppVector`; a pointer), by reference what `JITManager.pointer_arg(P, x)`
+    takes.
+
+`T` is the Julia type the object's bytes have (`NTuple{24, UInt8}`).
+"""
+function array_arg(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, by_value::Bool, x) where {J,T,P}
+    _elements(x) && return _built(J, T, s, x)
+    (x isa Base.RefValue && _elements(x[])) && return _built(J, T, s, x[])
+    by_value && return CxxObjects.byvalue(T, s.kind, s.library, x)
+    a = JITManager.pointer_arg(P, x)
+    return Passed{T}(a.ptr, a.keep, nothing, nothing)
+end
+
+# ── A Julia vector the library writes: an out-parameter ──────────────────────
+#
+# A function that takes `std::vector<T>&` reads the caller's vector, changes
+# it, or fills it. C++ gets a vector of its own built from the Julia vector's
+# elements; when the call has returned, what C++ left in it is written back:
+# the Julia vector is resized and overwritten. A call that throws writes
+# nothing back.
+
+"""
+    InOut{T,J}
+
+One argument for an out-parameter (a reference to an array that is not
+`const`): `ptr`, what the call is given; `keep`, what holds the storage behind
+it; `temp`, the C++ object built from the caller's Julia vector, which
+`settle!` ends after the call; `target`, that Julia vector, which `written!`
+overwrites with what the call left in `temp` (`nothing` where the caller
+passed a C++ object, which the library wrote in place); and the array's
+`shape`. `J` is the Julia type the elements cross as.
+"""
+struct InOut{T,J}
+    ptr::Ptr{Cvoid}
+    keep::Any
+    temp::Union{Nothing,Owned{T}}
+    target::Union{Nothing,Vector}
+    shape::Shape
+end
+
+@noinline _refuse_out(@nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given where C++ takes an array it writes (a reference that is not " *
+                        "`const`). What the function leaves there is written back into the Julia vector, which has " *
+                        "to be a `Vector`: one Julia can resize. Pass `collect(x)` and read the result from that."))
+
+"""
+    array_inout(J, T, shape, P, x) -> InOut{T,J}
+
+What a wrapper passes where C++ takes an array by a reference that is not
+`const`, for the Julia argument `x`:
+
+  * a `Vector` (or a `Ref` of one): a C++ object of `shape` built from a copy
+    of its elements, as `array_arg` builds one. After the call `written!`
+    overwrites the `Vector` with what the function left, and `settle!` ends
+    the C++ object;
+  * any other vector of elements (a range, a view, a `Tuple` is none) is an
+    `ArgumentError`: the result could not be written back into it;
+  * anything else, as the position took it before (`JITManager.pointer_arg(P,
+    x)`: an object Julia holds, a `CppVector`, a pointer): the library writes
+    that object where it is, and nothing is copied.
+"""
+function array_inout(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, x) where {J,T,P}
+    x isa Vector && return _inout(J, T, s, x)
+    (x isa Base.RefValue && x[] isa Vector) && return _inout(J, T, s, x[])
+    (_elements(x) || (x isa Base.RefValue && _elements(x[]))) && _refuse_out(x isa Base.RefValue ? x[] : x)
+    a = JITManager.pointer_arg(P, x)
+    return InOut{T,J}(a.ptr, a.keep, nothing, nothing, s)
+end
+function _inout(::Type{J}, ::Type{T}, s::Shape, x::Vector) where {J,T}
+    b = _built(J, T, s, x)
+    return InOut{T,J}(b.ptr, b.keep, b.temp, x, s)
+end
+
+"""
+    written!(a::InOut, result) -> result
+
+The call has returned: overwrite the caller's Julia vector with what the
+function left in the C++ one, and pass the call's `result` on. A wrapper
+writes `written!(a, <the call>)`, so this runs only when the call returned; a
+call that throws leaves the Julia vector as it was.
+
+The vector is resized to what C++ holds. A vector of the elements' own type is
+written directly; one of another element type gets each element converted to
+its own (`convert`), and when one does not convert, that error is raised with
+the vector untouched, after the C++ function has run.
+"""
+function written!(a::InOut{T,J}, result) where {T,J}
+    x = a.target
+    x === nothing && return result
+    GC.@preserve a _write_back!(x, J, a.shape, a.ptr)
+    return result
+end
+
+# A leaf vector of the elements' own type: resized, and the elements copied in.
+function _write_back!(x::Vector{E}, ::Type{Vector{E}}, s::Shape, p::Ptr{Cvoid}) where {E}
+    if _is_level(E)
+        new = read(Vector{E}, s, p)
+        resize!(x, length(new))
+        copyto!(x, new)
+        return x
+    end
+    _checked(Vector{E}, s)
+    d = _at(s, p, 0, Ref(In(C_NULL, 0)))
+    n = Int(d.n)
+    resize!(x, n)
+    n > 0 && GC.@preserve x unsafe_copyto!(pointer(x), Ptr{E}(d.p), n)
+    return x
+end
+# Any other `Vector`: the result converted to its type first, so that an
+# element that does not convert leaves it untouched.
+function _write_back!(x::Vector, ::Type{J}, s::Shape, p::Ptr{Cvoid}) where {J}
+    new = convert(typeof(x), read(J, s, p))::typeof(x)
+    resize!(x, length(new))
+    copyto!(x, new)
+    return x
+end
+
+"""
+    settle!(a::InOut) -> nothing
+
+After the call, whether it returned or threw: end the C++ object built for it.
+Nothing for an object the caller passed.
+"""
+settle!(a::InOut) = (a.temp === nothing || CxxObjects.release!(a.temp); nothing)
+
+_out_target(x) = x isa Vector ? x : (x isa Base.RefValue && x[] isa Vector) ? x[] : nothing
+
+"""
+    distinct_outputs(xs...) -> nothing
+
+Refuse one Julia `Vector` given at two out-parameters of one call. C++ would
+see one object at both; a wrapper builds two, and which result the Julia
+vector ended with would be the wrapper's choice. An `ArgumentError`, before
+anything is built. (The same vector at a `const&` and at an out-parameter is
+fine: the function reads a copy made before the call.)
+"""
+function distinct_outputs(xs...)
+    for i in 1:length(xs), j in i+1:length(xs)
+        (a, b) = (_out_target(xs[i]), _out_target(xs[j]))
+        (a !== nothing && a === b) &&
+            throw(ArgumentError("one Julia vector was given at two parameters the function writes. C++ would see one " *
+                                "object at both and a wrapper passes two copies, so the result would be whichever " *
+                                "was written back last. Pass two vectors, or one C++ object (from a `_held` function) " *
+                                "where one object is meant."))
+    end
+    return nothing
+end
+
+# ── A Julia vector read from a C++ array ─────────────────────────────────────
+
+@noinline _read_failed(s::Shape, rc, level) =
+    error("RepliBuild: `$(s.data_symbol)` gave no elements for a C++ `$(s.kind.name)` at level $level (status $rc). " *
+          "The wrapper and the library are not from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+
+@inline function _at(s::Shape, obj::Ptr{Cvoid}, level::Int, out::Base.RefValue{In})
+    rc = ccall(s.reader, Cint, (Ptr{Cvoid}, Csize_t, Ptr{In}), obj, level, out)
+    rc == 0 || _read_failed(s, rc, level)
+    return out[]
+end
+
+function _read(::Type{Vector{E}}, s::Shape, obj::Ptr{Cvoid}, level::Int, out::Base.RefValue{In}) where {E}
+    d = _at(s, obj, level, out)
+    n = Int(d.n)
+    v = Vector{E}(undef, n)
+    if _is_level(E)
+        stride = s.strides[level + 1]
+        for i in 1:n
+            @inbounds v[i] = _read(E, s, d.p + (i - 1) * stride, level + 1, out)
+        end
+    elseif n > 0
+        GC.@preserve v unsafe_copyto!(pointer(v), Ptr{E}(d.p), n)
+    end
+    return v
+end
+function _read(::Type{String}, s::Shape, obj::Ptr{Cvoid}, level::Int, out::Base.RefValue{In})
+    d = _at(s, obj, level, out)
+    return d.n == 0 ? "" : unsafe_string(Ptr{UInt8}(d.p), d.n)
+end
+
+"""
+    read(J, shape, p) -> J
+
+The elements of the C++ array at `p`, copied into the Julia value `J` names
+(`Vector{Cint}`, `Vector{Vector{Point64}}`, `Vector{String}`): where they are
+and how many is asked of the object, level by level, through the function the
+build compiled for the type. The object is left as it is; the copy is Julia's,
+and no later change to the object reaches it.
+"""
+function read(::Type{J}, s::Shape, p::Ptr) where {J}
+    p == C_NULL && throw(ArgumentError("a null pointer was given where a C++ `$(s.kind.name)` is read."))
+    _checked(J, s)
+    return _read(J, s, Ptr{Cvoid}(p), 0, Ref(In(C_NULL, 0)))
+end
+
+"""
+    take!(J, shape, slot) -> J
+
+The end of a wrapper call returning an array by value: the C++ object is in
+`slot` (`CxxObjects.slot`), where the callee built it. Its elements are copied
+into a `J`, and its destructor runs, even when the read throws. The Julia
+value is all that outlives the call.
+"""
+function take!(::Type{J}, s::Shape, o::Owned) where {J}
+    CxxObjects.live!(o)
+    try
+        return GC.@preserve o read(J, s, Ptr{Cvoid}(pointer_from_objref(o)))
+    finally
+        CxxObjects.release!(o)
+    end
+end
+
+end # module CxxArrays

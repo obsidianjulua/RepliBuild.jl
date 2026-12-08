@@ -48,10 +48,13 @@ M.own_Shape_Shape(SHAPE)
 # ── What comes back ──────────────────────────────────────────────────────────
 
 # A type that has to be ended is the object, held where C++ built it; a type
-# with nothing to end is the plain value it was.
+# with nothing to end is the plain value it was. A `std::vector` of plain
+# data comes back as a Julia vector (test_vectors_live.jl), and as the object
+# under the name with `_held`, which is what this probe holds.
 probe("returns_are_held_or_plain") do p
-    v = M.own_iota(4)
+    v = M.own_iota_held(4)
     check(p, "a vector", held(v, 0), true)
+    check(p, "the same function without `_held`", M.own_iota(4), Cint[0, 1, 2, 3])
     check(p, "a map", held(M.own_Shape_index(SHAPE, 3), 1), true)
     check(p, "a list", held(chain(SHAPE, 3), 2), true)
     check(p, "a unique_ptr", held(M.own_Shape_boxed(SHAPE, 1), 3), true)
@@ -69,14 +72,14 @@ collect_all()
 # point into themselves: moved by their bytes, the last key was found wrong and
 # a walk to the end did not stop.
 probe("held_objects_read_right") do p
-    check(p, "sum of a vector", M.own_sum(M.own_iota(100)), 4950)
+    check(p, "sum of a vector", M.own_sum(M.own_iota_held(100)), 4950)
     check(p, "the last key of a map", M.own_map_last(M.own_Shape_index(SHAPE, 40)), 40)
     check(p, "a walk to the end of a list", M.own_list_sum(chain(SHAPE, 100)), 5050)
     check(p, "an empty list", M.own_list_sum(chain(SHAPE, 0)), 0)
     check(p, "a class through its own method", M.own_Tracked_value(M.own_Shape_tracked(SHAPE, 17)), 17)
     check(p, "a unique_ptr by reference", M.own_boxed_value(M.own_Shape_boxed(SHAPE, 23)), 23)
     # `Ref(x)`, the manual's way while a container was its bytes, still passes the object.
-    v = M.own_iota(10)
+    v = M.own_iota_held(10)
     check(p, "Ref of a vector", M.own_sum(Ref(v)), 45)
     check(p, "Ref of a unique_ptr", M.own_boxed_value(Ref(M.own_Shape_boxed(SHAPE, 24))), 24)
     check(p, "Ref of a class", M.own_peek(Ref(M.own_Shape_tracked(SHAPE, 25))), 25)
@@ -85,7 +88,7 @@ collect_all()
 
 # A reference is to the caller's object: the library writes through it.
 probe("a_reference_is_the_callers_object") do p
-    v = M.own_iota(3)                                   # 0 1 2
+    v = M.own_iota_held(3)                                   # 0 1 2
     M.own_append(v, 10)
     M.own_append(v, 20)
     check(p, "after two appends", M.own_sum(v), 33)
@@ -99,7 +102,7 @@ collect_all()
 probe("overloads_take_their_own_object") do p
     check(p, "methods of peek", length(methods(M.own_peek)), 2)
     check(p, "peek(Tracked)", M.own_peek(M.own_Shape_tracked(SHAPE, 31)), 31)
-    check(p, "peek(vector)", M.own_peek(M.own_iota(7)), 7)
+    check(p, "peek(vector)", M.own_peek(M.own_iota_held(7)), 7)
 end
 collect_all()
 
@@ -145,7 +148,7 @@ end
 # C++ copies where it can: the call gets its own copy and the caller keeps
 # the object, even when the callee moves out of what it was given.
 probe("by_value_is_a_copy") do p
-    v = M.own_iota(100)
+    v = M.own_iota_held(100)
     check(p, "take reads it", M.own_Shape_take(SHAPE, v), 4950)
     check(p, "keep moves out of its copy", M.own_Shape_keep(SHAPE, v), 100)
     check(p, "what the library kept", M.own_Shape_kept(SHAPE), 4950)
@@ -193,7 +196,7 @@ collect_all()
 
 # `move(x)` gives the object where a copy would have been made.
 probe("move_gives_the_object") do p
-    v = M.own_iota(100)
+    v = M.own_iota_held(100)
     check(p, "keep(move(v))", M.own_Shape_keep(SHAPE, RepliBuild.move(v)), 100)
     check(p, "what the library kept", M.own_Shape_kept(SHAPE), 4950)
     check(p, "isalive", RepliBuild.isalive(v), false)
@@ -208,7 +211,7 @@ collect_all()
 
 # A call that throws still ends what it was given, as C++ unwinds a by-value argument.
 probe("a_throw_settles_the_argument") do p
-    v = M.own_iota(5)
+    v = M.own_iota_held(5)
     e = raised(() -> M.own_Shape_fail(SHAPE, v))
     check(p, "the C++ exception", e !== nothing && occursin("refused 5", sprint(showerror, e)), true)
     check(p, "the caller's vector is whole", M.own_sum(v), 10)
@@ -223,10 +226,10 @@ probe("another_type_is_refused") do p
     argerr(p, "a list where a vector is taken", () -> M.own_Shape_take(SHAPE, chain(SHAPE, 3)), "by value")
     e = raised(() -> M.own_Shape_take(SHAPE, 3))
     check(p, "an integer", e isa MethodError, true)
-    e = raised(() -> M.own_Shape_see(SHAPE, M.own_iota(3)))
+    e = raised(() -> M.own_Shape_see(SHAPE, M.own_iota_held(3)))
     check(p, "a vector where a class is taken", e isa MethodError, true)
     # The plain bytes, and a pointer to an object, still pass: a copy is made from them.
-    v = M.own_iota(10)
+    v = M.own_iota_held(10)
     check(p, "the bytes", M.own_Shape_take(SHAPE, v[]), 45)
     check(p, "a pointer", GC.@preserve(v, M.own_Shape_take(SHAPE, RepliBuild.CxxObjects.address(v))), 45)
     check(p, "the caller's vector is whole", M.own_sum(v), 45)

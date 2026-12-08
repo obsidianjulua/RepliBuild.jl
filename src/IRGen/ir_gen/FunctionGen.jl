@@ -838,6 +838,48 @@ function text_view_key(c_type::AbstractString, structs, record_abi)
 end
 
 """
+    array_key(c_type) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its `arrays`)
+where it MAY be an array a Julia vector is taken for, and read into: `c_type`
+names it by value or by one reference (`&`, `&&`), and the key is its spelling
+with that reference and the cv-qualifiers cut, which is what `owned_key`
+answers for the same type taken by value. `nothing` for anything else, a
+pointer to one included.
+
+This only NOMINATES, by the name: a `vector<…>`. A library may have a
+`vector<…>` template of its own, `std::vector<bool>` is no array of `bool`s,
+and a vector of what is not plain data is none a Julia vector's memory can be
+copied into. Whether the type IS a contiguous array, what its elements are and
+whether one can be built from them is the build's compiler's answer
+(`OwnershipUnit.ARRAY_PREAMBLE`: `data()` gives a pointer to objects, `size()`
+a count, the last level's elements are trivially copyable), so a caller acts
+on the `arrays` entry filed under this key, never on the key alone. The build
+asks it which types to put to the compiler and GeneratorCpp which positions
+take and return a Julia vector (`_array_plan`), so the two agree.
+"""
+function array_key(c_type::AbstractString)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    any(c -> startswith(c, "vector<"), _scope_suffixes(t)) || return nothing
+    return String(t)
+end
+
+"""
+    array_position(c_type) -> Symbol
+
+How `c_type`, which names an array (`array_key`), takes or returns it:
+`:value`, `:const_ref`, `:rvalue_ref`, or `:ref` (a reference the function may
+write through). The first three are where a wrapper builds one from a Julia
+vector for the length of the call; a `:value` or `:const_ref` return is read
+into one.
+"""
+array_position(c_type::AbstractString)::Symbol = std_function_position(c_type)
+
+"""
     std_function_key(c_type) -> Union{Nothing,String}
 
 The name a `std::function` type is filed under in the metadata's `ownership`

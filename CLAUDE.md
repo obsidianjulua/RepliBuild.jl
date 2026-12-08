@@ -2569,6 +2569,157 @@ the test named when you touch the area.
   an array), a wide string, a layout `StdStrings` does not decode. Metadata
   with `string_layout` gets this on a re-wrap, and a caller that used the
   returned address now has a `String`.
+- **An array is known by what it has, and its elements are copied by the
+  build's functions** (2026-12-07, `CxxArrays`, `OwnershipUnit.ARRAY_PREAMBLE`).
+  A `std::vector` of plain data taken by value, by `const&` or by `&&` takes a
+  Julia vector; one taken by a reference that is not `const` takes a Julia
+  `Vector` and is written back into it; one returned by value or by `const&`
+  is a Julia `Vector`.
+  - **A name only nominates.** `FunctionGen.array_key` picks a `vector<…>` by
+    its name in those positions (a library may have a `vector` of its own);
+    `OwnershipUnit.plan` nominates a parameter by value or by any reference,
+    so a type a library names only where it writes one has its row.
+    Step 4d gives each an `array` row, and the compiler states in an
+    instantiation's name (`arr_facts`, `arr_leaf`) whether the type is a
+    contiguous array (`data()` of a const one gives a pointer to objects,
+    `size()` a count), how many LEVELS of arrays it is (an element that is
+    itself such an array and not trivially copyable is one more:
+    `std::vector<std::vector<T>>`, `std::vector<std::string>`), the size of an
+    object of each level, the last level's element (the LEAF: size, alignment,
+    kind, and its type), whether the leaf is trivially copyable, whether the
+    last level is text, and whether one can be built. Only then is it in the
+    metadata's `ownership.arrays`; a type the compiler refused is in
+    `not_arrays`. `std::vector<bool>` has no `data()` and is refused there,
+    never by its name. A caller acts on the `arrays` entry (`_array_plan`),
+    never on the key.
+  - **Two functions per row, and no layout read anywhere.**
+    `replibuild_own_arrmake_<n>(d, p, len)` builds one from elements: the last
+    level by the type's own constructor from a pointer and a count or from two
+    pointers, a level of arrays as that many default elements each then
+    move-assigned, the elements of such a level handed over as one `arr_in`
+    (pointer, count) each. `replibuild_own_arrdata_<n>(o, level, out)` gives
+    where the elements of the object at `o` are and how many, at any level.
+    **A constructor is believed only as far as the object confirms it**: after
+    building, `size()` is asked, and an object that does not hold what it was
+    given is ended and refused (status 2).
+  - **`OwnershipUnit.ARRAY_VERSION` and `CxxArrays.CONVENTION` are one
+    number**: what the two functions take, what `arr_in` is, what the flags and
+    codes mean. Metadata of a version outside `CxxArrays.SERVED` is refused at
+    wrap, by name (`_array_plan`), never at load.
+  - **The Julia type at a call site says the shape** (`Vector{Int32}`,
+    `Vector{Vector{Point64}}`, `Vector{String}`), and the constant
+    (`_RB_ARR_<id>`, a `CxxArrays.Shape`) names no wrapper type, so it sits
+    with the ownership kinds ahead of the structs. `_array_shape_chunk` is
+    derived from the final text and must be seen by `_ownership_kind_chunk`,
+    whose kinds it names.
+  - **A class leaf is a struct of this module of the compiler's size**
+    (`_array_leaf_struct`): found by the leaf's C++ name, emitted as a plain
+    struct (`_value_struct`), DWARF size equal to the size the compiler
+    stated. Anything else is described and not carried, with the reason in a
+    `wrap:` line (`array_refusals`).
+  - **The elements are copied each way**: C++ owns its storage. A parameter is
+    built before the call (`CxxArrays.array_arg`, into storage that is born
+    there, `_built`: a later argument that throws while it is being prepared
+    leaves the collector to end it) and ended in the `finally`
+    (`CxxObjects.settle!`); a by-value
+    return is built in the caller's buffer, read and ended
+    (`CxxArrays.take!`); a `const&` return is read where the library keeps it
+    (`CxxArrays.read`). A leaf vector of the right element type is passed
+    where it is; any other is converted element by element (`_element`: an
+    integer that does not fit is an `InexactError`, an enumerator is its
+    integer). **`CxxArrays.is_object` says which `AbstractVector` is a C++
+    object and not elements**: `CppVector` is one. A new wrapper type that is
+    an `AbstractVector` over a C++ handle defines it, or its elements are
+    copied into a temporary.
+  - **What the position took still passes** (`array_arg`'s last two arms): by
+    value what `CxxObjects.byvalue` takes, by reference what
+    `JITManager.pointer_arg` takes with the position's own declared type.
+  - **One spelling for the signature**: `_array_param_spelling` where no
+    overload set disagrees (what it was, mostly `::Any`), `_array_strict`
+    where one does (a vector of exactly the element type, a pointer, the held
+    forms by size), in the loop and in `_integer_width_overloads`' prediction
+    through its `array_param` predicate. So `f(std::vector<int>)` and
+    `f(std::vector<double>)` are two methods told apart by `eltype`.
+  - **An array takes no Julia vector where another overload of the name takes
+    a vector of the same elements at that position as something else**
+    (`_array_overload_positions`: a pointer to them, whose strict spelling
+    names `AbstractVector{T}`; another array TYPE of one Julia vector type,
+    compared through `_concrete_sig_type`). The vector goes to the pointer, as
+    it did. The rule for text (`_text_overload_positions`), for the same
+    reason. **The same array type at one position of two overloads is no
+    disagreement**: clipper2's `Execute(…, Paths64&)` beside `Execute(…,
+    PolyTree64&, Paths64&)`, and both take a Julia vector there. Flagged, as
+    first written, they took none.
+  - **An out-parameter is copied in, called, and copied back** (John,
+    2026-12-07: "Have it continue with its recommendation.";
+    `CxxArrays.array_inout`, `written!`, `settle!`, the body's `_rb_o<i>`).
+    A non-`const` `std::vector<T>&` is built from the caller's `Vector`, and
+    after the call the caller's own vector is resized and overwritten
+    (`_write_back!`).
+    - `written!` wraps the call's value, so it runs only when the call
+      returned: a call that throws writes nothing back, and `settle!` in the
+      `finally` ends the temporary either way.
+    - Only a `Vector`, or a `Ref` of one, is written back. A range or a view
+      is an `ArgumentError` saying to `collect` (`_refuse_out`): it cannot be
+      resized. A `Vector` of another element type has the result converted to
+      its own type FIRST, so a result that does not fit raises with the vector
+      untouched.
+    - One Julia vector at two such positions of one call is an
+      `ArgumentError` before anything is built (`distinct_outputs`, the
+      body's first statement, written only where a function has two): C++
+      would see one object and the wrapper would pass two copies. The same
+      vector at a `const&` and at an out position is allowed, and the function
+      reads the copy made before the call.
+    - What the position took still passes and is not copied (`array_inout`'s
+      last arm: `pointer_arg` with the position's declared type).
+    - **Where the function also returns an object built in the caller's
+      buffer, the return is made a Julia value before the write-back**
+      (`_placed_return`: the call and the `born!`, `take!` or `take_string!`
+      are one expression, the argument of `written!`, inside the `try`).
+      Written back first, a result that did not fit the caller's vector
+      raised with the returned object never ended: 1063 bytes a call on the
+      fixture's `widen`, measured with glibc's `mallinfo2`, which the probe
+      now reads. A body with nothing written keeps its two statements, so no
+      other wrapper's text moves. Anything else that can raise between the
+      call and the return's `born!` has the same hole: `CxxFunctions.checked`
+      (a kept Julia error) is in that position, by reading, and is not
+      changed here.
+  - **A function that reads a vector is not emitted beside its twin that
+    writes it** (`_array_const_shadowed`: `f(const std::vector<T>&)` beside
+    `f(std::vector<T>&)`, every other parameter equal). Both are one Julia
+    signature; C++ gives a vector that is not `const` to the second, and a
+    Julia vector is never `const`. The `T&&` rule's shape (`_rvalue_shadowed`),
+    with a `wrap:` line counting them.
+  - **The return type changed, and the object stays reachable**: a by-value
+    return also has `<name>_held` (the old body: the `Owned` object), a
+    `const&` return `<name>_ptr`, neither where the library has a function of
+    that name (`library_function_names`).
+  - A function with such a parameter or return takes its thunk even when
+    `noexcept`, like one taking a `std::string`.
+  - `ARRAY_PREAMBLE` is its own block, written only into a unit with an array
+    row, and includes `<cstddef>` alone. **An array row's line leaves
+    `<memory>` out** where a container's own header is among its headers (the
+    header defines the allocator the name spells): under `-fstandalone-debug`
+    `<memory>` brought `_Lock_policy` and its enumerators into the wrapper.
+  - Not changed: a pointer to a vector, and a `std::vector<bool>&`, take what
+    they took.
+  - **The two functions are the design, not a way around the dialect.** The
+    constructor from elements is an inline template member: a library has it
+    only where one of its files instantiated it, and exports it only by its
+    visibility. An op that built the temporary in the thunk would call the
+    same compiled function, and the caller's call and result would be the
+    same. Measured on the fixture (`.claude/arrays/bench_calls.jl` of the
+    branch's worktree, AOT thunks): a 3-element Julia vector at a `const&`
+    costs 120 to 150 ns against 25 for the object passed, which is what C++'s
+    own by-value copy of the object costs (95 to 115); for a large vector the
+    cost is the copy of the elements. Move it into the dialect only for
+    something a caller would see.
+  - Metadata without `ownership.arrays` wraps as it did: a package gets this
+    on a rebuild.
+
+  (`test_vectors.jl`, devtests `test_vectors_live.jl` on `test/vectors_test`,
+  whose `vec::vector<int>`, `std::vector<bool>` and `std::vector<Token>` are
+  the types that only look like an array of plain data.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -4091,8 +4242,9 @@ DWARF-resolved destructors — **is** built.)
   destructor: its storage is already the Julia object, and only a finalizer
   is missing), a factory class returned by value, and a type aligned above
   16. `Owned` reads a record's fields and has no setters. Nothing reads the
-  elements of a held container from Julia (the `create_std_*` wrappers are a
-  separate type). A finalizer runs on the collector's thread, which a
+  elements of a HELD container from Julia (the `create_std_*` wrappers are a
+  separate type; a `std::vector` of plain data returned by value is a Julia
+  vector since 2026-12-07, and held only under `<name>_held`). A finalizer runs on the collector's thread, which a
   thread-affine destructor would not accept. The helpers' PE path
   (`dllexport`, the export gate) has not run on a Windows host: the full
   Windows run of 2026-11-28 predates the ownership tests. The build
@@ -4206,19 +4358,73 @@ DWARF-resolved destructors — **is** built.)
 - A `std::vector` whose element is itself a `std::vector` (or any type with no
   Julia layout in the wrapper) gets a method table but no `CppVector` factory,
   with a warning (2026-11-13; clipper2's `Paths64`/`PathsD`). A factory needs
-  an element type `CppVector{T}` can hold.
+  an element type `CppVector{T}` can hold. (A Julia `Vector{Vector{T}}` goes
+  where one is taken by value or by any reference, an out-parameter included,
+  since 2026-12-07.)
 - **Boost is wrapped a library at a time** (2026-10-31): Hub `boostfilesystem`,
   `boostcharconv`, `boostjson`, each `boostorg/boost` with `submodules` set to
   the closure `tools/boostdep/depinst/depinst.py` computes (the guide's Boost
   section has the recipe). Not built: a `std::string` table without the
   instantiation TU (below). (A `std::string` returned by value is a `String`
   since 2026-11-13, above.)
+- Arrays, what is left (2026-12-07; John chose arrays after text, and this is
+  what the first pull request did not build).
+  - **Of out-parameters** (built 2026-12-07 as copy in, call, copy back): a
+    function that KEEPS the address of the vector it was given holds a
+    temporary that is gone when the call returns (true of a `const&` too; a
+    held object is what such a function needs). The elements are copied
+    twice a call. A `std::vector<bool>&` takes no Julia vector. No Hub
+    package has a reader beside its writing twin, or a pointer overload
+    beside an out vector: both rules are measured on the fixture alone.
+    clipper2's `Clipper64` cannot be made from Julia at all (its constructor
+    is implicit, which the inline-constructor pass skips), so its `Execute`
+    was called through `ClipperD` and `ClipperOffset`; of llama.cpp's three
+    such functions `gguf_write_to_buf` was called and the two
+    `llama_model_loader` constructors were not.
+  - **Views**: `std::span<const T>` and `std::span<T>`. The compiler's
+    question already answers for one (the flags' view and writes bits,
+    `arrmake` builds one over the caller's memory and checks `data()` gives
+    that memory back), and `_array_plan` refuses it. Missing: the nomination
+    (`span<`), holding the Julia vector for the call instead of ending a
+    copy, a by-value position passing the wrapper's struct (as a view of
+    characters does, `StdStrings.view_value`), and the exact element type
+    where the library writes through the view.
+  - **`std::initializer_list<T>`** (232 Jolt functions): it has no public
+    constructor and no `data()`, so the question as asked says no. Building
+    one means writing its two words and asking `begin()` and `size()` back.
+  - **A library's own array class**, nominated by its declarations (`data()`,
+    `size()`, a constructor from a pointer and a count or from two pointers):
+    Jolt's `Array` where it is not `std::vector`. The compiler's question
+    covers such a class already. Bullet's `btAlignedObjectArray` and imgui's
+    `ImVector` have no `data()` and are not arrays by it.
+  - An enum element comes back as its integer, not the wrapper's enum; a
+    pointer element is `Ptr{Cvoid}`.
+  - A class element whose C++ name the demangler writes otherwise than the
+    DWARF (a pointer or a `const` inside its template arguments) is found no
+    struct and is refused with that reason; so is an element aligned above
+    16, a `long double` and a 128-bit integer.
+  - Not read from Julia: a vector that is a member of a struct (253 in the
+    Hub), the elements of a held vector or of a `CppVector` made elsewhere, a
+    `std::vector<T>*`, and what is not contiguous (`std::deque`, `std::list`,
+    `std::set`). A `std::array` is trivially copyable and is a struct.
+  - One vector type under two spellings (a function described from its
+    demangled name writes `std::vector<…>` where the DWARF writes
+    `vector<…>`) is two rows and two constants; every call is right. Function
+    rows are merged by the type the compiler states (`fn_type`); array rows
+    are not.
+  - At a position an overload set tells apart by the vector's element type,
+    a held object or a pointer matches both methods and is an ambiguity
+    error, where before one of the two C++ functions was unreachable.
+  - A graph library and an ingested one have no step 4d. Not run: Windows
+    (the two functions' PE export), libc++ (the unit reads no layout, but
+    only libstdc++ is measured), AArch64 beyond CI.
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
   callback's own call, then members, then "Finish text": views, a string
   with its own allocator, a `const std::string&` return, all built). A
   string member cannot be ASSIGNED from Julia. A string inside an
   `optional`, a `variant` or a `path` is not a direct member and is not
-  read, nor are the elements of a `std::vector<std::string>`. A
+  read. (The elements of a `std::vector<std::string>` are a `Vector{String}`
+  since 2026-12-07, the JLCS invariants on arrays.) A
   `std::string*` return is an address nothing reads (it may be null or an
   array). A `std::string&` the function writes takes only a `CppString`
   from `create_std_basic_string_char()`, which is zeroed memory until the
