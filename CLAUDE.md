@@ -1493,6 +1493,41 @@ the test named when you touch the area.
   refuses a wrapper whose parsed text defines one method twice.
   (`test_factory_ctor_collisions.jl`, devtests
   `test_factory_ctor_collisions_live.jl`, `test_cpp_finalizers.jl`.)
+- **Of a `const` member and its twin that is not `const`, the wrapper calls
+  the twin** (2026-12-07, `_const_shadowed`; John: "Yes, fix it"). Both are
+  one Julia signature (`T& at(int)`, `const T& at(int) const`), and the dedup
+  kept the last, which was always the `const` one: the metadata follows nm's
+  sorted listing, where `f(int) const` sorts after `f(int)`. C++ calls the
+  other on an object that is not `const`, which is every object a Julia
+  caller holds. jsoncpp's `Value::operator[](key)` adds a missing member and
+  its `const` twin hands back the library's one shared null value, so from
+  Julia `root["key"]` never added a member, and a write through the result
+  changed what every later missing key read (the Hub's jsoncpp audit).
+  - A twin is the same symbol without the `K` of `_ZNK…`. A default-argument
+    entry point follows the member it calls (`default_arguments`: `of`,
+    `omitted`).
+  - **The `const` one stays where it is the one that gives Julia a value**:
+    the two return different types (`float operator[](int) const` beside
+    `float& operator[](int)`), or the wrapper reads the `const` one's return
+    and not the other's (text from a `const std::string&`, a vector from a
+    `const std::vector<T>&`; the generator's `_reads_value`). So no pair's
+    Julia return type moved, only which C++ function runs: 325 of the Hub's
+    338 pairs, in nine packages, most of them getters where either twin
+    gives one address.
+  - It also stays where the twin is not emitted (`_rvalue_shadowed`,
+    `_array_const_shadowed`), and where the two have different Julia names:
+    a `[wrap.rename]` key on the `const` twin's symbol is how a recipe keeps
+    both.
+  - A member template's instance mangles its return type, so its twins are
+    not one symbol apart and still go to the dedup.
+  - **A rule that picks one of two C++ functions for one Julia signature
+    asks what a Julia caller holds** (an lvalue, a vector that is not
+    `const`, an object that is not `const`) and is a pre-pass whose set
+    leaves both the function loop and `dispatch_functions`. Never the
+    dedup's "last wins": its order is nm's collation.
+
+  Reaches a package on a re-wrap. (`test_const_twins.jl`, devtests
+  `test_const_twins_live.jl` on `test/const_twin_test`.)
 - **A type's constructor keeps its name over a function of that name**
   (2026-11-18, `NameScreen._constructor_clashes`). C gives struct tags a
   namespace of their own, so a global or a no-argument function named like a
@@ -3997,6 +4032,19 @@ Where the time goes was measured on Jolt, the largest Hub package
   ways when measured. Disambiguating needs scoped names through `resolve_type`, the
   generators and the thunks, and C's case (two `.c` files, two `struct state`s) has
   no scope to qualify by.
+- **A public member can read as `private` in `record_abi`** (found
+  2026-12-07 on the Hub's jsoncpp, built at `-O2`; not fixed). 31 of the 175
+  member declarations of `Json::Value` have no `DW_AT_accessibility`,
+  `asString()` and `operator[](const char*)` among them, though the header
+  declares them under `public:`, and the parser reads an absent attribute as
+  the class's default, `private`. The ones without it look like the members
+  other functions of the library call, which would fit a declaration DIE the
+  compiler first made for a call site (optimized builds only); that is a
+  guess, not confirmed. Whatever asks for `public` passes such a member
+  over: the forced unit's inline methods and the default-argument entry
+  points. What it costs a real package is not measured. Do not gate
+  anything new on a member's access until this is settled
+  (`_const_shadowed` does not).
 - **Registered 3.2–4.1.x still allow LLVM.jl 10 in General** (`["3 - 4.1"] LLVM =
   "9 - 10"` in `R/RepliBuild/Compat.toml`), although none of them handles it:
   their static promotion and Tier 1 code makes the reads 4.2.1 fixed. 3.0–3.1

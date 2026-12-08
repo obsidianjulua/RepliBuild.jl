@@ -481,6 +481,19 @@ must pass the right type:
 An argument that fits no overload is a `MethodError`. It is never a call to
 the wrong overload.
 
+Some classes declare a method twice, once for an object that is `const` and
+once for one that is not (`Cell& at(int)` beside `const Cell& at(int) const`).
+The two are one Julia method, and it calls the one that is not `const`, as C++
+does for an object you can change. Where that one adds a missing entry, the
+call from Julia adds it too. The `const` one is called where it is the one
+that gives you a value (a number, a `String`, a vector) and the other only an
+address. To have both, give the `const` one a name of your own:
+
+```toml
+[wrap.rename]
+"_ZNK2tw5Table2atEi" = "tw_Table_at_const"   # its symbol, from the wrapper's function list
+```
+
 A function with default arguments has a shorter method for each argument you
 may leave out, with the values C++ would use:
 
