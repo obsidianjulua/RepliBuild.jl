@@ -63,7 +63,8 @@ end
 
 # A function row as the build writes one.
 function _sa_fn(mangled, demangled, ret, params; name = "f", class = "sa")
-    jret = ret == "int" ? "Cint" : ret == "double" ? "Cdouble" : ret == "void" ? "Cvoid" : ret == "long long" ? "Clonglong" : ret
+    jret = ret == "int" ? "Cint" : ret == "double" ? "Cdouble" : ret == "void" ? "Cvoid" : ret == "long long" ? "Clonglong" :
+           (endswith(ret, "&") || endswith(ret, "*")) ? "Ptr{Cvoid}" : ret
     return Dict{String,Any}(
         "name" => name, "mangled" => mangled, "demangled" => demangled, "class" => class,
         "is_method" => false, "is_vararg" => false, "is_noexcept" => false, "has_object_pointer" => false,
@@ -81,6 +82,7 @@ const _SA_FNS = Any[
     _sa_fn("_ZN2sa5fill4ERSt5arrayIiLm4EEi", "sa::fill4(std::array<int, 4ul>&, int)", "void",
            [("a", "$_SA_I4&", "Ref{$_SA_I4}"), ("v", "int", "Cint")]; name = "fill4"),
     _sa_fn("_ZN2sa6originEv", "sa::origin()", _SA_A2, Tuple{String,String,String}[]; name = "origin"),
+    _sa_fn("_ZN2sa5basisEi", "sa::basis(int)", "const array<double, 3UL>&", [("i", "int", "Cint")]; name = "basis"),
     _sa_fn("_ZN2sa4vsumERKSt6vectorISt5arrayIdLm2EESaIS2_EE",
            "sa::vsum(std::vector<std::array<double, 2ul>, std::allocator<std::array<double, 2ul> > > const&)", "double",
            [("v", "const $_SA_VA2&", "Ref{$_SA_VA2}")]; name = "vsum"),
@@ -96,6 +98,9 @@ const _SA_STRUCTS = Dict{String,Any}(
     _SA_A2 => Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "scope" => "std", "scopes" => Any["std"], "toolchain" => true,
                                "members" => Any[Dict{String,Any}("name" => "_M_elems", "c_type" => "double[2]",
                                                                  "julia_type" => "NTuple{2, Cdouble}", "offset" => "0x0", "size" => 16)]),
+    "array<double, 3UL>" => Dict{String,Any}("kind" => "struct", "byte_size" => "0x18", "scope" => "std", "scopes" => Any["std"], "toolchain" => true,
+                               "members" => Any[Dict{String,Any}("name" => "_M_elems", "c_type" => "double[3]",
+                                                                 "julia_type" => "NTuple{3, Cdouble}", "offset" => "0x0", "size" => 24)]),
     "array<double, 2U>" => Dict{String,Any}("kind" => "struct", "byte_size" => "0x18", "scope" => "sa", "scopes" => Any["sa"],
                                "members" => Any[Dict{String,Any}("name" => "e", "c_type" => "double[2]",
                                                                  "julia_type" => "NTuple{2, Cdouble}", "offset" => "0x0", "size" => 16),
@@ -113,9 +118,9 @@ const _SA_ABI = Dict{String,Any}(
     plan = _SA_OU.plan(_SA_FNS, _SA_STRUCTS, _SA_ABI)
     cands = plan["candidates"]
     keys_ = sort!(unique(String[c["key"] for c in cands]))
-    @test keys_ == sort([_SA_A2, _SA_I4, _SA_I2, _SA_VA2, _SA_LOOK])
+    @test keys_ == sort([_SA_A2, _SA_I4, _SA_I2, "array<double, 3UL>", _SA_VA2, _SA_LOOK])
     fixed = [c for c in cands if _SA_OU.row_kind(c) === :fixed]
-    @test sort!(unique(String[c["key"] for c in fixed])) == sort([_SA_A2, _SA_I4, _SA_I2])
+    @test sort!(unique(String[c["key"] for c in fixed])) == sort([_SA_A2, _SA_I4, _SA_I2, "array<double, 3UL>"])
     # Filed under the type itself, and written for their facts alone: a
     # `std::array` of plain data is nothing C++ copies through an address.
     @test all(c -> c["fixed_key"] == c["key"] && get(c, "fixed_only", false) == true, fixed)
@@ -282,7 +287,9 @@ const _SA_FIX = Dict{String,Any}(
     _SA_I4 => Dict{String,Any}("version" => 1, "size" => 16, "align" => 4, "from" => "a row", "counts" => [4],
                                "elem" => Dict{String,Any}("size" => 4, "align" => 4, "kind" => 2, "type" => "int")),
     _SA_I2 => Dict{String,Any}("version" => 1, "size" => 8, "align" => 4, "from" => "a row", "counts" => [2],
-                               "elem" => Dict{String,Any}("size" => 4, "align" => 4, "kind" => 2, "type" => "int")))
+                               "elem" => Dict{String,Any}("size" => 4, "align" => 4, "kind" => 2, "type" => "int")),
+    "array<double, 3UL>" => Dict{String,Any}("version" => 1, "size" => 24, "align" => 8, "from" => "a row", "counts" => [3],
+                               "elem" => Dict{String,Any}("size" => 8, "align" => 8, "kind" => 4, "type" => "double")))
 
 @testset "the Julia type of a fixed array" begin
     vs = n -> n in ("Pt", "array_double_2UL", "array_double_2U")
@@ -434,11 +441,23 @@ end
     # A vector of them is a vector of tuples; the library's own `array` keeps its struct.
     @test occursin("array_arg(Vector{NTuple{2, Cdouble}}, ", body("vsum"))
     @test occursin("array_arg(Vector{array_double_2U}, ", body("lookalike"))
-    # What a function returns is what it was: the struct, which converts.
-    @test occursin("\nfunction origin()\n", code) && occursin(", array_double_2UL)", body("origin"))
+    # Returned, it is its tuple: by value the bytes of the struct the call
+    # returns, by `const&` a copy read from the address. What it returned
+    # before is `<name>_struct` and `<name>_ptr`.
+    @test occursin("\nfunction origin()::NTuple{2, Cdouble}\n", code)
+    @test occursin("return Base.reinterpret(NTuple{2, Cdouble}, RepliBuild.JITManager.invoke(", body("origin"))
+    @test occursin(", array_double_2UL))", body("origin"))
+    @test occursin("\nfunction origin_struct()\n", code) && occursin(", array_double_2UL)", body("origin_struct"))
+    @test !occursin("reinterpret", body("origin_struct"))
+    @test occursin("\nfunction basis(i::Integer)::NTuple{3, Cdouble}\n", code)
+    @test occursin("return Base.unsafe_load(Ptr{NTuple{3, Cdouble}}(ptr))", body("basis"))
+    @test occursin("ptr == C_NULL && Base.error(", body("basis"))
+    @test occursin("\nfunction basis_ptr(i::Integer)\n", code) && occursin("Ptr{array_double_3UL}, Cint(i))", body("basis_ptr"))
+    @test occursin("origin_struct", match(r"\nexport ([^\n]*)", code).captures[1])
+    @test occursin("basis_ptr", match(r"\nexport ([^\n]*)", code).captures[1])
     @test occursin("\nBase.convert(::Type{NTuple{2, Cdouble}}, x::array_double_2UL) = Base.reinterpret(NTuple{2, Cdouble}, x)\n", code)
     # One conversion per struct, none for a struct no fixed array is.
-    @test count("Base.convert(::Type{NTuple", code) == 1
+    @test count("Base.convert(::Type{NTuple", code) == 2
 
     @testset "with no answer from the compiler, the wrapper is what it was" begin
         old_arrays = Dict{String,Any}(_SA_VA2 => _sa_entry(3; leaf = _sa_leaf("std::array<double, 2ul>", 16)),
@@ -457,7 +476,21 @@ end
                             end; d)
         changed = (da = methods_of(code); db = methods_of(old);
                    Set(n for n in union(keys(da), keys(db)) if n != "dispatch_tier" && get(da, n, nothing) != get(db, n, nothing)))
-        @test changed == Set(["sum2", "isum4", "fill4", "pick", "vsum", "lookalike"])
+        @test changed == Set(["sum2", "isum4", "fill4", "pick", "vsum", "lookalike", "origin", "origin_struct",
+                              "basis", "basis_ptr"])
+        @test occursin("\nfunction origin()\n", old) && !occursin("origin_struct", old) && !occursin("basis_ptr", old)
+    end
+
+    @testset "a sibling the library names already is not written" begin
+        taken = Dict{String,Any}("functions" => vcat(deepcopy(_SA_FNS),
+                                     Any[_sa_fn("_ZN2sa13origin_structEv", "sa::origin_struct()", "int",
+                                                Tuple{String,String,String}[]; name = "origin_struct")]),
+                                 "globals" => Dict{String,Any}(), "struct_definitions" => deepcopy(_SA_STRUCTS),
+                                 "record_abi" => deepcopy(_SA_ABI), "ownership" => own(_SA_FIX, arrays))
+        t = _sa_gen(taken)
+        @test count("\nfunction origin_struct(", t) == 1
+        b = match(r"\nfunction origin\(\)[^\n]*\n(.*?)\nend\n"s, t).captures[1]
+        @test occursin("is not offered as `origin_struct`: the library has a function of that name", b)
     end
 
     @testset "negative check: the plan neutered is the old wrapper" begin

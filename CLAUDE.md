@@ -2779,8 +2779,9 @@ the test named when you touch the area.
   the types that only look like an array of plain data.)
 - **A fixed array is known by what it has, and is a Julia tuple** (2026-12-08,
   `OwnershipUnit.FIXED_PREAMBLE`, `CxxArrays.fixed_tuple`). A `std::array<T,
-  N>` of plain data, as the element of a `std::vector` and where a function
-  takes one by value, `const&`, `&&` or `&`.
+  N>` of plain data, as the element of a `std::vector`, where a function
+  takes one by value, `const&`, `&&` or `&`, and where one returns one by
+  value or `const&`.
   - **A name only nominates.** `FunctionGen.fixed_array_key` picks an
     `array<…>` at a parameter or a return; an array row whose key names one
     is `leaf_fixed`. The compiler states in an instantiation's name
@@ -2809,12 +2810,16 @@ the test named when you touch the area.
     function takes its thunk even when `noexcept`. Where two overloads take
     a tuple of as many elements of different types, each takes its own exact
     tuple (`_fixed_overload_positions`).
-  - **What a function returns is what it was** (the struct, a `const&` its
-    address), and a struct the facts call a fixed array gets a
-    `Base.convert` to its tuple, by its bytes (`_fixed_convert_chunk`).
-    Nothing reads its one field, whose name is the standard library's
-    (`_M_elems`, `__elems_`). Returning a tuple, and a member as a tuple
-    field, change types existing wrappers have: John's call.
+  - **One returned is its tuple** (`_fixed_return_wrapper_pair`, through
+    the thunk): by value `Base.reinterpret` of the struct the call returns,
+    which has to be a plain struct of this module of exactly the array's
+    size; by `const&` `unsafe_load` of the address, a null address an error.
+    What it returned before is `<name>_struct` and `<name>_ptr`, not
+    written where the library has a function of that name. A struct the
+    facts call a fixed array gets a `Base.convert` to its tuple, by its
+    bytes (`_fixed_convert_chunk`). Nothing reads its one field, whose name
+    is the standard library's (`_M_elems`, `__elems_`). A member is still
+    the struct's field (John's call).
   - **An element's name is matched modulo spaces and an integer literal
     suffix's case** (`_same_type_spelling`: `2ul`, `2UL`), except an
     `array<…>` element in metadata from before fixed arrays, matched as it
@@ -4531,10 +4536,8 @@ DWARF-resolved destructors — **is** built.)
     Hub), the elements of a held vector or of a `CppVector` made elsewhere, a
     `std::vector<T>*`, and what is not contiguous (`std::deque`, `std::list`,
     `std::set`). (A `std::array` element is a tuple since 2026-12-08.)
-  - **Fixed arrays, what is left** (2026-12-08): a `std::array` returned by
-    value or by `const&` is still the struct and its address, and a member
-    of one is still the struct's field (John's call: a tuple, the struct
-    under a `_struct` name, is ready to build); a pointer to one; one of
+  - **Fixed arrays, what is left** (2026-12-08): a member of a struct is
+    still the struct's field (John's call); a pointer to one; one of
     `long double` or of a class that is not plain data; one inside a
     container other than `std::vector`, or in a `std::function`'s signature;
     a global `std::array`; a library compiled as C++11; a library's own

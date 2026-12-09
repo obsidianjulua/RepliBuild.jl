@@ -2098,6 +2098,71 @@ function _array_ref_wrapper_pair(julia_name::AbstractString, param_sig::Abstract
 end
 
 """
+    _fixed_return_wrapper_pair(julia_name, param_sig, head, call, plan, by_ref, was; doc_comment, with_sibling) -> String
+
+The functions for a fixed array (`std::array<T, N>`, `_fixed_type_plan`)
+returned by value or by `const&`: `<name>`, which returns the tuple
+(`plan.jtype`); and the form `<name>` returned before, as a sibling. By value
+the tuple is the bytes of the wrapper's struct of the array (`was`), which
+the call returns and `Base.reinterpret` reads as the tuple: the build's
+compiler said the array is its elements and nothing else, and the struct is
+the C layout. The sibling `<name>_struct` returns that struct. By `const&` the
+tuple is read from the address the call returns, a copy of what the library
+keeps; the sibling `<name>_ptr` returns the address. `head` is what a body
+opens with and `call` the expression that makes the call. With
+`with_sibling = false` only `<name>` is written: the library has a function
+whose wrapper has the sibling's name.
+"""
+function _fixed_return_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
+                                    call::AbstractString, plan, by_ref::Bool, was::AbstractString;
+                                    doc_comment::AbstractString = "", with_sibling::Bool = true)::String
+    shown = replace(plan.key, r"[\r\n`]" => " ")
+    sib = by_ref ? "$(julia_name)_ptr" : "$(julia_name)_struct"
+    note = with_sibling ? "" :
+        "    # What this function returned before is not offered as `$sib`: the library has a function of that name.\n"
+    body = by_ref ?
+        "$(note)$(head)ptr = Base.convert(Ptr{Cvoid}, $call)\n" *
+        "    ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a C++ array was expected.")))\n" *
+        "    return Base.unsafe_load(Ptr{$(plan.jtype)}(ptr))" :
+        "$(note)$(head)return Base.reinterpret($(plan.jtype), $call)"
+    read = """
+    $doc_comment
+    function $julia_name($param_sig)::$(plan.jtype)
+    $body
+    end
+
+    """
+    with_sibling || return read
+    # The sibling's body is what `<name>`'s was: its comment says so.
+    head = replace(head, "; the std::array comes back as its tuple" => "; the std::array as it came before it was a tuple")
+    return read * (by_ref ? """
+    \"\"\"
+        $(sib)($param_sig) -> $was
+
+    The address of the C++ `$shown` `$julia_name` reads: the library's own
+    array, not a copy, good for as long as the library keeps it.
+    `$julia_name` returns a copy of its elements as a tuple.
+    \"\"\"
+    function $(sib)($param_sig)
+    $(head)return $call
+    end
+
+    """ : """
+    \"\"\"
+        $(sib)($param_sig) -> $was
+
+    `$julia_name`, with what it returns left as the wrapper's struct of the C++
+    `$shown`, which `$julia_name` returned before it returned the tuple.
+    `convert($(plan.jtype), x)` gives the tuple.
+    \"\"\"
+    function $(sib)($param_sig)
+    $(head)return $call
+    end
+
+    """)
+end
+
+"""
     _report_arrays(plans, refusals, not_arrays, text)
 
 The wrap's lines for arrays: how many C++ array types a Julia vector is taken
@@ -5748,6 +5813,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         _fixed_overload_positions(dispatch_functions, c -> (xp = _fixed_at(c); xp === nothing ? nothing : (xp.count, xp.jtype)))
     _fixed_param(mangled, raw_i, c) = (xp = _fixed_at(c);
         xp === nothing ? nothing : (plan = xp, strict = raw_i in get(fixed_overloads, String(mangled), _NO_POSITIONS)))
+    # A fixed array returned by value or by `const&`, which comes back as its
+    # tuple (`_fixed_return_wrapper_pair`).
+    _fixed_returned(c) = begin
+        xp = _fixed_of(c)
+        (xp isa NamedTuple &&
+         JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref)) ? xp : nothing
+    end
     _array_out_param(mangled, raw_i, c) =
         raw_i in get(array_overloads, String(mangled), _NO_POSITIONS) ? nothing : _array_writes(c)
     # The pointer an array position is checked against at a strict position:
@@ -5840,10 +5912,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                 enumerate(func["parameters"])) ||
                             _array_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
         # So is a fixed array a Julia tuple is taken for (`_fixed_type_plan`):
-        # the body makes what the call is given from it.
+        # the body makes what the call is given from it; and one returned,
+        # which that body reads into its tuple.
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(((pi, p),) -> _fixed_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing,
-                                enumerate(func["parameters"]))
+                                enumerate(func["parameters"])) ||
+                            _fixed_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -6714,6 +6788,30 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 _placed_return(call, raw, "RepliBuild.CxxArrays.take!($(array_ret.jtype), $(_array_const(array_ret.kind)), _rb_ret)"),
                 array_held ? in_place_body(call, raw) : nothing, array_ret;
                 doc_comment = _array_return_doc(doc_comment, array_ret.jtype))
+            # A fixed array (a `std::array`) the build's compiler described
+            # (`_fixed_type_plan`) comes back as its tuple: by value the bytes
+            # of the struct the call returns, by `const&` a copy read from the
+            # address. What it returned before stays reachable as
+            # `<name>_struct` and `<name>_ptr`.
+            fixed_ret = (is_void_ret || is_cstring_ret || string_ref_reader !== nothing || string_plan isa Tuple ||
+                         array_ret !== nothing || in_place || empty_ret) ? nothing :
+                        _fixed_returned(String(jit_c_ret))
+            fixed_by_ref = fixed_ret !== nothing &&
+                           JLCSIRGenerator.FunctionGen.array_position(String(jit_c_ret)) === :const_ref
+            # By value, the call has to return the struct of exactly the
+            # array's bytes: one this module emits as a plain struct of the
+            # array's size. By reference, an address.
+            fixed_ret !== nothing && !fixed_by_ref &&
+                !(_value_struct(String(jit_ret_type)) &&
+                  JLCSIRGenerator.FunctionGen._parse_num(get(get(dwarf_structs, JLCSIRGenerator.FunctionGen._strip_top_cv(String(jit_c_ret)), Dict()), "byte_size", nothing)) ==
+                  Int(get(own_fixed[fixed_ret.key], "size", -1))) && (fixed_ret = nothing)
+            fixed_by_ref && !startswith(String(jit_ret_type), "Ptr{") && (fixed_ret = nothing)
+            fixed_sibling = fixed_ret !== nothing &&
+                            !((fixed_by_ref ? "$(julia_name)_ptr" : "$(julia_name)_struct") in library_function_names)
+            fixed_def(head, call) = _fixed_return_wrapper_pair(julia_name, param_sig, head, call, fixed_ret, fixed_by_ref,
+                                                               String(jit_ret_type);
+                                                               doc_comment = _array_return_doc(doc_comment, fixed_ret.jtype),
+                                                               with_sibling = fixed_sibling)
 
             if config.compile.aot_thunks
                 # AOT dispatch is the JIT dispatch with a different way of
@@ -6786,6 +6884,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr)
                 elseif array_by_value
                     func_def = array_value_def("# [Tier 2] Dispatch to MLIR AOT Thunk, built in the caller's buffer", invoke_call, raw_call)
+                elseif fixed_ret !== nothing
+                    func_def = fixed_def("    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::array comes back as its tuple\n    " *
+                                         string_setup, invoke_call)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -6840,6 +6941,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                         doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr)
                 elseif array_by_value
                     func_def = array_value_def("# [Tier 2] Dispatch to MLIR JIT, built in the caller's buffer", invoke_call, raw_call)
+                elseif fixed_ret !== nothing
+                    func_def = fixed_def("    # [Tier 2] Dispatch to MLIR JIT; the std::array comes back as its tuple\n    " *
+                                         string_setup, invoke_call)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -6864,6 +6968,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             (is_cstring_ret || (string_ref_reader !== nothing && string_ref_ptr) || array_ref_ptr) &&
                 push!(exports, "$(julia_name)_ptr")
             array_held && push!(exports, "$(julia_name)_held")
+            fixed_sibling && push!(exports, fixed_by_ref ? "$(julia_name)_ptr" : "$(julia_name)_struct")
             # A function with C linkage keeps its `<f>_safe` on this path. It
             # had one while every unmangled name took ccall, and an `extern "C"`
             # factory calls `new`, so it is never proven `nounwind`

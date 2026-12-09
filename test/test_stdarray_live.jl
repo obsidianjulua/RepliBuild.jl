@@ -15,7 +15,8 @@
 #     `Ref` of one, by a reference the function writes a `Ref` of exactly its
 #     tuple type; two overloads a tuple of two reaches take their own exact
 #     tuples;
-#   * what a function returns is what it was (the struct), and it converts;
+#   * one returned is its tuple, by value and by `const&`, and what it
+#     returned before is `<name>_struct` and `<name>_ptr`;
 #   * metadata without the compiler's answer wraps as it did;
 #   * the C++ guard: neutered, the lookalike would be called a fixed array.
 #
@@ -33,7 +34,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 
 const SAL_DIR = joinpath(@__DIR__, "stdarray_test")
 const SAL_PROBES = ["a_vector_of_arrays", "a_polygon", "returned_vectors", "out_parameters", "nested", "element_kinds",
-                    "an_array_taken", "an_array_written", "overloads", "what_worked_before", "not_a_fixed_array"]
+                    "an_array_taken", "an_array_written", "overloads", "returned_arrays", "not_a_fixed_array"]
 
 # Regenerated each run: it holds absolute, machine-local paths.
 function sal_toml(aot::Bool)
@@ -139,9 +140,12 @@ if requires("stdarray, live", :libJLCS, :clangxx)
         @test occursin("array_arg(Vector{array_double_2U}, ", body("sa_lookalike"))
         @test occursin("\nfunction sa_grid(n::Integer)::Vector{Vector{NTuple{2, Cdouble}}}\n", code)
         @test occursin("\nfunction sa_kept()::Vector{NTuple{2, Cdouble}}\n", code)
-        # What a function returns is what it was.
-        @test occursin(", array_double_2UL)", body("sa_origin"))
-        @test occursin("Ptr{array_double_3UL}", body("sa_basis"))
+        # Returned, it is its tuple; what it returned before is a sibling.
+        @test occursin("\nfunction sa_origin()::NTuple{2, Cdouble}\n", code)
+        @test occursin("\nfunction sa_basis(i::Integer)::NTuple{3, Cdouble}\n", code)
+        @test occursin("\nfunction sa_identity3()::NTuple{3, NTuple{3, Cdouble}}\n", code)
+        @test occursin(", array_double_2UL)", body("sa_origin_struct"))
+        @test occursin("Ptr{array_double_3UL}", body("sa_basis_ptr"))
         @test occursin("\nBase.convert(::Type{NTuple{2, Cdouble}}, x::array_double_2UL) = ", code)
     end
 
@@ -160,6 +164,7 @@ if requires("stdarray, live", :libJLCS, :clangxx)
         @test !occursin("fixed_value", text) && !occursin("fixed_arg", text) && !occursin("fixed_out", text)
         @test !occursin("NTuple{2, Any}", text) && !occursin("Base.convert(::Type{NTuple", text)
         @test occursin("\nfunction sa_sum2(a::array_double_2UL)\n", text)
+        @test occursin("\nfunction sa_origin()\n", text) && !occursin("_struct(", text) && !occursin("sa_basis_ptr", text)
         # Every vector of a std::array refused as before, the lookalike's too.
         @test !occursin("Vector{NTuple", text) && !occursin("Vector{array_double_2U}", text)
     end

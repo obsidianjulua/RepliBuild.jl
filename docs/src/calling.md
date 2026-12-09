@@ -787,6 +787,8 @@ gets a `Vector`: use the `_held` name where you need the object.
 - A parameter declared `std::array<T, N>&`, which the function fills or
   changes, takes a `Ref{NTuple{N, T}}`, and what the function wrote is in it
   when the call returns.
+- A function returning `std::array<T, N>` or `const std::array<T, N>&`
+  returns the tuple.
 - A `std::vector` of them is a Julia vector of tuples, wherever a
   [std::vector](@ref) is converted: taken, filled, and returned.
 
@@ -844,23 +846,36 @@ r[]                                      # (5, 6, 7, 8)
   `M.sa_pick((1.0, 2.0))` the second. `M.sa_pick((1, 2))`, a tuple of `Int`,
   reaches neither and is a `MethodError`.
 
-### What comes back is what it was
+### What comes back
 
-A function that returns a `std::array` by value returns the struct the wrapper
-has for it, as before, and one that returns `const std::array<T, N>&` returns
-its address. `convert` gives the tuple, and the struct also goes wherever the
-tuple is taken, a vector of them included:
+A function that returns a `std::array` returns its tuple, by value and by
+`const&` alike. Returned by `const&`, the tuple is a copy of the array the
+library keeps, made when you call:
 
 ```julia
-o = M.sa_origin()                        # std::array<double, 2> origin()
-convert(NTuple{2, Float64}, o)           # (1.5, 2.5)
-M.sa_vsum([o, (1.0, 1.0)])               # 6.0    (double vsum(const std::vector<std::array<double, 2>>&))
+o = M.sa_origin()                        # (1.5, 2.5)    (std::array<double, 2> origin())
+x, y = o                                 # x == 1.5, y == 2.5
+M.sa_pick(o)                             # 2: it goes back where the array is taken
+M.sa_basis(1)                            # (0.0, 1.0, 0.0)  (const std::array<double, 3>& basis(int))
+M.sa_identity3()[2][2]                   # 1.0
 ```
 
-Read the struct through `convert`, not through its one field: the field is
-named by the C++ standard library the library was built against, and that
-name differs between them. A struct member declared `std::array<T, N>` is what
-it was.
+What such a function returned before stays reachable under a second name:
+`<name>_struct` for one returned by value gives the struct the wrapper has for
+the array, and `<name>_ptr` for one returned by `const&` gives the address of
+the library's own array. Neither is written where the library has a function
+of that name.
+
+```julia
+M.sa_origin_struct()                     # array_double_2UL((1.5, 2.5))
+M.sa_basis_ptr(1)                        # Ptr{array_double_3UL}(…)
+convert(NTuple{2, Float64}, M.sa_origin_struct())   # (1.5, 2.5)
+```
+
+The struct goes wherever the tuple is taken, a vector of them included. Read
+it through `convert`, not through its one field: the field is named by the
+C++ standard library the library was built against, and that name differs
+between them. A struct member declared `std::array<T, N>` is that struct.
 
 ### What is not a tuple
 

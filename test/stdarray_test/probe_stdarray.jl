@@ -107,8 +107,9 @@ probe("nested") do p
     check(p, "a tuple of tuples", M.sa_trace3(m), 6.0)
     check(p, "of Int", M.sa_trace3(((1, 0, 0), (0, 1, 0), (0, 0, 1))), 3.0)
     check(p, "a vector of them", M.sa_vtrace([m, m]), 12.0)
-    check(p, "the struct it returns", M.sa_trace3(Ref(M.sa_identity3())), 3.0)
-    check(p, "the struct, as a tuple", convert(NTuple{3, NTuple{3, Cdouble}}, M.sa_identity3()),
+    check(p, "a Ref of the tuple it returns", M.sa_trace3(Ref(M.sa_identity3())), 3.0)
+    check(p, "the tuple it returns", M.sa_identity3(), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+    check(p, "its struct, as a tuple", convert(NTuple{3, NTuple{3, Cdouble}}, M.sa_identity3_struct()),
           ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
 end
 
@@ -154,15 +155,29 @@ probe("overloads") do p
     check(p, "Int64 reaches neither", raised(() -> M.sa_pick((1, 2))) isa MethodError, true)
 end
 
-probe("what_worked_before") do p
-    # A struct the library returns still is one, and converts to the tuple.
+probe("returned_arrays") do p
+    # Returned by value: the tuple, the struct it was under `_struct`.
     o = M.sa_origin()
-    check(p, "the struct", o isa M.array_double_2UL, true)
-    check(p, "as a tuple", convert(P2, o), (1.5, 2.5))
+    check(p, "the tuple", o, (1.5, 2.5))
+    check(p, "indexed and destructured", (o[2], ((x, y) = o; x)), (2.5, 1.5))
+    check(p, "taken back by const&", Int(M.sa_pick(o)), 2)
     check(p, "in a vector of tuples", M.sa_vsum([o, (1.0, 1.0)]), 6.0)
-    b = M.sa_basis(1)
-    check(p, "a typed pointer", b isa Ptr{M.array_double_3UL}, true)
-    check(p, "read through it", convert(NTuple{3, Cdouble}, unsafe_load(b)), (0.0, 1.0, 0.0))
+    s = M.sa_origin_struct()
+    check(p, "the struct", s isa M.array_double_2UL, true)
+    check(p, "the struct, as a tuple", convert(P2, s), (1.5, 2.5))
+    check(p, "the struct where a tuple is taken", M.sa_vsum([s, (1.0, 1.0)]), 6.0)
+    # Returned by const&: a copy of the library's array, the address under `_ptr`.
+    check(p, "read by const&", M.sa_basis(1), (0.0, 1.0, 0.0))
+    check(p, "each row", [M.sa_basis(i) for i in 0:2], [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)])
+    b = M.sa_basis_ptr(2)
+    check(p, "the address", b isa Ptr{M.array_double_3UL}, true)
+    check(p, "read through it", convert(NTuple{3, Cdouble}, unsafe_load(b)), (0.0, 0.0, 1.0))
+    # Nested, returned and taken again.
+    m = M.sa_identity3()
+    check(p, "nested", m[3][3], 1.0)
+    check(p, "taken by const&", M.sa_trace3(m), 3.0)
+    check(p, "the nested struct", M.sa_identity3_struct() isa M.array_std_array_double_3UL_3UL, true)
+    # A member is the struct's field, as it was.
     t = M.sa_tri_make(2.0)
     check(p, "a member", convert(NTuple{3, Cdouble}, t.w), (2.0, 4.0, 6.0))
     check(p, "the struct holding it", M.sa_tri_sum(Ref(t)), 19.0)
