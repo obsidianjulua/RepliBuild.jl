@@ -164,6 +164,9 @@ _elements(x) = x isa AbstractVector && !is_object(x)
 # enumerator is its integer, as a scalar parameter takes one.
 _element(::Type{E}, e) where {E} = convert(E, e)::E
 _element(::Type{E}, e::Base.Enum) where {E<:Integer} = E(e)::E
+# A tuple for a fixed array (`std::array<double, 2>` is `NTuple{2, Cdouble}`):
+# each of its elements as the element type (`fixed_tuple`).
+_element(::Type{T}, e::Tuple) where {T<:Tuple} = fixed_tuple(T, e)
 
 function _converted(::Type{E}, x) where {E}
     v = Vector{E}(undef, length(x))
@@ -382,6 +385,87 @@ function distinct_outputs(xs...)
                                 "where one object is meant."))
     end
     return nothing
+end
+
+# ── A Julia tuple where C++ takes a fixed array ──────────────────────────────
+#
+# A `std::array<T, N>` of plain data is N elements of T and nothing else (the
+# build's compiler says so: `OwnershipUnit.FIXED_PREAMBLE`), which is what an
+# `NTuple{N, T}` is in memory. So a tuple goes where one is taken: by value its
+# bytes, by reference the address of a copy, and where the function writes it,
+# the address of a `Ref` of exactly that tuple type, which it writes in place.
+# Nothing is built and nothing is ended.
+
+@noinline _refuse_count(@nospecialize(T), @nospecialize(x)) =
+    throw(ArgumentError("a tuple of $(length(x)) element(s) was given where C++ takes a fixed array of " *
+                        "$(fieldcount(T)), passed as `$T`."))
+
+"""
+    fixed_tuple(T, x) -> T
+
+The tuple `x` as the fixed array's Julia type `T` (`NTuple{2, Cdouble}`,
+`NTuple{3, NTuple{3, Cdouble}}`): each element converted as an array's element
+is (`_element`: an integer that does not fit is an `InexactError`, an
+enumerator is its integer), a tuple inside it the same way. A tuple of another
+length is an `ArgumentError`. Anything else is `convert`ed, which the wrapper
+defines for its own struct of the same array (`Base.convert` beside the
+struct).
+"""
+function fixed_tuple(::Type{NTuple{N,E}}, x::Tuple) where {N,E}
+    length(x) == N || _refuse_count(NTuple{N,E}, x)
+    return ntuple(i -> _element(E, x[i]), Val(N))::NTuple{N,E}
+end
+fixed_tuple(::Type{T}, x) where {T<:Tuple} = convert(T, x)::T
+
+"""
+    fixed_value(T, x)
+
+What a wrapper passes where C++ takes a fixed array BY VALUE, for `x`: a tuple
+(or a `Ref` of one) as `T` (`fixed_tuple`), whose bytes the array is; anything
+else as it came, which is what the position took before (the wrapper's struct
+of the array).
+"""
+fixed_value(::Type{T}, x::Tuple) where {T<:Tuple} = fixed_tuple(T, x)
+fixed_value(::Type{T}, x::Base.RefValue{<:Tuple}) where {T<:Tuple} = fixed_tuple(T, x[])
+fixed_value(::Type{T}, x) where {T<:Tuple} = x
+
+"""
+    fixed_arg(T, P, x) -> JITManager.PointerArg
+
+What a wrapper passes where C++ takes a fixed array by `const&` or by `&&`, for
+`x`: a tuple as `T` (`fixed_tuple`), in storage of its own for the length of
+the call, by its address; a `Ref` of exactly `T` by its own address; a `Ref`
+of another tuple, converted, by the address of the copy; anything else as the
+position took it before (`JITManager.pointer_arg(P, x)`).
+"""
+function fixed_arg(::Type{T}, ::Type{P}, x) where {T<:Tuple,P}
+    if x isa Tuple || (x isa Base.RefValue{<:Tuple} && !(x isa Base.RefValue{T}))
+        r = Ref{T}(fixed_tuple(T, x isa Tuple ? x : x[]))
+        return JITManager.PointerArg(Base.unsafe_convert(Ptr{Cvoid}, r), r)
+    end
+    x isa Base.RefValue{T} && return JITManager.PointerArg(Base.unsafe_convert(Ptr{Cvoid}, x), x)
+    return JITManager.pointer_arg(P, x)
+end
+
+@noinline _refuse_fixed_out(@nospecialize(T), @nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given where C++ takes a fixed array it writes (a reference that is " *
+                        "not `const`). It writes the elements where they are, so pass a `Ref{$T}`, which holds " *
+                        "exactly them, and read it after the call: `r = Ref{$T}(…); f(r); r[]`."))
+
+"""
+    fixed_out(T, P, x) -> JITManager.PointerArg
+
+What a wrapper passes where C++ takes a fixed array by a reference that is not
+`const`, which the function may write: a `Ref` of exactly `T`, by its address,
+so that what the function writes is in it when the call returns. A tuple, or a
+`Ref` of another tuple type, is an `ArgumentError` naming the `Ref` to pass: a
+tuple cannot be written, and the function would write another type's bytes.
+Anything else as the position took it before (`JITManager.pointer_arg(P, x)`).
+"""
+function fixed_out(::Type{T}, ::Type{P}, x) where {T<:Tuple,P}
+    x isa Base.RefValue{T} && return JITManager.PointerArg(Base.unsafe_convert(Ptr{Cvoid}, x), x)
+    (x isa Tuple || x isa Base.RefValue{<:Tuple}) && _refuse_fixed_out(T, x)
+    return JITManager.pointer_arg(P, x)
 end
 
 # ── A Julia vector read from a C++ array ─────────────────────────────────────

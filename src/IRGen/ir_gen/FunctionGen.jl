@@ -869,6 +869,36 @@ function array_key(c_type::AbstractString)
 end
 
 """
+    fixed_array_key(c_type) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its
+`fixed_arrays`) where it MAY be a fixed array, N elements of one type in the
+object itself, which a Julia `NTuple{N, T}` is the bytes of: `c_type` names it
+by value or by one reference (`&`, `&&`), and the key is its spelling with
+that reference and the cv-qualifiers cut. `nothing` for anything else, a
+pointer to one included.
+
+This only NOMINATES, by the name: an `array<…>` (`std::array`, or a library's
+own template of that name). Whether the type IS such an array, how many
+elements and of what, is the build's compiler's answer
+(`OwnershipUnit.FIXED_PREAMBLE`: a value made at compile time has its
+elements at its own address and says how many, and its bytes are exactly
+those elements), so a caller acts on the `fixed_arrays` entry filed under this
+key, never on the key alone. The build asks it which types to put to the
+compiler and GeneratorCpp which positions take a Julia tuple
+(`_fixed_param_plan`), so the two agree.
+"""
+function fixed_array_key(c_type::AbstractString)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    any(c -> startswith(c, "array<"), _scope_suffixes(t)) || return nothing
+    return String(t)
+end
+
+"""
     array_position(c_type) -> Symbol
 
 How `c_type`, which names an array (`array_key`), takes or returns it:

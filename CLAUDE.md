@@ -2777,6 +2777,57 @@ the test named when you touch the area.
   (`test_vectors.jl`, devtests `test_vectors_live.jl` on `test/vectors_test`,
   whose `vec::vector<int>`, `std::vector<bool>` and `std::vector<Token>` are
   the types that only look like an array of plain data.)
+- **A fixed array is known by what it has, and is a Julia tuple** (2026-12-08,
+  `OwnershipUnit.FIXED_PREAMBLE`, `CxxArrays.fixed_tuple`). A `std::array<T,
+  N>` of plain data, as the element of a `std::vector` and where a function
+  takes one by value, `const&`, `&&` or `&`.
+  - **A name only nominates.** `FunctionGen.fixed_array_key` picks an
+    `array<…>` at a parameter or a return; an array row whose key names one
+    is `leaf_fixed`. The compiler states in an instantiation's name
+    (`fixed_facts`, `fixed_leaf`) whether a value it makes at compile time
+    has its first element at its own address (`data()`, else `[0]`) and says
+    how many (`size()`), and whether the type's size and alignment are
+    exactly those elements': then the count per level and the leaf. A class
+    with one more member, `std::span` (its elements are elsewhere), a
+    zero-length array, and anything in a C++11 unit (no constexpr `data()`
+    or `[0]`) are none. A caller acts on the metadata's
+    `ownership.fixed_arrays`, an array entry's `leaf.fixed` (`false`: asked,
+    and none) and `not_fixed_arrays`, never on the key. The rows are for
+    their facts alone (`fixed_only`, out of `types`).
+  - **The Julia type is an `NTuple` per level around the leaf**
+    (`_fixed_julia_type`): a scalar, `Bool`, `Ptr{Cvoid}`, an enum's
+    integer, or a plain struct of this module of the compiler's size. A
+    vector of them goes through `CxxArrays` unchanged: `_checked` takes any
+    isbits leaf of the stated size, and `_element` converts a tuple element
+    by element (`fixed_tuple`).
+  - **A position takes a tuple or a `Ref` of one, beside what it took**, one
+    spelling for value, `const&`, `&&` and `&` (`_fixed_param_spelling`), so
+    twins that differ there stay one signature: by value `fixed_value`, by
+    reference `fixed_arg` (a converted copy, or a `Ref` of exactly the type),
+    written through `fixed_out` (a `Ref` of exactly the type, in place; a
+    tuple or any other `Ref` is an `ArgumentError` naming the type). Such a
+    function takes its thunk even when `noexcept`. Where two overloads take
+    a tuple of as many elements of different types, each takes its own exact
+    tuple (`_fixed_overload_positions`).
+  - **What a function returns is what it was** (the struct, a `const&` its
+    address), and a struct the facts call a fixed array gets a
+    `Base.convert` to its tuple, by its bytes (`_fixed_convert_chunk`).
+    Nothing reads its one field, whose name is the standard library's
+    (`_M_elems`, `__elems_`). Returning a tuple, and a member as a tuple
+    field, change types existing wrappers have: John's call.
+  - **An element's name is matched modulo spaces and an integer literal
+    suffix's case** (`_same_type_spelling`: `2ul`, `2UL`), except an
+    `array<…>` element in metadata from before fixed arrays, matched as it
+    was so that a re-wrap is byte for byte; its reason says to rebuild.
+  - `FIXED_PREAMBLE` is a block of its own, written only into a unit with
+    such a row; it compiles no function and includes `<cstddef>` alone.
+    `FIXED_VERSION` is what its codes mean.
+  - Metadata without `fixed_arrays` wraps as it did: a package gets this on
+    a rebuild.
+
+  (`test_stdarray.jl`, devtests `test_stdarray_live.jl` on
+  `test/stdarray_test`, whose `sa::array<double, 2>` holds one more than it
+  counts.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -4471,13 +4522,25 @@ DWARF-resolved destructors — **is** built.)
   - An enum element comes back as its integer, not the wrapper's enum; a
     pointer element is `Ptr{Cvoid}`.
   - A class element whose C++ name the demangler writes otherwise than the
-    DWARF (a pointer or a `const` inside its template arguments) is found no
-    struct and is refused with that reason; so is an element aligned above
-    16, a `long double` and a 128-bit integer.
+    DWARF (a pointer or a `const` inside its template arguments: `int
+    const*` against `const int *`) is found no struct and is refused with
+    that reason; so is an element aligned above 16, a `long double` and a
+    128-bit integer. An integer literal's suffix (`2ul`, `2UL`) is matched
+    since 2026-12-08.
   - Not read from Julia: a vector that is a member of a struct (253 in the
     Hub), the elements of a held vector or of a `CppVector` made elsewhere, a
     `std::vector<T>*`, and what is not contiguous (`std::deque`, `std::list`,
-    `std::set`). A `std::array` is trivially copyable and is a struct.
+    `std::set`). (A `std::array` element is a tuple since 2026-12-08.)
+  - **Fixed arrays, what is left** (2026-12-08): a `std::array` returned by
+    value or by `const&` is still the struct and its address, and a member
+    of one is still the struct's field (John's call: a tuple, the struct
+    under a `_struct` name, is ready to build); a pointer to one; one of
+    `long double` or of a class that is not plain data; one inside a
+    container other than `std::vector`, or in a `std::function`'s signature;
+    a global `std::array`; a library compiled as C++11; a library's own
+    fixed array whose name is not `array` (`Vec3` with `data()` and `size()`
+    keeps its struct, which is right). Of the Hub, only earcut has one (a
+    vector of `std::array<double, 2>`), called on a scratch copy.
   - One vector type under two spellings (a function described from its
     demangled name writes `std::vector<…>` where the DWARF writes
     `vector<…>`) is two rows and two constants; every call is right. Function

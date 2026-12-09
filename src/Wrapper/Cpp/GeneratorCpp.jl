@@ -771,7 +771,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   value_ref_bytes = (_, _) -> 0, owned_value = (_, _) -> false,
                                   owned_ref = _ -> false, owned_class_ref = _ -> false,
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
-                                  array_param = (_, _, _) -> nothing)
+                                  array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing)
     groups = Dict{String,Vector{Tuple{String,Vector{String}}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
@@ -828,6 +828,14 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             ap = array_param(mangled, i, c)
             ap === nothing && continue
             (ctypes[i], kinds[i]) = (ap, _array_param_spelling(kinds[i]))
+        end
+        # A fixed array a Julia tuple is taken for (`_fixed_type_plan`) is what
+        # it was, a tuple or a `Ref` of one, here as in the loop
+        # (`_fixed_param_spelling`).
+        for i in eachindex(ctypes)
+            xp = fixed_param(mangled, i, String(get(raw[i], "c_type", "")))
+            xp === nothing && continue
+            kinds[i] = _fixed_param_spelling(kinds[i], xp.plan, xp.strict)
         end
         injects && pushfirst!(kinds, "Any")
         # A receiver DWARF supplied is position 1 of `ctypes`; it is never a
@@ -1552,8 +1560,20 @@ function _array_plan(c_type::AbstractString, own_arrays, structs; value_struct =
         depth >= 2 || return no("it is text, which has rules of its own")
         (lkind == 13 && lsize == 1) || return nothing
         elem = "String"
+    elseif lkind == 12 && get(leaf, "fixed", nothing) isa AbstractDict
+        # The compiler says the element is a fixed array (`std::array<double,
+        # 2>`): N elements of one type and nothing else, whose Julia value is
+        # an `NTuple` (`_fixed_julia_type`).
+        found = _fixed_julia_type(leaf["fixed"], lsize, structs, value_struct)
+        found isa Tuple || return no("its elements ($shown) are " * found)
+        elem = found[1]
     elseif lkind == 12
-        found = _array_leaf_struct(ltype, lsize, structs, value_struct)
+        # A name that nominates a fixed array (`array<…>`) the build did not
+        # ask about (metadata from before fixed arrays) is matched as it
+        # always was, so that a wrap of that metadata is what it was: the
+        # same element would be a tuple after a rebuild.
+        fold = !(ltype isa AbstractString && occursin(r"\barray<", ltype) && !haskey(leaf, "fixed"))
+        found = _array_leaf_struct(ltype, lsize, structs, value_struct; fold)
         found isa Tuple || return no(found)
         elem = found[1]
     elseif lkind == 5
@@ -1582,23 +1602,37 @@ function _array_plan(c_type::AbstractString, own_arrays, structs; value_struct =
             data_symbol = String(get(a, "data_symbol", "")))
 end
 
+"""
+    _same_type_spelling(t) -> String
+
+A C++ type's name with what two writers of one name differ in made equal: the
+spaces (a demangler writes `A<B<int> >` or `A<B<int>>`, the DWARF one of them)
+and the case of an integer literal's suffix (the demangler writes
+`std::array<double, 2ul>`, clang's debug information `array<double, 2UL>`). The
+suffix's letters are kept: `2u` and `2` are other template arguments.
+"""
+_same_type_spelling(t::AbstractString) =
+    replace(replace(String(t), r"\s+" => ""), r"(?<![\w.])(\d+)([uUlL]+)\b" => s -> lowercase(s))
+
 # The struct of this module an array's class element is: the record the
 # compiler's name for the element (`Clipper2Lib::Point<long>`) is filed under,
 # of the size the compiler stated, emitted as a plain struct. A `Tuple` of its
-# Julia name, or why there is none.
-function _array_leaf_struct(ltype, lsize::Int, structs, value_struct)
+# Julia name, or why there is none. `fold = false` matches spaces alone, as
+# the lookup did before `_same_type_spelling`.
+function _array_leaf_struct(ltype, lsize::Int, structs, value_struct; fold::Bool = true)
     ltype isa AbstractString ||
         return "the name of its element type could not be read from the library"
     FG = JLCSIRGenerator.FunctionGen
     name = String(ltype)
     shown = replace(name, r"[\r\n`]" => " ")
-    squash(t) = replace(String(t), r"\s+" => "")
+    same(t) = fold ? _same_type_spelling(t) : replace(String(t), r"\s+" => "")
     for cand in FG._scope_suffixes(name)
         key = haskey(structs, cand) ? String(cand) : nothing
         if key === nothing
-            # A demangler writes `A<B<int> >` or `A<B<int>>`; the DWARF one of them.
-            want = squash(cand)
-            hits = sort!(String[String(k) for k in keys(structs) if squash(k) == want])
+            # The same name as the debug information writes it
+            # (`_same_type_spelling`).
+            want = same(cand)
+            hits = sort!(String[String(k) for k in keys(structs) if same(k) == want])
             isempty(hits) || (key = first(hits))
         end
         key === nothing && continue
@@ -1613,7 +1647,200 @@ function _array_leaf_struct(ltype, lsize::Int, structs, value_struct)
             return "the wrapper has no plain struct for its element type `$shown`"
         return (String(jn),)
     end
-    return "the wrapper has no struct for its element type `$shown` (its layout is not in the library's debug information)"
+    # Not matched as it always was (`fold = false`), and there under the
+    # debug information's spelling: the build that wrote the metadata did not
+    # ask about this element, and a rebuild does.
+    if !fold
+        found = _array_leaf_struct(ltype, lsize, structs, value_struct; fold = true)
+        found isa Tuple &&
+            return "its element type `$shown` is laid out as `$(found[1])` under the debug information's spelling, " *
+                   "and the library was built before RepliBuild asked what that type is. Run RepliBuild.build again"
+    end
+    return "the wrapper has no struct for its element type `$shown`: " *
+           (startswith(name, "std::") ?
+            "the build keeps the layout of a standard-library type only where a function takes or returns one by value" :
+            "no record of the library's debug information is named so (the definition is not there, or it spells " *
+            "the name another way: `const` and pointers inside template arguments are written differently)")
+end
+
+"""
+    _fixed_julia_type(fixed, size, structs, value_struct) -> Tuple{String} | String
+
+The Julia type of a fixed array the build's compiler described (the
+metadata's `fixed` entry: `counts`, outermost first, and `elem`, the last
+level's element), as wrapper text: an `NTuple` per level around the element
+(`NTuple{3, NTuple{3, Cdouble}}` for `std::array<std::array<double, 3>, 3>`).
+The element is a scalar of its size and kind (an enum's integer, as a vector's
+element is), `Bool`, `Ptr{Cvoid}`, or a plain struct of this module of the
+compiler's size (`_array_leaf_struct`). A `Tuple` of the text, or why there is
+none. `size` is the whole array's, as the compiler stated it, and has to be
+the tuple's: the array is its elements and nothing else.
+"""
+function _fixed_julia_type(fixed::AbstractDict, size::Int, structs, value_struct)
+    counts = Int[Int(c) for c in get(fixed, "counts", Any[])]
+    e = get(fixed, "elem", nothing)
+    (!isempty(counts) && all(>=(1), counts) && e isa AbstractDict) || return "a fixed array the metadata does not describe"
+    (esize, ealign, ekind) = (Int(get(e, "size", 0)), Int(get(e, "align", 0)), Int(get(e, "kind", 15)))
+    etype = get(e, "type", nothing)
+    eshown = etype isa AbstractString ? "`$(replace(String(etype), r"[\r\n`]" => " "))`" : "an element type"
+    (esize > 0 && ealign <= 16) ||
+        return "fixed arrays of $eshown, aligned to $ealign bytes, beyond what a Julia tuple's memory is"
+    esize * prod(counts) == size ||
+        return "fixed arrays the compiler says are $size byte(s), not $(prod(counts)) of $eshown"
+    elem = nothing
+    if ekind == 12
+        found = _array_leaf_struct(etype, esize, structs, value_struct)
+        found isa Tuple || return "fixed arrays, and " * found
+        elem = found[1]
+    elseif ekind == 5
+        esize == sizeof(Ptr{Cvoid}) || return "fixed arrays of pointers of $esize byte(s)"
+        elem = "Ptr{Cvoid}"
+    else
+        elem = CxxFunctions._scalar(ekind, esize)
+        elem === nothing &&
+            return "fixed arrays of $eshown, $(ekind == 4 ? "a $esize-byte floating-point value" :
+                                             ekind in (2, 3, 8, 9) ? "a $esize-byte integer" : "of a kind no Julia tuple holds"), " *
+                   "which a Julia tuple has no element type for"
+    end
+    jtype = String(elem)
+    for n in reverse(counts)
+        jtype = "NTuple{$n, $jtype}"
+    end
+    return (jtype,)
+end
+
+"""
+    _fixed_type_plan(key, own_fixed, structs; value_struct) -> nothing | NamedTuple | String
+
+What the build's compiler said about the fixed array filed under `key`
+(`FunctionGen.fixed_array_key`: a `std::array`), as a wrapper acts on it: the
+metadata's `ownership`, `fixed_arrays` entry. `nothing` where there is none
+(metadata built before fixed arrays were asked about, a graph library, a type
+the compiler said is no fixed array): the wrapper does what it did. A
+`NamedTuple` when a Julia tuple goes there: `key`, `jtype`, the tuple type
+(`_fixed_julia_type`: `NTuple{2, Cdouble}`), and `count`, the number of its
+outermost elements. A `String` when the compiler described one the wrapper does
+not carry, with why.
+"""
+function _fixed_type_plan(key::AbstractString, own_fixed, structs; value_struct = _ -> false)
+    f = get(own_fixed, key, nothing)
+    f isa AbstractDict || return nothing
+    shown = replace(String(key), r"[\r\n`]" => " ")
+    version = Int(get(f, "version", 0))
+    version == OwnershipUnit.FIXED_VERSION ||
+        return "C++ `$shown` takes no Julia tuple: the library was built by a RepliBuild whose description of it " *
+               "follows convention $version, and this one reads $(OwnershipUnit.FIXED_VERSION). Run RepliBuild.build again"
+    found = _fixed_julia_type(f, Int(get(f, "size", 0)), structs, value_struct)
+    found isa Tuple || return "C++ `$shown` takes no Julia tuple: it is " * found
+    return (key = String(key), jtype = found[1], count = Int(first(get(f, "counts", Any[0]))))
+end
+
+"""
+    _fixed_param_spelling(spelled, plan, strict) -> String
+
+The Julia type a parameter that is a fixed array (`_fixed_type_plan`) takes:
+what it took (`spelled`), a tuple of as many elements, or a `Ref` of one. By
+value, by `const&`, by `&&` and by a reference the function writes, alike, so
+that two overloads that differ only there are one Julia signature, as they
+were. Where an overload set has another fixed array of as many elements at the
+position (`strict`, `_fixed_overload_positions`), the tuple and the `Ref` are
+of exactly the element type, which tells the two apart. `Any` stays `Any`. The
+function loop and the overload prediction both spell it through this.
+"""
+_fixed_param_spelling(spelled::AbstractString, plan, strict::Bool) =
+    strict ? "Union{$(plan.jtype), Base.RefValue{$(plan.jtype)}, $(spelled)}" :
+    spelled == "Any" ? "Any" :
+    "Union{NTuple{$(plan.count), Any}, Base.RefValue{<:NTuple{$(plan.count), Any}}, $(spelled)}"
+
+"""
+    _fixed_overload_positions(functions, fixed_at) -> Dict{String,Set{Int}}
+
+For each mangled symbol, the positions in `func["parameters"]` where another
+C++ function of the same Julia name and as many parameters takes a fixed array
+of as many elements and of another Julia tuple type (`fixed_at(c_type)`
+answers `nothing` or `(count, tuple type)`): `f(std::array<int, 4>)` beside
+`f(std::array<double, 4>)`. A tuple of four goes to both, so there each takes
+its own exact type (`_fixed_param_spelling`'s `strict`). A receiver the
+metadata lists is not counted.
+"""
+function _fixed_overload_positions(functions, fixed_at)
+    Taken = Union{Nothing,Tuple{Int,String}}
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Taken}}}}()
+    for func in functions
+        get(func, "is_vararg", false) == true && continue
+        raw = get(func, "parameters", Any[])
+        func_name = String(get(func, "name", ""))
+        mangled = String(get(func, "mangled", func_name))
+        class_name = String(get(func, "class", ""))
+        jname = get(func, "is_method", false) == true && !isempty(class_name) ? "$(class_name)_$(func_name)" : func_name
+        jname = _julia_function_name(jname, mangled)
+        skip = (!isempty(raw) && get(raw[1], "name", "") == "this") ? 1 : 0
+        taken = Taken[fixed_at(String(get(p, "c_type", ""))) for p in raw[skip+1:end]]
+        push!(get!(() -> Tuple{String,Int,Vector{Taken}}[], groups, (jname, length(taken))), (mangled, skip, taken))
+    end
+    out = Dict{String,Set{Int}}()
+    for key in sort!(collect(keys(groups)))
+        members = groups[key]
+        length(unique(first.(members))) >= 2 || continue
+        for j in 1:key[2], (mangled, skip, taken) in members
+            t = taken[j]
+            t === nothing && continue
+            any(m -> m[1] != mangled && m[3][j] !== nothing && m[3][j][1] == t[1] && m[3][j][2] != t[2], members) &&
+                push!(get!(() -> Set{Int}(), out, mangled), j + skip)
+        end
+    end
+    return out
+end
+
+"""
+    _fixed_convert_chunk(text, structs, own_fixed, value_struct) -> String
+
+One `Base.convert` per struct this module emits for a type the build's
+compiler said is a fixed array (the metadata's `fixed_arrays`, matched to the
+struct's key by `_same_type_spelling`): from the struct to the tuple whose
+bytes it is (`Base.reinterpret`; the compiler said the array is those elements
+and nothing else, and the struct is the C layout). So a value of the struct a
+function returns goes where the tuple is taken, as the element of a vector
+included. Empty where there is none, which leaves every other wrapper's text
+as it was.
+"""
+function _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_struct)
+    isempty(own_fixed) && return ""
+    by_spelling = Dict{String,String}()
+    for k in keys(own_fixed)
+        by_spelling[_same_type_spelling(k)] = String(k)
+    end
+    lines = String[]
+    for key in sort!(collect(String, keys(structs)))
+        fk = get(by_spelling, _same_type_spelling(key), nothing)
+        fk === nothing && continue
+        jn = _sanitize_cpp_type_name(key)
+        (value_struct(jn) && occursin(Regex("\\nstruct $(jn)\\n"), "\n" * text)) || continue
+        plan = _fixed_type_plan(fk, own_fixed, structs; value_struct)
+        plan isa NamedTuple || continue
+        JLCSIRGenerator.FunctionGen._parse_num(get(structs[key], "byte_size", nothing)) == Int(get(own_fixed[fk], "size", -1)) ||
+            continue
+        push!(lines, "Base.convert(::Type{$(plan.jtype)}, x::$(jn)) = Base.reinterpret($(plan.jtype), x)")
+    end
+    isempty(lines) && return ""
+    return "\n# A C++ fixed array's struct is the bytes of a tuple (the build's compiler says so):\n" *
+           "# it goes where the tuple is taken.\n" * join(unique(lines), "\n") * "\n"
+end
+
+"What the wrapper does with each fixed array the build described: the tuple types taken, and the refusals, printed once."
+function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed)
+    used = sort!(unique(String[p.jtype for p in values(plans) if p isa NamedTuple]))
+    isempty(used) ||
+        println("  wrap: $(length(used)) C++ fixed array type(s) (std::array) also take a Julia tuple or a Ref of one, as: ",
+                join(first(used, 8), ", "), length(used) > 8 ? ", …" : "")
+    for key in sort!(collect(keys(refusals)))
+        println("  wrap: ", refusals[key])
+    end
+    names = sort!(unique(String[String(get(n, "key", "")) for n in not_fixed if n isa AbstractDict]))
+    isempty(names) ||
+        println("  wrap: $(length(names)) type(s) named like a std::array take no Julia tuple (the build's compiler says ",
+                "each is no fixed array): ", join(first(names, 6), "; "), length(names) > 6 ? "; …" : "")
+    return
 end
 
 """
@@ -2532,6 +2759,16 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     end
     own_not_arrays = let o = get(metadata, "ownership", nothing)
         v = o isa AbstractDict ? get(o, "not_arrays", nothing) : nothing
+        v isa AbstractVector ? v : Any[]
+    end
+    # The types the build's compiler said are fixed arrays (`_fixed_type_plan`),
+    # and the ones it asked about and said are none.
+    own_fixed = let o = get(metadata, "ownership", nothing)
+        v = o isa AbstractDict ? get(o, "fixed_arrays", nothing) : nothing
+        v isa AbstractDict ? v : Dict{String,Any}()
+    end
+    own_not_fixed = let o = get(metadata, "ownership", nothing)
+        v = o isa AbstractDict ? get(o, "not_fixed_arrays", nothing) : nothing
         v isa AbstractVector ? v : Any[]
     end
     # Whether the build asked at all, and why it has no answer for a type
@@ -5259,7 +5496,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # immutable struct. A record emitted `mutable` (a named union, a bitfield
     # record) keeps what it had.
     ownership_kinds = Dict{Int,Any}()
-    mutable_struct_names = (isempty(own_types) && isempty(own_arrays)) ? Set{String}() :
+    mutable_struct_names = (isempty(own_types) && isempty(own_arrays) && isempty(own_fixed)) ? Set{String}() :
         Set{String}(String(m.captures[1]) for m in
                     eachmatch(r"^[ \t]*mutable struct ([A-Za-z_][A-Za-z0-9_]*)"m, join(struct_chunks)))
     _own_kind(c; ret::Bool = false) = _ownership_kind(c, own_types, dwarf_structs, record_abi; ret)
@@ -5379,6 +5616,27 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     end
     _array_reads(c) = _array_at(c, (:value, :const_ref, :rvalue_ref))
     _array_writes(c) = _array_at(c, (:ref,))
+    # A fixed array (a `std::array`) the build's compiler described: what a
+    # wrapper does with it, once per type (`_fixed_type_plan`), and at which
+    # positions: by value, by `const&`, by `&&`, and by a reference the
+    # function writes (`_fixed_at`).
+    fixed_plans = Dict{String,Any}()
+    fixed_refusals = Dict{String,String}()
+    _fixed_of(c) = begin
+        isempty(own_fixed) && return nothing
+        key = JLCSIRGenerator.FunctionGen.fixed_array_key(String(c))
+        key === nothing && return nothing
+        get!(fixed_plans, key) do
+            xp = _fixed_type_plan(key, own_fixed, dwarf_structs; value_struct = _value_struct)
+            xp isa String && (fixed_refusals[key] = xp)
+            xp
+        end
+    end
+    _fixed_at(c) = begin
+        xp = _fixed_of(c)
+        (xp isa NamedTuple &&
+         JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref, :rvalue_ref, :ref)) ? xp : nothing
+    end
     # An overload that reads an array beside its twin that writes it: one
     # Julia signature, and the twin that writes is the one a Julia vector
     # reaches (`_array_const_shadowed`).
@@ -5483,6 +5741,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             end)
     _array_param(mangled, raw_i, c) =
         raw_i in get(array_overloads, String(mangled), _NO_POSITIONS) ? nothing : _array_reads(c)
+    # Where another overload of the name takes a fixed array of as many
+    # elements and another tuple type at the position, each takes its own
+    # exact tuple there (`_fixed_overload_positions`).
+    fixed_overloads = isempty(own_fixed) ? Dict{String,Set{Int}}() :
+        _fixed_overload_positions(dispatch_functions, c -> (xp = _fixed_at(c); xp === nothing ? nothing : (xp.count, xp.jtype)))
+    _fixed_param(mangled, raw_i, c) = (xp = _fixed_at(c);
+        xp === nothing ? nothing : (plan = xp, strict = raw_i in get(fixed_overloads, String(mangled), _NO_POSITIONS)))
     _array_out_param(mangled, raw_i, c) =
         raw_i in get(array_overloads, String(mangled), _NO_POSITIONS) ? nothing : _array_writes(c)
     # The pointer an array position is checked against at a strict position:
@@ -5505,7 +5770,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                     fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)),
         view_param = (m, i, ct, c) -> _function_param(c) === nothing && _view_plan(m, i, c, ct) !== nothing,
         array_param = (m, i, c) -> (ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing));
-                                    ap === nothing ? nothing : _array_strict(ap, _array_pointer_type(ap))))
+                                    ap === nothing ? nothing : _array_strict(ap, _array_pointer_type(ap))),
+        fixed_param = (m, i, c) -> _fixed_param(m, i, c))
 
     # What a pointer or reference return may be typed with (`_typed_pointer_return`).
     typed_return_names = _typed_return_names(join(struct_chunks))
@@ -5573,6 +5839,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                               _array_out_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing,
                                 enumerate(func["parameters"])) ||
                             _array_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
+        # So is a fixed array a Julia tuple is taken for (`_fixed_type_plan`):
+        # the body makes what the call is given from it.
+        use_mlir_dispatch = use_mlir_dispatch ||
+                            any(((pi, p),) -> _fixed_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing,
+                                enumerate(func["parameters"]))
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -5766,6 +6037,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         view_plans = Any[]                        # per parameter: nothing, or the plan of a view of characters a string is taken for (`_view_param_plan`)
         array_params = Any[]                      # per parameter: nothing, or the plan of an array a Julia vector is taken for (`_array_plan`)
         array_outs = Any[]                        # per parameter: nothing, or the plan of an array the function writes, read back into the Julia vector
+        fixed_params = Any[]                      # per parameter: nothing, or the plan of a fixed array a Julia tuple is taken for (`_fixed_type_plan`)
 
         # The types this module emits that the function's own signature
         # names: its body is written with them (`pointer_arg(Ptr{state}, …)`,
@@ -5848,6 +6120,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             push!(array_outs, wplan)
             # (One spelling for the signature, whichever way the array goes.)
             aplan === nothing && (aplan = wplan)
+            # A fixed array (a `std::array`) by value or by any reference: a
+            # Julia tuple too, or a `Ref` of one (`_fixed_type_plan`).
+            xparam = (splan isa Tuple || fparam !== nothing || vplan !== nothing || aplan !== nothing) ? nothing :
+                     _fixed_param(mangled, raw_i, String(get(param, "c_type", "")))
+            push!(fixed_params, xparam === nothing ? nothing : (xparam.plan, JLCSIRGenerator.FunctionGen.array_position(String(get(param, "c_type", "")))))
             let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing || aplan !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
                 push!(own_plans,
@@ -5867,7 +6144,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                                           owners = _sig_owners, is_enum = _sig_is_enum) :
                                    _relaxed_param_kind(sig_c_type, _sig_type_bound)
                 push!(julia_param_types, vplan !== nothing ? _view_param_spelling(spelled) :
-                                         (aplan !== nothing && !strict) ? _array_param_spelling(spelled) : spelled)
+                                         (aplan !== nothing && !strict) ? _array_param_spelling(spelled) :
+                                         xparam !== nothing ? _fixed_param_spelling(spelled, xparam.plan, xparam.strict) : spelled)
             end
             push!(needs_conversion, actual_c_type in _INTEGER_CTYPES)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
@@ -6211,6 +6489,26 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                 "$(_array_const(wplan.kind)), $(was), $(param_names[oi]))\n    "
                 invoke_names[oi] = "$sym.ptr"
                 invoke_pointer_types[oi] = nothing
+            end
+            # A fixed array (`fixed_params`): `_rb_xN` is what the call is
+            # given. By value, a tuple as the array's own tuple type, or the
+            # argument as the position took it (`CxxArrays.fixed_value`); by
+            # reference, the address of a copy of a tuple, or of a `Ref` of
+            # exactly that type, which the function may write
+            # (`fixed_arg`, `fixed_out`). Nothing is built or ended.
+            for (xi, xp) in enumerate(fixed_params)
+                xp === nothing && continue
+                (xplan, xpos) = xp
+                sym = "_rb_x$(xi)"
+                if xpos === :value
+                    string_setup *= "$sym = RepliBuild.CxxArrays.fixed_value($(xplan.jtype), $(param_names[xi]))\n    "
+                else
+                    was = something(pointer_types[xi], "Ptr{RepliBuild.JITManager.Opaque}")
+                    string_setup *= "$sym = RepliBuild.CxxArrays.$(xpos === :ref ? "fixed_out" : "fixed_arg")(" *
+                                    "$(xplan.jtype), $(was), $(param_names[xi]))\n    "
+                    invoke_pointer_types[xi] = nothing
+                end
+                invoke_names[xi] = sym
             end
             length(out_syms) >= 2 &&
                 (string_setup = "RepliBuild.CxxArrays.distinct_outputs(" *
@@ -7455,7 +7753,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     for id in keys(function_plans)
         ownership_kinds[id] = function_plans[id].kind
     end
-    function_section = _std_function_chunk(function_plans, placeholder_struct_names)
+    function_section = _std_function_chunk(function_plans, placeholder_struct_names) *
+                       _fixed_convert_chunk(_structs, dwarf_structs, own_fixed, _value_struct)
     _report_std_functions(function_plans, function_refusals,
                           _std_function_shared_names(function_plans, placeholder_struct_names))
     if !isempty(text_member_structs)
@@ -7469,6 +7768,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     array_section = _array_shape_chunk(_funcs, array_plans)
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
+    _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     # What the wrapper could not hold, said once at wrap as well as beside
     # each call: counted over the functions the final text still defines.
     let left = sort!(unique(String[n for n in unheld_returns if occursin("\nfunction $(n)(", _funcs)]))
