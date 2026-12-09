@@ -872,7 +872,10 @@ M.sa_basis_ptr(1)                        # Ptr{array_double_3UL}(…)
 convert(NTuple{2, Float64}, M.sa_origin_struct())   # (1.5, 2.5)
 ```
 
-The struct goes wherever the tuple is taken, a vector of them included. Read
+The struct goes wherever the tuple is taken, a vector of them included, and a
+`Vector` of the struct passed to a function that rewrites it (a parameter
+declared `std::vector<std::array<T, N>>&`) gets back what the function wrote,
+as structs. Read
 it through `convert`, not through its one field: the field is named by the
 C++ standard library the library was built against, and that name differs
 between them. A struct member declared `std::array<T, N>` is that struct.

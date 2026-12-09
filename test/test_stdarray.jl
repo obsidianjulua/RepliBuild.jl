@@ -456,8 +456,26 @@ end
     @test occursin("origin_struct", match(r"\nexport ([^\n]*)", code).captures[1])
     @test occursin("basis_ptr", match(r"\nexport ([^\n]*)", code).captures[1])
     @test occursin("\nBase.convert(::Type{NTuple{2, Cdouble}}, x::array_double_2UL) = Base.reinterpret(NTuple{2, Cdouble}, x)\n", code)
-    # One conversion per struct, none for a struct no fixed array is.
+    # One conversion each way per struct, none for a struct no fixed array is.
     @test count("Base.convert(::Type{NTuple", code) == 2
+    @test occursin("\nBase.convert(::Type{array_double_2UL}, x::NTuple{2, Cdouble}) = Base.reinterpret(array_double_2UL, x)\n", code)
+    @test count(r"\nBase\.convert\(::Type\{array_", code) == 2
+
+    # A `Vector` of the struct, at a parameter the function rewrites, takes
+    # back what it wrote: `CxxArrays._write_back!` reads the result as tuples
+    # and converts it to the vector's own type.
+    conv_module(chunk) = (mod = Module(:SAConv);
+                          Core.eval(mod, :(struct array_double_2UL; _M_elems::NTuple{2, Cdouble}; end));
+                          Base.include_string(mod, chunk); mod)
+    struct_text = "\nstruct array_double_2UL\n"
+    vs = n -> n == "array_double_2UL"
+    @testset "a vector of the struct takes back what the function wrote" begin
+        mod = conv_module(_SA_W._fixed_convert_chunk(struct_text, _SA_STRUCTS, _SA_FIX, vs))
+        S = mod.array_double_2UL
+        v = [S((1.0, 2.0))]
+        @test convert(typeof(v), NTuple{2, Cdouble}[(3.0, 5.0), (2.0, -2.0)]) == [S((3.0, 5.0)), S((2.0, -2.0))]
+        @test convert(NTuple{2, Cdouble}, S((1.5, 2.5))) === (1.5, 2.5)
+    end
 
     @testset "with no answer from the compiler, the wrapper is what it was" begin
         old_arrays = Dict{String,Any}(_SA_VA2 => _sa_entry(3; leaf = _sa_leaf("std::array<double, 2ul>", 16)),
@@ -520,6 +538,23 @@ end
         end
         @test !isempty(Base.invokelatest(_SA_W._fixed_overload_positions, _SA_FNS,
                                          c -> (k = _SA_FG.fixed_array_key(c); k === nothing ? nothing : (2, k))))
+    end
+
+    @testset "negative check: without the conversion back, the write-back fails" begin
+        src = read(joinpath(pkgdir(RepliBuild), "src", "Wrapper", "Cpp", "GeneratorCpp.jl"), String)
+        # The chunk as it was before the conversion back: the struct to the tuple alone.
+        @eval _SA_W _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_struct) =
+            "Base.convert(::Type{NTuple{2, Cdouble}}, x::array_double_2UL) = Base.reinterpret(NTuple{2, Cdouble}, x)\n"
+        try
+            mod = conv_module(Base.invokelatest(_SA_W._fixed_convert_chunk, struct_text, _SA_STRUCTS, _SA_FIX, vs))
+            S = mod.array_double_2UL
+            @test_throws MethodError convert(Vector{S}, NTuple{2, Cdouble}[(3.0, 5.0)])
+        finally
+            m = match(r"\nfunction _fixed_convert_chunk\(.*?\nend\n"s, src)
+            Base.include_string(_SA_W, String(m.match))
+        end
+        mod = conv_module(Base.invokelatest(_SA_W._fixed_convert_chunk, struct_text, _SA_STRUCTS, _SA_FIX, vs))
+        @test convert(Vector{mod.array_double_2UL}, NTuple{2, Cdouble}[(3.0, 5.0)]) == [mod.array_double_2UL((3.0, 5.0))]
     end
 
     @testset "negative check: without the suffix fold, the lookalike is refused" begin

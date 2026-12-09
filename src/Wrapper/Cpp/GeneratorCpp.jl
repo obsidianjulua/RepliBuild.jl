@@ -1795,14 +1795,17 @@ end
 """
     _fixed_convert_chunk(text, structs, own_fixed, value_struct) -> String
 
-One `Base.convert` per struct this module emits for a type the build's
+Two `Base.convert`s per struct this module emits for a type the build's
 compiler said is a fixed array (the metadata's `fixed_arrays`, matched to the
 struct's key by `_same_type_spelling`): from the struct to the tuple whose
-bytes it is (`Base.reinterpret`; the compiler said the array is those elements
-and nothing else, and the struct is the C layout). So a value of the struct a
-function returns goes where the tuple is taken, as the element of a vector
-included. Empty where there is none, which leaves every other wrapper's text
-as it was.
+bytes it is, and from exactly that tuple back (`Base.reinterpret`; the
+compiler said the array is those elements and nothing else, and the struct
+is the C layout). So a value of the struct (`<name>_struct`, a member) goes
+where the tuple is taken, as the element of a vector included, and a
+`Vector` of the struct a function rewrites takes back what it wrote, which
+the wrapper reads as tuples (`CxxArrays._write_back!` converts the result to
+the vector's own type). Empty where there is none, which leaves every other
+wrapper's text as it was.
 """
 function _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_struct)
     isempty(own_fixed) && return ""
@@ -1821,10 +1824,11 @@ function _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_st
         JLCSIRGenerator.FunctionGen._parse_num(get(structs[key], "byte_size", nothing)) == Int(get(own_fixed[fk], "size", -1)) ||
             continue
         push!(lines, "Base.convert(::Type{$(plan.jtype)}, x::$(jn)) = Base.reinterpret($(plan.jtype), x)")
+        push!(lines, "Base.convert(::Type{$(jn)}, x::$(plan.jtype)) = Base.reinterpret($(jn), x)")
     end
     isempty(lines) && return ""
     return "\n# A C++ fixed array's struct is the bytes of a tuple (the build's compiler says so):\n" *
-           "# it goes where the tuple is taken.\n" * join(unique(lines), "\n") * "\n"
+           "# it goes where the tuple is taken, and the tuple where the struct is.\n" * join(unique(lines), "\n") * "\n"
 end
 
 "What the wrapper does with each fixed array the build described: the tuple types taken, and the refusals, printed once."

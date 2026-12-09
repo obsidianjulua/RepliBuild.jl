@@ -166,6 +166,10 @@ probe("returned_arrays") do p
     check(p, "the struct", s isa M.array_double_2UL, true)
     check(p, "the struct, as a tuple", convert(P2, s), (1.5, 2.5))
     check(p, "the struct where a tuple is taken", M.sa_vsum([s, (1.0, 1.0)]), 6.0)
+    # A vector of the struct the function rewrites takes back what it wrote.
+    sv = [M.sa_origin_struct()]
+    M.sa_vscale(sv, 2.0)
+    check(p, "a vector of the struct, rewritten", sv, [M.array_double_2UL((3.0, 5.0)), M.array_double_2UL((2.0, -2.0))])
     # Returned by const&: a copy of the library's array, the address under `_ptr`.
     check(p, "read by const&", M.sa_basis(1), (0.0, 1.0, 0.0))
     check(p, "each row", [M.sa_basis(i) for i in 0:2], [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)])

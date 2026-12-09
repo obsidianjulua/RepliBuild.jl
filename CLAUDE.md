@@ -2816,8 +2816,11 @@ the test named when you touch the area.
     size; by `const&` `unsafe_load` of the address, a null address an error.
     What it returned before is `<name>_struct` and `<name>_ptr`, not
     written where the library has a function of that name. A struct the
-    facts call a fixed array gets a `Base.convert` to its tuple, by its
-    bytes (`_fixed_convert_chunk`). Nothing reads its one field, whose name
+    facts call a fixed array gets a `Base.convert` to its tuple and one
+    from exactly that tuple back, by its bytes (`_fixed_convert_chunk`):
+    the second is what a `Vector` of the struct at a rewritten
+    `std::vector<std::array>&` needs (`CxxArrays._write_back!` converts the
+    result to the vector's own type). Nothing reads its one field, whose name
     is the standard library's (`_M_elems`, `__elems_`). A member is still
     the struct's field (John's call).
   - **An element's name is matched modulo spaces and an integer literal
