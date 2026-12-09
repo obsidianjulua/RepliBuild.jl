@@ -941,6 +941,83 @@ function _rvalue_shadowed(functions)::Set{String}
     return out
 end
 
+"""
+    _const_shadowed(functions, reads_value; emitted) -> Set{String}
+
+The mangled symbols of `const` member functions that are not emitted because
+their twin that is not `const` is: the same class, name and parameters, which
+is the same symbol without the `K` of `_ZNK…` (`T& at(int)` beside
+`const T& at(int) const`).
+
+Both are one Julia signature, and `_dedup_method_chunks` kept whichever came
+last, which was always the `const` one: the metadata follows nm's sorted
+demangled listing, where `f(int) const` sorts after `f(int)`. C++ calls the
+twin that is not `const` on an object that is not `const`, and that is every
+object a Julia caller holds. Where the two only differ in the constness of
+what they hand back it made no difference; where they do different things it
+did. jsoncpp's `Value::operator[](key)` adds a missing member and its `const`
+twin returns the library's one shared null value, so from Julia `root["key"]`
+never added a member, and a write through what it returned changed what every
+later missing key read (the Hub's jsoncpp audit, 2026-12-07; 325 such pairs in
+nine Hub packages, most of them getters where either twin gives one address).
+
+The `const` twin is kept, as before, where it is the one that gives Julia a
+value:
+  * the two return different types (`float operator[](int) const` beside
+    `float& operator[](int)`): the `const` one gives the value, the other its
+    address;
+  * `reads_value(c_type)` is true of the `const` twin's return and not of the
+    other's: text read from a `const std::string&`, a vector read from a
+    `const std::vector<T>&`, where the twin's reference is an address.
+It is also kept where the twin is not emitted (`emitted(mangled)`), and where
+the two have different Julia names, which is how a recipe keeps both: a
+`[wrap.rename]` key on the `const` twin's symbol.
+
+A default-argument entry point stands for the member it calls
+(`default_arguments`: `of`, `omitted`), so one that calls a `const` member is
+not emitted beside the one that calls the twin with as many arguments left
+out. `_rvalue_shadowed` and `_array_const_shadowed` are the same rule for a
+`T&&` and for a vector the function writes.
+"""
+function _const_shadowed(functions, reads_value; emitted = _ -> true)::Set{String}
+    # What a row stands for: a member's own symbol, or for a default-argument
+    # entry point the member it calls and how many arguments it leaves out.
+    ident(f) = begin
+        d = get(f, "default_arguments", nothing)
+        d isa AbstractDict ? (String(get(d, "of", "")), Int(get(d, "omitted", 0))) :
+                             (String(get(f, "mangled", "")), 0)
+    end
+    jname(f) = begin
+        n = String(get(f, "name", ""))
+        c = String(get(f, "class", ""))
+        _julia_function_name(get(f, "is_method", false) == true && !isempty(c) ? "$(c)_$(n)" : n,
+                             String(get(f, "mangled", n)))
+    end
+    ret(f) = begin
+        r = get(f, "return_type", nothing)
+        String(something(r isa AbstractDict ? get(r, "c_type", nothing) : nothing, "void"))
+    end
+    bare(c) = replace(replace(String(c), r"\b(const|volatile)\b\s*" => ""), r"\s+" => "")
+    by = Dict{Tuple{String,Int},Any}()
+    for f in functions
+        get!(by, ident(f), f)
+    end
+    out = Set{String}()
+    for f in functions
+        (sym, omitted) = ident(f)
+        startswith(sym, "_ZNK") || continue
+        g = get(by, ("_ZN" * sym[5:end], omitted), nothing)
+        g === nothing && continue
+        emitted(String(get(g, "mangled", ""))) || continue
+        jname(f) == jname(g) || continue
+        (rc, rn) = (ret(f), ret(g))
+        bare(rc) == bare(rn) || continue
+        reads_value(rc) == reads_value(rn) || continue
+        push!(out, String(get(f, "mangled", "")))
+    end
+    return out
+end
+
 import ..Compiler: _demangle, _param_list_paren, _matching_paren, _split_depth0_commas, _is_vtable_only,
                    _complete_object_constructor
 
@@ -5314,6 +5391,21 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # An rvalue-reference overload beside its lvalue twin is not emitted at
     # all (`_rvalue_shadowed`), so it takes no part in the prediction either.
     rvalue_shadowed = _rvalue_shadowed(functions)
+    # A `const` member beside its twin that is not `const`: one Julia
+    # signature, and the twin is the one C++ calls on an object that is not
+    # `const`, which is every object a Julia caller holds (`_const_shadowed`).
+    # The `const` one stays where only it gives Julia a value: text read from
+    # a `const std::string&`, a vector read from a `const std::vector<T>&`.
+    _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing ||
+        (ap = _array_of(c);
+         ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref))
+    const_shadowed = _const_shadowed(functions, _reads_value;
+                                     emitted = m -> !(m in rvalue_shadowed) && !(m in array_const_shadowed))
+    isempty(const_shadowed) ||
+        println("  wrap: $(length(const_shadowed)) const member function(s) are not wrapped beside the member of the ",
+                "same name and parameters that is not const: that one is what C++ calls on an object that is not ",
+                "const, which is what Julia holds. A [wrap.rename] key on a const member's symbol keeps it, under ",
+                "the name given")
     # The member functions with a vtable slot, by symbol: the `virtual` rows
     # the build writes for every member a library record declares
     # (`record_abi`'s `methods`). Metadata without the rows has none, and a
@@ -5361,6 +5453,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     dispatch_functions = Any[_declared_structor(f) for f in functions
                              if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
                                 !(String(get(f, "mangled", "")) in array_const_shadowed) &&
+                                !(String(get(f, "mangled", "")) in const_shadowed) &&
                                 !(String(get(f, "mangled", "")) in structor_skipped)]
     # Where another overload of a name takes text at the same position, a
     # view takes no string there (`_text_overload_positions`).
@@ -5431,6 +5524,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # An overload that reads an array beside its twin that writes it
         # (`_array_const_shadowed`).
         mangled in array_const_shadowed && continue
+        # A `const` member beside its twin that is not `const`
+        # (`_const_shadowed`).
+        mangled in const_shadowed && continue
         # The base-object constructor or destructor beside the complete-object
         # one: the same Julia name, and never the one a caller means.
         mangled in structor_skipped && continue
