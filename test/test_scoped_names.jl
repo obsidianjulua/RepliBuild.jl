@@ -276,6 +276,24 @@ end
         "Rec" => Dict{String,Any}())
     @test _SN_W._split_new_enum_names(sd2, _SN_W._sanitize_cpp_type_name) == Set(["sn_Directory_Mode", "ELogLevel"])
 
+    # The cases `_shared_enumerator_aliases` was written for, under the rule
+    # that replaced it. Both `Mode`s have `kNone`; Pad's is the old pick.
+    pad = _SN_W._PendingEnum("sn_Pad_Mode", "C++ enum", "Cuint", ["kEdit" => 4, "kNone" => 9])
+    dir = _SN_W._PendingEnum("sn_Directory_Mode", "C++ enum", "Cuint", ["kNone" => 0, "kRead" => 1])
+    fresh2 = _SN_W._split_new_enum_names(sd2, _SN_W._sanitize_cpp_type_name)
+    (_, fm) = _SN_W._render_enum_chunks(Any[pad, dir], Dict{String,Symbol}(); fresh = fresh2)
+    @test fm["sn_Pad_Mode"] == ["kEdit", "kNone"]                      # the alias's target, bound bare
+    @test fm["sn_Directory_Mode"] == ["sn_Directory_Mode_kNone", "kRead"]
+    # `kNone` taken by something else: both move, as the old wrapper moved
+    # Pad's, and its old name `Mode_kNone` is kept (`_legacy_enumerator_aliases`).
+    (_, ft) = _SN_W._render_enum_chunks(Any[pad, dir], Dict{String,Symbol}("kNone" => :function); fresh = fresh2)
+    @test ft["sn_Pad_Mode"] == ["kEdit", "sn_Pad_Mode_kNone"]
+    @test _SN_W._legacy_enumerator_aliases([("sn_Pad_Mode", "Mode", ["kEdit", "kNone"], ft["sn_Pad_Mode"])],
+                                           Set(["kNone", "kEdit", "sn_Pad_Mode_kNone"])) == ["Mode_kNone" => "sn_Pad_Mode_kNone"]
+    # The old pick marked where the bare name stays its own entry gets no type alias.
+    @test isempty(_SN_W._shared_name_aliases(sd2, Set(["ROOT_ELogLevel", "ELogLevel"]), _SN_W._sanitize_cpp_type_name,
+                                             Set{String}()))
+
     # ROOT's shape: `EObjBits` had `kCanDelete` before the split; the newly
     # emitted `TObject_EStatusBits` repeats it. The old one keeps it bare.
     obj = _SN_W._PendingEnum("EObjBits", "C++ enum: EObjBits", "Cuint", ["kCanDelete" => 1, "kMustCleanup" => 8])

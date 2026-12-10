@@ -708,8 +708,9 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
         end
         oentry isa AbstractDict || continue        # the owner's metadata moved from under its manifest
         entry = deepcopy(oentry)
-        # The owner's old name for it is the owner's (`_shared_name_aliases`).
-        there == key || delete!(entry, "legacy_name")
+        # The owner's old pick is the owner's: this library's own is what
+        # `_apply_type_imports!` records (`_legacy_name_here`).
+        delete!(entry, "legacy_name")
         imports[key] = Dict{String,Any}(
             "module" => owner.mod,
             "julia_name" => String(otype["julia_name"]),
@@ -767,7 +768,6 @@ function _apply_type_imports!(metadata, imports::AbstractDict)
                 l isa AbstractString && (entry["imported"]["legacy_name"] = l)
             end
         end
-        delete!(entry, "legacy_name")
         defs[key] = entry
         if imp["record_abi"] !== nothing && !haskey(abi, key)
             abi[key] = deepcopy(imp["record_abi"])

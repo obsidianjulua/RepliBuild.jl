@@ -3831,6 +3831,10 @@ function _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
         info isa AbstractDict || continue
         bare = get(info, "legacy_name", nothing)
         bare isa AbstractString || continue
+        # `legacy_name` marks the old pick; it is set where the bare name stays
+        # an entry of its own too (a global definition), and that name is that
+        # entry's, never an alias.
+        haskey(dwarf_structs, (startswith(key, "__enum__") ? "__enum__" : "") * bare) && continue
         target = String(sanitize(replace(key, r"^__enum__" => "")))
         target in emitted_names || continue
         alias = String(sanitize(String(bare)))
@@ -3871,7 +3875,7 @@ function _split_new_enum_names(dwarf_structs, sanitize)::Set{String}
         key = String(k)
         (startswith(key, "__enum__") && v isa AbstractDict) || continue
         name = key[length("__enum__")+1:end]
-        fresh = haskey(v, "bare_name") ? !haskey(v, "legacy_name") : name in kept_elsewhere
+        fresh = haskey(v, "bare_name") ? _legacy_name_here(v) === nothing : name in kept_elsewhere
         fresh && push!(out, String(sanitize(name)))
     end
     return out
