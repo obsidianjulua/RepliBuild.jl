@@ -4576,6 +4576,25 @@ DWARF-resolved destructors — **is** built.)
   `[wrap]`/`[compile]`/`[types]` keys per library, a project-level fast path
   (every build configures and runs every generator step), and parallel
   metadata extraction.
+- **The owner's ownership kind for an imported type** (2026-12-10, found by
+  `test_graph_units_live.jl`; the coordinator made it a follow-up, to be
+  designed against the scoped type keys). A later library of a graph that
+  returns or takes by value a type an earlier library owns compiles its own
+  ownership row for it (`_with_linked_records`) and its wrapper holds a
+  `Kind` constant of its own, whose functions are found in its library and
+  call the owner's destructor and constructors through its own handle,
+  which is ELF only (a PE handle sees its own exports). It works: one Julia
+  type, each object ended by the library that built it, and `byvalue` /
+  `lend` take an object of the other library's kind when the C++ names are
+  equal; a name spelled two ways is a refusal naming both types and both
+  libraries (`CxxObjects._refuse_kind`), never a wrong call. To build:
+  (1) the owner's type manifest records its `Kind` constant for the type
+  (`TypeImports.jl`); (2) the importer's wrapper binds `const _RB_OWN_k =
+  <owner>._RB_OWN_j` and passes the owner's `LIBRARY_PATH` to `slot`,
+  `byvalue` and `lend` for it (GeneratorCpp); (3) the importer's build skips
+  the ownership row for such a type and keeps only the facts its generator
+  reads. An owner that never returns or takes the type by value has no
+  `Kind`, and the importer keeps its own.
 - Cross-library types in graph mode, what Option 1 left out (2026-11-10;
   `docs/updates/CROSS_LIBRARY_TYPES.md` 6.9): hoisting a header-only type two
   siblings use but no common dependency does (each keeps its own, reported);
