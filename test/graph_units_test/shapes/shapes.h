@@ -38,6 +38,8 @@ private:
 };
 
 Label make_label(const char *s);
+/* One taken by value: a copy for the call, ended after it. */
+int label_size_of(Label l);
 
 /* The standard library's string and vector, by reference and by value. */
 int text_length(const std::string &s);

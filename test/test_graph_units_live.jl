@@ -134,7 +134,8 @@ else
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
-                 "strings_and_vectors", "thread_local", "scene_units", "scene_held", "one_owner"]
+                 "strings_and_vectors", "thread_local", "scene_units", "scene_held",
+                 "cross_library_by_value", "one_owner"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

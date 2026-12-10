@@ -19,6 +19,9 @@ private:
     int n_;
 };
 
+/* A class of shapes taken by value here. */
+int label_chars(Label l);
+
 /* Uses shapes' Rect, so this library's debug info describes Rect as well. */
 int square_area(int side);
 

@@ -122,6 +122,33 @@ probe("scene_held") do p
     check(p, "alive after release!", S.gu_Label_alive(), base)
 end
 
+# A Label each library made passes by value into the other's function: one
+# Julia type, a copy made for each call and ended after it, and each object
+# ended once, by the library that built it. Each wrapper holds its own Kind
+# for Label today (the owner's is not built); this pins what that gives.
+probe("cross_library_by_value") do p
+    base = S.gu_Label_alive()
+    a = S.gu_make_label("abc")                      # made by shapes
+    with_storage(W, :Stage) do s
+        W.gu_Stage_Stage(s, 1)
+        b = W.gu_Stage_title(s)                     # made by scene
+        check(p, "types", (typeof(a), typeof(b)),
+              (RepliBuild.CxxObjects.Owned{S.Label}, RepliBuild.CxxObjects.Owned{S.Label}))
+        check(p, "shapes' object into scene", W.gu_label_chars(a), 3)
+        check(p, "scene's object into shapes", S.gu_label_size_of(b), 5)
+        check(p, "alive after the calls", S.gu_Label_alive(), base + 2)   # the calls' copies are ended
+        RepliBuild.release!(a)
+        RepliBuild.release!(b)
+        check(p, "alive after release!", S.gu_Label_alive(), base)
+        RepliBuild.release!(a)                      # a second release ends nothing
+        a = b = nothing
+        for _ in 1:3
+            GC.gc(true)
+        end
+        check(p, "ended once", S.gu_Label_alive(), base)
+    end
+end
+
 # What shapes defines is shapes' alone: one Julia type, and Rect's inline
 # members bound by shapes' wrapper, never again by scene's.
 probe("one_owner") do p

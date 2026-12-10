@@ -15,6 +15,7 @@ int Label::size() const { return static_cast<int>(text_.size()); }
 int Label::alive() { return live_labels; }
 
 Label make_label(const char *s) { return Label(s); }
+int label_size_of(Label l) { return l.size(); }
 
 int text_length(const std::string &s) { return static_cast<int>(s.size()); }
 std::string shout(const std::string &s) {
