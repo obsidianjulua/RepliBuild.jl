@@ -172,6 +172,14 @@ const _VB_ROWS = [
                          _vb_p("m", "Mode", "Mode"), _VB_INT], _vb_ret("Cdouble", "double"))),
     ("Logger_log", _vb_row("_ZN6Logger3logEPKcz", "Logger::log(char const*, ...)",
                            [_vb_p("fmt", "Ptr{UInt8}", "const char*")], _vb_ret("Cvoid", "void"))),
+    # A variadic member of a class template: the metadata spells its receiver
+    # `Ptr{Box<double>}`, a `@ccall` type position (ROOT's
+    # `TVectorT<double>::TVectorT(int, int, double, ...)` refused the whole
+    # Matrix wrapper, 2026-12-10). Box<double> is emitted, Bag<int> is not.
+    ("Box_put", _vb_row("_ZN3BoxIdE3putEiz", "Box<double>::put(int, ...)",
+                        [_vb_p("this", "Ptr{Box<double>}", "Box<double> *"), _VB_INT], _vb_ret("Cvoid", "void"))),
+    ("Bag_put", _vb_row("_ZN3BagIiE3putEiz", "Bag<int>::put(int, ...)",
+                        [_vb_p("this", "Ptr{Bag<int>}", "Bag<int> *"), _VB_INT], _vb_ret("Cvoid", "void"))),
 ]
 
 @testset "A C++ wrapper's variadic call takes a by-value verdict" begin
@@ -238,6 +246,7 @@ end
 @testset "GeneratorCpp: traps for what crosses by value, the rest as before" begin
     structs = deepcopy(_VB_STRUCTS)
     structs["Logger"] = _vb_rec(8, _vb_m("level", "Cint", "int", "0x0", 4), _vb_m("pad", "Cint", "int", "0x4", 4))
+    structs["Box<double>"] = _vb_rec(8, _vb_m("v", "Cdouble", "double", "0x0", 8))
     md = Dict{String,Any}("functions" => Any[deepcopy(r) for (_, r) in _VB_ROWS], "struct_definitions" => structs,
                           "record_abi" => deepcopy(_VB_RA), "globals" => Dict{String,Any}(),
                           "timestamp" => "2026-11-29T00:00:00")
@@ -279,6 +288,14 @@ end
                    body("va_addr_Cint"))
     @test occursin("return @ccall LIBRARY_PATH.var\"_ZN6Logger3logEPKcz\"(this::Ptr{Logger}, fmt_c::Ptr{UInt8}; va_1::Cint)::Cvoid",
                    body("Logger_log_Cint"))
+    # A class template's receiver is spelled as the plain path spells it: the
+    # emitted struct's name, or the empty struct the module declares for a
+    # class it does not lay out. Never the C++ spelling, which does not parse.
+    calls = [String(m.match) for m in eachmatch(r"@ccall LIBRARY_PATH\.var\"_ZN3B[oa][xg]I[di]E3putEiz\"\([^)]*\)", code)]
+    @test length(calls) == 2
+    @test any(c -> occursin("_ZN3BoxIdE3putEiz\"(this::Ptr{Box_double}, n_c::Cint;)", c), calls)
+    @test any(c -> occursin("_ZN3BagIiE3putEiz\"(this::Ptr{Bag_int}, n_c::Cint;)", c), calls)
+    @test occursin("\nstruct Bag_int end", code)
 end
 
 end

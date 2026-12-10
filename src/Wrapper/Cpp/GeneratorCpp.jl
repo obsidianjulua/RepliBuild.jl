@@ -6110,9 +6110,21 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # read its count from the wrong register (2026-11-28).
             va_byvalue = vararg_crossing_refusals(func, dwarf_structs; record_abi = record_abi,
                                                   pad_ranges = _pad_ranges)
+            # A fixed parameter's type is a `@ccall` type position, so a C++
+            # spelling there (`Ptr{TVectorT<double>}`: the receiver of a
+            # variadic member of a class template) is spelled as the plain
+            # path's `ccall` spells it. Any other spelling is left as it was.
+            va_params = map(params) do p
+                jt = String(get(p, "julia_type", "Any"))
+                (get(p, "name", "") == "varargs..." || !occursin(r"::|[<>]", jt)) && return p
+                q = copy(p)
+                q["julia_type"] = _resolve_forward_ptr(_ccall_param_type(jt, String(get(p, "c_type", ""))),
+                                                       defined_struct_names)
+                return q
+            end
             va_code, va_exports = generate_vararg_wrappers(
                 func_name, mangled, va_julia_name,
-                params, return_type, overloads,
+                va_params, return_type, overloads,
                 generate_docs, demangled, :cpp,
                 cstring_free=get(config.wrap.cstring_owned, func_name, ""),
                 conflicts=JLCSIRGenerator.FunctionGen.conflict_crossings(func, dwarf_structs),
