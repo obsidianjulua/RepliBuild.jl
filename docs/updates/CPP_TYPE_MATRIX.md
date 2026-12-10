@@ -111,10 +111,12 @@ pointer, are called from Julia. `M.function_int_int(f)` makes one to keep.
 
 ### Works as a struct with fields
 
-`std::pair`, `std::tuple`, `std::array`, `std::complex`, `std::chrono`
-durations and time points, `std::bitset`, `std::string_view`, `std::span`,
+`std::pair`, `std::tuple`, `std::complex`, `std::chrono` durations and time
+points, `std::bitset`, `std::string_view`, `std::span`,
 `std::initializer_list`, `std::error_code`. Passed and read back; all can be
-made from Julia but the last.
+made from Julia but the last. (`std::array` is a Julia tuple since 2026-12-09:
+taken, returned, and written through a `Ref` of one; its struct is still
+taken and is returned under `<name>_struct`.)
 
 - **No Julia value converts**, but a `String` for a `string_view` parameter
   (above). A `ComplexF64`, a `Tuple`, and a `Vector` for a `std::span` or a
@@ -268,10 +270,15 @@ Measured 2026-12-07 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 
 218 cases: 151 works, 26 opaque, 15 not taken, 4 refused, 19 no way, 3 error.
 
+The `std::array` rows and cases are from a run of the `array` family alone on
+2026-12-09 (`--only array`, the same settings), after a returned `std::array`
+became a Julia tuple: 14 cases, 14 works. The totals above are the 2026-12-07
+run's, whose `array` family had 9 cases.
+
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
 | `std::any` | WORKS | WORKS | WORKS | OPAQUE |  | make (holding a value): NO WAY |
-| `std::array<int, 4>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Tuple: NOT TAKEN |
+| `std::array<int, 4>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Tuple: WORKS |
 | `std::array<double, 3>` | WORKS | WORKS |  | WORKS |  |  |
 | `std::atomic<int>` | NO WAY |  | WORKS |  | OPAQUE |  |
 | `std::mutex` | NO WAY |  | WORKS |  | OPAQUE |  |
@@ -358,15 +365,20 @@ Measured 2026-12-07 with RepliBuild 4.6.1 on Julia 1.13.4 by `test/tools/cpp_typ
 
 ### array
 
+- `std::array<int, 4>`, make: **WORKS** — a Julia tuple
 - `std::array<int, 4>`, make: **WORKS** — the struct, from a tuple
-- `std::array<int, 4>`, takes a Julia Tuple: **NOT TAKEN** — an NTuple{4,Cint}: no method arr_sum(::NTuple{4, Int32})
+- `std::array<int, 4>`, takes a Julia Tuple: **WORKS** — an NTuple{4,Cint}
 - `std::array<int, 4>`, pass by value: **WORKS**
+- `std::array<int, 4>`, pass by reference: **WORKS** — const&, a tuple
 - `std::array<int, 4>`, pass by reference: **WORKS** — const&, a Ref of the struct
-- `std::array<int, 4>`, pass by reference: **WORKS** — the library writes through the Ref
-- `std::array<int, 4>`, return by value: **WORKS** — read from the field `_M_elems`
+- `std::array<int, 4>`, pass by reference: **WORKS** — the library writes through a Ref of the tuple
+- `std::array<int, 4>`, pass by reference: **WORKS** — the library writes through a Ref of the struct
+- `std::array<int, 4>`, return by value: **WORKS** — a Julia tuple
+- `std::array<int, 4>`, return by value: **WORKS** — the struct, under `arr_make_struct`
 - `std::array<double, 3>`, make: **WORKS**
-- `std::array<double, 3>`, pass by value: **WORKS**
-- `std::array<double, 3>`, return by value: **WORKS**
+- `std::array<double, 3>`, pass by value: **WORKS** — a Julia tuple
+- `std::array<double, 3>`, pass by value: **WORKS** — the struct
+- `std::array<double, 3>`, return by value: **WORKS** — a Julia tuple
 
 ### atomic_mutex
 

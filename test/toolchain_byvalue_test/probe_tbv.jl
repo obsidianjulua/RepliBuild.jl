@@ -67,7 +67,14 @@ probe("library_record_holds_pair") do p
     check(p, "span_weight", M.span_weight(s), 7.5)
 end
 probe("std_array") do p
-    check(p, "arr2", M.arr2(-1.0, 8.0)._M_elems, (-1.0, 8.0))
+    # Returned by value, a std::array is its tuple.
+    check(p, "arr2", M.arr2(-1.0, 8.0), (-1.0, 8.0))
+    # The standard record whose layout the build keeps is what it returned
+    # before, under `_struct`; read through `convert`, never its field, whose
+    # name is the standard library's.
+    s = M.arr2_struct(-1.0, 8.0)
+    check(p, "arr2_struct", s isa M.array_double_2UL, true)
+    check(p, "arr2_struct read", convert(NTuple{2, Cdouble}, s), (-1.0, 8.0))
 end
 probe("string_view") do p
     msg = "hello world"
