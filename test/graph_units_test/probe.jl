@@ -1,0 +1,135 @@
+# Subprocess probe for test_graph_units_live.jl: calls, through the graph
+# module, what the generated units of each library put in it. In a child so a
+# wrong binding cannot take the suite down; run with two threads (the
+# thread-local case). Prints one "PROBE <case>: PASS|FAIL …" line each, then
+# PROBE_DONE.
+# Run: julia --project=<RepliBuild> --threads=2 probe.jl <graph module path>
+
+using RepliBuild
+
+graph_file, = ARGS
+const G = include(graph_file)
+const S = G.Shapes
+const W = G.Scene
+
+function probe(f, name)
+    verdict = try
+        p = String[]
+        f(p)
+        isempty(p) ? "PASS" : "FAIL " * join(p, "; ")
+    catch e
+        "FAIL threw " * first(sprint(showerror, e), 300)
+    end
+    println("PROBE $name: ", verdict)
+end
+
+check(p, what, got, want) = got == want || push!(p, "$what: got $(repr(got)), want $(repr(want))")
+
+function with_storage(f, M, sym::Symbol)
+    mem = Libc.malloc(M.struct_size(sym))
+    try
+        f(mem)
+    finally
+        Libc.free(mem)
+    end
+end
+
+# An inline constructor and inline members nothing in shapes uses: the forced
+# unit defined them.
+probe("inline_constructor_and_members") do p
+    with_storage(S, :Rect) do r
+        S.gu_Rect_Rect(r, 2, 3)
+        check(p, "area", S.gu_Rect_area(r), 6)
+        check(p, "width", S.gu_Rect_width(r), 2)
+    end
+end
+
+# Out-of-line members called with their defaults left out.
+probe("default_arguments") do p
+    with_storage(S, :Rect) do r
+        S.gu_Rect_Rect(r, 2, 3)
+        check(p, "scaled(4)", S.gu_Rect_scaled(r, 4), 27)          # 6*4 + 3
+        check(p, "scaled(4, 0)", S.gu_Rect_scaled(r, 4, 0), 24)
+        check(p, "grow(1)", S.gu_Rect_grow(r, 1), 12)              # (2+1) * (3+1)
+    end
+end
+
+# A class with a destructor returned by value is held where C++ built it and
+# ended: by `release!`, and by the collector.
+probe("held_and_ended") do p
+    base = S.gu_Label_alive()
+    l = S.gu_make_label("abcd")
+    check(p, "type", typeof(l), RepliBuild.CxxObjects.Owned{S.Label})
+    check(p, "size", S.gu_Label_size(l), 4)
+    check(p, "alive while held", S.gu_Label_alive(), base + 1)
+    RepliBuild.release!(l)
+    check(p, "alive after release!", S.gu_Label_alive(), base)
+    for _ in 1:100
+        S.gu_make_label("x")
+    end
+    for _ in 1:5
+        GC.gc(true)
+        S.gu_Label_alive() == base && break
+        sleep(0.05)
+    end
+    check(p, "alive after collection", S.gu_Label_alive(), base)
+end
+
+# The standard library's string and vector, from and to Julia values.
+probe("strings_and_vectors") do p
+    check(p, "text_length", S.gu_text_length("hello"), 5)
+    check(p, "shout", S.gu_shout("hi"), "HI!")
+    check(p, "vsum", S.gu_vsum(Int32[1, 2, 3]), 6)
+    check(p, "iota", S.gu_iota(4), Int32[0, 1, 2, 3])
+end
+
+# The thread-local global through its accessor: one instance per thread.
+probe("thread_local") do p
+    Threads.nthreads() >= 2 || (push!(p, "needs two threads"); return)
+    main = Threads.threadid()
+    before = S.gu_tls_hits()
+    S.gu_bump_hits()
+    check(p, "main thread", S.gu_tls_hits(), before + 1)
+    other = nothing
+    for _ in 1:10_000
+        r = fetch(Threads.@spawn Threads.threadid() == main ? nothing : S.gu_tls_hits())
+        r === nothing || (other = r; break)
+    end
+    check(p, "another thread's own instance", other, 0)
+end
+
+# scene's own inline constructor, inline member and default argument.
+probe("scene_units") do p
+    with_storage(W, :Stage) do s
+        W.gu_Stage_Stage(s, 2, 3)
+        check(p, "count", W.gu_Stage_count(s), 5)
+        r = Ref(S.Rect(Cint(2), Cint(2)))
+        check(p, "total_area(r)", W.gu_Stage_total_area(s, r), 40)        # 5 * 2 * 4
+        check(p, "total_area(r, 1)", W.gu_Stage_total_area(s, r, 1), 20)
+    end
+end
+
+# A class of shapes returned by scene is held and ended by scene's own unit.
+probe("scene_held") do p
+    base = S.gu_Label_alive()
+    with_storage(W, :Stage) do s
+        W.gu_Stage_Stage(s, 1)
+        t = W.gu_Stage_title(s)
+        check(p, "type", typeof(t), RepliBuild.CxxObjects.Owned{S.Label})
+        check(p, "size", S.gu_Label_size(t), 5)
+        RepliBuild.release!(t)
+    end
+    check(p, "alive after release!", S.gu_Label_alive(), base)
+end
+
+# What shapes defines is shapes' alone: one Julia type, and Rect's inline
+# members bound by shapes' wrapper, never again by scene's.
+probe("one_owner") do p
+    check(p, "Rect", W.Rect === S.Rect, true)
+    check(p, "Label", W.Label === S.Label, true)
+    for f in (:gu_Rect_area, :gu_Rect_width, :gu_Rect_Rect, :gu_Rect_scaled)
+        isdefined(W, f) && push!(p, "scene binds $f")
+    end
+end
+
+println("PROBE_DONE")

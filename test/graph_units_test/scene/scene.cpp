@@ -1,0 +1,11 @@
+#include "scene.h"
+
+namespace gu {
+
+Stage::Stage(int n) : n_(n) {}
+int Stage::total_area(const Rect &r, int times) const { return n_ * times * r.scaled(1, 0); }
+Label Stage::title() const { return Label("scene"); }
+
+int square_area(int side) { return Rect(side, side).scaled(1, 0); }
+
+}  // namespace gu

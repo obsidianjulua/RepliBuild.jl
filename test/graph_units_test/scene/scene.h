@@ -1,0 +1,27 @@
+#ifndef GU_SCENE_H
+#define GU_SCENE_H
+
+#include "shapes.h"
+
+namespace gu {
+
+class Stage {
+public:
+    explicit Stage(int n);
+    Stage(int n, int m) : n_(n + m) {}
+    int count() const { return n_; }
+    /* Out of line, with a default. */
+    int total_area(const Rect &r, int times = 2) const;
+    /* A class of shapes, returned by value: held and ended here too. */
+    Label title() const;
+
+private:
+    int n_;
+};
+
+/* Uses shapes' Rect, so this library's debug info describes Rect as well. */
+int square_area(int side);
+
+}  // namespace gu
+
+#endif

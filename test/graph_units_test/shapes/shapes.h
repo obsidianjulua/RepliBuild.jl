@@ -1,0 +1,54 @@
+#ifndef GU_SHAPES_H
+#define GU_SHAPES_H
+
+#include <string>
+#include <vector>
+
+namespace gu {
+
+/* The out-of-line constructor puts the class's debug info in shapes.cpp; the
+   others are defined here and used nowhere in the library, as most of a large
+   library's inline members are. */
+class Rect {
+public:
+    explicit Rect(int side);
+    Rect(int w, int h) : w_(w), h_(h) {}
+    int area() const { return w_ * h_; }
+    int width() const { return w_; }
+    /* Out of line, with defaults the header alone knows. */
+    int scaled(int k, int extra = 3) const;
+    int grow(int dw, int dh = 1);
+
+private:
+    int w_, h_;
+};
+
+/* A class with a destructor, returned by value: the caller ends it. `alive`
+   counts the ones not ended yet. */
+class Label {
+public:
+    explicit Label(const char *s);
+    Label(const Label &other);
+    ~Label();
+    int size() const;
+    static int alive();
+
+private:
+    std::string text_;
+};
+
+Label make_label(const char *s);
+
+/* The standard library's string and vector, by reference and by value. */
+int text_length(const std::string &s);
+std::string shout(const std::string &s);
+int vsum(const std::vector<int> &v);
+std::vector<int> iota(int n);
+
+/* One instance per thread. */
+extern thread_local int tls_hits;
+int bump_hits();
+
+}  // namespace gu
+
+#endif
