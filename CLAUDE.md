@@ -718,6 +718,17 @@ If you are asked to work on it:
   engine per wrapped binary** behind a shared thunk cache; a per-library init failure
   degrades only that library. `Builder/ThunkBuilder.jl` — AOT thunks, compiled
   as wrap's last stage.
+  **Julia's signal handlers are kept across a library's open** (2026-12-10,
+  Linux): a library's initializers may replace them (CERN ROOT's libCore takes
+  SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGUSR2, SIGSYS), and Julia's
+  collector stops threads through SIGSEGV, so the first collection on more
+  than one thread ended the process. JITManager saves the handlers Julia set
+  when RepliBuild loads (`_rb_save_julia_signals!`, its `__init__`), and
+  `initialize_global_jit` opens the library first and puts any replaced one
+  back, warning once per library (`_rb_open_keeping_signals`). **Anything in
+  RepliBuild's runtime that opens a wrapper's library calls it.** A wrapper
+  that opens its library in its own text (AOT, plain C) is not covered.
+  (`test_signal_guard.jl`, devtests `test_signal_guard_live.jl`.)
 - `Debug/Debug.jl` — static inspection of emitted thunks.
 - `src/mlir/` — the JLCS dialect (TableGen `JLCSOps.td`/`Types.td`, lowering in
   `impl/JLCSPasses.cpp`, C API and JIT in `impl/JLCSCAPIWrappers.cpp`, `JlcsJIT.cpp`).
