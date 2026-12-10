@@ -261,6 +261,7 @@ const TESTS = TestFile[
     T("test_stdarray_live.jl", :dev, [:build, :cpp], locks = ["stdarray_test"]),
     T("test_const_twins_live.jl", :dev, [:build, :cpp], locks = ["const_twin_test"]),
     T("test_member_static_live.jl", :dev, [:build, :cpp], locks = ["member_static_test"]),
+    T("test_scoped_names_live.jl", :dev, [:dwarf, :cpp], locks = ["scoped_names_test"]),
     T("test_win64_abi.jl", :dev, [:dialect]),
     T("test_jlcs_producers.jl", :dev, [:dialect]),
     T("test_struct_abi.jl", :dev, [:dialect, :cpp]),

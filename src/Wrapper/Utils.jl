@@ -3755,6 +3755,105 @@ function _nested_type_alias_chunk(aliases::AbstractVector{<:Pair})::String
 end
 
 """
+    _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken) -> Vector{Pair{String,String}}
+
+`old name => emitted name` for each type whose bare name it shared with a type
+of another scope (`Compiler._scope_shared_names!`). Such types are emitted
+under their scoped names (`sn_Directory_Context`, `sn_Pad_Context`); up to
+4.6.x all of them were one type under the bare name (`Context`), with the
+layout of the definition the build kept. That definition's entry carries
+`legacy_name`, and the bare name stays bound to it here, so code that named
+the type keeps the type it named (`docs/src/support.md`, "The names in your
+wrapper"). Records and enums alike (an enum's key is `__enum__<name>`).
+
+Only for a target the module emits (`emitted_names`), and an alias name a
+module can bind that nothing else here binds (`_free_alias_name`). Sorted by
+alias; an alias two entries would claim is bound to neither.
+"""
+function _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken)::Vector{Pair{String,String}}
+    out = Dict{String,String}()
+    dropped = Set{String}()
+    for key in sort(collect(String, keys(dwarf_structs)))
+        info = dwarf_structs[key]
+        info isa AbstractDict || continue
+        bare = get(info, "legacy_name", nothing)
+        bare isa AbstractString || continue
+        target = String(sanitize(replace(key, r"^__enum__" => "")))
+        target in emitted_names || continue
+        alias = String(sanitize(String(bare)))
+        alias == target && continue
+        (_free_alias_name(alias, taken) && !(alias in emitted_names) && !(alias in dropped)) || continue
+        if haskey(out, alias)
+            delete!(out, alias)
+            push!(dropped, alias)
+            continue
+        end
+        out[alias] = target
+    end
+    return [a => out[a] for a in sort!(collect(keys(out)))]
+end
+
+"""
+    _shared_enumerator_aliases(dwarf_structs, chunks, finals, sanitize, bound) -> Vector{Pair{String,String}}
+
+`old name => name as bound` for each enumerator of an enum that the bare-name
+rule kept (`legacy_name`, see `_shared_name_aliases`) and that is bound under
+another name now. Two enums that shared a bare name were one enum, and only
+the kept one's enumerators were bound; emitted apart, an enumerator both have
+moves to `<enum>_<name>` (`_render_enum_chunks`), and its old name is free.
+`finals` is the renderer's answer; `bound` every name the module binds by then.
+"""
+function _shared_enumerator_aliases(dwarf_structs, chunks, finals::AbstractDict, sanitize, bound)::Vector{Pair{String,String}}
+    kept = Set{String}()
+    for (key, info) in dwarf_structs
+        (startswith(String(key), "__enum__") && info isa AbstractDict &&
+         get(info, "legacy_name", nothing) isa AbstractString) || continue
+        push!(kept, String(sanitize(replace(String(key), r"^__enum__" => ""))))
+    end
+    out = Pair{String,String}[]
+    isempty(kept) && return out
+    taken = Set{String}(String.(bound))
+    for c in chunks
+        (c isa _PendingEnum && c.name in kept) || continue
+        names = get(finals, c.name, String[])
+        for (i, (base, _)) in enumerate(c.members)
+            i <= length(names) || break
+            final = names[i]
+            (final == base || base in taken || !_free_alias_name(base, taken)) && continue
+            _screen_enumerator(base) === nothing || continue
+            push!(taken, base)
+            push!(out, base => final)
+        end
+    end
+    return out
+end
+
+"The section of `_shared_name_aliases` or `_shared_enumerator_aliases`, or `\"\"` with nothing to alias."
+function _shared_name_alias_chunk(aliases::AbstractVector{<:Pair}; what::AbstractString = "types")::String
+    isempty(aliases) && return ""
+    return """
+    # ── Names of $(what) that shared their name with another scope's ─────────
+    # Up to 4.6.x the types that shared one name in different scopes were one
+    # type under that name. Each is now its own, under its scoped name; each
+    # name below is the old one, bound to what it named then.
+    $(join(("const $(a) = $(n)" for (a, n) in aliases), "\n"))
+
+    """
+end
+
+# A name an alias may take: a plain identifier, not all underscores, that
+# Julia parses and lets a module bind (`_reserved_word`, `_bindable_name`),
+# that a module which has bound nothing does not know (`_fresh_binding`), and
+# that is not in `taken`.
+function _free_alias_name(raw::AbstractString, taken)::Bool
+    occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", raw) || return false
+    all(==('_'), raw) && return false
+    (_reserved_word(raw) || !_bindable_name(raw)) && return false
+    _fresh_binding(raw) === nothing || return false
+    return !(raw in taken)
+end
+
+"""
     _legacy_enum_type_aliases(raw_to_declared, taken) -> Vector{Pair{String,String}}
 
 `old name => declared name` for each C enum the wrapper declares under another

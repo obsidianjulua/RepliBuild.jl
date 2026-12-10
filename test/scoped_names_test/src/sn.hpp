@@ -1,0 +1,71 @@
+#pragma once
+/* Library-free fixture for types that share a bare name in different scopes
+   (test_scoped_names_live.jl). DWARF names each by its bare name; ROOT has
+   `TDirectory::TContext` beside `TVirtualPad::TContext`, and an `EStatusBits`
+   in many of its classes. Each type here is its own Julia type under its
+   scoped name (`sn_Directory_Context`), crosses by value, and keeps its
+   enumerators; the bare names stay bound to the types RepliBuild 4.6 gave
+   them, which are Pad's `Context`, `Status` and `Mode`, and reals' `Cell`
+   and `Row`. Every function returns what says which type it was given. */
+namespace sn {
+
+class Directory {
+public:
+    // one of two classes named Context
+    class Context {
+    public:
+        explicit Context(Directory* d);
+        int depth() const;
+        Directory* dir;
+        bool active;
+        bool wait;
+        Context* prev;
+        Context* next;
+    };
+    enum Status { kOpen = 1, kClosed = 2 };
+    enum Mode { kNone = 0, kRead = 1 };          // shares kNone with Pad::Mode
+    explicit Directory(int id);
+    Status status() const;
+    int id;
+};
+
+class Pad {
+public:
+    // the other
+    class Context {
+    public:
+        explicit Context(bool interactive);
+        bool interactive() const;
+        bool fInteractive;
+        Pad* saved;
+    };
+    enum Status { kDrawn = 16, kHidden = 32, kFrozen = 64 };
+    enum Mode { kEdit = 4, kNone = 9 };
+    Pad();
+    Status status() const;
+    int n;
+};
+
+Directory::Context dir_context(Directory* d);      // each returned by value
+Pad::Context pad_context(bool interactive);
+int depth_of(const Directory::Context& c);          // and taken by reference
+bool is_interactive(const Pad::Context& c);
+long sizes();                                       // sizeof both, as C++ sees them
+Directory* directory_new(int id);
+void directory_delete(Directory* d);
+int status_code(Directory::Status s);
+int pad_status_code(Pad::Status s);
+int dir_mode_code(Directory::Mode m);
+int pad_mode_code(Pad::Mode m);
+Pad::Mode pad_mode(int edit);
+
+// Same name, same size and member names in two scopes: only a member's type
+// tells the Cells apart (int and float go in different registers), and only
+// the Cell they hold tells the Rows apart.
+namespace ints  { struct Cell { int v; };   struct Row { Cell c; int n; }; }
+namespace reals { struct Cell { float v; }; struct Row { Cell c; int n; }; }
+int int_row(ints::Row r);
+float real_row(reals::Row r);
+reals::Row make_real_row(float v, int n);
+
+} // namespace sn
