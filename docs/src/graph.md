@@ -97,6 +97,32 @@ Each library is built as C or as C++ according to its own source files. Static
 and object libraries inside the project are folded into the shared libraries
 that use them.
 
+## Files the project generates while it builds
+
+Some projects write part of their source during the build: a header copied
+into place, a table printed by a script, a source file written by a program
+the project compiles first (a code generator). RepliBuild has the project's
+own build system run those steps, and compiles the result itself.
+
+When a step runs **one of the project's own programs**, that program is built
+by the project's own build system before anything else, with the project's own
+compiler settings. `build` says so when it starts:
+
+```
+generators: 1 target(s) the generator steps run or read are built by the project's own build system first: mytool
+```
+
+- The first build takes as long as that program takes to compile. Later
+  builds find it up to date and do not build it again.
+- If a step reads one of the project's **libraries** (it names the library
+  file, or is declared to depend on it), the project's build system builds
+  that library too, for the step. RepliBuild still builds its own copy to
+  wrap, so that library is compiled twice.
+- Nothing else of the project is built that way.
+
+If the program does not compile, `build` stops with the project's own
+compiler output, and nothing is wrapped.
+
 ## What you get
 
 ```
@@ -160,7 +186,5 @@ Two types count as the same only when they really are:
   as it is. A macro or `static inline` function therefore has no Julia
   function; call the exported function it forwards to. `[link]
   optimization_level` does apply.
-- **Generated files that need one of the project's own programs** (a code
-  generator the project builds first) are refused, with the program named.
 - **Types are shared within one project**, not between two separately wrapped
   projects.

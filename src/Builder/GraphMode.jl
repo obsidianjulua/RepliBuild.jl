@@ -301,6 +301,21 @@ function generator_graph(g::BuildGraph.TargetGraph, only)::BuildGraph.TargetGrap
     return BuildGraph.TargetGraph(g.source_dir, g.build_dir, targets)
 end
 
+# Said before the generators run: the project's own build may be asked for a
+# tool first, and compiling one can take long (ROOT's rootcling is its whole
+# bundled compiler).
+function _announce_generators(plan::GraphGenerators.GeneratorPlan)
+    needs = GraphGenerators.project_needs(plan)
+    isempty(needs) && return nothing
+    names = unique!(String[n.target for n in needs])
+    shown = join(names[1:min(end, 6)], ", ") * (length(names) > 6 ? ", … +$(length(names) - 6) more" : "")
+    println("  generators: $(length(names)) target(s) the generator steps run or read are built by the ",
+            "project's own build system first: $shown")
+    isempty(plan.project) ||
+        println("  generators: $(length(plan.project)) step(s) are run by that build on the way, and are its own to keep up to date")
+    return nothing
+end
+
 """
     configured_plan(config) -> (GraphPlan, Dict{String,String})
 
@@ -352,7 +367,7 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
 
     g = configure(config)
     check_targets(config, g)
-    run = GraphGenerators.run_generators(generator_graph(g, _only(gc)))
+    run = GraphGenerators.run_generators(generator_graph(g, _only(gc)); announce = _announce_generators)
     isempty(run.ran) || println("  generators: $(length(run.ran)) step(s) ran")
     plan = graph_plan(config, g)
     names = module_names(plan, graph_module)

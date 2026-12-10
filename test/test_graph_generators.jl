@@ -156,7 +156,7 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         @test !any(l -> occursin(replace(bp("gen.h"), ':' => "\$:"), l), blines)
     end
 
-    @testset "an executable the command runs is refused, naming the tool target" begin
+    @testset "an executable the command runs is a need the project's own build makes" begin
         tool = tgt("tool", :executable; sources = [src(sp("tool.c"))], artifacts = [bp("tool.exe")])
         gt = tgt("gt", :shared; deps = ["tool"], artifacts = [bp("libgt.dll")],
                  sources = [src(sp("gt.c")), src(bp("tool_out.h"); gen = true, group = 0)])
@@ -167,16 +167,28 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         plan = GG.plan_generators(graph(tool, gt), ninja)
         n = only(plan.needs)
         @test (n.target, n.artifact, n.why, n.needed_by) == ("tool", bp("tool.exe"), :tool, [bp("tool_out.h")])
+        # ninja's own spelling of the artifact is what the project's build is asked for
+        @test n.node == "tool.exe"
+        @test GG.project_needs(plan) == plan.needs
+        @test isempty(GG.refused_needs(plan))
         @test isempty(plan.dropped)
-        e = GG.GeneratorNeedsCompile(BLD, plan.needs)
-        msg = sprint(showerror, e)
-        @test occursin("target 'tool'", msg) && occursin("Nothing ran", msg)
+        # nothing the tool is built from is a generated source: no step is the project's
+        @test isempty(plan.project)
+        @test GG.narrowed_steps(plan) == plan.steps
+        # the narrowed manifest orders the step after its tool, which has no edge
+        # there: missing, ninja says so instead of running the step without it
+        m = GG.generator_manifest(plan)
+        @test only(filter(startswith("build "), split(m, '\n'))) == "build tool_out.h: step || tool.exe"
+        @test only(plan.steps).after == [bp("tool.exe")]
 
         # With no artifacts to go by, cmake's rule name says executable, and the
         # target is named from it.
         bare = tgt("tool", :executable; sources = [src(sp("tool.c"))])
         n2 = only(GG.plan_generators(graph(bare, gt), ninja).needs)
         @test (n2.target, n2.why) == ("tool", :tool)
+
+        # the four-argument form stands for an artifact spelled as it is
+        @test GG.NeededTarget("t", bp("t.exe"), :tool, String[]).node == bp("t.exe")
     end
 
     @testset "a library is a need when declared as an input or named by the command" begin
@@ -184,8 +196,13 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         declared = custom(["gen.h", "gen.c"], COPY_CMD; ex = [sp("gen.h.in"), "libbase.dll.a"])
         plan = GG.plan_generators(graph(BASE, gg_target()), FakeNinja(vcat(base_edges(), [declared])))
         n = only(plan.needs)
-        @test (n.target, n.artifact, n.why) == ("base", bp("libbase.dll.a"), :input)
+        @test (n.target, n.artifact, n.why, n.node) == ("base", bp("libbase.dll.a"), :input, "libbase.dll.a")
         @test n.needed_by == [bp("gen.c"), bp("gen.h")]
+        @test GG.project_needs(plan) == plan.needs
+        # a declared input stays an input of the step
+        @test bp("libbase.dll.a") in only(plan.steps).inputs
+        line = only(filter(startswith("build "), split(GG.generator_manifest(plan), '\n')))
+        @test endswith(line, " libbase.dll.a")
 
         # the command loads the library by path (say, a stub generator)
         cmd = Sys.iswindows() ? "python stubgen.py " * replace(bp("libbase.dll"), '/' => '\\') :
@@ -195,13 +212,102 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         n = only(plan.needs)
         @test (n.target, n.why) == ("base", :named)
         @test isempty(plan.dropped)
+        @test only(plan.steps).after == [bp("libbase.dll")]
+        @test occursin(" || libbase.dll", GG.generator_manifest(plan))
     end
 
-    @testset "a requested file a compile writes is refused for itself" begin
+    @testset "a requested file a compile writes is the refusal" begin
         g = graph(BASE, tgt("odd", :static; deps = ["base"],
                             sources = [src(bp("CMakeFiles/base.dir/base.c.obj"); gen = true, group = 0)]))
-        n = only(GG.plan_generators(g, FakeNinja(base_edges())).needs)
-        @test (n.target, n.why, n.needed_by) == ("base", :input, [bp("CMakeFiles/base.dir/base.c.obj")])
+        plan = GG.plan_generators(g, FakeNinja(base_edges()))
+        n = only(plan.needs)
+        @test (n.target, n.why, n.needed_by) == ("base", :requested, [bp("CMakeFiles/base.dir/base.c.obj")])
+        @test GG.refused_needs(plan) == plan.needs
+        @test isempty(GG.project_needs(plan))
+        msg = sprint(showerror, GG.GeneratorNeedsCompile(BLD, plan.needs))
+        @test occursin("target 'base'", msg) && occursin("Nothing ran", msg)
+        @test occursin("lists it as a generated source", msg)
+    end
+
+    @testset "a step the project's build runs on the way is that build's, not the narrowed manifest's" begin
+        # The tool is compiled against cfg.h, which a custom command writes and
+        # the library lists as a generated source too. Building the tool runs
+        # that step under the project's own ninja.
+        tool = tgt("tool", :executable; sources = [src(sp("tool.c"))], artifacts = [bp("tool.exe")])
+        gt = tgt("gt", :shared; deps = ["tool"], artifacts = [bp("libgt.dll")],
+                 sources = [src(sp("gt.c")), src(bp("cfg.h"); gen = true, group = 0),
+                            src(bp("tool_out.h"); gen = true, group = 0)])
+        cfg = custom(["cfg.h"], "cmake -E copy $(sp("cfg.h.in")) $(bp("cfg.h"))"; ex = [sp("cfg.h.in")])
+        ninja = FakeNinja([cfg,
+                           (["CMakeFiles/tool.dir/tool.c.obj"],
+                            E("C_COMPILER__tool_unscanned_"; ex = [sp("tool.c")], oo = ["cfg.h"]), "cc -c"),
+                           link(["tool.exe"], "EXECUTABLE", "tool"),
+                           custom(["tool_out.h"], "$(bp("tool.exe")) $(bp("tool_out.h"))"; oo = ["tool.exe"])])
+        # link()'s helper names x.c.obj; give the tool's link its real object
+        ninja.edges[3] = (["tool.exe"], E("C_EXECUTABLE_LINKER__tool_"; ex = ["CMakeFiles/tool.dir/tool.c.obj"]), "ld")
+        plan = GG.plan_generators(graph(tool, gt), ninja)
+        @test [basename(only(s.outputs)) for s in plan.steps] == ["cfg.h", "tool_out.h"]
+        @test only(GG.project_needs(plan)).target == "tool"
+        # reached through an ORDER-ONLY input of the tool's compile: ninja builds those too
+        @test [basename(only(s.outputs)) for s in plan.project] == ["cfg.h"]
+        @test [basename(only(s.outputs)) for s in GG.narrowed_steps(plan)] == ["tool_out.h"]
+        m = GG.generator_manifest(plan)
+        @test !occursin("build cfg.h", m)
+        @test only(filter(startswith("build "), split(m, '\n'))) == "build tool_out.h: step || tool.exe"
+    end
+
+    @testset "rootcling's shape: a dictionary reads another library and what its dictionary wrote" begin
+        # liba's dictionary and a side file (a.mod) come from the tool. libb's
+        # dictionary comes from the tool too, and its command DEPENDS on a.mod
+        # and on liba itself. The project's build makes the tool and liba, and
+        # so runs liba's dictionary step itself; libb's is the narrowed one.
+        tool = tgt("tool", :executable; sources = [src(sp("tool.c"))], artifacts = [bp("tool.exe")])
+        a = tgt("a", :shared; deps = ["tool"], artifacts = [bp("liba.dll")],
+                sources = [src(sp("a.c")), src(bp("dict_a.c"); gen = true)])
+        b = tgt("b", :shared; deps = ["a", "tool"], artifacts = [bp("libb.dll")],
+                sources = [src(sp("b.c")), src(bp("dict_b.c"); gen = true)])
+        ninja = FakeNinja([
+            compile("CMakeFiles/tool.dir/tool.c.obj", "tool"),
+            (["tool.exe"], E("C_EXECUTABLE_LINKER__tool_"; ex = ["CMakeFiles/tool.dir/tool.c.obj"]), "ld"),
+            custom(["dict_a.c", "a.mod"], "$(bp("tool.exe")) -o dict_a.c -m a.mod";
+                   ex = [sp("a.h")], oo = ["tool.exe"]),
+            (["CMakeFiles/a.dir/a.c.obj"], E("C_COMPILER__a_unscanned_"; ex = [sp("a.c")]), "cc -c"),
+            (["CMakeFiles/a.dir/dict_a.c.obj"], E("C_COMPILER__a_unscanned_"; ex = ["dict_a.c"]), "cc -c"),
+            (["liba.dll"], E("C_SHARED_LIBRARY_LINKER__a_";
+                             ex = ["CMakeFiles/a.dir/a.c.obj", "CMakeFiles/a.dir/dict_a.c.obj"]), "ld"),
+            custom(["dict_b.c"], "$(bp("tool.exe")) -o dict_b.c -r a.mod";
+                   ex = [sp("b.h"), "a.mod", "liba.dll"], oo = ["tool.exe", "liba.dll"]),
+        ])
+        plan = GG.plan_generators(graph(tool, a, b), ninja)
+        @test plan.requested == [bp("dict_a.c"), bp("dict_b.c")]
+        needs = GG.project_needs(plan)
+        @test [(n.target, n.why, n.node) for n in needs] == [("a", :input, "liba.dll"), ("tool", :tool, "tool.exe")]
+        @test isempty(GG.refused_needs(plan))
+        @test [sort(basename.(s.outputs)) for s in plan.project] == [["a.mod", "dict_a.c"]]
+        nb = only(GG.narrowed_steps(plan))
+        @test basename.(nb.outputs) == ["dict_b.c"]
+        @test bp("a.mod") in nb.inputs && bp("liba.dll") in nb.inputs
+        @test nb.after == [bp("tool.exe")]
+        @test only(filter(startswith("build "), split(GG.generator_manifest(plan), '\n'))) ==
+              "build dict_b.c: step $(replace(sp("b.h"), ':' => "\$:")) a.mod liba.dll || tool.exe"
+
+        # cmake writes a tool the command DEPENDS on twice: declared, and order-only
+        # like every tool. One need, and the declaration is what it is called.
+        both = FakeNinja(copy(ninja.edges))
+        both.edges[3] = custom(["dict_a.c", "a.mod"], "$(bp("tool.exe")) -o dict_a.c -m a.mod";
+                               ex = ["tool.exe", sp("a.h")], oo = ["tool.exe"])
+        pb = GG.plan_generators(graph(tool, a, b), both)
+        @test [(n.target, n.why) for n in GG.project_needs(pb)] == [("a", :input), ("tool", :input)]
+        sa = only(filter(s -> bp("dict_a.c") in s.outputs, pb.steps))
+        @test bp("tool.exe") in sa.inputs && !(bp("tool.exe") in sa.after)
+
+        # Selecting liba alone: only its own dictionary, only the tool, nothing the project's.
+        alone = GG.plan_generators(graph(tool, a, tgt("b", :shared; deps = ["a", "tool"],
+                                                      artifacts = [bp("libb.dll")], sources = [src(sp("b.c"))])), ninja)
+        @test [(n.target, n.why) for n in GG.project_needs(alone)] == [("tool", :tool)]
+        @test isempty(alone.project)
+        # (a step's outputs are the files the walk reached: nothing asks for a.mod here)
+        @test [basename.(s.outputs) for s in GG.narrowed_steps(alone)] == [["dict_a.c"]]
     end
 
     @testset "a generated file no step writes: present is configure-time, absent is an error" begin
@@ -218,6 +324,61 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         @test isempty(plan.steps)
         msg = sprint(showerror, GG.GeneratedSourceUnwritten(BLD, plan.unwritten))
         @test occursin("never.h", msg)
+    end
+
+    @testset "a custom target's own name is no file: walked, never expected to exist" begin
+        # add_custom_target(hdrs DEPENDS gen.h): CMake lists CMakeFiles/hdrs and
+        # CMakeFiles/hdrs.rule among its sources, marked generated; ninja has
+        # the name as a phony over what the target depends on. LLVM's
+        # clang-tablegen-targets is a phony with ORDER-ONLY inputs alone.
+        hdrs = tgt("hdrs", :utility;
+                   sources = [src(bp("CMakeFiles/hdrs"); gen = true, group = 0),
+                              src(bp("CMakeFiles/hdrs.rule"); gen = true, group = 0),
+                              src(bp("gen.h.rule"); gen = true, group = 0)])
+        tabs = tgt("tabs", :utility; deps = ["hdrs"],
+                   sources = [src(bp("sub/CMakeFiles/tabs"); gen = true, group = 0),
+                              src(bp("sub/CMakeFiles/tabs.rule"); gen = true, group = 0)])
+        ninja = FakeNinja([custom(["gen.h"], "cmake -E copy $(sp("gen.h.in")) $(bp("gen.h"))"; ex = [sp("gen.h.in")]),
+                           (["CMakeFiles/hdrs"], E("phony"; ex = ["gen.h"]), ""),
+                           (["sub/CMakeFiles/tabs"], E("phony"; oo = ["CMakeFiles/hdrs"]), "")])
+        g = graph(hdrs, tabs)
+        @test GG.symbolic_sources(g) == Set([bp("CMakeFiles/hdrs"), bp("sub/CMakeFiles/tabs")] .|> (Sys.iswindows() ? lowercase : identity))
+        plan = GG.plan_generators(g, ninja)
+        @test plan.requested == [bp("CMakeFiles/hdrs"), bp("gen.h"), bp("sub/CMakeFiles/tabs")]
+        @test isempty(plan.unwritten) && isempty(plan.existing) && isempty(plan.needs)
+        @test [basename(only(s.outputs)) for s in plan.steps] == ["gen.h"]
+        # the same name in a library's sources is a file like any other
+        lib = tgt("tabs", :shared; sources = [src(bp("sub/CMakeFiles/tabs"); gen = true, group = 0)])
+        @test isempty(GG.symbolic_sources(graph(lib)))
+        @test GG.plan_generators(graph(lib), ninja).unwritten == [bp("sub/CMakeFiles/tabs")]
+    end
+
+    @testset "a name the project's build ran and wrote no file for is declared, not looked for" begin
+        # add_custom_target(stamp COMMAND …): ninja's edge "writes" CMakeFiles/stamp
+        # and no file appears. A dictionary step DEPENDS on it (ROOT's gitinfotxt).
+        # The tool is built from it too, so the project's build runs it.
+        tool = tgt("tool", :executable; sources = [src(sp("tool.c"))], artifacts = [bp("tool.exe")])
+        stamp = tgt("stamp", :utility; sources = [src(bp("CMakeFiles/stamp"); gen = true, group = 0)])
+        lib = tgt("lib", :shared; deps = ["tool", "stamp"], artifacts = [bp("liblib.dll")],
+                  sources = [src(sp("lib.c")), src(bp("dict.c"); gen = true)])
+        ninja = FakeNinja([
+            custom(["CMakeFiles/stamp"], "cmake -P $(sp("stamp.cmake"))"),
+            (["CMakeFiles/tool.dir/tool.c.obj"],
+             E("C_COMPILER__tool_unscanned_"; ex = [sp("tool.c")], oo = ["CMakeFiles/stamp"]), "cc -c"),
+            (["tool.exe"], E("C_EXECUTABLE_LINKER__tool_"; ex = ["CMakeFiles/tool.dir/tool.c.obj"]), "ld"),
+            custom(["dict.c"], "$(bp("tool.exe")) -o dict.c"; ex = [sp("lib.h"), "CMakeFiles/stamp"], oo = ["tool.exe"]),
+        ])
+        plan = GG.plan_generators(graph(tool, stamp, lib), ninja)
+        @test [basename(only(s.outputs)) for s in plan.project] == ["stamp"]
+        @test [basename(only(s.outputs)) for s in GG.narrowed_steps(plan)] == ["dict.c"]
+        # with the name declared, the step that lists it has something to list
+        m = GG.generator_manifest(plan; names = [bp("CMakeFiles/stamp")])
+        blines = filter(startswith("build "), split(m, '\n'))
+        @test blines[1] == "build CMakeFiles/stamp: phony"
+        @test occursin("CMakeFiles/stamp", blines[2]) && startswith(blines[2], "build dict.c: step ")
+        # a name no step here lists, or one a step here writes, is not declared
+        @test !occursin(": phony", GG.generator_manifest(plan; names = [bp("CMakeFiles/other"), bp("dict.c")]))
+        @test !occursin(": phony", GG.generator_manifest(plan))
     end
 
     @testset "steps are told apart by their commands, not their inputs" begin
