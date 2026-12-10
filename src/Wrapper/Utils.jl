@@ -1835,6 +1835,7 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     union!(bound, String.(also))
     lines = String[]
     notes = String[]
+    mine = Dict{String,Any}()          # the constants bound here, by name
     for (name, jt, value) in constants
         raw = String(name)
         n = String(sanitize(raw))
@@ -1842,6 +1843,14 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
             (enum, v) = enumerator_of[n]
             push!(notes, v == value ? "`$raw` is bound already, as an enumerator of `$enum`" :
                                       "`$raw` (= $value) is left out: an enumerator of `$enum` (= $v) has the name")
+            continue
+        end
+        # Two anonymous enums with a constant of one name (two classes'): the
+        # first binds it; the same value again is that constant, another is
+        # left out like any taken name.
+        if haskey(mine, n)
+            mine[n] == value || push!(notes, "`$raw` (= $value) is left out: another anonymous enum's " *
+                                             "constant (= $(mine[n])) has the name")
             continue
         end
         if n in bound
@@ -1855,6 +1864,7 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
             continue
         end
         push!(bound, n)
+        mine[n] = value
         push!(lines, "const $n = $jt($value)")
     end
     isempty(notes) ||
@@ -1863,7 +1873,7 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     isempty(lines) && return ""
     return """
     # =============================================================================
-    # Constants of anonymous enums (from headers)
+    # Constants of anonymous enums$(any(c -> length(c) >= 4, constants) ? "" : " (from headers)")
     # =============================================================================
     # `enum { A, B = 4 };` declares constants and no type. Each is a `Cint`,
     # as C gives them, unless a value of its enum does not fit one.
@@ -1871,6 +1881,33 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     $(join(lines, "\n"))
 
     """
+end
+
+"""
+    _class_anon_enum_constants(dwarf_structs) -> Vector{Tuple{String,String,Int128,String}}
+
+The constants of unnamed enums declared inside the library's records
+(`Compiler._collect_class_anon_enum!`: `TObject`'s `kIsOnHeap`, `kZombie`, …),
+as `(name, Julia type, value, record)`, records in sorted order and each
+record's in declaration order. The header walk binds an unnamed enum's
+constants only at namespace scope, so these were bound nowhere. GeneratorCpp
+binds them after the header's, under the same rules
+(`_anon_enum_constants_chunk`: a taken name is left out and reported). An
+imported record's are its owner's to bind.
+"""
+function _class_anon_enum_constants(dwarf_structs)::Vector{Tuple{String,String,Int128,String}}
+    out = Tuple{String,String,Int128,String}[]
+    for key in sort!(collect(String, keys(dwarf_structs)))
+        info = dwarf_structs[key]
+        (info isa AbstractDict && _emits_type(key, info)) || continue
+        for r in get(info, "anon_enum_constants", ())
+            (r isa AbstractVector && length(r) >= 3) || continue
+            v = tryparse(Int128, string(r[3]))
+            v === nothing && continue
+            push!(out, (String(r[1]), String(r[2]), v, key))
+        end
+    end
+    return out
 end
 
 """

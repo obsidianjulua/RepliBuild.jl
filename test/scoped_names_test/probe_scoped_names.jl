@@ -100,6 +100,18 @@ probe("only_a_member_type_differs") do p
     check(p, "make_real_row", (typeof(r), r.c.v, r.n), (M.sn_reals_Row, 2.5f0, Int32(4)))
 end
 
+probe("unnamed_enums_in_classes") do p
+    # Directory's and Pad's `enum { … }`: constants bound by name; Pad's
+    # `kLimit` (20) is left out, Directory's (10) has the name; `kMaxDepth`
+    # is one constant, the same in both.
+    check(p, "kLimit", M.kLimit, Cint(10))
+    check(p, "kMaxDepth", M.kMaxDepth, Cint(64))
+    check(p, "kOnHeap", M.kOnHeap, Cint(0x01000000))
+    check(p, "kBig", M.kBig, Cuint(0x80000000))
+    check(p, "dir_limit", M.sn_dir_limit(), Int32(10 + 64 + 1))
+    check(p, "pad_big", M.sn_pad_big(), M.kBig)
+end
+
 probe("old_names_name_what_they_named") do p
     for (old, new) in ((:Context, :sn_Pad_Context), (:Status, :sn_Pad_Status), (:Mode, :sn_Pad_Mode),
                        (:Cell, :sn_reals_Cell), (:Row, :sn_reals_Row))

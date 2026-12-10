@@ -12171,11 +12171,17 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     toolchain_enum_candidates = Dict{String,Vector{Dict{String,Any}}}()   # by `__enum__<name>`
     enum_scopes_of = Dict{String,Vector{String}}()
     enum_decl_files_of = Dict{String,Vector{String}}()
+    # The constants of unnamed enums declared inside a record (`TObject`'s
+    # `enum { kIsOnHeap = 0x01000000, … }`), by the record's key, in dump order
+    # (`_class_anon_enum_constants!`).
+    class_anon = Dict{String,Vector{Any}}()
     for offset in die_order
         type_info = type_refs[offset]
         if isa(type_info, Dict) && get(type_info, "kind", nothing) == "enum"
             enum_name = get(type_info, "name", "unknown")
-            if enum_name != "unknown" && enum_name != "unknown_enum"
+            if enum_name in ("unknown", "unknown_enum")
+                _collect_class_anon_enum!(class_anon, type_info, type_refs, resolve_type, drops_type)
+            else
                 # Get underlying type
                 underlying_type_ref = get(type_info, "underlying_type", nothing)
                 underlying_c_type = "int"  # Default
@@ -12229,6 +12235,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             get(enum_decl_files_of, enum_name, String[]))
     end
     _mark_shared_names!(enum_defs, legacy_enums, shared_names, "enum")
+    _class_anon_enum_constants!(struct_defs, class_anon)
     # The toolchain's enumerator-less enums wait beside its records, under the
     # key they will have in `struct_defs`.
     for (enum_key, defs) in toolchain_enum_candidates
@@ -13276,6 +13283,81 @@ function _scope_shared_names!(type_refs::AbstractDict; toolchain = _ -> false)::
         progressed || break
     end
     return out
+end
+
+# The Julia integer type of an unnamed enum's constants that do not all fit a
+# `Cint`, by the C spelling of the enum's integer type; `nothing` for one this
+# has no name for.
+const _ANON_ENUM_WIDE_TYPES = Dict(
+    "unsigned int" => "Cuint", "long" => "Clong", "unsigned long" => "Culong",
+    "long long" => "Clonglong", "unsigned long long" => "Culonglong",
+    "int64_t" => "Int64", "uint64_t" => "UInt64", "uint32_t" => "UInt32", "int32_t" => "Int32",
+    "__int128" => "Int128", "unsigned __int128" => "UInt128")
+
+"""
+    _collect_class_anon_enum!(out, enum_die, type_refs, resolve, drops) -> out
+
+An unnamed enum declared inside a record (`class TObject { enum { kIsOnHeap
+= 0x01000000, … }; }`) declares constants and no type. The header walk binds
+an unnamed enum's constants only at namespace scope; this collects one nested
+in a library record from the debug information, as `[name, Julia type, value]`
+rows under the record's key: a `Cint`, the type C gives an enumeration
+constant, unless a value does not fit one, which keeps the enum's integer type
+(`_ANON_ENUM_WIDE_TYPES`), as for a header's. The value is decimal text, so no
+JSON reader narrows it. A declaration, one whose record is unknown or the
+toolchain's, and one with no enumerators give nothing.
+"""
+function _collect_class_anon_enum!(out::AbstractDict, ti::AbstractDict, type_refs::AbstractDict, resolve, drops)
+    get(ti, "declaration", false) == true && return out
+    drops(ti) && return out
+    sp = get(ti, "scope_parent", missing)
+    sp isa AbstractString || return out
+    rec = get(type_refs, sp, nothing)
+    (rec isa AbstractDict && get(rec, "kind", nothing) in ("struct", "class", "union")) || return out
+    drops(rec) && return out
+    key = get(rec, "name", nothing)
+    (key isa AbstractString && !isempty(key) && !startswith(key, "unknown")) || return out
+    ens = [e for e in get(ti, "enumerators", ()) if e isa AbstractDict && get(e, "value", nothing) isa Integer]
+    isempty(ens) && return out
+    jt = if all(e -> typemin(Int32) <= e["value"] <= typemax(Int32), ens)
+        "Cint"
+    else
+        u = get(ti, "underlying_type", nothing)
+        get(_ANON_ENUM_WIDE_TYPES, u === nothing ? "int" : _strip_qualifiers(resolve(u, type_refs)), nothing)
+    end
+    jt === nothing && return out
+    rows = get!(() -> Any[], out, String(key))
+    for e in ens
+        push!(rows, Any[String(e["name"]), jt, string(e["value"])])
+    end
+    return out
+end
+
+_strip_qualifiers(t::AbstractString) = String(strip(replace(t, r"\b(?:const|volatile)\b" => "")))
+
+"""
+    _class_anon_enum_constants!(struct_defs, collected) -> struct_defs
+
+Each record's unnamed-enum constants (`_collect_class_anon_enum!`) on its
+entry, as `anon_enum_constants`, beside the definition after the choice (like
+`scopes`), each name once: every unit that includes the class has its own copy
+of the enum. A record with no entry gets nothing. GeneratorCpp binds them
+(`Wrapper._class_anon_enum_constants`).
+"""
+function _class_anon_enum_constants!(struct_defs::AbstractDict, collected::AbstractDict)
+    for key in sort!(collect(keys(collected)))
+        def = get(struct_defs, key, nothing)
+        def isa AbstractDict || continue
+        seen = Set{String}()
+        rows = Any[]
+        for r in collected[key]
+            r[1] in seen && continue
+            push!(seen, r[1])
+            push!(rows, r)
+        end
+        isempty(rows) || (def["anon_enum_constants"] = rows)
+    end
+    return struct_defs
 end
 
 """

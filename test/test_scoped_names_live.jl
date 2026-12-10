@@ -16,7 +16,8 @@
 # only the Cell tells the Rows apart, so one Julia type passed one of them in
 # the other's registers (the probe's `only_a_member_type_differs`). The bare
 # names stay bound to the types the old rule gave them
-# (`_shared_name_aliases`).
+# (`_shared_name_aliases`). The classes' unnamed enums give constants
+# (`Compiler._collect_class_anon_enum!`), as ROOT's `TObject` does.
 #
 # Negative check: make `_scope_shared_names!` return at once and build again:
 # the by-value cases are refused, one `Mode`'s enumerators are missing and
@@ -88,6 +89,9 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
                        "sn::reals::Cell", "sn::reals::Row"]
         # Directory and Pad are one type each, and keep their names.
         @test haskey(sd, "Directory") && !haskey(sd["Directory"], "bare_name")
+        # Their unnamed enums' constants, from the debug information.
+        @test sort([r[1] for r in sd["Directory"]["anon_enum_constants"]]) == ["kLimit", "kMaxDepth", "kOnHeap"]
+        @test Any["kBig", "Cuint", "2147483648"] in sd["Pad"]["anon_enum_constants"]
     end
 
     @testset "the wrapper" begin
@@ -108,7 +112,7 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["two_classes_two_types", "returned_by_value", "taken_by_reference", "methods_of_each",
                  "two_enums_every_enumerator", "an_enumerator_both_enums_have", "only_a_member_type_differs",
-                 "old_names_name_what_they_named"]
+                 "unnamed_enums_in_classes", "old_names_name_what_they_named"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
         end

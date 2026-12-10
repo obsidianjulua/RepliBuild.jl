@@ -185,6 +185,24 @@ parse_units(units...; file_tables = Vector{Dict{Int,String}}()) =
         @test haskey(sd, "Directory") && sd["Directory"]["scope"] == "sn"
     end
 
+    @testset "an unnamed enum inside a class gives the class constants" begin
+        u = Any[base(:int, "int", 4), base(:uint, "unsigned int", 4),
+                rec(:obj, "TObject", 4, mem("fBits", :uint, 0),
+                    N("enumeration_type", :type => :uint, :byte_size => 4;
+                      kids = Any[N("enumerator", :name => "kIsOnHeap", :const_value => "0x1000000"),
+                                 N("enumerator", :name => "kZombie", :const_value => "0x4000000")]),
+                    N("enumeration_type", :type => :uint, :byte_size => 4;
+                      kids = Any[N("enumerator", :name => "kHuge", :const_value => "0x80000000")]);
+                    tag = "class_type"),
+                N("enumeration_type", :type => :int, :byte_size => 4;          # at namespace scope: the header walk's
+                  kids = Any[N("enumerator", :name => "kFree", :const_value => 1)])]
+        _, sd, _, _, _ = parse_units(u, u)                                    # two units: each name once
+        @test sd["TObject"]["anon_enum_constants"] ==
+              Any[Any["kIsOnHeap", "Cint", "16777216"], Any["kZombie", "Cint", "67108864"],
+                  Any["kHuge", "Cuint", "2147483648"]]
+        @test !any(v -> v isa AbstractDict && any(r -> r[1] == "kFree", get(v, "anon_enum_constants", ())), values(sd))
+    end
+
     @testset "a split type inside a split type" begin
         u1 = Any[base(:int, "int", 4),
                  ns("a", rec(:ax, "X", 4, mem("v", :int, 0), rec(:axy, "Y", 4, mem("y", :int, 0))))]

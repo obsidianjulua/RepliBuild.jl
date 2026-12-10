@@ -23,4 +23,6 @@ Pad::Mode pad_mode(int edit) { return edit ? Pad::kEdit : Pad::kNone; }
 int int_row(ints::Row r) { return r.c.v * 10 + r.n; }
 float real_row(reals::Row r) { return r.c.v * 2.0f + r.n; }
 reals::Row make_real_row(float v, int n) { return reals::Row{reals::Cell{v}, n}; }
+int dir_limit() { return Directory::kLimit + Directory::kMaxDepth + (Directory::kOnHeap >> 24) + Pad::kLimit * 0 + Pad::kMaxDepth * 0; }
+unsigned pad_big() { return Pad::kBig; }
 }

@@ -24,6 +24,8 @@ public:
     };
     enum Status { kOpen = 1, kClosed = 2 };
     enum Mode { kNone = 0, kRead = 1 };          // shares kNone with Pad::Mode
+    enum { kMaxDepth = 64, kOnHeap = 0x01000000 };   // unnamed: constants, no type
+    enum { kLimit = 10 };                        // Pad's kLimit is 20
     explicit Directory(int id);
     Status status() const;
     int id;
@@ -41,6 +43,9 @@ public:
     };
     enum Status { kDrawn = 16, kHidden = 32, kFrozen = 64 };
     enum Mode { kEdit = 4, kNone = 9 };
+    enum { kMaxDepth = 64 };                     // Directory's, with its value
+    enum { kLimit = 20 };
+    enum : unsigned { kBig = 0x80000000u };      // does not fit a Cint
     Pad();
     Status status() const;
     int n;
@@ -67,5 +72,7 @@ namespace reals { struct Cell { float v; }; struct Row { Cell c; int n; }; }
 int int_row(ints::Row r);
 float real_row(reals::Row r);
 reals::Row make_real_row(float v, int n);
+int dir_limit();                                    // Directory::kLimit + kMaxDepth
+unsigned pad_big();
 
 } // namespace sn

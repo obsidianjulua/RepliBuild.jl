@@ -8116,8 +8116,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # The constants of anonymous enums, against everything bound by now
     # (`_anon_enum_constants_chunk`).
     _enums = join(rendered_enums) * _shared_name_alias_chunk(_enumerator_aliases; what = "enumerators") *
-             _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
-                                        enum_member_names, _sanitize_cpp_type_name;
+             _anon_enum_constants_chunk(vcat(collect(Any, get(metadata, "header_anon_enum_constants", ())),
+                                             _class_anon_enum_constants(dwarf_structs)),
+                                        taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name;
                                         also = first.(_enumerator_aliases))
 
     # The enum segment of the export list, at the position recorded above, in
