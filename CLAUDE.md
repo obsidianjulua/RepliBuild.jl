@@ -1068,10 +1068,15 @@ the test named when you touch the area.
   carries: under constructor homing a class whose constructors are all
   inline and unused is declaration-only everywhere, and `-fstandalone-debug`
   (Bullet, box2d) is what makes it appear. A constructor the unit's IR only
-  `declare`s is skipped as having no body in its header, as a member is
-  (below): placement new calls it, the library would not load, and the
-  whole unit was refused for one row (ROOT's `TProtoClass(TProtoClass*)`,
-  declared and defined nowhere, cost Core all 2,295 rows, 2026-12-10).
+  `declare`s AND the library's own linked IR does not define
+  (`library_defines`) is skipped: placement new calls it, the library would
+  not load, and the whole unit was refused for one row (ROOT's
+  `TProtoClass(TProtoClass*)`, declared and defined nowhere, cost Core all
+  2,295 rows, 2026-12-10). **Never the unit's IR alone**: a library built
+  with hidden visibility defines its constructors out of line and keeps
+  them out of the dynamic table, the plan forces them, and the unit's link
+  makes them exportable (llama.cpp binds 105 that way; a first version of
+  the rule dropped them).
   Graph mode runs it for each library (the rule on graph libraries' units,
   below).
   (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`.)

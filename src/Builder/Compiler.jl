@@ -4693,6 +4693,16 @@ function _unit_row_of_line(text::AbstractString)
     return rows
 end
 
+"The functions the IR files define, whatever their linkage or visibility."
+function _ir_defined_names(ir_files)::Set{String}
+    names = Set{String}()
+    for f in ir_files
+        isfile(f) || continue
+        union!(names, first(_ir_defined_declared(f)))
+    end
+    return names
+end
+
 "The names an IR file defines and the names it only declares."
 function _ir_defined_declared(ir_path::AbstractString)
     defined = Set{String}()
@@ -4795,7 +4805,8 @@ symbols of the kept rows are written beside the unit for the link
 """
 function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector{String},
                                      plan::AbstractDict, mplan::AbstractDict,
-                                     dplan::AbstractDict = Dict{String,Any}("candidates" => Any[]))
+                                     dplan::AbstractDict = Dict{String,Any}("candidates" => Any[]);
+                                     library_defines::Union{Nothing,AbstractSet{String}} = nothing)
     copyrows(p, k) = Dict{String,Any}[Dict{String,Any}(f) for f in get(p, k, Any[])]
     forced = copyrows(plan, "forced")
     skipped = copyrows(plan, "skipped")
@@ -5065,16 +5076,21 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 "(implementation files, for one translation unit): " *
                 join(sort!(String[basename(h) for h in keys(dropped_defining)]), ", "))
     end
-    if ok && !isempty(forced)
-        # So does a constructor: placement new calls it, and a library with
-        # an undefined reference does not load, so the whole unit was
-        # refused for one row (ROOT's `TProtoClass(TProtoClass*)`, declared
-        # and defined nowhere). One the guard declined is neither.
+    if ok && !isempty(forced) && library_defines !== nothing
+        # A constructor the unit only declares and the library's own IR
+        # (`library_defines`) does not define either is defined nowhere:
+        # placement new calls it, a library with that undefined reference
+        # does not load, and the whole unit was refused for one row (ROOT's
+        # `TProtoClass(TProtoClass*)`). One the library defines out of line
+        # and keeps hidden is kept: the unit's link makes it exportable
+        # (`_forced_exportable_ir`), which is how llama.cpp's are bound. One
+        # the guard declined is neither declared nor defined.
         (defined, declared) = _ir_defined_declared(probe_ir)
         n = length(forced)
         forced = drop!(forced, skipped, (_, f) -> begin
             v = _constructor_variants(String(f["symbol"]))
-            (any(in(declared), v) && !any(in(defined), v)) ? "declared in its header with no body there" : nothing
+            (any(in(declared), v) && !any(in(defined), v) && !any(in(library_defines), v)) ?
+                "declared in its header with no body there, and defined nowhere in the library" : nothing
         end)
         length(forced) < n && (text = unit_text())
     end
@@ -6744,7 +6760,12 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
        (left > 0 || !(isempty(get(plan, "forced", Any[])) && isempty(get(mplan, "forced", Any[])) &&
                       isempty(get(dplan, "candidates", Any[]))))
         planned = (plan, mplan, dplan)
-        (sources_b, plan, mplan, dplan) = generate_inline_definitions(config, u.sources, plan, mplan, dplan)
+        # What the library's own IR defines, hidden or not: a forced
+        # constructor only the unit declares is defined nowhere unless it is
+        # here.
+        library_defines = isempty(get(plan, "forced", Any[])) ? nothing : _ir_defined_names(_ir_list(u.linked_ir))
+        (sources_b, plan, mplan, dplan) = generate_inline_definitions(config, u.sources, plan, mplan, dplan;
+                                                                      library_defines = library_defines)
         if length(sources_b) > length(u.sources)
             nforced = length(plan["forced"])
             nforced > 0 &&

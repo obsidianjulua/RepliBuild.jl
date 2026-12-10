@@ -54,6 +54,14 @@ probe("default_arguments") do p
     end
 end
 
+# A constructor the library defines and keeps hidden, exported by the unit's link.
+probe("hidden_constructor") do p
+    with_storage(S, :Hidden) do h
+        S.gu_Hidden_Hidden(h, 7)
+        check(p, "value", S.gu_Hidden_value(h), 7)
+    end
+end
+
 # A class with a destructor returned by value is held where C++ built it and
 # ended: by `release!`, and by the collector.
 probe("held_and_ended") do p

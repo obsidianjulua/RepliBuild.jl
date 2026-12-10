@@ -26,6 +26,18 @@ private:
     int w_, h_;
 };
 
+/* A constructor shapes.cpp defines and keeps out of the dynamic table, as a
+   library built with hidden visibility keeps its own (llama.cpp): the forced
+   unit keeps its row and its link makes the definition exportable. */
+class Hidden {
+public:
+    __attribute__((visibility("hidden"))) explicit Hidden(int v);
+    int value() const;
+
+private:
+    int v_;
+};
+
 /* A class with a destructor, returned by value: the caller ends it. `alive`
    counts the ones not ended yet. */
 class Label {

@@ -76,8 +76,10 @@ else
 
     @testset "shapes: its forced unit, ownership unit and accessors" begin
         ctors = sh["inline_constructors"]
-        @test [(f["class"], f["symbol"], f["emitted"]) for f in ctors["forced"]] ==
-              [("Rect", "_ZN2gu4RectC4Eii", true)]
+        # Hidden's is defined out of line and kept hidden: the unit keeps it,
+        # and its link makes the definition exportable.
+        @test sort([(f["class"], f["symbol"], f["emitted"]) for f in ctors["forced"]]) ==
+              [("Hidden", "_ZN2gu6HiddenC4Ei", true), ("Rect", "_ZN2gu4RectC4Eii", true)]
         methods = sh["inline_methods"]
         @test sort([(f["symbol"], f["emitted"]) for f in methods["forced"]]) ==
               [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true)]
@@ -88,7 +90,7 @@ else
         # skipped with the compiler's message, which has no colour codes in
         # it although the library is built with -fdiagnostics-color=always.
         @test [String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"] ==
-              ["declared in its header with no body there"]
+              ["declared in its header with no body there, and defined nowhere in the library"]
         note = [String(s["reason"]) for s in ctors["skipped"] if s["class"] == "Note"]
         @test length(note) == 2
         @test all(r -> startswith(r, "its header does not compile on its own (note.h: "), note)
@@ -103,7 +105,7 @@ else
         manifest = TOML.parsefile(out * "/shapes/graph_target.toml")
         @test sort(basename.(manifest["generated_units"])) ==
               ["replibuild_ctors.cpp", "replibuild_own.cpp", "replibuild_tls.cpp"]
-        @test occursin(r"ctors: 1 inline constructor\(s\) of 1 class\(es\)", log)
+        @test occursin(r"ctors: 2 inline constructor\(s\) of 2 class\(es\)", log)
         @test occursin(r"tls: 1 thread-local global\(s\)", log)
     end
 
@@ -136,7 +138,7 @@ else
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
-                 "strings_and_vectors", "thread_local", "scene_units", "scene_held",
+                 "hidden_constructor", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
                  "cross_library_by_value", "one_owner"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
