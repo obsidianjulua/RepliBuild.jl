@@ -462,42 +462,20 @@ end
 _metadata_path(lib::LibraryPlan) = dirname(lib.library) * "/compilation_metadata.json"
 
 """
-    build_graph_project(config; force = false) -> String
+    finish_libraries(config, plan, names, results; force = false) -> Int
 
-`RepliBuild.build` for a `[graph]` project. Configure (`configure`), run the
-build-time generators (`GraphGenerators.run_generators`), compile and link the
-selected libraries and the shared libraries they link (`GraphBuild.build_graph`),
-then, for each library in load order, what `Compiler.compile_project` does
-after its link: `nounwind` and `byval` off the linked IR,
-`compilation_metadata.json` beside the library (`save_compilation_metadata`),
-the generated units with their relinks and extractions
-(`Compiler.run_generated_units!`, each unit compiled under the library's unit
-group, `GraphBuild.units_ir`, and linked as the first link was,
-`GraphBuild.relink`) and `verify_wrap_surface`. Writes the graph manifest
-(`graph.toml`) and returns the output directory.
-
-A library whose metadata key is the one its link key gives (`metadata_key`)
-keeps its metadata, units and library. `force` recompiles, relinks and
-re-extracts everything.
+What every library of `plan` gets after `GraphBuild.build_graph` linked it,
+in load order, so a library's dependencies are done before it: `nounwind`,
+`byval` and thread-locals off the linked IR, the first extraction, the
+generated units with their relinks and extractions
+(`Compiler.run_generated_units!`), its `graph_target.toml` naming them, and
+`verify_wrap_surface`; then its metadata key. A library whose metadata is
+current (`_metadata_current`) is passed over unless `force`. Returns how many
+were extracted. When it returns, every library is linked for good.
 """
-function build_graph_project(config::RepliBuildConfig; force::Bool = false)::String
-    gc = config.graph
-    graph_module = graph_module_name(config)   # refused before anything runs
-    println("RepliBuild | $(config.project.name) [graph]")
-    start = time()
-
-    g = configure(config)
-    check_targets(config, g)
-    run = GraphGenerators.run_generators(generator_graph(g, _only(gc)); announce = _announce_generators)
-    isempty(run.ran) || println("  generators: $(length(run.ran)) step(s) ran")
-    plan = graph_plan(config, g)
-    names = module_names(plan, graph_module)
-    _forget_unfinished_links(plan)
-    results = GraphBuild.build_graph(plan; optimization_level = config.link.optimization_level,
-                                     fallback = config.link.fallback, force,
-                                     module_names = names, graph = gc)
+function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::AbstractDict,
+                          results::AbstractVector; force::Bool = false)::Int
     byid = Dict(r.id => r for r in results)
-
     extracted = 0
     for lib in plan.libraries   # load order: what a library links has its units first
         r = byid[lib.id]
@@ -532,6 +510,49 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
         write(mkey, key)
         extracted += 1
     end
+    return extracted
+end
+
+"""
+    build_graph_project(config; force = false) -> String
+
+`RepliBuild.build` for a `[graph]` project. Configure (`configure`), run the
+build-time generators (`GraphGenerators.run_generators`), compile and link the
+selected libraries and the shared libraries they link (`GraphBuild.build_graph`),
+then, for each library in load order, what `Compiler.compile_project` does
+after its link (`finish_libraries`): `nounwind` and `byval` off the linked
+IR, `compilation_metadata.json` beside the library
+(`save_compilation_metadata`), the generated units with their relinks and
+extractions (`Compiler.run_generated_units!`, each unit compiled under the
+library's unit group, `GraphBuild.units_ir`, and linked as the first link
+was, `GraphBuild.relink`) and `verify_wrap_surface`. After
+`finish_libraries` every library is linked for good. Writes the graph
+manifest (`graph.toml`) and returns the output directory.
+
+A library whose metadata key is the one its link key gives (`metadata_key`)
+keeps its metadata, units and library. `force` recompiles, relinks and
+re-extracts everything.
+"""
+function build_graph_project(config::RepliBuildConfig; force::Bool = false)::String
+    gc = config.graph
+    graph_module = graph_module_name(config)   # refused before anything runs
+    println("RepliBuild | $(config.project.name) [graph]")
+    start = time()
+
+    g = configure(config)
+    check_targets(config, g)
+    run = GraphGenerators.run_generators(generator_graph(g, _only(gc)); announce = _announce_generators)
+    isempty(run.ran) || println("  generators: $(length(run.ran)) step(s) ran")
+    plan = graph_plan(config, g)
+    names = module_names(plan, graph_module)
+    _forget_unfinished_links(plan)
+    results = GraphBuild.build_graph(plan; optimization_level = config.link.optimization_level,
+                                     fallback = config.link.fallback, force,
+                                     module_names = names, graph = gc)
+    extracted = finish_libraries(config, plan, names, results; force)
+    # Every library is linked for good from here on: its first link and the
+    # relinks of its generated units are done, and so is its metadata. What
+    # needs the final files of every library goes after this line.
     n = length(plan.libraries)
     println(extracted == 0 ? "  metadata: $n cached" :
             "  metadata: $extracted/$n extracted ($(n - extracted) cached)")
