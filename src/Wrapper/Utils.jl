@@ -4347,10 +4347,15 @@ _x87_trap_body(julia_name::AbstractString, crossings::Vector{String}) =
 
 # Why a by-value crossing of a name several types share is refused: the text
 # after the `FunctionGen.conflict_crossings` phrases in every generator's stub.
+# Types of one name in different scopes are told apart by their scopes
+# (`Compiler._scope_shared_names!`); what is left shares the scope too, or its
+# scope is not known (C gives each file its own `struct state`; a class local
+# to a function).
 const _CONFLICT_TRAP_NOTE =
-    "RepliBuild keys types by their bare DWARF name and keeps one definition per " *
-    "name, which need not be the one this function means, so no call could pass " *
-    "it correctly. Keep the function out with [wrap] exclude_symbols."
+    "Those types share their name and their scope, or their scope is not known " *
+    "(C gives each file its own `struct state`), so RepliBuild keeps one definition " *
+    "for the name, which need not be the one this function means, and no call could " *
+    "pass it correctly. Keep the function out with [wrap] exclude_symbols."
 
 """
     _conflict_trap_body(julia_name, crossings) -> String

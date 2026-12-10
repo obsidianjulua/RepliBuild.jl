@@ -1682,6 +1682,19 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             merge!(metadata["header_enums"], header_types["enums"])
         end
     end
+    # The header walk names an enum by its bare name (`alpha::Mode` is `Mode`).
+    # One the DWARF has under its scoped name (`Compiler._scope_shared_names!`:
+    # `bare_name`) is not missing from the DWARF, and is dropped here, as it was
+    # when the DWARF kept the bare name: emitted, it was a third `Mode`.
+    let henums = get(metadata, "header_enums", nothing)
+        if henums isa AbstractDict && !isempty(henums)
+            for (k, v) in get(metadata, "struct_definitions", Dict())
+                (startswith(String(k), "__enum__") && v isa AbstractDict) || continue
+                b = get(v, "bare_name", nothing)
+                b isa AbstractString && delete!(henums, b)
+            end
+        end
+    end
     # The constants of anonymous enums, in declaration order: both generators
     # bind them after their enum section (`_anon_enum_constants_chunk`).
     anon = get(header_types, "anon_enum_constants", nothing)
