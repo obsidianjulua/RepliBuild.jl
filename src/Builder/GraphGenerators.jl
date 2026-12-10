@@ -24,24 +24,45 @@
 # utility target orders after its dependencies' artifacts in the same way. So
 # the steps run from a narrowed manifest instead: the same commands, run by the
 # same ninja from the same directory, with what each step declares it reads,
-# and without cmake's order-only inputs on library artifacts. What a step does
-# need from a compile or a link is refused before anything runs
-# (`GeneratorNeedsCompile`, naming the target):
+# and without cmake's order-only inputs on library artifacts.
+#
+# What a step does need from a compile or a link of the project (a `need`) is
+# made by the project's own build, before the steps run, and nothing more:
 #
 #   - a file a step declares (explicit or implicit input) that a compile or a
-#     link writes (`:input`);
+#     link writes (`:input`): a library a dictionary's command DEPENDS on;
 #   - an executable, which is how cmake records the tool a COMMAND runs: as an
 #     order-only input, like the library ordering (`:tool`; rootcling);
 #   - a library the step's command names by path (`:named`).
 #
+# `ninja <those artifacts>` runs in the build tree, from the project's own
+# build.ninja: its compiler, its flags, its link, and every step of its own
+# that those artifacts need. A tool is the project's program, never a library
+# RepliBuild wraps, and what it is built from is the project's business. A
+# library made this way serves the generator alone: RepliBuild still compiles
+# the copy it wraps itself, from the same toolchain as its DWARF, so such a
+# library is compiled twice. That is the price of a step that declares it.
+#
+# A step the project's build runs on the way (a header a tool is compiled
+# against, the dictionary of a library another dictionary reads) belongs to
+# that build: its own ninja keeps it up to date, and the narrowed manifest
+# leaves it out (`GeneratorPlan.project`). Run twice, it would be rewritten
+# under the project's build, which would then compile its dependents again on
+# every call.
+#
+# One thing is still refused before anything runs (`GeneratorNeedsCompile`): a
+# file the graph itself lists as a generated SOURCE that a compile or a link
+# writes (`:requested`). No step generates it, and an object file is no source
+# RepliBuild can compile.
+#
 # Every other order-only input on an artifact is ordering, and is dropped; the
 # plan lists the targets it came from (`dropped`).
 #
-# Every step runs on every call: the narrowed manifest keeps its own build log
-# under `CMakeFiles/replibuild_generators/`, which is deleted first, because it
-# does not carry the original steps' depfiles and its up-to-date answer could be
-# stale. The log is ninja's record of what ran, and `GeneratorRun.ran` is read
-# from it.
+# Every step of the narrowed manifest runs on every call: it keeps its own
+# build log under `CMakeFiles/replibuild_generators/`, which is deleted first,
+# because it does not carry the original steps' depfiles and its up-to-date
+# answer could be stale. The log is ninja's record of what ran, and
+# `GeneratorRun.ran` is read from it.
 #
 # Only a build tree configured with `-G Ninja` is supported.
 
@@ -53,6 +74,7 @@ import ..Tools
 
 export NinjaEdge, GeneratorStep, NeededTarget, GeneratorPlan, GeneratorRun,
        GeneratorNeedsCompile, GeneratedSourceUnwritten, GeneratorStepFailed,
+       GeneratorNeedFailed, project_needs,
        requested_sources, plan_generators, generator_manifest, run_generators
 
 # ============================================================================
@@ -82,8 +104,10 @@ Base.hash(e::NinjaEdge, h::UInt) = hash((e.rule, e.explicit, e.implicit, e.order
 
 One step of the project's build that writes generated sources. `outputs` are
 the files the graph's walk reached through it (the command may write more),
-`inputs` the files and other steps' outputs it declares it reads, and `after`
-the other steps' outputs cmake orders it after. Paths are absolute and
+`inputs` the files and other steps' outputs it declares it reads (a file a compile or
+a link of the project writes included: the project's own build makes it
+first), and `after` the other steps' outputs cmake orders it after, with the
+project's artifacts the step runs or names (its tool). Paths are absolute and
 `/`-separated. `command` is the build's own command line, verbatim.
 """
 struct GeneratorStep
@@ -94,21 +118,33 @@ struct GeneratorStep
 end
 
 """
-    NeededTarget(target, artifact, why, needed_by)
+    NeededTarget(target, artifact, why, needed_by, node)
 
-A compile or link that a generated source needs before its step can run.
-`target` is the graph target that owns `artifact` (or ninja's rule name when no
-target does). `why` is `:input` (a step declares the file), `:tool` (an
-executable, which is how cmake records the tool a command runs) or `:named` (the
-step's command names the library). `needed_by` are the generated sources whose
-steps need it.
+A compile or link of the project that a generated source needs. `target` is
+the graph target that owns `artifact` (or ninja's rule name when no target
+does), and `node` is ninja's own spelling of the artifact, which is what the
+project's build is asked for. `needed_by` are the generated sources concerned.
+`why` is one of:
+
+- `:input` — a step declares the file as an input;
+- `:tool` — an executable, which is how cmake records the tool a command runs;
+- `:named` — the step's command names the library by its path;
+- `:requested` — the graph lists the file itself as a generated source, and a
+  compile or a link writes it.
+
+The first three are made by the project's own build before the steps run
+(`project_needs`). The last is a refusal: no step generates such a file.
 """
 struct NeededTarget
     target::String
     artifact::String
     why::Symbol
     needed_by::Vector{String}
+    node::String
 end
+
+NeededTarget(target, artifact, why, needed_by) =
+    NeededTarget(target, artifact, why, needed_by, String(artifact))
 
 """
     GeneratorPlan
@@ -123,9 +159,14 @@ What `run_generators` would run, read off the build tree without running it.
 - `unwritten` — requested files no step writes and that do not exist.
 - `steps` — the steps that write the requested files, each after what it
   needs or is ordered after.
-- `needs` — compiles and links the steps would need: the refusal.
+- `needs` — the compiles and links of the project the steps need
+  (`project_needs`: the project's own build makes them first), and the
+  requested files a compile or a link writes (`:requested`: the refusal).
 - `dropped` — targets whose artifacts were order-only inputs of a step and were
   left out as ordering, sorted.
+- `project` — the steps among `steps` that the project's own build runs while
+  it makes `needs` (each is something one of them is built from). They are
+  that build's to keep up to date, and are left out of the narrowed manifest.
 """
 struct GeneratorPlan
     build_dir::String
@@ -135,44 +176,95 @@ struct GeneratorPlan
     steps::Vector{GeneratorStep}
     needs::Vector{NeededTarget}
     dropped::Vector{String}
+    project::Vector{GeneratorStep}
 end
 
-"""
-    GeneratorRun(plan, ran, manifest, output)
+GeneratorPlan(build_dir, requested, existing, unwritten, steps, needs, dropped) =
+    GeneratorPlan(build_dir, requested, existing, unwritten, steps, needs, dropped, GeneratorStep[])
 
-The result of `run_generators`: the plan, the steps ninja's log records as run,
-the narrowed manifest it ran (empty when there was nothing to run), and ninja's
-output.
+"""
+    project_needs(plan) -> Vector{NeededTarget}
+
+The needs the project's own build makes before the steps run: a tool a step
+runs, a file a step declares, a library a step's command names. Not the
+requested files a compile writes, which are refused.
+"""
+project_needs(plan::GeneratorPlan) = [n for n in plan.needs if n.why !== :requested]
+
+"The needs that are refused: a requested file a compile or a link writes."
+refused_needs(plan::GeneratorPlan) = [n for n in plan.needs if n.why === :requested]
+
+"""
+    GeneratorRun(plan, ran, manifest, output, made, project_output)
+
+The result of `run_generators`: the plan, the steps ninja's log records as run
+from the narrowed manifest, that manifest (empty when there was nothing to
+run), and ninja's output; then what the project's own build was asked to make
+first (`made`, the plan's `project_needs`) and what it printed.
 """
 struct GeneratorRun
     plan::GeneratorPlan
     ran::Vector{GeneratorStep}
     manifest::String
     output::String
+    made::Vector{NeededTarget}
+    project_output::String
 end
+
+GeneratorRun(plan, ran, manifest, output) =
+    GeneratorRun(plan, ran, manifest, output, NeededTarget[], "")
 
 """
     GeneratorNeedsCompile(build_dir, needs)
 
-Producing a generated source needs one of the project's own compiles or links
-(`needs`, each naming its target). Nothing ran.
+The graph lists as a generated source a file that one of the project's own
+compiles or links writes (`needs`, each naming its target). No step generates
+it. Nothing ran.
 """
 struct GeneratorNeedsCompile <: Exception
     build_dir::String
     needs::Vector{NeededTarget}
 end
 
+function _why_text(why::Symbol)
+    return why === :input     ? "a step declares it as an input" :
+           why === :tool      ? "an executable a step's target depends on (the tool its command runs)" :
+           why === :named     ? "a step's command names it" :
+                                "the graph lists it as a generated source, and a compile or a link writes it"
+end
+
 function Base.showerror(io::IO, e::GeneratorNeedsCompile)
-    print(io, "GeneratorNeedsCompile: producing the generated sources of $(e.build_dir) ",
-          "would compile or link targets of the project, which RepliBuild compiles itself. ",
+    print(io, "GeneratorNeedsCompile: the graph of $(e.build_dir) lists as a generated source ",
+          "what a compile or a link of the project writes, and no build step generates it. ",
           "Nothing ran.")
     for n in e.needs
-        why = n.why === :input ? "a step declares it as an input" :
-              n.why === :tool  ? "an executable a step's target depends on (the tool its command runs)" :
-                                 "a step's command names it"
-        print(io, "\n  target '", n.target, "' (", n.artifact, "): ", why, "; needed by ",
+        print(io, "\n  target '", n.target, "' (", n.artifact, "): ", _why_text(n.why), "; needed by ",
               join(n.needed_by, ", "))
     end
+end
+
+"""
+    GeneratorNeedFailed(build_dir, needs, exitcode, output)
+
+The project's own build could not make what its generator steps need (`needs`:
+a tool, a declared or named library). No generator step ran.
+"""
+struct GeneratorNeedFailed <: Exception
+    build_dir::String
+    needs::Vector{NeededTarget}
+    exitcode::Int
+    output::String
+end
+
+function Base.showerror(io::IO, e::GeneratorNeedFailed)
+    tail = join(last(split(e.output, '\n'), 40), '\n')
+    how = e.exitcode == BuildBridge.SPAWN_FAILED ? "ninja did not start" : "exit $(e.exitcode)"
+    print(io, "GeneratorNeedFailed: the project's own build in $(e.build_dir) could not make what ",
+          "its generator steps need ($how). No generator step ran.")
+    for n in e.needs
+        print(io, "\n  target '", n.target, "' (", n.artifact, "): ", _why_text(n.why))
+    end
+    print(io, "\n", tail)
 end
 
 """
@@ -590,7 +682,9 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
     need_steps = [Set{Int}() for _ in 1:nsteps]
     after_steps = [Set{Int}() for _ in 1:nsteps]
     inputs = [String[] for _ in 1:nsteps]
+    runs = [String[] for _ in 1:nsteps]                    # the project's artifacts a step runs or names
     needs = Dict{Tuple{String,String,Symbol},Set{Int}}()   # (target, artifact, why) → steps
+    need_node = Dict{Tuple{String,String,Symbol},String}() # → ninja's spelling of the artifact
     root_needs = Dict{Tuple{String,String,Symbol},Set{String}}()
     dropped = Set{String}()
 
@@ -619,21 +713,30 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
         else
             abs = _abs(n, build_dir)
             name, kind = _owner(g, artifacts, abs, e.rule)
-            why = if m === :need
+            # A requested file a compile or a link writes is the one refusal;
+            # what a step needs from one is made by the project's own build.
+            why = if i == 0
+                :requested
+            elseif m === :need
                 :input
             elseif !_droppable(kind, e.rule)
                 :tool
-            elseif i > 0 && _names(command[first(nodes_of[i])], abs)
+            elseif _names(command[first(nodes_of[i])], abs)
                 :named
             else
                 nothing
             end
             if why === nothing
                 push!(dropped, name)
-            elseif i == 0
+                return
+            end
+            get!(need_node, (name, abs, why), n)
+            if i == 0
                 push!(get!(root_needs, (name, abs, why), Set{String}()), root)
             else
                 push!(get!(needs, (name, abs, why), Set{Int}()), i)
+                # The narrowed manifest names it, so a step never runs without it.
+                push!(why === :input ? inputs[i] : runs[i], abs)
             end
         end
     end
@@ -693,10 +796,10 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
     for (k, is) in needs
         by = Set{String}()
         foreach(i -> union!(by, served[i]), is)
-        push!(need_list, NeededTarget(k[1], k[2], k[3], sort!(collect(by))))
+        push!(need_list, NeededTarget(k[1], k[2], k[3], sort!(collect(by)), need_node[k]))
     end
     for (k, rs) in root_needs
-        push!(need_list, NeededTarget(k[1], k[2], k[3], sort!(collect(rs))))
+        push!(need_list, NeededTarget(k[1], k[2], k[3], sort!(collect(rs)), need_node[k]))
     end
     sort!(need_list; by = n -> (n.target, n.artifact, n.why))
     # merge entries that differ only by where they were found
@@ -705,11 +808,37 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
         if !isempty(merged) && (merged[end].target, merged[end].artifact, merged[end].why) ==
                                (n.target, n.artifact, n.why)
             merged[end] = NeededTarget(n.target, n.artifact, n.why,
-                                       sort!(unique!(vcat(merged[end].needed_by, n.needed_by))))
+                                       sort!(unique!(vcat(merged[end].needed_by, n.needed_by))),
+                                       merged[end].node)
         else
             push!(merged, n)
         end
     end
+
+    # One need per artifact a step asks for. cmake records a tool a command
+    # DEPENDS on twice, as a declared input and as the order-only input every
+    # tool gets: the declaration is the stronger statement and is the one kept.
+    rank(why) = why === :input ? 1 : why === :tool ? 2 : 3
+    one = Dict{Tuple{String,String},Int}()
+    kept = NeededTarget[]
+    for n in merged
+        if n.why === :requested
+            push!(kept, n)
+            continue
+        end
+        k = (n.target, n.artifact)
+        j = get(one, k, 0)
+        if j == 0
+            push!(kept, n)
+            one[k] = length(kept)
+        else
+            o = kept[j]
+            w = rank(n.why) < rank(o.why) ? n.why : o.why
+            kept[j] = NeededTarget(o.target, o.artifact, w,
+                                   sort!(unique!(vcat(o.needed_by, n.needed_by))), o.node)
+        end
+    end
+    merged = kept
 
     # Steps in dependency order; ties in the order the walk found them.
     waiting = [length(need_steps[i] ∪ after_steps[i]) for i in 1:nsteps]
@@ -732,19 +861,61 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
         error("GraphGenerators: the steps of $build_dir depend on each other in a cycle")
 
     out_of(i) = unique!([_abs(n, build_dir) for n in nodes_of[i]])
+
+    # The steps the project's own build runs while it makes what the others
+    # need: every node its artifacts are built from, through every kind of
+    # input (ninja builds an order-only input too). Such a step is that
+    # build's to keep up to date.
+    project = Set{Int}()
+    buildable = String[n.node for n in merged if n.why !== :requested]
+    if !isempty(buildable) && nsteps > 0
+        reached = _closure!(edges, src, buildable, build_dir)
+        for i in 1:nsteps
+            any(o -> _key(o) in reached, out_of(i)) && push!(project, i)
+        end
+    end
+
     steps = GeneratorStep[]
+    theirs = GeneratorStep[]
     for i in order
         after = String[]
         for j in sort!(collect(after_steps[i]))
             j in need_steps[i] && continue
             push!(after, first(out_of(j)))
         end
-        push!(steps, GeneratorStep(out_of(i), command[first(nodes_of[i])],
-                                   unique!(copy(inputs[i])), after))
+        ins = unique!(copy(inputs[i]))
+        append!(after, [r for r in runs[i] if !(r in ins)])
+        step = GeneratorStep(out_of(i), command[first(nodes_of[i])], ins, unique!(after))
+        push!(steps, step)
+        i in project && push!(theirs, step)
     end
 
     return GeneratorPlan(build_dir, requested, existing, unwritten, steps, merged,
-                         sort!(collect(dropped)))
+                         sort!(collect(dropped)), theirs)
+end
+
+# Every node `roots` are built from, as keys (`_key` of the absolute path): the
+# roots, and the inputs of every edge on the way, explicit, implicit and
+# order-only. Asked of ninja in batches; `edges` is the walk's own cache.
+function _closure!(edges, src::NinjaSource, roots::Vector{String}, build_dir::String)::Set{String}
+    seen = Set{String}(roots)
+    batch = unique(roots)
+    while !isempty(batch)
+        unknown = [n for n in batch if !haskey(edges, n)]
+        isempty(unknown) || merge!(edges, ninja_query(src, unknown))
+        next = String[]
+        for n in batch
+            e = get(edges, n, nothing)
+            e === nothing && continue
+            for group in (e.explicit, e.implicit, e.order_only), x in group
+                x in seen && continue
+                push!(seen, x)
+                push!(next, x)
+            end
+        end
+        batch = next
+    end
+    return Set{String}(_key(_abs(n, build_dir)) for n in seen)
 end
 
 # ============================================================================
@@ -766,12 +937,27 @@ function _escape_value(s::String)::String
 end
 
 """
+    narrowed_steps(plan) -> Vector{GeneratorStep}
+
+The steps the narrowed manifest runs: `plan.steps` less the ones the project's
+own build runs itself (`plan.project`).
+"""
+function narrowed_steps(plan::GeneratorPlan)::Vector{GeneratorStep}
+    isempty(plan.project) && return plan.steps
+    theirs = Set{Vector{String}}(s.outputs for s in plan.project)
+    return [s for s in plan.steps if !(s.outputs in theirs)]
+end
+
+"""
     generator_manifest(plan) -> String
 
-The ninja manifest that runs `plan.steps`, from the build tree, with the
-build's own commands. Every node has one spelling (relative to the build tree
-inside it), and a step lists what it declares it reads, plus the outputs of the
-steps cmake orders it after as order-only inputs.
+The ninja manifest that runs `narrowed_steps(plan)`, from the build tree, with
+the build's own commands. Every node has one spelling (relative to the build
+tree inside it), and a step lists what it declares it reads, plus, as
+order-only inputs, the outputs of the steps cmake orders it after and the
+project's artifacts it runs or names. A file the project's own build makes
+(a need, or the output of one of its own steps) has no edge here: it is there
+by the time this runs, or ninja says it is missing.
 """
 function generator_manifest(plan::GeneratorPlan)::String
     bd = plan.build_dir
@@ -788,7 +974,7 @@ function generator_manifest(plan::GeneratorPlan)::String
     println(io, "rule step")
     println(io, "  command = \$cmd")
     println(io, "  description = \$desc")
-    for s in plan.steps
+    for s in narrowed_steps(plan)
         println(io)
         print(io, "build ", join(map(sp, s.outputs), ' '), ": step")
         isempty(s.inputs) || print(io, ' ', join(map(sp, s.inputs), ' '))
@@ -849,22 +1035,29 @@ function _logged(path::String, build_dir::String)::Set{String}
 end
 
 """
-    run_generators(g; jobs = Sys.CPU_THREADS, use_llvm_env = true) -> GeneratorRun
+    run_generators(g; jobs = Sys.CPU_THREADS, use_llvm_env = true, announce = nothing) -> GeneratorRun
 
 Make every source `g` marks `generated` exist, by running the steps of the
-project's own build that write them (see the module header), and never a
-compile or a link of its targets. `g.build_dir` must be configured with
-`-G Ninja`. A graph with no generated sources needs no build tree and runs
-nothing.
+project's own build that write them (see the module header). `g.build_dir`
+must be configured with `-G Ninja`. A graph with no generated sources needs no
+build tree and runs nothing.
+
+What the steps need from a compile or a link of the project (a tool a command
+runs, a library a step declares or names: `project_needs`) is made first, by
+the project's own build: `ninja <artifacts>` in the build tree, which is
+incremental and does nothing when they are up to date. Nothing else of the
+project is compiled or linked. `announce(plan)`, when given, is called once
+the plan is accepted and before anything runs: that build can take long.
 
 Throws `GeneratorNeedsCompile` (naming the targets) before running anything
-when a step needs one of the project's own compiles or links,
-`GeneratedSourceUnwritten` when no step writes a missing generated source, and
-`GeneratorStepFailed` when a step fails. `use_llvm_env` runs the steps in the
-toolchain environment, as `SysConfigGen.cmake_probe` configures in it.
+when the graph lists as a generated source a file a compile or a link writes,
+`GeneratedSourceUnwritten` when no step writes a missing generated source,
+`GeneratorNeedFailed` when the project's build cannot make what the steps
+need, and `GeneratorStepFailed` when a step fails. `use_llvm_env` runs both in
+the toolchain environment, as `SysConfigGen.cmake_probe` configures in it.
 """
 function run_generators(g::TargetGraph; jobs::Int = Sys.CPU_THREADS,
-                        use_llvm_env::Bool = true)::GeneratorRun
+                        use_llvm_env::Bool = true, announce = nothing)::GeneratorRun
     build_dir = _dir(g.build_dir)
     if isempty(requested_sources(g))
         empty = GeneratorPlan(build_dir, String[], String[], String[], GeneratorStep[],
@@ -873,9 +1066,35 @@ function run_generators(g::TargetGraph; jobs::Int = Sys.CPU_THREADS,
     end
     ninja = ninja_program(build_dir)
     plan = plan_generators(g, LiveNinja(ninja, build_dir))
-    isempty(plan.needs) || throw(GeneratorNeedsCompile(build_dir, plan.needs))
+    refused = refused_needs(plan)
+    isempty(refused) || throw(GeneratorNeedsCompile(build_dir, refused))
     isempty(plan.unwritten) || throw(GeneratedSourceUnwritten(build_dir, plan.unwritten))
     isempty(plan.steps) && return GeneratorRun(plan, GeneratorStep[], "", "")
+    announce === nothing || announce(plan)
+
+    # What the steps need from the project's own compiles and links, made by
+    # the project's own build. Its ninja decides what is out of date.
+    made = project_needs(plan)
+    project_output = ""
+    if !isempty(made)
+        for nodes in _chunks(unique!(String[n.node for n in made]))
+            cmd = Cmd(`$ninja -j $jobs $nodes`; dir = build_dir)
+            out, code = BuildBridge.run_command(cmd; use_llvm_env = use_llvm_env)
+            project_output *= out
+            code == 0 || throw(GeneratorNeedFailed(build_dir, made, code, project_output))
+        end
+    end
+
+    check() = begin
+        absent = filter(!isfile, plan.requested)
+        isempty(absent) ||
+            error("GraphGenerators: the generator steps of $build_dir ran, and these generated ",
+                  "sources still do not exist: ", join(absent, ", "))
+    end
+    if isempty(narrowed_steps(plan))
+        check()
+        return GeneratorRun(plan, GeneratorStep[], "", "", made, project_output)
+    end
 
     dir = build_dir * "/" * MANIFEST_DIR
     mkpath(dir)
@@ -891,12 +1110,9 @@ function run_generators(g::TargetGraph; jobs::Int = Sys.CPU_THREADS,
     code == 0 || throw(GeneratorStepFailed(manifest, code, output))
 
     logged = _logged(log, build_dir)
-    ran = [s for s in plan.steps if any(o -> _key(o) in logged, s.outputs)]
-    absent = filter(!isfile, plan.requested)
-    isempty(absent) ||
-        error("GraphGenerators: ninja ran $(length(ran)) step(s) from $manifest, and these ",
-              "generated sources still do not exist: ", join(absent, ", "))
-    return GeneratorRun(plan, ran, manifest, output)
+    ran = [s for s in narrowed_steps(plan) if any(o -> _key(o) in logged, s.outputs)]
+    check()
+    return GeneratorRun(plan, ran, manifest, output, made, project_output)
 end
 
 end # module GraphGenerators

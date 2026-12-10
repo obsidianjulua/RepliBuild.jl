@@ -586,12 +586,45 @@ If you are asked to work on it:
   **Never `ninja <output>` or `cmake --build --target`**: cmake orders every
   custom command of a target after the artifacts of every target it depends on
   (order-only), so both compile the project's libraries. An order-only input on
-  a library is dropped unless the command names it; one on an executable is the
-  tool the command runs and is a refusal (`GeneratorNeedsCompile`; rootcling).
+  a library is dropped unless the command names it.
   Read ninja's graph through its `-t` tools, never by parsing build.ninja. A
   CMake `.rule` source is requested as the output it stands for: the Ninja
   generator never writes it.
-  (`test_graph_generators.jl`, devtests `test_graph_generators_live.jl`.)
+  **What a step needs from a compile or a link of the project, the project's
+  own build makes, and nothing more** (2026-12-09; John: "Yes, generators
+  first", toward ROOT). A need is an executable a step runs (`:tool`: cmake
+  records it as an order-only input; rootcling), a file a step declares that
+  a compile or a link writes (`:input`: a library a dictionary DEPENDS on), or
+  a library the command names (`:named`). `run_generators` asks the project's
+  own ninja for exactly those artifacts (`project_needs`, each by ninja's own
+  spelling, `NeededTarget.node`) before the narrowed steps run.
+  - A tool is the project's program and never a library RepliBuild wraps. A
+    library made this way serves the generator alone: RepliBuild still
+    compiles the copy it wraps, so it is compiled twice. Installing
+    RepliBuild's own copy where the step looks (one compile, and generation
+    interleaved with the library graph) is not built: on ROOT the project's
+    own libraries are 13% of the build beside its bundled compiler.
+  - **A step the project's build runs on the way is that build's own**
+    (`GeneratorPlan.project`, found by `_closure!`: every node the needs are
+    built from, order-only inputs included, since ninja builds those too).
+    The narrowed manifest leaves it out. Run there as well, it is rewritten
+    on every call, and the project's ninja then compiles everything built
+    from it again on every call (the live test's second run says "no work to
+    do"; with the walk neutered it rebuilds the tool and the library).
+  - One need per artifact: cmake writes a tool a command DEPENDS on twice
+    (declared, and order-only like every tool), and the declaration is kept.
+  - Still a refusal before anything runs (`GeneratorNeedsCompile`): a file the
+    graph itself lists as a generated SOURCE that a compile or a link writes
+    (`:requested`). A project build that fails is `GeneratorNeedFailed`, with
+    its output, and no step has run.
+  - The scope is graph mode's (`generator_graph`): a selected library's whole
+    dependency closure, a tool it depends on included, so a header the tool
+    is compiled against is requested too and comes back as the project's.
+  - `GraphMode._announce_generators` prints what will be built BEFORE it is:
+    a tool can be the project's whole bundled compiler.
+
+  (`test_graph_generators.jl`, devtests `test_graph_generators_live.jl`,
+  which also builds, wraps and calls the fixture as a `[graph]` project.)
 - `Builder/GraphBuild.jl` — the build-graph executor. `build_graph` compiles each
   translation unit under its own compile group and links one library per
   `:shared`/`:module` target (and per static target nothing folds) into
@@ -4413,13 +4446,27 @@ DWARF-resolved destructors — **is** built.)
   says `unsigned int` (2026-10-31). (A class with no members of its own has an
   entry since 2026-11-14, bases included, so `graph_subclassed` sees it.)
 - Graph mode for CERN ROOT (2026-10-30), measured in `docs/updates/ROOT_RECON.md`.
+  **ROOT is John's stated end goal** (2026-12-09: "my end goal is cern root from
+  replibuild"), so unfinished graph-mode work is ranked by it.
   Linux only: ROOT on Windows is MSVC, and its CMake refuses MSYS2 CLANG64. Every
   ROOT library's dictionary needs ROOT's own patched LLVM/Clang 20 and cling built
-  first. Hand `--target rootcling` to ROOT's build (31.9 min on 4 cores); a system
-  LLVM can replace only the bundled LLVM half, and only 20.1.x. Generate each
-  dictionary after its dependencies' `.pcm` files exist; the `.so` inputs Ninja
-  lists are ordering only. First wrap set: Core, Thread, RIO, then MathCore →
-  Matrix → Hist.
+  first (31.9 min on 4 cores for `rootcling`'s closure); a system
+  LLVM can replace only the bundled LLVM half, and only 20.1.x. First wrap set:
+  Core, Thread, RIO, then MathCore → Matrix → Hist.
+  - Built 2026-12-09: the generators. The project's own build makes the tools
+    and the libraries a dictionary declares (`GraphGenerators`, above), which
+    for ROOT is `rootcling_stage1`, `rootcling` and each dictionary's
+    dependency libraries. Measured on the fixture only; **not yet run on
+    ROOT**. The recon's other route, replaying each dictionary command with
+    its `-s` and `.pcm` directory pointed at RepliBuild's output, is
+    ROOT-specific surgery on a command line and was not taken.
+  - Not built, in the order ROOT will meet them (a reading of the recon and of
+    this file, to be replaced by what the first ROOT wrapper shows): the
+    generated units in graph mode (default arguments, inline constructors and
+    methods, the ownership unit), same-named nested types and enums, a
+    registry that vendors ROOT's whole tree (`lib/*.pcm`, rootmaps,
+    `include/`, `etc/`), the size of the DWARF parse, and libCling running
+    inside Julia.
 - A type's Julia name carries its full template arguments
   (`_sanitize_c_type_name`, `_sanitize_cpp_type_name`) and has no rename key
   (2026-11-13; functions got `[wrap.rename]` that day). A type's name reaches

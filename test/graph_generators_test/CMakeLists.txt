@@ -50,3 +50,39 @@ add_library(gg_whole SHARED whole.c $<TARGET_OBJECTS:gg_parts>)
 add_library(gg_ver SHARED ver.c)
 set_target_properties(gg_ver PROPERTIES VERSION 1.2.3 SOVERSION 1)
 target_link_libraries(gg_whole PRIVATE gg_ver)
+
+# rootcling's whole shape, in a set of targets of its own. gg_dictgen is a tool
+# the project compiles, against a header a build step writes (gg_dictcfg.h).
+# It writes each library's dictionary source and a side file (.mod); gg_db's
+# dictionary DEPENDS on gg_da's side file and on gg_da's library itself, as a
+# ROOT dictionary does on its dependencies' .pcm files and libraries.
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dict/gg_dictcfg.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/dict
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/gg_dictcfg.h.in
+          ${CMAKE_CURRENT_BINARY_DIR}/dict/gg_dictcfg.h
+  DEPENDS gg_dictcfg.h.in
+  VERBATIM)
+add_executable(gg_dictgen dictgen.c ${CMAKE_CURRENT_BINARY_DIR}/dict/gg_dictcfg.h)
+target_include_directories(gg_dictgen PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/dict)
+# For the test of a tool that does not compile.
+option(GG_BREAK_TOOL "make gg_dictgen fail to compile" OFF)
+if(GG_BREAK_TOOL)
+  target_compile_definitions(gg_dictgen PRIVATE GG_BREAK=1)
+endif()
+
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dict/da_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod
+  COMMAND gg_dictgen da 3 ${CMAKE_CURRENT_BINARY_DIR}/dict/da_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod
+  DEPENDS gg_dictgen da.c
+  VERBATIM)
+add_library(gg_da SHARED da.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da_dict.c)
+
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dict/db_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/db.mod
+  COMMAND gg_dictgen db 4 ${CMAKE_CURRENT_BINARY_DIR}/dict/db_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/db.mod
+          ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod
+  DEPENDS gg_dictgen db.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod gg_da
+  VERBATIM)
+add_library(gg_db SHARED db.c ${CMAKE_CURRENT_BINARY_DIR}/dict/db_dict.c)
+target_link_libraries(gg_db PRIVATE gg_da)
