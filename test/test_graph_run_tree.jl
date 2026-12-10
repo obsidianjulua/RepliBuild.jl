@@ -47,13 +47,18 @@ else
         for (r, lib) in zip(got, (core, hist, x))
             @test !islink(r) && inode(r) == inode(lib) && read(r, String) == read(lib, String)
         end
-        # the libraries' own directories are real, their other entries are links
+        # the libraries' own directories are real, and the files beside them
+        # are the build tree's files (hard links: a path resolved by realpath
+        # stays in the run tree), never symlinks
         @test isdir(joinpath(run, "lib")) && !islink(joinpath(run, "lib"))
-        @test islink(joinpath(run, "lib", "Core.pcm")) &&
-              readlink(joinpath(run, "lib", "Core.pcm")) == joinpath(bld, "lib", "Core.pcm")
-        @test islink(joinpath(run, "lib", "root-build-tree-marker"))
+        for f in ("Core.pcm", "root-build-tree-marker")
+            p = joinpath(run, "lib", f)
+            @test !islink(p) && inode(p) == inode(joinpath(bld, "lib", f))
+            @test realpath(p) == p
+        end
         @test isdir(joinpath(run, "a")) && !islink(joinpath(run, "a"))
-        @test islink(joinpath(run, "a", "b", "data.txt"))
+        @test !islink(joinpath(run, "a", "b", "data.txt")) &&
+              inode(joinpath(run, "a", "b", "data.txt")) == inode(joinpath(bld, "a", "b", "data.txt"))
         # a directory with nothing placed under it is one link
         @test islink(joinpath(run, "etc")) && readlink(joinpath(run, "etc")) == joinpath(bld, "etc")
         @test islink(joinpath(run, "a", "c"))

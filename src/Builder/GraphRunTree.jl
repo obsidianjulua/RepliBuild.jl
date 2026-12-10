@@ -9,9 +9,11 @@
 # it (ROOT marks its build tree with `lib/root-build-tree-marker`). A graph
 # library sits at `<output>/<target>/lib/`, where they do not.
 #
-# So a run tree mirrors the build tree: every top-level entry is a symlink into
-# it, except the directories on the way to a library RepliBuild built, which
-# are real directories of symlinks. Each such library is a HARD LINK of
+# So a run tree mirrors the build tree: every top-level directory is a symlink
+# into it, except the directories on the way to a library RepliBuild built,
+# which are real directories whose files are hard links of the build tree's
+# (symlinks where the filesystem refuses) and whose subdirectories are
+# symlinks. Each library RepliBuild built is a HARD LINK of
 # RepliBuild's file at the place the project's build gives its artifact:
 #
 #   - a symlink would not do: realpath follows it back to `<target>/lib/`;
@@ -175,9 +177,25 @@ function _mirror!(run_dir, build_dir, rel, real, places)
             # versioned library's `libfoo.so.1 -> libfoo.so.1.2.3` then names
             # the placed library, never the project's copy of it.
             symlink(readlink(s), joinpath(dst, e))
+        elseif isfile(s) && !islink(s) && _hardlink(s, joinpath(dst, e))
+            # A file beside a placed library is the same file, not a link to
+            # it: a library that resolves the paths it reads finds them in the
+            # run tree (ROOT keys a module's embedded dictionary data by the
+            # module file's real directory, then looks beside the library).
         else
             symlink(s, joinpath(dst, e))
         end
+    end
+end
+
+# A hard link of `src` at `dst`; `false` where the filesystem refuses one (the
+# entry is then a symlink: only a library has to be the same file).
+function _hardlink(src::AbstractString, dst::AbstractString)::Bool
+    try
+        hardlink(src, dst)
+        return true
+    catch
+        return false
     end
 end
 
