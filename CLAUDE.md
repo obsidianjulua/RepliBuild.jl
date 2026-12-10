@@ -654,6 +654,26 @@ If you are asked to work on it:
   wrapped before it, so a type an earlier library owns is imported, never
   emitted again (`Wrapper/TypeImports.jl`; the invariant under Generators).
   (`test_graph_mode.jl`, devtests `test_graph_mode_live.jl`.)
+- `Builder/GraphRunTree.jl` — **a graph library is loaded from where the
+  project's own build puts it** (2026-12-10, Linux only, silent elsewhere). A
+  library may find files by its own location (dladdr, realpath): CERN ROOT
+  finds `lib/*.pcm`, `../etc`, `../include` and libCling from where libCore
+  is. `build` lays out `<output>/run` after the LAST link (`lay_out_graph`):
+  the project's build tree, directories symlinked, each wrapped library a
+  HARD LINK of RepliBuild's file at its File API artifact path, and the files
+  beside it hard links of the build tree's (ROOT keys a module's embedded
+  dictionary data by the module file's real directory). Never a copy (the
+  loader keeps one copy per FILE: a copy is a second library) and never a
+  symlink for a library (realpath leads back to `<target>/lib`). The graph
+  module's first submodule (`preload_text`) checks each run path is still the
+  library's file and opens it before any wrapper does; `graph.toml` records
+  `run` per library, and the registry re-makes the hard links in a vendored
+  copy (`relink!`). **A new step that relinks a graph library must come
+  before the layout**, or the run path holds the old file and the graph
+  module refuses to load. What the project's build copies at run time and no
+  generator needs (ROOT's `move_artifacts`: `etc/plugins`) is not made.
+  (`test_graph_run_tree.jl`, devtests `test_graph_run_tree_live.jl` on
+  `test/runtree_test`.)
 - `Builder/RustBuild.jl`, `RustABI.jl`, `RustDWARF.jl` — the Rust front end's
   build side. `RustBuild.build_rust_project` writes a ROOT crate under
   `[paths] build` (`extern crate <name>;`, a `dylib`, the wrapped crate a path

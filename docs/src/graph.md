@@ -131,6 +131,7 @@ julia/
 ├── graph.toml            # a list of the libraries and their module names
 ├── sharpyuv/lib/         # one folder per library: the library file and its wrapper
 ├── webp/lib/
+├── run/                  # the project's build folder, with these libraries in it (Linux)
 └── …
 ```
 
@@ -144,6 +145,14 @@ W.WebPGetEncoderVersion()
 
 **Load the top module, never one library's wrapper by itself.** The libraries
 depend on each other and the top module loads them in the right order.
+
+**Files a library reads beside itself.** Some libraries look for data next to
+where they are installed: a `share/` folder, plugins, a configuration file.
+On Linux the top module loads each library from `julia/run/`, which looks like
+the project's own build folder with the wrapped libraries in their usual
+places, so such a library finds what the project's build put there. `build`
+makes `run/` again each time. If a library was rebuilt and `run/` was not, the
+top module stops with an error saying to run `build` again.
 
 **Module names.** The top module is named after the project (or
 `[wrap] module_name`). Each library's submodule is the CamelCase of its CMake
