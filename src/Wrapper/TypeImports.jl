@@ -1044,6 +1044,9 @@ function _type_imports_file(imports::AbstractDict)
             "module" => imp["module"], "julia_name" => imp["julia_name"],
             "owner_entry" => imp["owner_entry"], "record_abi" => imp["record_abi"],
             "raii" => imp["raii"], "owner_library" => imp["owner_library"])
+        # The owner's key, where it spells the type otherwise (`_scope_alternates`).
+        k = get(imp, "owner_key", key)
+        k == key || (out[String(key)]["owner_key"] = k)
     end
     return Dict{String,Any}("version" => 1, "imports" => out)
 end

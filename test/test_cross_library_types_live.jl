@@ -7,8 +7,11 @@
 # with a polymorphic `Shape` (factory + deleter function), a `Leaf` nothing in
 # xa derives from, a header-only `Plain` and `Color`; xb, a C++ library linking
 # xa, deriving from `Shape` and `Leaf`, passing `Plain`, `Color`, `Shape*`,
-# `Pt` and `Mode` through its own API and embedding `Plain`. The TOML selects
-# xb; xa and xc come with it.
+# `Pt` and `Mode` through its own API and embedding `Plain`. xa also has two
+# nested types of one name, `Dir::Ctx` and `Pad::Ctx`, so it names each with
+# its scope; xb uses Dir's alone and keeps the bare name `Ctx`, which must be
+# xa's `Dir_Ctx` (ROOT's Core and RIO with `TContext`). The TOML selects xb;
+# xa and xc come with it.
 #
 # Checks: each wrapper leaves a type manifest; xb imports every type xa and xc
 # own (`type_imports.json`, and `const X = Base.parentmodule(@__MODULE__).Xa.X`
@@ -87,6 +90,11 @@ xl_probe_code(load::String, prelude::String) = """
     # library's deleter function and keeps its factory struct.
     check("leaf_layout_not_handle", fieldnames(M.Xa.Leaf) != (:handle,) && isdefined(M.Xa, :ManagedLeaf), fieldnames(M.Xa.Leaf))
     check("shape_factory_struct", fieldnames(M.Xa.Shape) == (:handle,) && !isdefined(M.Xb, :ManagedShape), fieldnames(M.Xa.Shape))
+    # A name xa split by scope and xb did not: one type.
+    check("identity_ctx", M.Xb.Ctx === M.Xa.Dir_Ctx && M.Xb.Dir_Ctx === M.Xa.Dir_Ctx && M.Xa.Pad_Ctx !== M.Xa.Dir_Ctx,
+          (isdefined(M.Xb, :Ctx) ? M.Xb.Ctx : nothing,))
+    check("ctx_value", M.Xb.dir_ctx_sum(M.Xa.make_dir_ctx(3, 4)) == 304 && M.Xa.make_pad_ctx(1.5).zoom == 1.5,
+          (M.Xb.dir_ctx_sum(M.Xa.make_dir_ctx(3, 4)),))
     check("imports_listed", Set(keys(M.Xb.IMPORTED_FROM)) == Set([:Xa, :Xc]) && Set(keys(M.Xa.IMPORTED_FROM)) == Set([:Xc]),
           (M.Xb.IMPORTED_FROM, M.Xa.IMPORTED_FROM))
     println("PROBE_DONE")
@@ -95,7 +103,7 @@ xl_probe_code(load::String, prelude::String) = """
 const XL_PROBES = ["identity_plain", "identity_color", "identity_shape", "identity_leaf", "identity_pt",
                    "identity_mode", "enum_values", "plain_value", "use", "twice", "pt_c_owner", "mode", "virtual_dispatch",
                    "subleaf_virtual", "derived_fields", "subleaf_fields", "holder", "layout_table",
-                   "leaf_layout_not_handle", "shape_factory_struct", "imports_listed"]
+                   "leaf_layout_not_handle", "shape_factory_struct", "identity_ctx", "ctx_value", "imports_listed"]
 
 function xl_run(load::String; prelude::String = "")
     r = run_isolated(`-e $(xl_probe_code(load, prelude))`; timeout = 600)
@@ -155,7 +163,8 @@ else
         @test xc["Pt"]["layout"] == [16, 8] && xc["Pt"]["scopes"] == [""]
         xa = W._read_type_manifest(libdir("xa"))["types"]
         @test Dict(k => v["kind"] for (k, v) in xa) ==
-              Dict("Shape" => "idiomatic", "Leaf" => "struct", "Plain" => "struct", "__enum__Color" => "enum")
+              Dict("Shape" => "idiomatic", "Leaf" => "struct", "Plain" => "struct", "__enum__Color" => "enum",
+                   "Dir" => "struct", "Pad" => "struct", "Dir::Ctx" => "struct", "Pad::Ctx" => "struct")
         @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] === nothing
         @test !haskey(xa, "Pt")                                             # imported, so not its own
         xb = W._read_type_manifest(libdir("xb"))["types"]
@@ -167,7 +176,8 @@ else
         # owner emitted it, so xa imports it instead of emitting a second type.
         @test sort(collect(keys(xa_imports))) == ["Pt", "__enum__Mode"]
         xb_imports = RepliBuild._read_json(libdir("xb") * "/" * W.TYPE_IMPORTS)["imports"]
-        @test sort(collect(keys(xb_imports))) == ["Leaf", "Plain", "Pt", "Shape", "__enum__Color", "__enum__Mode"]
+        @test sort(collect(keys(xb_imports))) == ["Ctx", "Dir", "Leaf", "Plain", "Pt", "Shape", "__enum__Color", "__enum__Mode"]
+        @test xb_imports["Ctx"]["module"] == "Xa" && xb_imports["Ctx"]["owner_key"] == "Dir::Ctx"
         @test xb_imports["Plain"]["module"] == "Xa" && xb_imports["Pt"]["module"] == "Xc"
         @test haskey(xb_imports["Plain"]["owner_entry"], "members")
         @test any(r -> occursin("~", r["demangled"]), xb_imports["Shape"]["raii"])   # the owner's destructor rows

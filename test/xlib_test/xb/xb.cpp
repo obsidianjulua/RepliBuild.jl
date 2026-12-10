@@ -13,3 +13,4 @@ Leaf *spawn_subleaf(int v) { return new SubLeaf(v); }
 Holder make_holder(int x) { Holder h = { { x, x * 0.5 }, nullptr }; return h; }
 Pt xb_pt(Pt p) { Pt q = { p.a * 3, p.b * 3 }; return q; }
 int mode_twice(Mode m) { return static_cast<int>(m) * 2; }
+int dir_ctx_sum(Dir::Ctx c) { return c.depth * 100 + c.id; }
