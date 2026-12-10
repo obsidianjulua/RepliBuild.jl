@@ -85,8 +85,10 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         # The entries the old rule kept (`_legacy_picks`): the ones 4.6 emitted
         # under the bare names.
         kept = sort!([k for k in keys(sd) if haskey(sd[k], "legacy_name")])
-        @test kept == ["__enum__sn::Pad::Mode", "__enum__sn::Pad::Status", "sn::Pad::Context",
-                       "sn::reals::Cell", "sn::reals::Row"]
+        @test filter(k -> !occursin("Walker", k), kept) ==
+              ["__enum__sn::Pad::Mode", "__enum__sn::Pad::Status", "sn::Pad::Context",
+               "sn::reals::Cell", "sn::reals::Row"]
+        @test count(k -> occursin("Walker", k), kept) == 1
         # Directory and Pad are one type each, and keep their names.
         @test haskey(sd, "Directory") && !haskey(sd["Directory"], "bare_name")
         # Their unnamed enums' constants, from the debug information.
@@ -112,7 +114,7 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["two_classes_two_types", "returned_by_value", "taken_by_reference", "methods_of_each",
                  "two_enums_every_enumerator", "an_enumerator_both_enums_have", "only_a_member_type_differs",
-                 "unnamed_enums_in_classes", "old_names_name_what_they_named"]
+                 "unnamed_enums_in_classes", "virtual_calls", "old_names_name_what_they_named"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
         end

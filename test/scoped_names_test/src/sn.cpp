@@ -25,4 +25,13 @@ float real_row(reals::Row r) { return r.c.v * 2.0f + r.n; }
 reals::Row make_real_row(float v, int n) { return reals::Row{reals::Cell{v}, n}; }
 int dir_limit() { return Directory::kLimit + Directory::kMaxDepth + (Directory::kOnHeap >> 24) + Pad::kLimit * 0 + Pad::kMaxDepth * 0; }
 unsigned pad_big() { return Pad::kBig; }
+Directory::Walker::~Walker() {}
+int Directory::Walker::first() const { return 10 + base; }
+int Directory::Walker::second() const { return 11 + base; }
+Pad::Walker::~Walker() {}
+int Pad::Walker::only() const { return 7; }
+namespace { struct Deep : Directory::Walker { int second() const override { return 22; } }; }
+Directory::Walker* dir_walker() { return new Directory::Walker(); }
+Directory::Walker* deep_walker() { return new Deep(); }
+Pad::Walker* pad_walker() { return new Pad::Walker(); }
 }

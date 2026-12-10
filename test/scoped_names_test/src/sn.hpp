@@ -26,6 +26,15 @@ public:
     enum Mode { kNone = 0, kRead = 1 };          // shares kNone with Pad::Mode
     enum { kMaxDepth = 64, kOnHeap = 0x01000000 };   // unnamed: constants, no type
     enum { kLimit = 10 };                        // Pad's kLimit is 20
+    // A virtual class of a name Pad has too: one type info to the reader of
+    // virtual classes, two types here; each call must take its own slot.
+    class Walker {
+    public:
+        virtual ~Walker();
+        virtual int first() const;
+        virtual int second() const;
+        int base = 1;
+    };
     explicit Directory(int id);
     Status status() const;
     int id;
@@ -46,6 +55,12 @@ public:
     enum { kMaxDepth = 64 };                     // Directory's, with its value
     enum { kLimit = 20 };
     enum : unsigned { kBig = 0x80000000u };      // does not fit a Cint
+    class Walker {
+    public:
+        virtual ~Walker();
+        virtual int only() const;
+        double scale = 2.5;
+    };
     Pad();
     Status status() const;
     int n;
@@ -74,5 +89,8 @@ float real_row(reals::Row r);
 reals::Row make_real_row(float v, int n);
 int dir_limit();                                    // Directory::kLimit + kMaxDepth
 unsigned pad_big();
+Directory::Walker* dir_walker();                    // first() 11, second() 12
+Directory::Walker* deep_walker();                   // overrides second(): 22
+Pad::Walker* pad_walker();                          // only() 7
 
 } // namespace sn

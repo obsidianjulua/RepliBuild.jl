@@ -112,6 +112,18 @@ probe("unnamed_enums_in_classes") do p
     check(p, "pad_big", M.sn_pad_big(), M.kBig)
 end
 
+probe("virtual_calls") do p
+    # Two virtual classes named `Walker`: the reader of virtual classes keys
+    # them by that name, one type info for both; each call takes its own
+    # method's slot, and a derived class's override is the one reached.
+    w = M.sn_dir_walker()
+    check(p, "first", M.sn_Directory_Walker_first(w), Int32(11))
+    check(p, "second", M.sn_Directory_Walker_second(w), Int32(12))
+    check(p, "override", M.sn_Directory_Walker_second(M.sn_deep_walker()), Int32(22))
+    check(p, "pad only", M.sn_Pad_Walker_only(M.sn_pad_walker()), Int32(7))
+    check(p, "two types", M.sn_Directory_Walker !== M.sn_Pad_Walker, true)
+end
+
 probe("old_names_name_what_they_named") do p
     for (old, new) in ((:Context, :sn_Pad_Context), (:Status, :sn_Pad_Status), (:Mode, :sn_Pad_Mode),
                        (:Cell, :sn_reals_Cell), (:Row, :sn_reals_Row))
