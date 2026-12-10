@@ -21,7 +21,9 @@
 #
 # Negative check: make `_scope_shared_names!` return at once and build again:
 # the by-value cases are refused, one `Mode`'s enumerators are missing and
-# `int_row` returns garbage.
+# `int_row` returns garbage. Make `_split_new_enum_names` return an empty set:
+# `a_split_takes_no_bare_name` fails, `kCanDelete` bound nowhere (ROOT's Core
+# lost it and six more that way, 2026-12-10).
 
 using Test
 using RepliBuild
@@ -86,8 +88,8 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         # under the bare names.
         kept = sort!([k for k in keys(sd) if haskey(sd[k], "legacy_name")])
         @test filter(k -> !occursin("Walker", k), kept) ==
-              ["__enum__sn::Pad::Mode", "__enum__sn::Pad::Status", "sn::Pad::Context",
-               "sn::reals::Cell", "sn::reals::Row"]
+              ["__enum__sn::Directory::EStatusBits", "__enum__sn::Pad::Mode", "__enum__sn::Pad::Status",
+               "sn::Pad::Context", "sn::reals::Cell", "sn::reals::Row"]
         @test count(k -> occursin("Walker", k), kept) == 1
         # Directory and Pad are one type each, and keep their names.
         @test haskey(sd, "Directory") && !haskey(sd["Directory"], "bare_name")
@@ -103,7 +105,8 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         @test !occursin("ABI Safety Trap", code)
         for line in ("const Context = sn_Pad_Context", "const Status = sn_Pad_Status",
                      "const Mode = sn_Pad_Mode", "const Cell = sn_reals_Cell", "const Row = sn_reals_Row",
-                     "const kNone = sn_Pad_Mode_kNone")
+                     "const kCanDelete = EObjBits(1)", "const sn_Pad_EStatusBits_kCanDelete = sn_Pad_EStatusBits(1)",
+                     "const EStatusBits = sn_Directory_EStatusBits")
             @test (line, occursin("\n" * line * "\n", code)) == (line, true)
         end
     end
@@ -113,7 +116,8 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         v = probe_verdicts(r.output)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["two_classes_two_types", "returned_by_value", "taken_by_reference", "methods_of_each",
-                 "two_enums_every_enumerator", "an_enumerator_both_enums_have", "only_a_member_type_differs",
+                 "two_enums_every_enumerator", "an_enumerator_both_enums_have", "a_split_takes_no_bare_name",
+                 "only_a_member_type_differs",
                  "unnamed_enums_in_classes", "virtual_calls", "old_names_name_what_they_named"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")

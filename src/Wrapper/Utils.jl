@@ -1709,8 +1709,16 @@ canonical's), the final member names as BOUND, unescaped, which is what the
 export list carries. `_assert_no_duplicate_toplevel_names` checks the result
 on the written text, so a collision this rule misses is refused, never
 redefined.
+
+`fresh` names the enums this wrapper emits only because the build split a bare
+name by scope (`_split_new_enum_names`: ROOT's `TObject::EStatusBits`, which
+the old rule never emitted). An enumerator such an enum shares with exactly
+one enum that is not fresh stays that enum's, bare, as it was before the split
+(`ROOT::EObjBits`' `kCanDelete`); only the fresh ones are prefixed. Owners all
+fresh, or several not fresh, follow the rule above.
 """
-function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
+function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol};
+                             fresh::AbstractSet = Set{String}())
     enum_types = _pending_enum_type_names(chunks)
     owners = Dict{String,Vector{String}}()
     for c in chunks
@@ -1723,9 +1731,17 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
     # collides with (NameScreen.jl): a name Julia or the wrapper's own text
     # already uses is prefixed like a collision. Asked once per name.
     screened = Dict{String,Union{Nothing,Symbol}}()
-    bound_elsewhere(base) = haskey(taken, base) || base in enum_types || length(owners[base]) > 1
-    collides(base) = bound_elsewhere(base) ||
-                     get!(() -> _screen_enumerator(base), screened, base) !== nothing
+    # Owners of one enumerator: it is bare for none of them, except where one
+    # owner is not `fresh` and every other is: that one keeps it.
+    function shared_with_others(base, ename)
+        own = owners[base]
+        length(own) > 1 || return false
+        old = filter(o -> !(o in fresh), own)
+        return !(length(old) == 1 && old[1] == ename)
+    end
+    bound_elsewhere(base, ename) = haskey(taken, base) || base in enum_types || shared_with_others(base, ename)
+    collides(base, ename) = bound_elsewhere(base, ename) ||
+                            get!(() -> _screen_enumerator(base), screened, base) !== nothing
 
     # Names the module ends up holding besides the renamed enumerators, so a
     # prefixed name can be checked against them before it is assigned.
@@ -1734,7 +1750,7 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
     for c in chunks
         c isa _PendingEnum || continue
         for (base, _) in c.members
-            collides(base) || push!(used, base)
+            collides(base, c.name) || push!(used, base)
         end
     end
 
@@ -1765,7 +1781,7 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
         members = Pair{String,Any}[]
         notes = String[]
         for (base, value) in c.members
-            if collides(base)
+            if collides(base, c.name)
                 final = "$(c.name)_$(base)"
                 while final in used
                     final *= "_"
@@ -3831,45 +3847,41 @@ function _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
 end
 
 """
-    _shared_enumerator_aliases(dwarf_structs, chunks, finals, sanitize, bound) -> Vector{Pair{String,String}}
+    _split_new_enum_names(dwarf_structs, sanitize) -> Set{String}
 
-`old name => name as bound` for each enumerator of an enum that the bare-name
-rule kept (`legacy_name`, see `_shared_name_aliases`) and that is bound under
-another name now. Two enums that shared a bare name were one enum, and only
-the kept one's enumerators were bound; emitted apart, an enumerator both have
-moves to `<enum>_<name>` (`_render_enum_chunks`), and its old name is free.
-`finals` is the renderer's answer; `bound` every name the module binds by then.
+The Julia names of the enums this wrapper emits only because the build split a
+bare name by scope (`Compiler._scope_shared_names!`): the old rule kept ONE
+definition per name (`legacy_name` marks it) and emitted nothing else. Fresh
+are a split entry without `legacy_name`, and an entry that kept the bare name
+(a global one) where another entry is the one the old rule kept. The enum
+section gives these way: an enumerator they share with one enum that is not
+fresh stays that enum's, bare (`_render_enum_chunks`'s `fresh`), so a split
+takes no bare name away from an enum that had it (ROOT's `kCanDelete`, of
+`ROOT::EObjBits`, beside the newly emitted `TObject::EStatusBits`).
 """
-function _shared_enumerator_aliases(dwarf_structs, chunks, finals::AbstractDict, sanitize, bound)::Vector{Pair{String,String}}
-    kept = Set{String}()
-    for (key, info) in dwarf_structs
-        (startswith(String(key), "__enum__") && info isa AbstractDict &&
-         get(info, "legacy_name", nothing) isa AbstractString) || continue
-        push!(kept, String(sanitize(replace(String(key), r"^__enum__" => ""))))
+function _split_new_enum_names(dwarf_structs, sanitize)::Set{String}
+    out = Set{String}()
+    kept_elsewhere = Set{String}()     # bare names whose old pick is another entry
+    for (k, v) in dwarf_structs
+        (startswith(String(k), "__enum__") && v isa AbstractDict) || continue
+        l = get(v, "legacy_name", nothing)
+        l isa AbstractString && l != replace(String(k), r"^__enum__" => "") && push!(kept_elsewhere, String(l))
     end
-    out = Pair{String,String}[]
-    isempty(kept) && return out
-    taken = Set{String}(String.(bound))
-    for c in chunks
-        (c isa _PendingEnum && c.name in kept) || continue
-        names = get(finals, c.name, String[])
-        for (i, (base, _)) in enumerate(c.members)
-            i <= length(names) || break
-            final = names[i]
-            (final == base || base in taken || !_free_alias_name(base, taken)) && continue
-            _screen_enumerator(base) === nothing || continue
-            push!(taken, base)
-            push!(out, base => final)
-        end
+    for (k, v) in dwarf_structs
+        key = String(k)
+        (startswith(key, "__enum__") && v isa AbstractDict) || continue
+        name = key[length("__enum__")+1:end]
+        fresh = haskey(v, "bare_name") ? !haskey(v, "legacy_name") : name in kept_elsewhere
+        fresh && push!(out, String(sanitize(name)))
     end
     return out
 end
 
-"The section of `_shared_name_aliases` or `_shared_enumerator_aliases`, or `\"\"` with nothing to alias."
-function _shared_name_alias_chunk(aliases::AbstractVector{<:Pair}; what::AbstractString = "types")::String
+"The section of `_shared_name_aliases`, or `\"\"` with nothing to alias."
+function _shared_name_alias_chunk(aliases::AbstractVector{<:Pair})::String
     isempty(aliases) && return ""
     return """
-    # ── Names of $(what) that shared their name with another scope's ─────────
+    # ── Names of types that shared their name with another scope's ───────────
     # Up to 4.6.x the types that shared one name in different scopes were one
     # type under that name. Each is now its own, under its scoped name; each
     # name below is the old one, bound to what it named then.

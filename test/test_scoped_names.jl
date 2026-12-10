@@ -265,17 +265,39 @@ end
     @test occursin("\nconst Context = sn_Pad_Context\n", _SN_W._shared_name_alias_chunk(aliases))
     @test _SN_W._shared_name_alias_chunk(Pair{String,String}[]) == ""
 
-    # An enumerator the kept enum bound under its own name, moved because the
-    # other enum of that name has it too.
-    chunks = Any[_SN_W._PendingEnum("sn_Pad_Mode", "", "Cuint", ["kEdit" => 4, "kNone" => 9]),
-                 _SN_W._PendingEnum("sn_Directory_Mode", "", "Cuint", ["kNone" => 0, "kRead" => 1])]
-    sd2 = Dict{String,Any}("__enum__sn::Pad::Mode" => Dict{String,Any}("legacy_name" => "Mode"),
-                           "__enum__sn::Directory::Mode" => Dict{String,Any}())
-    finals = Dict("sn_Pad_Mode" => ["kEdit", "sn_Pad_Mode_kNone"],
-                  "sn_Directory_Mode" => ["sn_Directory_Mode_kNone", "kRead"])
-    bound = Set(["kEdit", "sn_Pad_Mode_kNone", "sn_Directory_Mode_kNone", "kRead", "sn_Pad_Mode", "sn_Directory_Mode"])
-    @test _SN_W._shared_enumerator_aliases(sd2, chunks, finals, _SN_W._sanitize_cpp_type_name, bound) ==
-          ["kNone" => "sn_Pad_Mode_kNone"]
-    @test isempty(_SN_W._shared_enumerator_aliases(sd2, chunks, finals, _SN_W._sanitize_cpp_type_name,
-                                                   union(bound, ["kNone"])))
+    # Which enums the split newly emits: a split entry the old rule did not
+    # keep, and a bare entry kept beside a split one the old rule kept.
+    sd2 = Dict{String,Any}(
+        "__enum__sn::Pad::Mode" => Dict{String,Any}("bare_name" => "Mode", "legacy_name" => "Mode"),
+        "__enum__sn::Directory::Mode" => Dict{String,Any}("bare_name" => "Mode"),
+        "__enum__ELogLevel" => Dict{String,Any}(),                                    # the global one
+        "__enum__ROOT::ELogLevel" => Dict{String,Any}("bare_name" => "ELogLevel", "legacy_name" => "ELogLevel"),
+        "__enum__EObjBits" => Dict{String,Any}(),                                     # never split
+        "Rec" => Dict{String,Any}())
+    @test _SN_W._split_new_enum_names(sd2, _SN_W._sanitize_cpp_type_name) == Set(["sn_Directory_Mode", "ELogLevel"])
+
+    # ROOT's shape: `EObjBits` had `kCanDelete` before the split; the newly
+    # emitted `TObject_EStatusBits` repeats it. The old one keeps it bare.
+    obj = _SN_W._PendingEnum("EObjBits", "C++ enum: EObjBits", "Cuint", ["kCanDelete" => 1, "kMustCleanup" => 8])
+    tob = _SN_W._PendingEnum("TObject_EStatusBits", "C++ enum", "Cuint",
+                             ["kCanDelete" => 1, "kMustCleanup" => 8, "kHasUUID" => 32])
+    tcl = _SN_W._PendingEnum("TClass_EStatusBits", "C++ enum", "Cuint", ["kHasUUID" => 32, "kOwn" => 64])
+    taken = Dict{String,Symbol}()
+    (_, finals) = _SN_W._render_enum_chunks(Any[obj, tob], taken; fresh = Set(["TObject_EStatusBits"]))
+    @test finals["EObjBits"] == ["kCanDelete", "kMustCleanup"]
+    @test finals["TObject_EStatusBits"] == ["TObject_EStatusBits_kCanDelete", "TObject_EStatusBits_kMustCleanup", "kHasUUID"]
+    # Negative: with nothing fresh, both move, as before the rule.
+    (_, f0) = _SN_W._render_enum_chunks(Any[obj, tob], taken)
+    @test f0["EObjBits"] == ["EObjBits_kCanDelete", "EObjBits_kMustCleanup"]
+    # Owners all fresh: both move; one old among them keeps it.
+    (_, f1) = _SN_W._render_enum_chunks(Any[tob, tcl], taken; fresh = Set(["TObject_EStatusBits", "TClass_EStatusBits"]))
+    @test f1["TObject_EStatusBits"][3] == "TObject_EStatusBits_kHasUUID" && f1["TClass_EStatusBits"][1] == "TClass_EStatusBits_kHasUUID"
+    (_, f2) = _SN_W._render_enum_chunks(Any[obj, tob, tcl], taken; fresh = Set(["TObject_EStatusBits"]))
+    @test f2["TClass_EStatusBits"] == ["kHasUUID", "kOwn"] && f2["TObject_EStatusBits"][3] == "TObject_EStatusBits_kHasUUID"
+    # Two old owners still move, as they did before the split; a taken name too.
+    old2 = _SN_W._PendingEnum("EOld", "C++ enum", "Cuint", ["kCanDelete" => 1])
+    (_, f3) = _SN_W._render_enum_chunks(Any[obj, old2, tcl], Dict{String,Symbol}("kOwn" => :function);
+                                        fresh = Set(["TObject_EStatusBits"]))
+    @test f3["EObjBits"] == ["EObjBits_kCanDelete", "kMustCleanup"] && f3["EOld"] == ["EOld_kCanDelete"]
+    @test f3["TClass_EStatusBits"] == ["kHasUUID", "TClass_EStatusBits_kOwn"]
 end

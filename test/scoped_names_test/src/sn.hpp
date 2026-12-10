@@ -9,6 +9,12 @@
    and `Row`. Every function returns what says which type it was given. */
 namespace sn {
 
+// ROOT's shape: a namespace enum whose members a class enum of another name
+// repeats with the same values (`ROOT::EObjBits`, `TObject::EStatusBits`).
+// Pad's EStatusBits is emitted only once names are scoped (the old rule kept
+// Directory's for the name), so it must not take `kCanDelete` from EObjBits.
+enum EObjBits { kCanDelete = 1, kMustCleanup = 8 };
+
 class Directory {
 public:
     // one of two classes named Context
@@ -24,6 +30,7 @@ public:
     };
     enum Status { kOpen = 1, kClosed = 2 };
     enum Mode { kNone = 0, kRead = 1 };          // shares kNone with Pad::Mode
+    enum EStatusBits { kAnchor = 64 };
     enum { kMaxDepth = 64, kOnHeap = 0x01000000 };   // unnamed: constants, no type
     enum { kLimit = 10 };                        // Pad's kLimit is 20
     // A virtual class of a name Pad has too: one type info to the reader of
@@ -52,6 +59,7 @@ public:
     };
     enum Status { kDrawn = 16, kHidden = 32, kFrozen = 64 };
     enum Mode { kEdit = 4, kNone = 9 };
+    enum EStatusBits { kCanDelete = 1, kMustCleanup = 8, kPadOnly = 32 };
     enum { kMaxDepth = 64 };                     // Directory's, with its value
     enum { kLimit = 20 };
     enum : unsigned { kBig = 0x80000000u };      // does not fit a Cint
@@ -89,6 +97,9 @@ float real_row(reals::Row r);
 reals::Row make_real_row(float v, int n);
 int dir_limit();                                    // Directory::kLimit + kMaxDepth
 unsigned pad_big();
+int objbits_code(EObjBits b);
+int dir_bits_code(Directory::EStatusBits b);
+int pad_bits_code(Pad::EStatusBits b);
 Directory::Walker* dir_walker();                    // first() 11, second() 12
 Directory::Walker* deep_walker();                   // overrides second(): 22
 Pad::Walker* pad_walker();                          // only() 7

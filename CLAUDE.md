@@ -2209,7 +2209,12 @@ the test named when you touch the area.
   `_toplevel_names` of the rest of the wrapper's text: an enumerator whose name
   is also a record, function, global, constant, enum type or another enum's
   enumerator is bound as `<enum>_<name>` (both enums move when two share a
-  member), the rest keep their names byte for byte. `_enumerator_julia_name` is
+  member), the rest keep their names byte for byte. One exception: an enum
+  emitted only because a bare name was split by scope (`_split_new_enum_names`,
+  the `fresh` keyword) gives way, so an enumerator it shares with exactly one
+  enum that is not fresh stays that enum's, bare. ROOT's Core lost
+  `kCanDelete` and six more of `ROOT::EObjBits` to the newly emitted
+  `TObject::EStatusBits` until this (2026-12-10). `_enumerator_julia_name` is
   the one derivation, and the export list carries the names the enum's `const`s
   bind. Never push enum text into `enum_chunks` directly, and never bind a
   top-level name twice from any emitter: `_assert_no_duplicate_toplevel_names`
@@ -2229,18 +2234,20 @@ the test named when you touch the area.
   and needs none. (`test_nested_type_aliases.jl`, devtests
   `test_nested_type_aliases_live.jl`.)
 - **A bare name split by scope stays bound to what it named** (2026-12-10,
-  `_shared_name_aliases`, `_shared_enumerator_aliases`, GeneratorCpp only;
-  John was asked whether to keep these and had not answered when this was
-  built). Up to 4.6.x the types that shared a bare name were one type under
-  it. The entry the old rule kept carries `legacy_name`, and the wrapper binds
-  and exports `const <bare> = <scoped>` (`const Context = sn_Pad_Context`),
-  and `const <enumerator> = <moved name>` for a kept enum's enumerator that
-  moved because the other enum of that name has it too. `STRUCT_SIZES` is
-  keyed by the old name as well. The old name is the sanitizer's reading of
-  the bare name, as it was then (`c_Tuple`). The header enum walk names an
-  enum by its bare name, so `Generator.jl` drops a header enum whose bare name
-  a split DWARF enum has: emitted, it was a third `Mode`. Taking the aliases
-  out is those two functions and their call sites.
+  `_shared_name_aliases`, GeneratorCpp only; John was asked whether to keep
+  these and had not answered when this was built). Up to 4.6.x the types that
+  shared a bare name were one type under it. The entry the old rule kept
+  carries `legacy_name` (also where the bare name stays an entry of its own,
+  and then no alias is made), and the wrapper binds and exports `const <bare>
+  = <scoped>` (`const Context = sn_Pad_Context`). `STRUCT_SIZES` is keyed by
+  the old name as well. The old name is the sanitizer's reading of the bare
+  name, as it was then (`c_Tuple`). An enumerator name the old wrapper bound
+  stays bound by the enum that bound it: the enums the split newly emits give
+  way in the collision rule (`_split_new_enum_names`, derived from
+  `legacy_name`; the enumerator invariant above). The header enum walk names
+  an enum by its bare name, so `Generator.jl` drops a header enum whose bare
+  name a split DWARF enum has: emitted, it was a third `Mode`. Taking the
+  type aliases out is `_shared_name_aliases` and its call sites.
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be

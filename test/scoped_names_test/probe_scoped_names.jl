@@ -80,15 +80,29 @@ probe("two_enums_every_enumerator") do p
 end
 
 probe("an_enumerator_both_enums_have") do p
-    # Both `Mode`s have `kNone`, with different values: each is bound under its
-    # enum's name, and `kNone` is the one 4.6 bound, Pad's.
+    # Both `Mode`s have `kNone`, with different values. Pad's is the enum 4.6
+    # emitted for the name and keeps `kNone`; Directory's, emitted only since
+    # the split, is the one prefixed.
     check(p, "dir kNone", M.sn_dir_mode_code(M.sn_Directory_Mode_kNone), Int32(300))
     check(p, "dir kRead", M.sn_dir_mode_code(M.kRead), Int32(301))
-    check(p, "pad kNone", M.sn_pad_mode_code(M.sn_Pad_Mode_kNone), Int32(409))
+    check(p, "pad kNone", M.sn_pad_mode_code(M.kNone), Int32(409))
     check(p, "pad kEdit", M.sn_pad_mode_code(M.kEdit), Int32(404))
-    check(p, "pad_mode(0)", M.sn_pad_mode(0), M.sn_Pad_Mode_kNone)
+    check(p, "pad_mode(0)", M.sn_pad_mode(0), M.kNone)
     check(p, "pad_mode(1)", M.sn_pad_mode(1), M.kEdit)
-    check(p, "kNone", M.kNone === M.sn_Pad_Mode_kNone, true)
+    check(p, "kNone is Pad's", typeof(M.kNone), M.sn_Pad_Mode)
+    check(p, "no sn_Pad_Mode_kNone", isdefined(M, :sn_Pad_Mode_kNone), false)
+end
+
+probe("a_split_takes_no_bare_name") do p
+    # ROOT's shape: EObjBits had `kCanDelete` before the split; Pad's
+    # EStatusBits, emitted only since, repeats it with the same value.
+    check(p, "kCanDelete", (typeof(M.kCanDelete), Int(M.kCanDelete)), (M.EObjBits, 1))
+    check(p, "kMustCleanup", (typeof(M.kMustCleanup), Int(M.kMustCleanup)), (M.EObjBits, 8))
+    check(p, "objbits_code", M.sn_objbits_code(M.kCanDelete), Int32(501))
+    check(p, "Pad's, prefixed", M.sn_pad_bits_code(M.sn_Pad_EStatusBits_kCanDelete), Int32(701))
+    check(p, "Pad's own", M.sn_pad_bits_code(M.kPadOnly), Int32(732))
+    check(p, "Directory's", M.sn_dir_bits_code(M.kAnchor), Int32(664))
+    check(p, "EObjBits not prefixed", isdefined(M, :EObjBits_kCanDelete), false)
 end
 
 probe("only_a_member_type_differs") do p

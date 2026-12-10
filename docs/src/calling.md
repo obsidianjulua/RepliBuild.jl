@@ -1332,9 +1332,9 @@ sn_status_code(kClosed)        # 102
 
 `Context` alone still works: it names the type wrappers made before this
 change gave that name (here `sn_Pad_Context`; `Context === sn_Pad_Context`).
-Write the full names in new code. A value both enums have is named with its
-enum (`sn_Directory_Mode_kNone`, `sn_Pad_Mode_kNone`), and the short name
-keeps the value it had.
+Write the full names in new code. A value's short name stays with the enum
+that had it before (`kNone` is `Pad::Mode`'s), and the same name in the other
+enum is written with its enum in front (`sn_Directory_Mode_kNone`).
 
 Two types of one name that nothing else tells apart cannot be passed by
 value: two C files that each define a `struct state`, or two C++ files that

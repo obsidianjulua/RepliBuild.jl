@@ -13436,11 +13436,12 @@ end
 
 On each entry a split name gave (`_scope_shared_names!`), the DWARF name as
 `bare_name`; on the entry the bare-name rule kept (`_legacy_picks`),
-`legacy_name`, which is what the wrapper binds the bare name to. Beside the
-definitions, after the choice, like `scopes`. Says so when the bare name stays
-an entry of its own (a definition at global scope, or of unknown scope) that
-the old rule did not keep: that name now spells another type, and no alias
-can say otherwise.
+`legacy_name`, which is what the wrapper binds the bare name to, and how it
+tells the enums the old rule emitted from those it did not
+(`Wrapper._split_new_enum_names`). Beside the definitions, after the choice,
+like `scopes`. Says so when the bare name stays an entry of its own (a
+definition at global scope, or of unknown scope) that the old rule did not
+keep: that name now spells another type, and no alias can say otherwise.
 """
 function _mark_shared_names!(defs::AbstractDict, legacy::AbstractDict, shared::AbstractDict, fam::AbstractString)
     for k in sort!(collect(keys(shared)))
@@ -13451,12 +13452,13 @@ function _mark_shared_names!(defs::AbstractDict, legacy::AbstractDict, shared::A
         end
         l = get(legacy, bare, nothing)
         (l === nothing || l == bare || !haskey(defs, l)) && continue
-        if haskey(defs, bare)
+        # Marked even where the bare name stays an entry of its own, which then
+        # binds it and the alias is not made: the wrapper also asks which
+        # entries the old rule emitted (`Wrapper._split_new_enum_names`).
+        defs[l]["legacy_name"] = bare
+        haskey(defs, bare) &&
             println("  metadata: `$bare` names the type at global scope (or of unknown scope) on its own now; ",
                     "the definition one name stood for before was `$l`'s")
-        else
-            defs[l]["legacy_name"] = bare
-        end
     end
     return defs
 end

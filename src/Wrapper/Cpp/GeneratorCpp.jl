@@ -8105,21 +8105,16 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         _type_imports_chunk(dwarf_structs, _sanitize_cpp_type_name, metadata, get_output_path(config),
                             _toplevel_names(own_text))
     taken = _toplevel_names(own_text * imports_section)
-    (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken)
-    # An enumerator the old rule bound under its own name and that moved
-    # because two enums of one bare name are now apart keeps the old name
-    # (`_shared_enumerator_aliases`).
-    _enumerator_aliases = _shared_enumerator_aliases(
-        dwarf_structs, enum_chunks, enum_member_names, _sanitize_cpp_type_name,
-        union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
-              Set{String}(Iterators.flatten(values(enum_member_names)))))
+    # An enum emitted only because a bare name was split by scope takes no
+    # bare enumerator name from an enum that had it (`_split_new_enum_names`).
+    (rendered_enums, enum_member_names) =
+        _render_enum_chunks(enum_chunks, taken; fresh = _split_new_enum_names(dwarf_structs, _sanitize_cpp_type_name))
     # The constants of anonymous enums, against everything bound by now
     # (`_anon_enum_constants_chunk`).
-    _enums = join(rendered_enums) * _shared_name_alias_chunk(_enumerator_aliases; what = "enumerators") *
+    _enums = join(rendered_enums) *
              _anon_enum_constants_chunk(vcat(collect(Any, get(metadata, "header_anon_enum_constants", ())),
                                              _class_anon_enum_constants(dwarf_structs)),
-                                        taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name;
-                                        also = first.(_enumerator_aliases))
+                                        taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name)
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
@@ -8130,8 +8125,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         push!(enum_exports, enum_name)
         append!(enum_exports, get(enum_member_names, enum_name, get(imported_enum_names, enum_name, String[])))
     end
-    # ...and the names that types and enumerators shared with another scope's had.
-    append!(enum_exports, first.(_shared_aliases), first.(_enumerator_aliases))
+    # ...and the names that types shared with another scope's had.
+    append!(enum_exports, first.(_shared_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

@@ -25,6 +25,9 @@ float real_row(reals::Row r) { return r.c.v * 2.0f + r.n; }
 reals::Row make_real_row(float v, int n) { return reals::Row{reals::Cell{v}, n}; }
 int dir_limit() { return Directory::kLimit + Directory::kMaxDepth + (Directory::kOnHeap >> 24) + Pad::kLimit * 0 + Pad::kMaxDepth * 0; }
 unsigned pad_big() { return Pad::kBig; }
+int objbits_code(EObjBits b) { return static_cast<int>(b) + 500; }
+int dir_bits_code(Directory::EStatusBits b) { return static_cast<int>(b) + 600; }
+int pad_bits_code(Pad::EStatusBits b) { return static_cast<int>(b) + 700; }
 Directory::Walker::~Walker() {}
 int Directory::Walker::first() const { return 10 + base; }
 int Directory::Walker::second() const { return 11 + base; }
