@@ -41,33 +41,41 @@ import ..BuildGraph
 export lay_out, lay_out_graph, preload_text, relink!
 
 """
-    lay_out_graph(out_dir, g) -> Vector{Pair{String,String}}
+    lay_out_graph(out_dir, g[, libraries]) -> Vector{Pair{String,String}}
 
 Lay out `<out_dir>/run`, the run tree of a built graph project: each library
-of the graph manifest in `out_dir` (`graph.toml`) is placed where `g` (the
-project's configured graph) puts its target's artifact. Returns, in the
-manifest's load order, each library's run path `=>` its own path, both
-relative to `out_dir` (as the graph module and the registry spell them).
+is placed where `g` (the project's configured graph) puts its target's
+artifact. `libraries` are `target id => library path relative to out_dir`, in
+load order; without it they are read from the graph manifest in `out_dir`
+(`graph.toml`). Returns, in that order, each library's run path `=>` its own
+path, both relative to `out_dir` (as the graph module and the registry spell
+them).
 
 A library whose target has no artifact of its file name in `g` is an error.
 Off Linux it does nothing and returns no pairs (module header).
 """
 function lay_out_graph(out_dir::AbstractString, g::BuildGraph.TargetGraph)::Vector{Pair{String,String}}
     Sys.islinux() || return Pair{String,String}[]
+    m = TOML.parsefile(joinpath(abspath(out_dir), "graph.toml"))
+    return lay_out_graph(out_dir, g, [String(lib["id"]) => String(lib["library"]) for lib in m["libraries"]])
+end
+
+function lay_out_graph(out_dir::AbstractString, g::BuildGraph.TargetGraph,
+                       libraries::AbstractVector{<:Pair{<:AbstractString,<:AbstractString}})::Vector{Pair{String,String}}
+    Sys.islinux() || return Pair{String,String}[]
     out_dir = abspath(out_dir)
-    m = TOML.parsefile(joinpath(out_dir, "graph.toml"))
     byid = Dict(t.id => t for t in g.targets)
     bld = abspath(g.build_dir)
     placed = Pair{String,String}[]
     own = String[]
-    for lib in m["libraries"]
-        t = get(byid, lib["id"], nothing)
-        t === nothing && error("GraphRunTree: target $(lib["id"]) of $(lib["name"]) is not in the configured graph")
-        name = basename(lib["library"])
+    for (id, lib) in libraries
+        t = get(byid, id, nothing)
+        t === nothing && error("GraphRunTree: target $id is not in the configured graph")
+        name = basename(lib)
         arts = [a for a in t.artifacts if basename(a) == name]
-        isempty(arts) && error("GraphRunTree: the project's build gives $(lib["name"]) no artifact named $name")
-        push!(placed, relpath(abspath(first(arts)), bld) => joinpath(out_dir, lib["library"]))
-        push!(own, lib["library"])
+        isempty(arts) && error("GraphRunTree: the project's build gives $(t.name) no artifact named $name")
+        push!(placed, relpath(abspath(first(arts)), bld) => joinpath(out_dir, lib))
+        push!(own, replace(String(lib), '\\' => '/'))
     end
     run = lay_out(joinpath(out_dir, "run"), bld, placed)
     return [replace(relpath(r, out_dir), '\\' => '/') => o for (r, o) in zip(run, own)]
