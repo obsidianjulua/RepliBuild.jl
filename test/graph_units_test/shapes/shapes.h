@@ -52,6 +52,24 @@ private:
     int v_;
 };
 
+/* Static members with default arguments (ROOT's TFile::Open(path, option =
+   "")), beside a static overload a pointer chooses: open("abc") is the
+   first, called with its default, open(handle) the second. */
+struct Handle {
+    int v;
+};
+
+class Store {
+public:
+    explicit Store(int n);
+    static int open(const char *path, int mode = 2);
+    static int open(Handle *h);
+    static int count(int extra = 5);
+
+private:
+    int n_;
+};
+
 /* A class with a destructor, returned by value: the caller ends it. `alive`
    counts the ones not ended yet. */
 class Label {

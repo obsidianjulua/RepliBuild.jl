@@ -89,9 +89,15 @@ probe("by_value_return") do p
     end
 end
 
+# A static member's short call, on no object: make(a) is make(a, 5).
+probe("static_member_default") do p
+    (r = M.da_Hinge_make(3)) == 8 || push!(p, "make(3) = $r")
+    (r = M.da_Hinge_make(3, 4)) == 7 || push!(p, "make(3, 4) = $r")
+end
+
 # What must NOT exist: a short call where the header has no default, the
-# one-argument count (that call is `count(int)`'s own), a static member's
-# short call, a protected member's.
+# one-argument count (that call is `count(int)`'s own), a protected
+# member's.
 probe("no_default_no_binding") do p
     with_hinge() do h
         arities(f) = sort([length(m.sig.parameters) - 1 for m in methods(f)])
@@ -99,7 +105,7 @@ probe("no_default_no_binding") do p
         arities(M.da_Hinge_count) == [2, 3] || push!(p, "count: arities $(arities(M.da_Hinge_count))")
         (r = M.da_Hinge_count(h, 4)) == -4 || push!(p, "count(4) = $r, not count(int)'s")
         (r = M.da_Hinge_count(h, 4, 7)) == 47 || push!(p, "count(4, 7) = $r")
-        arities(M.da_Hinge_make) == [2] || push!(p, "make: arities $(arities(M.da_Hinge_make))")
+        arities(M.da_Hinge_make) == [1, 2] || push!(p, "make: arities $(arities(M.da_Hinge_make))")
         arities(M.da_Hinge_prot) == [3] || push!(p, "prot: arities $(arities(M.da_Hinge_prot))")
     end
 end

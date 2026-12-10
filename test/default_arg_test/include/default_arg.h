@@ -40,7 +40,7 @@ public:
     /* No defaults: every shorter call is a compile error, silently dropped. */
     void none(int a, int b);
 
-    /* A static member: its short call is not built. */
+    /* A static member: its short call is built with no object. */
     static int make(int a, int b = 5);
 
     float lo() const, hi() const, soft() const, bias() const, relax() const;

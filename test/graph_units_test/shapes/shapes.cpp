@@ -6,6 +6,15 @@ namespace gu {
 Rect::Rect(int side) : w_(side), h_(side) {}
 Hidden::Hidden(int v) : v_(v) {}
 Gauge::Gauge(int v) : v_(v) {}
+
+Store::Store(int n) : n_(n) {}
+int Store::open(const char *path, int mode) {
+    int n = 0;
+    while (path[n] != 0) ++n;
+    return n * 10 + mode;
+}
+int Store::open(Handle *h) { return h->v; }
+int Store::count(int extra) { return 100 + extra; }
 int Hidden::value() const { return v_; }
 int Rect::scaled(int k, int extra) const { return w_ * h_ * k + extra; }
 int Rect::grow(int dw, int dh) { w_ += dw; h_ += dh; return w_ * h_; }

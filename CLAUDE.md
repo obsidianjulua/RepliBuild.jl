@@ -1205,14 +1205,23 @@ the test named when you touch the area.
     parameters; the parameters and return type are the function's own DWARF.
     An entry carries `default_arguments` (`of`, `omitted`). A function taking
     `Class*` first is called as a member is on Itanium, mingw included.
-  - **A static member's row is refused in the unit, not from DWARF**: each
-    member row names `&Class::f` through `replibuild_force::nonstatic<full
-    parameters>`, which has no plain-function overload, so a static member's
-    short call does not compile. `has_object_pointer == false` on the
-    member's definition is only a second guard: clang 22 does not record it
-    for every static member, and CI's LLVM 22 cells bound one (the LLVM 23
+  - **A member's short call has two rows, and the unit decides which is
+    its own, not DWARF**: the call on an object (`d<id>(Class* self, …)`)
+    names `&Class::f` through `replibuild_force::nonstatic<full
+    parameters>`, which has no plain-function overload, and the call on no
+    object (`s<id>(…)`, `Class::f(prefix)`, 2026-12-10) names it through
+    `replibuild_force::plainfn`, which has no member-pointer overload: for
+    any member exactly one compiles. The static one takes the identity of
+    the static member with fewer parameters (no `this`,
+    `has_object_pointer` false; `default_arguments.static`), so ROOT's
+    `TFile::Open(path)` is a call. `has_object_pointer` on the member's
+    definition is only a second guard: clang 22 does not record it for
+    every static member, and CI's LLVM 22 cells bound one (the LLVM 23
     cells and the dev box did not). A check that reads a DWARF fact needs a
-    toolchain-independent twin, or a test on both LLVMs.
+    toolchain-independent twin, or a test on both LLVMs. A function of no
+    parameters reads as `parameters_source: inferred` however it was read,
+    so a static call that leaves out every argument is taken as described
+    when its return type was read from DWARF.
   - `replibuild_default::` must stay OUT of `extract_symbols_from_binary`'s
     filter (`replibuild_force::` is in it): these are API.
 
@@ -4473,10 +4482,10 @@ DWARF-resolved destructors — **is** built.)
 - `[wrap] exclude_symbols` does not reach enums or records (2026-11-16): it
   filters functions and globals. An enum or type a recipe wants out has no
   key (Jolt tried it on `EIterationStatus`: "matched nothing").
-- Default arguments outside the forced unit's reach (2026-11-15): a static
-  member's short call (static-ness is not known when the unit is written), a
-  free function's (no class DIE declares it), an operator's, and a class
-  template specialization's members.
+- Default arguments outside the forced unit's reach (2026-11-15): a free
+  function's (no class DIE declares it), an operator's, and a class
+  template specialization's members. (A static member's short call is
+  built since 2026-12-10.)
 - The forced unit's reach (2026-11-15): a free
   inline function or operator, which no class DIE declares; an inline
   destructor nothing emitted (a destructor has no address to take); a

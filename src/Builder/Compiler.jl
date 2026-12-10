@@ -4315,7 +4315,8 @@ end
 # =============================================================================
 
 "The mangled-name prefix of default-argument function `id`: `_ZN18replibuild_default2d7E`."
-_default_shim_prefix(id::Integer) = (n = "d$(id)"; "_ZN18replibuild_default$(length(n))$(n)E")
+_default_shim_prefix(id::Integer; static::Bool = false) =
+    (n = (static ? "s" : "d") * string(id); "_ZN18replibuild_default$(length(n))$(n)E")
 
 """
     _default_argument_plan(struct_defs, record_abi, symbols, exclude_patterns;
@@ -4327,6 +4328,10 @@ its parameters, one row (`id`, `class`, `symbol`, `type`, `name`, `ctor`,
 `const`, `parameters`: the prefix, `omitted`, `headers`, `defined`,
 `demangled`: `Class::f(prefix)`). Whether the header has defaults for the
 omitted parameters is not known here; the unit's compile answers per row.
+A member function that is not `const` has a second row for the same call
+on no object (`static`): the call of a static member. Whether a member is
+static is not asked of the debug info (clang 22 does not say so for every
+one): of the two rows, exactly one compiles (`_default_argument_line`).
 
 Left out: an implicit or deleted member, a private or protected one, a
 destructor, an operator, a member the unit cannot name, a class template's
@@ -4388,12 +4393,16 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
                 key = (sp.type, sp.name, sp.isconst, prefix)
                 (key in full || key in seen) && continue
                 push!(seen, key)
-                push!(rows, Dict{String,Any}(
+                row = Dict{String,Any}(
                     "class" => name, "symbol" => sym, "type" => sp.type, "name" => sp.name, "ctor" => ctor,
                     "const" => sp.isconst, "parameters" => prefix, "full" => sp.parameters,
                     "omitted" => length(sp.parameters) - k,
                     "headers" => headers, "defined" => is_defined,
-                    "demangled" => "$(sp.type)::$(sp.name)($(join(prefix, ", ")))" * (sp.isconst ? " const" : "")))
+                    "demangled" => "$(sp.type)::$(sp.name)($(join(prefix, ", ")))" * (sp.isconst ? " const" : ""))
+                push!(rows, row)
+                # ...and the same call of a static member, with no object: of
+                # the two rows exactly one compiles (`plainfn`, `nonstatic`).
+                (ctor || sp.isconst) || push!(rows, merge(row, Dict{String,Any}("static" => true)))
             end
         end
     end
@@ -4422,6 +4431,15 @@ template <class... A> struct nonstatic {
     template <class R, class C> static int mc(R (C::*)(A...) const);
 };
 }
+// A static member's row (`s<id>`, no object) names the member through
+// `plainfn`, which has no overload for a member pointer: of a member's two
+// rows exactly one compiles, without asking the debug info whether it is
+// static (clang 22 does not say so for every one).
+namespace replibuild_force {
+template <class... A> struct plainfn {
+    template <class R> static int f(R (*)(A...));
+};
+}
 """
 
 "One default-argument row's line in the unit: the function making the short call."
@@ -4436,8 +4454,13 @@ function _default_argument_line(f::AbstractDict)::String
     if get(f, "ctor", false) == true
         return "namespace replibuild_default { void d$(id)($sig) { ::new (static_cast<void*>(self)) $(f["type"])($args); } }" * tail
     end
-    call = "self->$(f["name"])($args)"
     full = join(String[String(p) for p in get(f, "full", params)], ", ")
+    if get(f, "static", false) == true
+        call = "$(f["type"])::$(f["name"])($args)"
+        member = "replibuild_force::plainfn<$full>::f(&$(f["type"])::$(f["name"]))"
+        return "namespace replibuild_default { auto s$(id)($decl) -> decltype((void)$member, $call) { return $call; } }" * tail
+    end
+    call = "self->$(f["name"])($args)"
     member = "replibuild_force::nonstatic<$full>::$(get(f, "const", false) == true ? "mc" : "m")(&$(f["type"])::$(f["name"]))"
     return "namespace replibuild_default { auto d$(id)($sig) -> decltype((void)$member, $call) { return $call; } }" * tail
 end
@@ -12279,6 +12302,34 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
         k = findfirst(n -> haskey(by_symbol, n), names)
         target = k === nothing ? nothing : by_symbol[names[k]]
         params = get(f, "parameters", Any[])
+        if get(row, "static", false) == true
+            # A static member's call: the prefix alone, no object. Its own
+            # DWARF must have supplied exactly that, and a member described
+            # as taking an object is no static one.
+            # A function of no parameters is `inferred` however it was read;
+            # its return type says whether the debug info described it.
+            described = get(f, "parameters_source", "") == "dwarf" ||
+                        (isempty(params) && get(f, "return_type_source", "") == "dwarf")
+            if length(params) != length(row["parameters"]) || !described ||
+               (target !== nothing && get(target, "has_object_pointer", nothing) === true)
+                push!(drop, String(f["mangled"]))
+                continue
+            end
+            params = Any[Dict{String,Any}(p) for p in params]
+            if target !== nothing
+                tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+                for i in eachindex(params)
+                    i <= length(tp) || break
+                    n = String(get(tp[i], "name", ""))
+                    isempty(n) || (params[i]["name"] = n)
+                end
+            end
+            f["parameters"] = params
+            f["has_object_pointer"] = false
+            f["default_arguments"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]),
+                                                      "static" => true)
+            continue
+        end
         # The function's own DWARF must have supplied the object and the
         # prefix; an inferred list would make `this` out of a real argument.
         if length(params) != length(row["parameters"]) + 1 || get(f, "parameters_source", "") != "dwarf" ||

@@ -89,7 +89,12 @@ else
               ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
         bound = sh["default_arguments"]["bound"]
         @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true]) ==
-              ["gu::Rect::grow(int)", "gu::Rect::scaled(int) const"]
+              ["gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()", "gu::Store::open(char const*)"]
+        # A static member's short call takes no object.
+        sopen = only(f for f in sh["functions"] if get(get(f, "default_arguments", Dict()), "static", false) == true &&
+                                                  occursin("open", String(f["demangled"])))
+        @test sopen["has_object_pointer"] == false && length(sopen["parameters"]) == 1
+        @test sopen["parameters"][1]["name"] == "path"
         # note.h compiles only after <string>: what only it declares is
         # skipped with the compiler's message, which has no colour codes in
         # it although the library is built with -fdiagnostics-color=always.
@@ -142,7 +147,7 @@ else
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
-                 "hidden_constructor", "member_beside_undefined", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
+                 "hidden_constructor", "member_beside_undefined", "static_defaults", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
                  "cross_library_by_value", "one_owner"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
@@ -218,12 +223,16 @@ end
             g = Libc.malloc(M.struct_size(:Gauge)); M.gu_Gauge_Gauge(g, 4)
             h = Libc.malloc(M.struct_size(:Hidden)); M.gu_Hidden_Hidden(h, 6)
             println("PROBE alone: ", (M.gu_Gauge_read(g), M.gu_Hidden_value(h), isdefined(M, :gu_Gauge_twice)) == (4, 6, false) ? "PASS" : "FAIL")
+            r = (M.gu_Store_open("abc"), M.gu_Store_open(Ref(M.Handle(Cint(7)))), M.gu_Store_count())
+            println("PROBE alone_static: ", r == (32, 7, 105) ? "PASS" : "FAIL \$r")
             println("PROBE_DONE")
             """
         r = run_isolated(`-e $code`; timeout = 600)
         v = probe_verdicts(r.output)
         r.ok || println(stderr, r.output)
         @test get(v, "alone", "no PROBE line") == "PASS"
+        @test get(v, "alone_static", "no PROBE line") == "PASS"
+        @test any(r -> get(r, "static", false) == true && r["emitted"] == true, m["default_arguments"]["bound"])
     end
 end
 end # ninja

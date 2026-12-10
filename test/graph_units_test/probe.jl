@@ -63,6 +63,16 @@ probe("member_beside_undefined") do p
     end
 end
 
+# Static members called with their defaults left out, beside a static overload
+# a pointer chooses: a String goes to open(path), a handle to open(h).
+probe("static_defaults") do p
+    check(p, "open(path)", S.gu_Store_open("abc"), 32)
+    check(p, "open(path, mode)", S.gu_Store_open("abc", 4), 34)
+    check(p, "open(handle)", S.gu_Store_open(Ref(S.Handle(Cint(7)))), 7)
+    check(p, "count()", S.gu_Store_count(), 105)
+    check(p, "count(extra)", S.gu_Store_count(1), 101)
+end
+
 # A constructor the library defines and keeps hidden, exported by the unit's link.
 probe("hidden_constructor") do p
     with_storage(S, :Hidden) do h

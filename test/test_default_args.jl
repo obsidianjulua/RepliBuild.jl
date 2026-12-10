@@ -50,8 +50,12 @@ const _DA = RepliBuild.Compiler
     plan = _DA._default_argument_plan(sd, ra, symbols, ["*hidden*"])
     rows = plan["candidates"]
 
+    # The calls on an object; each member that is not `const` also has the
+    # same call on no object, a static member's (`static`), right after it.
+    onobj = [r for r in rows if get(r, "static", false) != true]
+
     @testset "one candidate per shorter call, longest first" begin
-        got = [(r["symbol"], r["name"], r["parameters"], r["omitted"]) for r in rows]
+        got = [(r["symbol"], r["name"], r["parameters"], r["omitted"]) for r in onobj]
         @test got == [
             ("_ZN2da5HingeC4ERKNS_3VecES3_", "Hinge", ["da::Vec const&"], 1),
             ("_ZN2da5HingeC4ERKNS_3VecES3_", "Hinge", String[], 2),
@@ -64,7 +68,15 @@ const _DA = RepliBuild.Compiler
             ("_ZNK2da5Hinge5countEii", "count", String[], 2),
         ]
         @test [r["id"] for r in rows] == collect(0:length(rows)-1)
-        by(sym, n) = only(r for r in rows if r["symbol"] == sym && length(r["parameters"]) == n)
+        # The static twins: every setLimit row (not const, no constructor), right after its own.
+        twins = [(r["symbol"], r["parameters"], r["omitted"]) for r in rows if get(r, "static", false) == true]
+        @test twins == [("_ZN2da5Hinge8setLimitEfffff", fill("float", n), 5 - n) for n in 4:-1:0]
+        for (k, r) in enumerate(rows)
+            get(r, "static", false) == true || continue
+            prev = rows[k - 1]
+            @test (prev["symbol"], prev["parameters"], get(prev, "static", false)) == (r["symbol"], r["parameters"], false)
+        end
+        by(sym, n) = only(r for r in onobj if r["symbol"] == sym && length(r["parameters"]) == n)
         c = by("_ZN2da5HingeC4ERKNS_3VecES3_", 1)
         @test (c["ctor"], c["const"], c["type"], c["class"], c["headers"]) == (true, false, "da::Hinge", "Hinge", hdr)
         @test c["defined"] == true                      # the symbol table has its C2
@@ -85,7 +97,7 @@ const _DA = RepliBuild.Compiler
     end
 
     @testset "a row's line: the short call, on one line" begin
-        by(sym, n) = only(r for r in rows if r["symbol"] == sym && length(r["parameters"]) == n)
+        by(sym, n) = only(r for r in onobj if r["symbol"] == sym && length(r["parameters"]) == n)
         m = _DA._default_argument_line(by("_ZN2da5Hinge8setLimitEfffff", 2))
         id = by("_ZN2da5Hinge8setLimitEfffff", 2)["id"]
         # The row names the member through `nonstatic` with its FULL parameter
@@ -105,6 +117,21 @@ const _DA = RepliBuild.Compiler
         # A constructor has no static form and names nothing.
         @test !occursin("nonstatic", c)
         @test !any(l -> occursin('\n', l), (m, c, k))
+        # A static member's row: no object, the member named through
+        # `plainfn`, which has no overload for a member pointer, so for a
+        # member that takes an object this row does not compile.
+        st = only(r for r in rows if get(r, "static", false) == true && length(r["parameters"]) == 2)
+        sl = _DA._default_argument_line(st)
+        @test sl == "namespace replibuild_default { auto s$(st["id"])(replibuild_force::id<float> a0, " *
+                    "replibuild_force::id<float> a1) -> decltype((void)replibuild_force::plainfn<float, float, float, float, float>::f(" *
+                    "&da::Hinge::setLimit), da::Hinge::setLimit(static_cast<replibuild_force::id<float>&&>(a0), " *
+                    "static_cast<replibuild_force::id<float>&&>(a1))) { return da::Hinge::setLimit(" *
+                    "static_cast<replibuild_force::id<float>&&>(a0), static_cast<replibuild_force::id<float>&&>(a1)); } }" *
+                    "   // _ZN2da5Hinge8setLimitEfffff less 3"
+        s0 = only(r for r in rows if get(r, "static", false) == true && isempty(r["parameters"]))
+        @test occursin("auto s$(s0["id"])() -> decltype((void)replibuild_force::plainfn<float, float, float, float, float>::f(", 
+                       _DA._default_argument_line(s0))
+        @test _DA._default_shim_prefix(7; static = true) == "_ZN18replibuild_default2s7E"
         # The symbol prefix a row's function has, whatever its parameters.
         @test _DA._default_shim_prefix(7) == "_ZN18replibuild_default2d7E"
         @test _DA._default_shim_prefix(123) == "_ZN18replibuild_default4d123E"
@@ -116,6 +143,7 @@ const _DA = RepliBuild.Compiler
         @test occursin("namespace replibuild_force { template <class T> using id = T; }\n", text)
         @test occursin("template <class R, class C> static int m(R (C::*)(A...));", text)
         @test !occursin("static int m(R (*)(A...))", text)          # no overload a static member matches
+        @test occursin("template <class R> static int f(R (*)(A...));", text)   # ...and none a member pointer does
         @test occursin("#include <new>", text)                       # placement new in a constructor row
         @test count("\nnamespace replibuild_default { ", text) == length(rows)
         traced = _DA._unit_row_of_line(text)
@@ -148,7 +176,21 @@ const _DA = RepliBuild.Compiler
         s_short = shim("_ZN18replibuild_default3d12EPN2da5HingeEf", 0)          # the object is missing
         s_orphan = shim("_ZN18replibuild_default3d13EPN2da5HingeEf", 1)         # its member has no entry
         other = Dict{String,Any}("mangled" => "_ZN2da5Hinge2loEv", "parameters" => Any[])
-        fns = Any[target, static_target, s2, s_static, s_inferred, s_short, s_orphan, other]
+        # A static member's short call (`s<id>`): the prefix alone, no object.
+        sshim(sym, n) = Dict{String,Any}("mangled" => sym, "name" => "make", "class" => "da::Hinge",
+                                         "has_object_pointer" => false, "parameters_source" => "dwarf",
+                                         "parameters" => Any[p("a$(i-1)", "int") for i in 1:n])
+        st_ok = sshim("_ZN18replibuild_default3s20Ei", 1)
+        st_member = sshim("_ZN18replibuild_default3s21Ef", 1)    # names a member that takes an object
+        st_count = sshim("_ZN18replibuild_default3s22Eii", 2)    # its list is not the prefix
+        # Every argument left out: no parameters, which a reading marks
+        # `inferred` however it was read; its return type was read from DWARF.
+        st_none = merge(sshim("_ZN18replibuild_default3s23Ev", 0),
+                        Dict{String,Any}("parameters_source" => "inferred", "return_type_source" => "dwarf"))
+        st_guess = merge(sshim("_ZN18replibuild_default3s24Ev", 0),
+                         Dict{String,Any}("parameters_source" => "inferred", "return_type_source" => "inferred"))
+        fns = Any[target, static_target, s2, s_static, s_inferred, s_short, s_orphan, other, st_ok, st_member, st_count,
+                  st_none, st_guess]
         brow(sym, n, omitted; ctor = false) = Dict{String,Any}("symbol" => sym, "parameters" => fill("float", n),
                                                                "omitted" => omitted, "ctor" => ctor)
         bound = Dict{String,Any}(
@@ -156,12 +198,25 @@ const _DA = RepliBuild.Compiler
             s_static["mangled"] => brow("_ZN2da5Hinge4makeEii", 1, 1),
             s_inferred["mangled"] => brow("_ZN2da5Hinge8setLimitEfffff", 1, 4),
             s_short["mangled"] => brow("_ZN2da5Hinge8setLimitEfffff", 1, 4),
-            s_orphan["mangled"] => brow("_ZN2da5Hinge7missingEff", 1, 1))
+            s_orphan["mangled"] => brow("_ZN2da5Hinge7missingEff", 1, 1),
+            st_ok["mangled"] => merge(brow("_ZN2da5Hinge4makeEii", 1, 1), Dict{String,Any}("static" => true)),
+            st_member["mangled"] => merge(brow("_ZN2da5Hinge8setLimitEfffff", 1, 4), Dict{String,Any}("static" => true)),
+            st_count["mangled"] => merge(brow("_ZN2da5Hinge4makeEii", 1, 1), Dict{String,Any}("static" => true)),
+            st_none["mangled"] => merge(brow("_ZN2da5Hinge4makeEii", 0, 2), Dict{String,Any}("static" => true)),
+            st_guess["mangled"] => merge(brow("_ZN2da5Hinge4makeEii", 0, 2), Dict{String,Any}("static" => true)))
         _DA._apply_default_argument_identity!(fns, bound)
         kept = [f["mangled"] for f in fns]
-        # Removed: a static member's, one whose parameters DWARF did not
-        # supply, one whose list is not the object plus the prefix.
-        @test kept == [target["mangled"], static_target["mangled"], s2["mangled"], s_orphan["mangled"], other["mangled"]]
+        # Removed: a static member's call on an object, one whose parameters
+        # DWARF did not supply, one whose list is not the object plus the
+        # prefix; a static call of a member that takes an object, and one
+        # whose list is not the prefix.
+        @test kept == [target["mangled"], static_target["mangled"], s2["mangled"], s_orphan["mangled"], other["mangled"],
+                       st_ok["mangled"], st_none["mangled"]]
+        @test st_none["has_object_pointer"] == false && isempty(st_none["parameters"])
+        # A static member's short call: no object, the member's own names.
+        @test st_ok["has_object_pointer"] == false
+        @test [q["name"] for q in st_ok["parameters"]] == ["a"]
+        @test st_ok["default_arguments"] == Dict{String,Any}("of" => "_ZN2da5Hinge4makeEii", "omitted" => 1, "static" => true)
         @test [q["name"] for q in s2["parameters"]] == ["this", "lo", "hi"]         # the member's own names
         @test s2["has_object_pointer"] == true
         @test s2["default_arguments"] == Dict{String,Any}("of" => "_ZN2da5Hinge8setLimitEfffff", "omitted" => 3)
