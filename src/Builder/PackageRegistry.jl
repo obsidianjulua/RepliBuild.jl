@@ -14,6 +14,7 @@ using ..EnvironmentDoctor
 import ..Compiler
 import ..Tools
 import ..GraphMode
+import ..GraphRunTree
 import ..RustBuild
 using TOML
 using SHA
@@ -939,8 +940,11 @@ end
 
 Vendor a built and wrapped `[graph]` project to `builds/<hash>/` as one unit:
 the graph module, the graph manifest and each library's directory (library,
-metadata, wrapper), at the paths they have under the output directory, so every
-relative path between them holds. Not the IR and link intermediates beside them.
+metadata, wrapper) and the run tree, at the paths they have under the output
+directory, so every relative path between them holds; each run-tree library is
+made its library's file again. Not the IR and link intermediates beside them.
+The run tree's links into the project's build tree stay links: what a library
+reads beside itself is the project's, and needs the project's build tree.
 """
 function _store_graph_build(config_hash::String, config::RepliBuildConfig)
     build_dir = joinpath(_builds_dir(), config_hash)
@@ -949,6 +953,10 @@ function _store_graph_build(config_hash::String, config::RepliBuildConfig)
         mkpath(dirname(dest))
         cp(joinpath(config.graph.out_dir, rel), dest; force=true)
     end
+    # A copy makes each name of a hard link a file of its own, and a run-tree
+    # library that is not its library's file would load a second copy of it.
+    m = TOML.parsefile(joinpath(build_dir, GraphMode.MANIFEST))
+    GraphRunTree.relink!(build_dir, [lib["run"] => lib["library"] for lib in m["libraries"] if haskey(lib, "run")])
 end
 
 """Get the path to cached build artifacts."""

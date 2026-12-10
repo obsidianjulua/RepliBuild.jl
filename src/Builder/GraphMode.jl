@@ -58,6 +58,7 @@ import ..ConfigurationManager: RepliBuildConfig, GraphConfig, module_name_for, g
 import ..BuildGraph
 import ..CMakeGraph
 import ..GraphGenerators
+import ..GraphRunTree
 import ..GraphBuild
 import ..GraphBuild: GraphPlan, LibraryPlan
 import ..Compiler
@@ -557,7 +558,10 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
     println(extracted == 0 ? "  metadata: $n cached" :
             "  metadata: $extracted/$n extracted ($(n - extracted) cached)")
 
-    write_manifest(config, plan, names, graph_module)
+    # Every library is linked for good: the run tree (GraphRunTree) places
+    # each where the project's build puts it. Linux only; elsewhere no pairs.
+    runs = GraphRunTree.lay_out_graph(gc.out_dir, g, [lib.id => _rel(gc, lib.library) for lib in plan.libraries])
+    write_manifest(config, plan, names, graph_module; runs)
     println("  done: $(round(time() - start, digits = 2))s")
     return gc.out_dir
 end
@@ -573,14 +577,16 @@ _wrapper_path(lib::LibraryPlan, names::AbstractDict) = dirname(lib.library) * "/
 
 `<output>/graph.toml`: the graph module, and every library in load order with
 its module, kind, bucket, directory, library, metadata and wrapper (paths
-relative to the output directory) and the libraries it links. The registry
+relative to the output directory), its place in the run tree (`run`, from
+`runs`, Linux only) and the libraries it links. The registry
 vendors the graph by it and `info` reads it. Keys sorted, libraries in
 topological order, so the file is a function of the build.
 """
 function write_manifest(config::RepliBuildConfig, plan::GraphPlan, names::AbstractDict,
-                        graph_module::AbstractString)
+                        graph_module::AbstractString; runs = Pair{String,String}[])
     gc = config.graph
     byid = Dict(lib.id => lib for lib in plan.libraries)
+    run_of = Dict(own => run for (run, own) in runs)
     libs = Dict{String,Any}[]
     for lib in plan.libraries
         push!(libs, Dict{String,Any}(
@@ -590,6 +596,7 @@ function write_manifest(config::RepliBuildConfig, plan::GraphPlan, names::Abstra
             "metadata" => _rel(gc, _metadata_path(lib)),
             "wrapper" => _rel(gc, _wrapper_path(lib, names)),
             "link_dependencies" => [byid[d].name for d in lib.link_dependencies]))
+        haskey(run_of, libs[end]["library"]) && (libs[end]["run"] = run_of[libs[end]["library"]])
     end
     data = Dict{String,Any}("module" => String(graph_module), "source" => source_dir(config),
                             "targets" => gc.targets, "libraries" => libs)
@@ -611,10 +618,13 @@ end
 The graph module: `module <graph_module>`, one `include` per library wrapper in
 `entries` (`module name => path relative to the graph module`, in load order),
 and an `export` of the library modules. Nothing in it depends on when or where
-it was written.
+it was written. `preload` (run path `=>` library path, from
+`GraphRunTree.lay_out_graph`) puts first the submodule that opens each library
+through the run tree.
 """
 function graph_module_text(graph_module::AbstractString,
-                           entries::AbstractVector{<:Pair{<:AbstractString,<:AbstractString}})::String
+                           entries::AbstractVector{<:Pair{<:AbstractString,<:AbstractString}};
+                           preload::AbstractVector{<:Pair{<:AbstractString,<:AbstractString}} = Pair{String,String}[])::String
     io = IOBuffer()
     print(io, """
         # Written by RepliBuild.wrap (graph mode). Do not edit: wrap writes it again.
@@ -626,6 +636,7 @@ function graph_module_text(graph_module::AbstractString,
         module $graph_module
 
         """)
+    print(io, GraphRunTree.preload_text(preload))
     for (_, path) in entries
         println(io, "include(", repr(String(path)), ")")
     end
@@ -672,7 +683,10 @@ function wrap_graph_project(config::RepliBuildConfig)::String
         manifest === nothing && error("graph mode: wrap of $(lib.name) wrote no $(W.TYPE_MANIFEST)")
         push!(earlier, W._earlier_library(names[lib.id], manifest, metadatas[lib.id], lib.library))
     end
-    text = graph_module_text(graph_module, entries)
+    # The run tree again, so the graph module opens each library through it.
+    runs = GraphRunTree.lay_out_graph(gc.out_dir, CMakeGraph.read_cmake_graph(gc.cmake_dir),
+                                      [lib.id => _rel(gc, lib.library) for lib in plan.libraries])
+    text = graph_module_text(graph_module, entries; preload = runs)
     parsed = Meta.parseall(text)
     any(a -> a isa Expr && a.head in (:incomplete, :error), parsed.args) &&
         error("graph mode: the graph module for $graph_module does not parse:\n$text")
@@ -748,6 +762,7 @@ function vendored_paths(config::RepliBuildConfig)::Vector{String}
     for lib in m["libraries"]
         push!(out, dirname(lib["library"]))
     end
+    any(lib -> haskey(lib, "run"), m["libraries"]) && push!(out, "run")
     return unique(out)
 end
 
