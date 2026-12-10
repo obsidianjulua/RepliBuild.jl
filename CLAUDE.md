@@ -2244,7 +2244,17 @@ the test named when you touch the area.
   name, as it was then (`c_Tuple`). An enumerator name the old wrapper bound
   stays bound by the enum that bound it: the enums the split newly emits give
   way in the collision rule (`_split_new_enum_names`, derived from
-  `legacy_name`; the enumerator invariant above). The header enum walk names
+  `legacy_name`; the enumerator invariant above). A member of a kept enum that
+  the rule still prefixes also answers to the old prefix
+  (`_legacy_enumerator_aliases`: ROOT's `ELogLevel_kUnset` is
+  `ROOT_ELogLevel_kUnset`, the bare `ELogLevel` being the global enum's now).
+  In a graph the same holds for imports: an import that exists only because of
+  a split (a split entry here, `split_here`, or one matched through the other
+  spelling) gives way in the import section to the imports and own enums that
+  are not (`_type_imports_chunk`'s `reserved`; RIO's `kSTLstring`), and
+  `_apply_type_imports!` keeps this library's own `legacy_name` on the import.
+  What no alias can keep, ROOT's `EEditMode` family in RIO, follows the bare
+  name's meaning (the open problem). The header enum walk names
   an enum by its bare name, so `Generator.jl` drops a header enum whose bare
   name a split DWARF enum has: emitted, it was a third `Mode`. Taking the
   type aliases out is `_shared_name_aliases` and its call sites.

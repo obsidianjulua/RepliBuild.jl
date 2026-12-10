@@ -8101,20 +8101,50 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # of the module binds; then the own enums against everything, imports included.
     own_text = header * thunk_slots * init_block * metadata_section *
                _structs * union_accessor_defs * introspection * function_section * _funcs * footer
+    # An enum emitted, or imported, only because a bare name was split by scope
+    # takes no bare enumerator name from one that had it (`_split_new_enum_names`;
+    # an import of that kind gives way to this library's other enums, `reserved`).
+    fresh_enums = _split_new_enum_names(dwarf_structs, _sanitize_cpp_type_name)
+    reserved = Set{String}(first(m) for c in enum_chunks if c isa _PendingEnum && !(c.name in fresh_enums)
+                           for m in c.members)
     (imports_section, imported_enum_names) =
         _type_imports_chunk(dwarf_structs, _sanitize_cpp_type_name, metadata, get_output_path(config),
-                            _toplevel_names(own_text))
+                            _toplevel_names(own_text); reserved = reserved)
     taken = _toplevel_names(own_text * imports_section)
-    # An enum emitted only because a bare name was split by scope takes no
-    # bare enumerator name from an enum that had it (`_split_new_enum_names`).
-    (rendered_enums, enum_member_names) =
-        _render_enum_chunks(enum_chunks, taken; fresh = _split_new_enum_names(dwarf_structs, _sanitize_cpp_type_name))
+    (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken; fresh = fresh_enums)
+    # A member of an enum the old rule kept, which the collision rule prefixes,
+    # also answers to the old prefix (`_legacy_enumerator_aliases`).
+    legacy_enumerator_aliases = let enums = Tuple{String,String,Vector{String},Vector{String}}[]
+        key_of = Dict(_sanitize_cpp_type_name(replace(String(k), r"^__enum__" => "")) => String(k)
+                      for k in keys(dwarf_structs) if startswith(String(k), "__enum__"))
+        for c in enum_chunks
+            c isa _PendingEnum || continue
+            l = _legacy_name_here(get(dwarf_structs, get(key_of, c.name, ""), nothing))
+            l isa AbstractString || continue
+            push!(enums, (c.name, _sanitize_cpp_type_name(l), String[first(m) for m in c.members],
+                          get(enum_member_names, c.name, String[])))
+        end
+        for k in sort!(collect(String, keys(dwarf_structs)))
+            imp = _import_of(dwarf_structs[k])
+            imp === nothing && continue
+            l = _legacy_name_here(dwarf_structs[k])
+            en = get(imp, "enumerators", nothing)
+            (l isa AbstractString && en isa AbstractVector) || continue
+            name = _type_julia_spelling(k, _sanitize_cpp_type_name)
+            push!(enums, (name, _sanitize_cpp_type_name(l),
+                          String[String(e[1]) for e in en if e isa AbstractVector && length(e) >= 2],
+                          get(imported_enum_names, name, String[])))
+        end
+        _legacy_enumerator_aliases(enums, union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
+                                                Set{String}(Iterators.flatten(values(enum_member_names)))))
+    end
     # The constants of anonymous enums, against everything bound by now
     # (`_anon_enum_constants_chunk`).
-    _enums = join(rendered_enums) *
+    _enums = join(rendered_enums) * _shared_name_alias_chunk(legacy_enumerator_aliases) *
              _anon_enum_constants_chunk(vcat(collect(Any, get(metadata, "header_anon_enum_constants", ())),
                                              _class_anon_enum_constants(dwarf_structs)),
-                                        taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name)
+                                        taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name;
+                                        also = first.(legacy_enumerator_aliases))
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
@@ -8125,8 +8155,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         push!(enum_exports, enum_name)
         append!(enum_exports, get(enum_member_names, enum_name, get(imported_enum_names, enum_name, String[])))
     end
-    # ...and the names that types shared with another scope's had.
-    append!(enum_exports, first.(_shared_aliases))
+    # ...and the names that types and their values had before a split by scope.
+    append!(enum_exports, first.(_shared_aliases), first.(legacy_enumerator_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

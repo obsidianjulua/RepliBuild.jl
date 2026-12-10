@@ -106,7 +106,7 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         for line in ("const Context = sn_Pad_Context", "const Status = sn_Pad_Status",
                      "const Mode = sn_Pad_Mode", "const Cell = sn_reals_Cell", "const Row = sn_reals_Row",
                      "const kCanDelete = EObjBits(1)", "const sn_Pad_EStatusBits_kCanDelete = sn_Pad_EStatusBits(1)",
-                     "const EStatusBits = sn_Directory_EStatusBits")
+                     "const EStatusBits = sn_Directory_EStatusBits", "const Mode_kShared = sn_Pad_Mode_kShared")
             @test (line, occursin("\n" * line * "\n", code)) == (line, true)
         end
     end
@@ -117,6 +117,7 @@ if requires("types that share a bare name, live", :libJLCS, :clangxx)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["two_classes_two_types", "returned_by_value", "taken_by_reference", "methods_of_each",
                  "two_enums_every_enumerator", "an_enumerator_both_enums_have", "a_split_takes_no_bare_name",
+                 "an_old_prefixed_name",
                  "only_a_member_type_differs",
                  "unnamed_enums_in_classes", "virtual_calls", "old_names_name_what_they_named"]
         for c in cases

@@ -756,6 +756,18 @@ function _apply_type_imports!(metadata, imports::AbstractDict)
         # Matched through the other spelling (`_scope_alternates`): the owner's
         # name is bound here too.
         get(imp, "owner_key", key) == key || (entry["imported"]["owner_key"] = imp["owner_key"])
+        # What this library's own entry said about a split (`_scope_shared_names!`):
+        # an import that is a split entry here was this library's own before the
+        # split (`_type_imports_chunk`'s fresh imports), and the name the old rule
+        # gave it is this library's (`_legacy_enumerator_aliases`).
+        let mine = get(defs, key, nothing)
+            if mine isa AbstractDict
+                haskey(mine, "bare_name") && (entry["imported"]["split_here"] = true)
+                l = get(mine, "legacy_name", nothing)
+                l isa AbstractString && (entry["imported"]["legacy_name"] = l)
+            end
+        end
+        delete!(entry, "legacy_name")
         defs[key] = entry
         if imp["record_abi"] !== nothing && !haskey(abi, key)
             abi[key] = deepcopy(imp["record_abi"])
@@ -896,7 +908,13 @@ from either module (`World.Happy === Hello.Happy`; the Hub's hello_world report,
 2026-11-11). An enumerator whose name the importer binds itself (`taken`:
 `_toplevel_names` of the wrapper without this section), names as an imported
 type, or shares with another imported enum is bound as `<enum>_<name>`, the
-rule the owner's `_render_enum_chunks` applies, with a comment saying so. Then
+rule the owner's `_render_enum_chunks` applies, with a comment saying so, and
+the same exception for a split by scope: an import that exists only because of
+one (a split entry here, `split_here`, or one matched through the other
+spelling) gives way to an import that does not, and to this library's own enums
+that are not fresh (`reserved`), so it takes no bare name an older wrapper
+bound (RIO's `kSTLstring`, EReadWrite's, beside the newly imported
+`ROOT::ESTLType`). Then
 `IMPORTED_FROM` (each owner's manifest, relative to this wrapper, and its digest
 as imported) and `_check_type_imports`, which `__init__` calls to warn when an
 owner was re-wrapped since. `enumerator_names` maps each imported enum's name
@@ -904,9 +922,10 @@ here to the enumerator names bound here, for the export list. Empty when
 nothing is imported, so a single-library wrapper is unchanged.
 """
 function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::AbstractString,
-                             taken::AbstractDict = Dict{String,Symbol}())
+                             taken::AbstractDict = Dict{String,Symbol}(); reserved = Set{String}())
     lines = Tuple{String,String,String}[]
     enums = Tuple{String,String,String,Vector{Any}}[]   # (module, name here, owner's name, enumerators)
+    fresh_imports = Set{String}()
     also = Tuple{String,String,String}[]
     for (k, v) in dwarf_structs
         imp = _import_of(v)
@@ -919,6 +938,9 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
             push!(also, (String(imp["module"]), String(imp["name"]), String(imp["name"])))
         en = get(imp, "enumerators", nothing)
         en isa AbstractVector && !isempty(en) && push!(enums, (String(imp["module"]), name, String(imp["name"]), en))
+        # An import that exists only because a bare name was split by scope (a
+        # split entry here, or matched through the other spelling) gives way.
+        (get(imp, "split_here", false) == true || haskey(imp, "owner_key")) && push!(fresh_imports, name)
     end
     enumerator_names = Dict{String,Vector{String}}()
     isempty(lines) && return ("", enumerator_names)
@@ -957,7 +979,14 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
             (e isa AbstractVector && length(e) >= 2) || continue
             base = String(e[1])
             owner_bound = String(e[2])
-            collides = haskey(taken, base) || any(l -> l[2] == base, lines) || length(owners_of[base]) > 1
+            # As in `_render_enum_chunks`: a fresh import takes no bare name from
+            # an import that is not fresh, nor from this library's own enums
+            # that are not (`reserved`).
+            shared = let own = owners_of[base], old = filter(o -> !(o in fresh_imports), own)
+                length(own) > 1 && !(length(old) == 1 && old[1] == name)
+            end
+            collides = haskey(taken, base) || any(l -> l[2] == base, lines) || shared ||
+                       (name in fresh_imports && base in reserved)
             final = collides ? "$(name)_$(base)" : base
             while collides && final in used
                 final *= "_"

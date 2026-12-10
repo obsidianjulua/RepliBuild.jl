@@ -14,6 +14,9 @@ namespace sn {
 // Pad's EStatusBits is emitted only once names are scoped (the old rule kept
 // Directory's for the name), so it must not take `kCanDelete` from EObjBits.
 enum EObjBits { kCanDelete = 1, kMustCleanup = 8 };
+// Pad's Mode, which the old rule kept for the name `Mode`, shares `kShared`
+// with Tone: the old wrapper bound it as `Mode_kShared`, which must still work.
+enum Tone { kShared = 1 };
 
 class Directory {
 public:
@@ -58,7 +61,7 @@ public:
         Pad* saved;
     };
     enum Status { kDrawn = 16, kHidden = 32, kFrozen = 64 };
-    enum Mode { kEdit = 4, kNone = 9 };
+    enum Mode { kEdit = 4, kNone = 9, kShared = 5 };
     enum EStatusBits { kCanDelete = 1, kMustCleanup = 8, kPadOnly = 32 };
     enum { kMaxDepth = 64 };                     // Directory's, with its value
     enum { kLimit = 20 };
@@ -98,6 +101,7 @@ reals::Row make_real_row(float v, int n);
 int dir_limit();                                    // Directory::kLimit + kMaxDepth
 unsigned pad_big();
 int objbits_code(EObjBits b);
+int tone_code(Tone t);
 int dir_bits_code(Directory::EStatusBits b);
 int pad_bits_code(Pad::EStatusBits b);
 Directory::Walker* dir_walker();                    // first() 11, second() 12

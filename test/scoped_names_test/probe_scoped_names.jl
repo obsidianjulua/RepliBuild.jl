@@ -105,6 +105,15 @@ probe("a_split_takes_no_bare_name") do p
     check(p, "EObjBits not prefixed", isdefined(M, :EObjBits_kCanDelete), false)
 end
 
+probe("an_old_prefixed_name") do p
+    # `kShared` is Tone's and Pad::Mode's: both prefixed, then and now. The
+    # old wrapper's `Mode_kShared` names Pad's still.
+    check(p, "Mode_kShared", M.Mode_kShared, M.sn_Pad_Mode_kShared)
+    check(p, "pad_mode_code", M.sn_pad_mode_code(M.Mode_kShared), Int32(405))
+    check(p, "Tone_kShared", M.sn_tone_code(M.Tone_kShared), Int32(801))
+    check(p, "exported", Base.isexported(M, :Mode_kShared), true)
+end
+
 probe("only_a_member_type_differs") do p
     # ints::Cell holds an int and reals::Cell a float: one Julia type for both
     # passed one of them in the other's registers.

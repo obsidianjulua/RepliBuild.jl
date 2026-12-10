@@ -716,4 +716,37 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         @test occursin("\nstruct TVirtualPad_TContext\n", btext)
         @test haskey(bimports, "__enum__TObject::EStatusBits") && !haskey(bimports, "__enum__TH1::EStatusBits")
     end
+
+    @testset "an import that exists only because of a split takes no bare enumerator name" begin
+        # ROOT: RIO imported `EReadWrite` from Core, and `kSTLstring` was bound
+        # bare through it. RIO's `ROOT::ESTLType` was its own enum (conflicted,
+        # never imported); split by scope, it is imported from Core's `ESTLType`
+        # too, and has `kSTLstring`. The new import gives way, and the name
+        # 4.6 gave its member stays bound.
+        owner_md = _xt_meta(Any[], Dict{String,Any}(
+            "__enum__EReadWrite" => _xt_enum("kSTLstring" => 365, "kRead" => 1),
+            "__enum__ESTLType" => _xt_enum("kSTLstring" => 365, "kSTLvector" => 1; scopes = ["ROOT"])))
+        (_, omanifest, _, _, _) = _xt_wrap("XOwn", owner_md, Any[])
+        oearly = _xt_earlier("XOwn", omanifest, owner_md)
+        split(e, b; legacy = false) = (e = deepcopy(e); e["bare_name"] = b; e["scopes"] = [""];
+                                       legacy && (e["legacy_name"] = b); e)
+        imp_md = _xt_meta(Any[], Dict{String,Any}(
+            "__enum__EReadWrite" => _xt_enum("kSTLstring" => 365, "kRead" => 1),
+            "__enum__ROOT::ESTLType" => split(_xt_enum("kSTLstring" => 365, "kSTLvector" => 1), "ESTLType"; legacy = true),
+            "__enum__TClassEdit::ESTLType" => split(_xt_enum("kVector" => 1, "kList" => 2), "ESTLType")))
+        (itext, _, iimports, _, _) = _xt_wrap("XImp", imp_md, Any[oearly])
+        @test haskey(iimports, "__enum__EReadWrite") && iimports["__enum__ROOT::ESTLType"]["owner_key"] == "__enum__ESTLType"
+        @test occursin("\nconst kSTLstring = Base.parentmodule(@__MODULE__).XOwn.EReadWrite_kSTLstring\n", itext)
+        @test occursin("\nconst ROOT_ESTLType_kSTLstring = Base.parentmodule(@__MODULE__).XOwn.ESTLType_kSTLstring\n", itext)
+        @test occursin("\nconst ESTLType_kSTLstring = ROOT_ESTLType_kSTLstring\n", itext)
+        # Negative: the same import read as old takes the name from EReadWrite.
+        (neg_imports, _) = _XT_W._resolve_type_imports(deepcopy(imp_md), Any[oearly]; pe = false)
+        neg_md = deepcopy(imp_md)
+        _XT_W._apply_type_imports!(neg_md, neg_imports)
+        delete!(neg_md["struct_definitions"]["__enum__ROOT::ESTLType"]["imported"], "split_here")
+        delete!(neg_md["struct_definitions"]["__enum__ROOT::ESTLType"]["imported"], "owner_key")
+        (neg_text, _) = _XT_W._type_imports_chunk(neg_md["struct_definitions"], _XT_W._sanitize_cpp_type_name,
+                                                  neg_md, mktempdir())
+        @test !occursin("\nconst kSTLstring =", neg_text) && occursin("\nconst EReadWrite_kSTLstring =", neg_text)
+    end
 end

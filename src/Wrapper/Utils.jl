@@ -3864,7 +3864,7 @@ function _split_new_enum_names(dwarf_structs, sanitize)::Set{String}
     kept_elsewhere = Set{String}()     # bare names whose old pick is another entry
     for (k, v) in dwarf_structs
         (startswith(String(k), "__enum__") && v isa AbstractDict) || continue
-        l = get(v, "legacy_name", nothing)
+        l = _legacy_name_here(v)
         l isa AbstractString && l != replace(String(k), r"^__enum__" => "") && push!(kept_elsewhere, String(l))
     end
     for (k, v) in dwarf_structs
@@ -3877,11 +3877,49 @@ function _split_new_enum_names(dwarf_structs, sanitize)::Set{String}
     return out
 end
 
+# The name the old rule gave the type `info` is this library's entry for: its
+# `legacy_name`, or, for an entry imported from an earlier library, what this
+# library's own entry said (`_apply_type_imports!`).
+function _legacy_name_here(info)
+    info isa AbstractDict || return nothing
+    l = get(info, "legacy_name", nothing)
+    l isa AbstractString && return l
+    imp = get(info, "imported", nothing)
+    return imp isa AbstractDict ? get(imp, "legacy_name", nothing) : nothing
+end
+
+"""
+    _legacy_enumerator_aliases(enums, bound) -> Vector{Pair{String,String}}
+
+`old name => name as bound` for each member of an enum the old rule kept for a
+split name that the collision rule binds under a prefix. The old wrapper
+prefixed it with the enum's old name (`ELogLevel_kUnset`, of `ROOT::ELogLevel`,
+whose bare name is now the global enum's), and the enum has another name now
+(`ROOT_ELogLevel_kUnset`). `enums` is `(Julia name, old name, bases, finals)`
+per enum, own or imported; an alias is made where the old prefixed name is one
+a module can bind and nothing here binds (`bound`).
+"""
+function _legacy_enumerator_aliases(enums, bound)::Vector{Pair{String,String}}
+    out = Pair{String,String}[]
+    taken = Set{String}(String.(bound))
+    for (name, old, bases, finals) in enums
+        (old == name || isempty(old)) && continue
+        for (base, final) in zip(bases, finals)
+            final == base && continue
+            prev = "$(old)_$(base)"
+            (prev == final || !_free_alias_name(prev, taken)) && continue
+            push!(taken, prev)
+            push!(out, prev => final)
+        end
+    end
+    return out
+end
+
 "The section of `_shared_name_aliases`, or `\"\"` with nothing to alias."
 function _shared_name_alias_chunk(aliases::AbstractVector{<:Pair})::String
     isempty(aliases) && return ""
     return """
-    # ── Names of types that shared their name with another scope's ───────────
+    # ── Names that types and their values had before a split by scope ────────
     # Up to 4.6.x the types that shared one name in different scopes were one
     # type under that name. Each is now its own, under its scoped name; each
     # name below is the old one, bound to what it named then.

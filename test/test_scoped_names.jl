@@ -300,4 +300,12 @@ end
                                         fresh = Set(["TObject_EStatusBits"]))
     @test f3["EObjBits"] == ["EObjBits_kCanDelete", "kMustCleanup"] && f3["EOld"] == ["EOld_kCanDelete"]
     @test f3["TClass_EStatusBits"] == ["kHasUUID", "TClass_EStatusBits_kOwn"]
+
+    # A kept enum's member that is prefixed now, and was then under the old name.
+    la = _SN_W._legacy_enumerator_aliases(
+        [("ROOT_ELogLevel", "ELogLevel", ["kUnset", "kInfo"], ["ROOT_ELogLevel_kUnset", "kInfo"]),
+         ("sn_Pad_Mode", "sn_Pad_Mode", ["kShared"], ["sn_Pad_Mode_kShared"])],     # same name: nothing
+        Set(["ROOT_ELogLevel_kUnset", "kInfo"]))
+    @test la == ["ELogLevel_kUnset" => "ROOT_ELogLevel_kUnset"]
+    @test isempty(_SN_W._legacy_enumerator_aliases([("A_E", "E", ["k"], ["A_E_k"])], Set(["E_k"])))
 end
