@@ -53,7 +53,9 @@
 # One thing is still refused before anything runs (`GeneratorNeedsCompile`): a
 # file the graph itself lists as a generated SOURCE that a compile or a link
 # writes (`:requested`). No step generates it, and an object file is no source
-# RepliBuild can compile.
+# RepliBuild can compile. Unless the project's own build makes that file on its
+# way to what the steps need: then it is that build's, like a step it runs on
+# the way (a library in a tool's closure taking a static library's objects).
 #
 # Every other order-only input on an artifact is ordering, and is dropped; the
 # plan lists the targets it came from (`dropped`).
@@ -904,12 +906,20 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
     # build's to keep up to date.
     project = Set{Int}()
     buildable = String[n.node for n in merged if n.why !== :requested]
+    reached = Set{String}()
     if !isempty(buildable) && nsteps > 0
         reached = _closure!(edges, src, buildable, build_dir)
         for i in 1:nsteps
             any(o -> _key(o) in reached, out_of(i)) && push!(project, i)
         end
     end
+    # A requested file a compile or a link writes, which that same build makes
+    # on the way, is that build's too, and no refusal: a library in a tool's
+    # closure that takes another target's objects (`$<TARGET_OBJECTS:t>` of a
+    # static library: ROOT's libCling, which rootcling links, takes
+    # clangCppInterOp's). It exists once the project's build has run.
+    isempty(reached) ||
+        filter!(n -> !(n.why === :requested && _key(n.artifact) in reached), merged)
 
     steps = GeneratorStep[]
     theirs = GeneratorStep[]
