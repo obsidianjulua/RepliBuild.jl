@@ -221,6 +221,7 @@ const TESTS = TestFile[
     T("test_graph_build.jl", :unit, [:graph]),
     T("test_graph_generators.jl", :unit, [:graph]),
     T("test_graph_run_tree.jl", :unit, [:graph]),
+    T("test_graph_project_targets.jl", :unit, [:graph]),
     T("test_graph_mode.jl", :unit, [:graph]),
     T("test_graph_units.jl", :unit, [:graph, :build]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
@@ -357,6 +358,7 @@ const TESTS = TestFile[
     # A graph library's generated units: forced, ownership, thread-local.
     T("test_graph_units_live.jl", :dev, [:graph, :build, :cpp, :dialect], locks = ["graph_units_test"]),
     T("test_graph_run_tree_live.jl", :dev, [:graph], locks = ["runtree_test"]),
+    T("test_graph_project_targets_live.jl", :dev, [:graph], locks = ["project_targets_test"]),
     T("test_cross_library_types_live.jl", :dev, [:graph, :cpp], locks = ["xlib_test"]),
     # The Rust front end, with cargo.
     T("test_rust_build_live.jl", :dev, [:rust, :build], locks = ["rust_test"]),

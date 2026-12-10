@@ -1180,4 +1180,53 @@ function run_generators(g::TargetGraph; jobs::Int = Sys.CPU_THREADS,
     return GeneratorRun(plan, ran, manifest, output, made, project_output)
 end
 
+# ============================================================================
+# PROJECT TARGETS
+# ============================================================================
+
+"""
+    project_target_names(g, names) -> Vector{String}
+
+The targets a `[graph] project_targets` list names, by the names the project's
+ninja knows them under: each is a target of `g`, by name or File API id. A name
+that is no target of `g` is an error naming it, before anything runs.
+"""
+function project_target_names(g::TargetGraph, names::AbstractVector{<:AbstractString})::Vector{String}
+    byname = Set(t.name for t in g.targets)
+    byid = Dict(t.id => t.name for t in g.targets)
+    bad = [String(n) for n in names if !(n in byname) && !haskey(byid, n)]
+    isempty(bad) ||
+        error("[graph] project_targets names $(join(repr.(bad), ", ")), which " *
+              (length(bad) == 1 ? "is not a target" : "are not targets") *
+              " of the project's configured build in $(g.build_dir). Name targets its CMake " *
+              "defines (`cmake --build <build dir> --target help` lists them).")
+    return unique!(String[n in byname ? String(n) : byid[n] for n in names])
+end
+
+"""
+    make_project_targets(g, names; jobs = Sys.CPU_THREADS, use_llvm_env = true, announce = nothing) -> String
+
+Make the `[graph] project_targets` `names` with the project's own build:
+`ninja <targets>` in its build tree, which builds whatever they depend on and
+is incremental. They are what a library reads at run time and no generator step
+needs (data files, plugin tables: ROOT's `move_artifacts` copies `etc/plugins`
+into the build tree), so they are made where the project's own build puts
+them. `announce(targets)`, when given, is called before anything runs.
+Returns the build's output; a build that fails is an error with it.
+"""
+function make_project_targets(g::TargetGraph, names::AbstractVector{<:AbstractString};
+                              jobs::Int = Sys.CPU_THREADS, use_llvm_env::Bool = true,
+                              announce = nothing)::String
+    isempty(names) && return ""
+    targets = project_target_names(g, names)
+    build_dir = _dir(g.build_dir)
+    ninja = ninja_program(build_dir)
+    announce === nothing || announce(targets)
+    out, code = BuildBridge.run_command(Cmd(`$ninja -j $jobs $targets`; dir = build_dir);
+                                        use_llvm_env = use_llvm_env)
+    code == 0 || error("GraphGenerators: the project's own build did not make [graph] project_targets " *
+                       "$(join(targets, ", ")) in $build_dir (exit $code):\n$out")
+    return out
+end
+
 end # module GraphGenerators

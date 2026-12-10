@@ -306,6 +306,11 @@ every library itself (`GraphBuild`) and extracts each library's metadata;
   the shared libraries they link come too. Empty: every library target.
 - `options`: extra configure arguments, after RepliBuild's own.
 - `build_type`: `CMAKE_BUILD_TYPE` of the configure; empty omits it.
+- `project_targets`: targets of the project's own build that `build` asks the
+  project's ninja to make beside the libraries it wraps: what a library reads
+  at run time and no generator step needs (data files, plugin tables; ROOT's
+  `move_artifacts`). The build cannot say what a library reads, so the recipe
+  does. Each must be a target of the configured graph.
 - `cmake_dir`, `out_dir`: where the configure runs (`<[paths] build>/cmake`)
   and where the libraries, their wrappers and the graph module land
   (`[paths] output`). Derived at load, absolute and `/`-separated, never
@@ -319,7 +324,10 @@ struct GraphConfig
     build_type::String
     cmake_dir::String
     out_dir::String
+    project_targets::Vector{String}
 end
+GraphConfig(source, dependency, targets, options, build_type, cmake_dir, out_dir) =
+    GraphConfig(source, dependency, targets, options, build_type, cmake_dir, out_dir, String[])
 
 """
 Nested struct for [rust] section.
@@ -1306,7 +1314,7 @@ function parse_ingest_config(data::Dict, toml_path::String)::Union{Nothing,Inges
 end
 
 "The keys a `[graph]` section may have."
-const GRAPH_KEYS = ("source", "dependency", "targets", "options", "build_type")
+const GRAPH_KEYS = ("source", "dependency", "targets", "options", "build_type", "project_targets")
 
 "The dependency types whose checkout is a source tree a `[graph]` can configure."
 const GRAPH_DEPENDENCY_TYPES = ("git", "archive", "local")
@@ -1367,7 +1375,8 @@ function parse_graph_config(data::Dict, root::AbstractString, paths::PathsConfig
     end
     return GraphConfig(source, dependency, unique(strs("targets")), strs("options"),
                        str("build_type", "Release"),
-                       under_root(joinpath(paths.build, "cmake")), under_root(paths.output))
+                       under_root(joinpath(paths.build, "cmake")), under_root(paths.output),
+                       unique(strs("project_targets")))
 end
 
 """
@@ -1827,6 +1836,7 @@ function save_config(config::RepliBuildConfig)
         isempty(config.graph.dependency) || (graph_dict["dependency"] = config.graph.dependency)
         isempty(config.graph.targets) || (graph_dict["targets"] = config.graph.targets)
         isempty(config.graph.options) || (graph_dict["options"] = config.graph.options)
+        isempty(config.graph.project_targets) || (graph_dict["project_targets"] = config.graph.project_targets)
         data["graph"] = graph_dict
     end
 
