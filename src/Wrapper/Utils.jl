@@ -4114,9 +4114,20 @@ _is_deleting_destructor(mangled::AbstractString) = occursin(r"D0Ev$", mangled)
 """
     _dedup_method_chunks(chunks) -> Vector{String}
 
-Drop emitted chunks whose every `function` signature is redefined by a LATER
+Drop emitted chunks any of whose `function` signatures is redefined by a LATER
 chunk, so the generated module contains exactly one definition per dispatch
 signature. Required for the wrapper to precompile inside a package.
+
+A chunk is one C++ function's wrapper and may define several Julia functions
+(`f` and `f_ptr` for a C string return, `f` and `f_held` for an array). It is
+dropped whole when ANY of them is taken, not only when all are: kept for the
+ones that are free, it defines the taken one a second time, and the final
+guard (`_assert_no_duplicate_methods`) then refuses the whole wrapper. ROOT's
+Core was refused for exactly one such pair (`TDataType::GetTypeName()`, which
+returns a `TString`, beside the static `GetTypeName(EDataType)`, which returns
+a C string and so brings `_ptr`). The siblings of a dropped function go with
+it: `f_ptr` beside an `f` that calls another C++ function would be worse than
+neither.
 """
 function _dedup_method_chunks(chunks::Vector{String})
     seen = Set{String}()
@@ -4137,10 +4148,11 @@ function _dedup_method_chunks(chunks::Vector{String})
     for i in order
         ks = _method_sig_keys(chunks[i])
         isempty(ks) && continue
-        if all(k -> k in seen, ks)
+        taken = [k for k in ks if k in seen]
+        if !isempty(taken)
             keep[i] = false
             sym = _chunk_mangled_symbol(chunks[i])
-            for k in ks
+            for k in taken
                 push!(dropped, (k, sym, get(claimed_by, k, "?")))
             end
         else

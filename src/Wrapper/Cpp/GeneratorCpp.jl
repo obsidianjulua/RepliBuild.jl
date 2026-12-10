@@ -772,7 +772,8 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   owned_ref = _ -> false, owned_class_ref = _ -> false,
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
                                   array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing)
-    groups = Dict{String,Vector{Tuple{String,Vector{String}}}}()
+    # name and relaxed signature => (symbol, each parameter's type, what a receiver points at)
+    groups = Dict{String,Vector{Tuple{String,Vector{String},String}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
         raw = get(func, "parameters", Any[])
@@ -839,10 +840,12 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         end
         injects && pushfirst!(kinds, "Any")
         # A receiver DWARF supplied is position 1 of `ctypes`; it is never a
-        # strict position (below), so it is recorded as such.
+        # strict position (below), so it is recorded as such, and what it
+        # points at is kept beside it.
+        receiver = has_this ? ctypes[1] : ""
         has_this && (ctypes[1] = "this")
-        push!(get!(() -> Tuple{String,Vector{String}}[], groups, jname * "(" * join(kinds, ",") * ")"),
-              (mangled, ctypes))
+        push!(get!(() -> Tuple{String,Vector{String},String}[], groups, jname * "(" * join(kinds, ",") * ")"),
+              (mangled, ctypes, receiver))
     end
     spell(t) = t in _INTEGER_CTYPES ? concrete(t) :
                _concrete_sig_type(_strict_param_spelling(t; bound, owners, is_enum))
@@ -858,12 +861,33 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             # `~XMLComment` entries, one carrying `XMLNode`'s D2 symbol),
             # and typing it would take the `::Any` receiver every caller
             # passes a `Ptr{Cvoid}` or a `Managed` object to.
-            any(m -> m[2][i] == "this", members) && continue
+            if any(m -> m[2][i] == "this", members)
+                # A receiver BESIDE a parameter: a member function and a
+                # static (or free) function of one name and as many
+                # arguments once `this` is counted (ROOT's
+                # `TDataType::GetTypeName()` beside the static
+                # `GetTypeName(EDataType)`). The other function's parameter
+                # takes its strict spelling there, which tells it from an
+                # object; the receiver itself stays `::Any`. Not where that
+                # spelling is `Any` (a `void*`, a name nothing emits), nor
+                # where it is what a receiver here is (a static taking a
+                # pointer to the class beside the member): the two are one
+                # signature to Julia, and the dedup keeps one.
+                all(m -> m[2][i] == "this", members) && continue
+                receivers = Set{String}(spell(m[3]) for m in members if m[2][i] == "this")
+                for m in members
+                    m[2][i] == "this" && continue
+                    s = spell(m[2][i])
+                    (s == "Any" || s in receivers) && continue
+                    push!(get!(() -> Set{Int}(), strict, m[1]), i)
+                end
+                continue
+            end
             # Two spellings of one type (`int`/`long` on LLP64, `char*` of
             # either sign) are one type.
             length(Set(spell(m[2][i]) for m in members)) >= 2 || continue
-            for (mangled, _) in members
-                push!(get!(() -> Set{Int}(), strict, mangled), i)
+            for m in members
+                push!(get!(() -> Set{Int}(), strict, m[1]), i)
             end
         end
     end

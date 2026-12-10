@@ -494,6 +494,20 @@ address. To have both, give the `const` one a name of your own:
 "_ZNK2tw5Table2atEi" = "tw_Table_at_const"   # its symbol, from the wrapper's function list
 ```
 
+A class may also have a member function and a static function of one name
+(`int size()` beside `static int size(Kind)`). Both are methods of one Julia
+function: pass the object to call the member, and what the static function
+takes to call that one.
+
+```julia
+ms_Field_size(field)       # the member: this object's size
+ms_Field_size(kDouble)     # the static function
+```
+
+Where the static function takes a pointer to the class itself, or a `void*`,
+nothing tells its argument from an object. There is then one method, and
+`wrap` names the function that is not reachable.
+
 A function with default arguments has a shorter method for each argument you
 may leave out, with the values C++ would use:
 

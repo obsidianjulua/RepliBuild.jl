@@ -1357,6 +1357,40 @@ the test named when you touch the area.
   manifest is the set the FINAL text calls (`_thunks_named_in_text`), so a
   chunk the dedup dropped leaves no thunk; the 87 it left across the Hub
   were compiled for nothing. (`test_tier2_typed_dispatch.jl`.)
+- **A receiver beside a parameter makes the parameter strict, and the
+  receiver stays `::Any`** (2026-12-10, `_integer_width_overloads`; John:
+  "fix the member static overload"). A member `Text name()` and a static
+  `const char* name(Kind)` are, to Julia, one-argument functions of one name:
+  the object, or the enum. Both were `name(::Any)`, since the receiver is
+  never a strict position and the prediction skipped any position where one
+  member of the set had `this`.
+  - Where one function of the set has its receiver at a position and another
+    has a parameter there, the parameter takes `_strict_param_spelling` (the
+    enum as itself, a pointer as the Union of what callers pass for its
+    target). The receiver is still `::Any`: every caller passes it a
+    `Ptr{Cvoid}` or an owning object, and tinyxml2's two destructor entries
+    differ only there.
+  - Not where that spelling is `Any` (a `void*`, a name nothing emits), nor
+    where it is what a receiver of the set is (a static taking a pointer to
+    the class itself): one signature to Julia, and the dedup keeps one and
+    names the other.
+  - Only a receiver the metadata lists (`this` as the first parameter). One
+    the loop injects is not in the prediction's parameter list, so such a
+    member and a static of its name are still not compared.
+  - **The dedup drops a chunk when ANY of its functions is taken, not only
+    when all are** (`_dedup_method_chunks`). A chunk is one C++ function and
+    may define several Julia functions (`f` and `f_ptr`, `f` and `f_held`).
+    Kept for the free ones, it defined the taken one twice, and
+    `_assert_no_duplicate_methods` refused the whole wrapper: ROOT's Core,
+    190,000 lines, for `TDataType::GetTypeName()` (returns a `TString`)
+    beside the static `GetTypeName(EDataType)` (returns a C string, so it
+    brings `_ptr`). No wrapper that wrote before had such a chunk: the guard
+    would have refused it.
+  - **A new emitter that puts a second function in a chunk relies on that**:
+    the siblings of a dropped function go with it.
+
+  Reaches a package on a re-wrap. (`test_member_static.jl`, devtests
+  `test_member_static_live.jl` on `test/member_static_test`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
