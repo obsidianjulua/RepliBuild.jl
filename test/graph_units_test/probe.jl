@@ -54,6 +54,15 @@ probe("default_arguments") do p
     end
 end
 
+# Gauge::read() is forced beside twice(), whose row needs a symbol defined nowhere.
+probe("member_beside_undefined") do p
+    with_storage(S, :Gauge) do g
+        S.gu_Gauge_Gauge(g, 9)
+        check(p, "read", S.gu_Gauge_read(g), 9)
+        isdefined(S, :gu_Gauge_twice) && push!(p, "twice is bound")
+    end
+end
+
 # A constructor the library defines and keeps hidden, exported by the unit's link.
 probe("hidden_constructor") do p
     with_storage(S, :Hidden) do h

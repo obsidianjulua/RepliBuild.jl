@@ -1067,11 +1067,9 @@ the test named when you touch the area.
   for on the shims' terms). The pass sees only a definition some CU's DWARF
   carries: under constructor homing a class whose constructors are all
   inline and unused is declaration-only everywhere, and `-fstandalone-debug`
-  (Bullet, box2d) is what makes it appear. A constructor the unit's IR only
-  `declare`s AND the library's own linked IR does not define
-  (`library_defines`) is skipped: placement new calls it, the library would
-  not load, and the whole unit was refused for one row (ROOT's
-  `TProtoClass(TProtoClass*)`, declared and defined nowhere, cost Core all
+  (Bullet, box2d) is what makes it appear. A constructor row whose
+  definition needs a symbol defined nowhere is skipped by the rule on
+  inline members below (ROOT's `TProtoClass(TProtoClass*)` cost Core all
   2,295 rows, 2026-12-10). **Never the unit's IR alone**: a library built
   with hidden visibility defines its constructors out of line and keeps
   them out of the dynamic table, the plan forces them, and the unit's link
@@ -1112,11 +1110,24 @@ the test named when you touch the area.
     and a row left with none is skipped as "its header does not compile on
     its own", which the wrap report groups apart. Row tracing is only
     sound once the includes are.
-  - **A member the unit's IR only `declare`s is skipped**: it has no body in
-    its header (an out-of-line member kept hidden, or in a file the build
-    does not compile), and its address in a constant is a data relocation
-    the loader resolves eagerly, so the library would not load. The probe
-    compiles to IR for this, not `-fsyntax-only`.
+  - **A row whose definition reaches, through the unit's own definitions, a
+    symbol nothing the library loads with defines is skipped before the
+    relink** (2026-12-10, `_unit_reach` over the probe's IR, against
+    `_library_provides`: the library's linked IR and its built file, hidden
+    definitions included, and the dynamic tables of its whole `DT_NEEDED`
+    closure, read from files and never loaded). One question for every row
+    kind: a constructor the unit only declares (ROOT's
+    `TProtoClass(TProtoClass*)`), an inline member calling one defined
+    nowhere (MathCore's `IntRndm()` calling `IntRndm_impl()`), a member with
+    no body anywhere, a default-argument call of one. A definition the
+    library keeps hidden is provided, and the unit's link exports it
+    (llama.cpp's constructors). Each such row cost its library the whole
+    unit: the relink's load check failed and the build fell back without
+    it. That fallback stays the last line, and its warning names the rows
+    that reach the undefined symbol (`_forced_rows_reaching`). Where the
+    closure cannot be read (PE: imports resolve at link) the old rule holds:
+    a member the unit only declares is skipped. The probe compiles to IR
+    for this, not `-fsyntax-only`.
   - A virtual member comes with the vtable and is never forced. A member of
     a class template's specialization is `[types] templates`' to
     instantiate (`_TEMPLATE_MEMBER_SKIP`): forced, Bullet's

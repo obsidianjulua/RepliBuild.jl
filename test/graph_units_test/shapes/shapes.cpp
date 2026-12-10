@@ -5,6 +5,7 @@ namespace gu {
 
 Rect::Rect(int side) : w_(side), h_(side) {}
 Hidden::Hidden(int v) : v_(v) {}
+Gauge::Gauge(int v) : v_(v) {}
 int Hidden::value() const { return v_; }
 int Rect::scaled(int k, int extra) const { return w_ * h_ * k + extra; }
 int Rect::grow(int dw, int dh) { w_ += dw; h_ += dh; return w_ * h_; }

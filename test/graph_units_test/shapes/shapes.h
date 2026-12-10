@@ -38,6 +38,20 @@ private:
     int v_;
 };
 
+/* An inline member that calls a member declared and defined nowhere (ROOT's
+   MersenneTwisterEngine::IntRndm and IntRndm_impl): twice()'s row is skipped
+   before the relink, and read()'s, beside it, stays. */
+class Gauge {
+public:
+    explicit Gauge(int v);
+    int read() const { return v_; }
+    int twice() const { return 2 * read_impl(); }
+
+private:
+    int read_impl() const;
+    int v_;
+};
+
 /* A class with a destructor, returned by value: the caller ends it. `alive`
    counts the ones not ended yet. */
 class Label {

@@ -82,7 +82,11 @@ else
               [("Hidden", "_ZN2gu6HiddenC4Ei", true), ("Rect", "_ZN2gu4RectC4Eii", true)]
         methods = sh["inline_methods"]
         @test sort([(f["symbol"], f["emitted"]) for f in methods["forced"]]) ==
-              [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true)]
+              [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true), ("_ZNK2gu5Gauge4readEv", true)]
+        # twice() calls read_impl(), declared and defined nowhere: its row is
+        # skipped before the relink, and nothing else is lost.
+        @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu5Gauge5twiceEv"] ==
+              ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
         bound = sh["default_arguments"]["bound"]
         @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true]) ==
               ["gu::Rect::grow(int)", "gu::Rect::scaled(int) const"]
@@ -90,7 +94,7 @@ else
         # skipped with the compiler's message, which has no colour codes in
         # it although the library is built with -fdiagnostics-color=always.
         @test [String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"] ==
-              ["declared in its header with no body there, and defined nowhere in the library"]
+              ["declared in its header with no body there, and defined nowhere the library loads from"]
         note = [String(s["reason"]) for s in ctors["skipped"] if s["class"] == "Note"]
         @test length(note) == 2
         @test all(r -> startswith(r, "its header does not compile on its own (note.h: "), note)
@@ -138,7 +142,7 @@ else
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
-                 "hidden_constructor", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
+                 "hidden_constructor", "member_beside_undefined", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
                  "cross_library_by_value", "one_owner"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
@@ -166,6 +170,61 @@ else
     end
 
     end # withenv
+end
+
+# The same rules for a library built alone (`compile_project` runs the same
+# steps): shapes' sources as an ordinary project.
+@testset "Forced unit (live): the same rules for a library built alone" begin
+    work = _gu_posix(mktempdir())
+    proj = work * "/one"
+    mkpath(proj)
+    cp(GU_FIXTURE * "/shapes", proj * "/src")
+    toml = proj * "/replibuild.toml"
+    write(toml, """
+        [project]
+        name = "shapes"
+        root = "$(escape_string(proj))"
+
+        [compile]
+        flags = ["-std=c++17", "-fPIC", "-O2"]
+        source_files = ["$(escape_string(proj * "/src/shapes.cpp"))"]
+        include_dirs = ["$(escape_string(proj * "/src"))"]
+
+        [link]
+        enable_lto = false
+        optimization_level = "2"
+
+        [binary]
+        type = "shared"
+
+        [wrap]
+        language = "cpp"
+        """)
+    withenv("REPLIBUILD_HOME" => work * "/home", "REPLIBUILD_JULIA_ENV" => "none") do
+        log = gu_build(toml)
+        m = RepliBuild._read_json(proj * "/julia/compilation_metadata.json")
+        ctors = m["inline_constructors"]
+        methods = m["inline_methods"]
+        @test ("_ZNK2gu5Gauge4readEv", true) in [(f["symbol"], f["emitted"]) for f in methods["forced"]]
+        @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu5Gauge5twiceEv"] ==
+              ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
+        @test [String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"] ==
+              ["declared in its header with no body there, and defined nowhere the library loads from"]
+        @test ("Hidden", true) in [(f["class"], f["emitted"]) for f in ctors["forced"]]
+        @test !occursin("did not build with RepliBuild's forced unit", log)
+        wrapper = RepliBuild.wrap(toml)
+        code = """
+            const M = include($(repr(wrapper)))
+            g = Libc.malloc(M.struct_size(:Gauge)); M.gu_Gauge_Gauge(g, 4)
+            h = Libc.malloc(M.struct_size(:Hidden)); M.gu_Hidden_Hidden(h, 6)
+            println("PROBE alone: ", (M.gu_Gauge_read(g), M.gu_Hidden_value(h), isdefined(M, :gu_Gauge_twice)) == (4, 6, false) ? "PASS" : "FAIL")
+            println("PROBE_DONE")
+            """
+        r = run_isolated(`-e $code`; timeout = 600)
+        v = probe_verdicts(r.output)
+        r.ok || println(stderr, r.output)
+        @test get(v, "alone", "no PROBE line") == "PASS"
+    end
 end
 end # ninja
 end # requires
