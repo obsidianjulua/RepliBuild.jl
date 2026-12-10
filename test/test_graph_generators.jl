@@ -326,6 +326,61 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         @test occursin("never.h", msg)
     end
 
+    @testset "a custom target's own name is no file: walked, never expected to exist" begin
+        # add_custom_target(hdrs DEPENDS gen.h): CMake lists CMakeFiles/hdrs and
+        # CMakeFiles/hdrs.rule among its sources, marked generated; ninja has
+        # the name as a phony over what the target depends on. LLVM's
+        # clang-tablegen-targets is a phony with ORDER-ONLY inputs alone.
+        hdrs = tgt("hdrs", :utility;
+                   sources = [src(bp("CMakeFiles/hdrs"); gen = true, group = 0),
+                              src(bp("CMakeFiles/hdrs.rule"); gen = true, group = 0),
+                              src(bp("gen.h.rule"); gen = true, group = 0)])
+        tabs = tgt("tabs", :utility; deps = ["hdrs"],
+                   sources = [src(bp("sub/CMakeFiles/tabs"); gen = true, group = 0),
+                              src(bp("sub/CMakeFiles/tabs.rule"); gen = true, group = 0)])
+        ninja = FakeNinja([custom(["gen.h"], "cmake -E copy $(sp("gen.h.in")) $(bp("gen.h"))"; ex = [sp("gen.h.in")]),
+                           (["CMakeFiles/hdrs"], E("phony"; ex = ["gen.h"]), ""),
+                           (["sub/CMakeFiles/tabs"], E("phony"; oo = ["CMakeFiles/hdrs"]), "")])
+        g = graph(hdrs, tabs)
+        @test GG.symbolic_sources(g) == Set([bp("CMakeFiles/hdrs"), bp("sub/CMakeFiles/tabs")] .|> (Sys.iswindows() ? lowercase : identity))
+        plan = GG.plan_generators(g, ninja)
+        @test plan.requested == [bp("CMakeFiles/hdrs"), bp("gen.h"), bp("sub/CMakeFiles/tabs")]
+        @test isempty(plan.unwritten) && isempty(plan.existing) && isempty(plan.needs)
+        @test [basename(only(s.outputs)) for s in plan.steps] == ["gen.h"]
+        # the same name in a library's sources is a file like any other
+        lib = tgt("tabs", :shared; sources = [src(bp("sub/CMakeFiles/tabs"); gen = true, group = 0)])
+        @test isempty(GG.symbolic_sources(graph(lib)))
+        @test GG.plan_generators(graph(lib), ninja).unwritten == [bp("sub/CMakeFiles/tabs")]
+    end
+
+    @testset "a name the project's build ran and wrote no file for is declared, not looked for" begin
+        # add_custom_target(stamp COMMAND …): ninja's edge "writes" CMakeFiles/stamp
+        # and no file appears. A dictionary step DEPENDS on it (ROOT's gitinfotxt).
+        # The tool is built from it too, so the project's build runs it.
+        tool = tgt("tool", :executable; sources = [src(sp("tool.c"))], artifacts = [bp("tool.exe")])
+        stamp = tgt("stamp", :utility; sources = [src(bp("CMakeFiles/stamp"); gen = true, group = 0)])
+        lib = tgt("lib", :shared; deps = ["tool", "stamp"], artifacts = [bp("liblib.dll")],
+                  sources = [src(sp("lib.c")), src(bp("dict.c"); gen = true)])
+        ninja = FakeNinja([
+            custom(["CMakeFiles/stamp"], "cmake -P $(sp("stamp.cmake"))"),
+            (["CMakeFiles/tool.dir/tool.c.obj"],
+             E("C_COMPILER__tool_unscanned_"; ex = [sp("tool.c")], oo = ["CMakeFiles/stamp"]), "cc -c"),
+            (["tool.exe"], E("C_EXECUTABLE_LINKER__tool_"; ex = ["CMakeFiles/tool.dir/tool.c.obj"]), "ld"),
+            custom(["dict.c"], "$(bp("tool.exe")) -o dict.c"; ex = [sp("lib.h"), "CMakeFiles/stamp"], oo = ["tool.exe"]),
+        ])
+        plan = GG.plan_generators(graph(tool, stamp, lib), ninja)
+        @test [basename(only(s.outputs)) for s in plan.project] == ["stamp"]
+        @test [basename(only(s.outputs)) for s in GG.narrowed_steps(plan)] == ["dict.c"]
+        # with the name declared, the step that lists it has something to list
+        m = GG.generator_manifest(plan; names = [bp("CMakeFiles/stamp")])
+        blines = filter(startswith("build "), split(m, '\n'))
+        @test blines[1] == "build CMakeFiles/stamp: phony"
+        @test occursin("CMakeFiles/stamp", blines[2]) && startswith(blines[2], "build dict.c: step ")
+        # a name no step here lists, or one a step here writes, is not declared
+        @test !occursin(": phony", GG.generator_manifest(plan; names = [bp("CMakeFiles/other"), bp("dict.c")]))
+        @test !occursin(": phony", GG.generator_manifest(plan))
+    end
+
     @testset "steps are told apart by their commands, not their inputs" begin
         # Two commands of one target with no DEPENDS read the same inputs (only
         # the target's order-only ones). One of them writes two files.

@@ -71,10 +71,18 @@ if(GG_BREAK_TOOL)
   target_compile_definitions(gg_dictgen PRIVATE GG_BREAK=1)
 endif()
 
+# A custom target with a COMMAND of its own: ninja's edge "writes"
+# CMakeFiles/gg_stamp, and no such file ever appears (ROOT's gitinfotxt). Both
+# dictionaries DEPEND on it; the project's build runs it on the way to libgg_da.
+add_custom_target(gg_stamp
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/dict
+  COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/dict/stamp.txt
+  VERBATIM)
+
 add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dict/da_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod
   COMMAND gg_dictgen da 3 ${CMAKE_CURRENT_BINARY_DIR}/dict/da_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod
-  DEPENDS gg_dictgen da.c
+  DEPENDS gg_dictgen da.c gg_stamp
   VERBATIM)
 add_library(gg_da SHARED da.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da_dict.c)
 
@@ -82,7 +90,7 @@ add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dict/db_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/db.mod
   COMMAND gg_dictgen db 4 ${CMAKE_CURRENT_BINARY_DIR}/dict/db_dict.c ${CMAKE_CURRENT_BINARY_DIR}/dict/db.mod
           ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod
-  DEPENDS gg_dictgen db.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod gg_da
+  DEPENDS gg_dictgen db.c ${CMAKE_CURRENT_BINARY_DIR}/dict/da.mod gg_da gg_stamp
   VERBATIM)
 add_library(gg_db SHARED db.c ${CMAKE_CURRENT_BINARY_DIR}/dict/db_dict.c)
 target_link_libraries(gg_db PRIVATE gg_da)

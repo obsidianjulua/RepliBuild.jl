@@ -74,7 +74,7 @@ import ..Tools
 
 export NinjaEdge, GeneratorStep, NeededTarget, GeneratorPlan, GeneratorRun,
        GeneratorNeedsCompile, GeneratedSourceUnwritten, GeneratorStepFailed,
-       GeneratorNeedFailed, project_needs,
+       GeneratorNeedFailed, project_needs, symbolic_sources,
        requested_sources, plan_generators, generator_manifest, run_generators
 
 # ============================================================================
@@ -360,12 +360,46 @@ function requested_sources(g::TargetGraph)::Vector{String}
     out = String[]
     for t in topological_order(g), s in t.sources
         s.generated || continue
-        p = _posix(normpath(_posix(s.path)))
-        (s.group == 0 && endswith(p, ".rule")) && (p = p[1:end-ncodeunits(".rule")])
+        p = _requested_path(s)
         _key(p) in objects && continue
         _key(p) in seen && continue
         push!(seen, _key(p))
         push!(out, p)
+    end
+    return out
+end
+
+# The path a generated source is requested under (`requested_sources`).
+function _requested_path(s::GraphSource)::String
+    p = _posix(normpath(_posix(s.path)))
+    (s.group == 0 && endswith(p, ".rule")) && (p = p[1:end-ncodeunits(".rule")])
+    return p
+end
+
+"""
+    symbolic_sources(g) -> Set{String}
+
+The requested paths that are names and not files, as keys (`_key`): a custom
+target's own name, `<its build directory>/CMakeFiles/<target>`, which CMake
+lists among the target's sources (marked generated, with and without `.rule`)
+and never writes. To ninja it is an alias for what the target depends on, or
+the output of the target's own COMMAND, which runs every time because that
+file never appears.
+
+It is still requested, so that what it stands for is walked and run. It is
+never expected to exist: ROOT's graph has 561 such targets
+(`clang-tablegen-targets`, `move_headers`), and a build that waited for
+`CMakeFiles/clang-tablegen-targets` to appear refused every ROOT library.
+"""
+function symbolic_sources(g::TargetGraph)::Set{String}
+    out = Set{String}()
+    for t in g.targets
+        t.kind == :utility || continue
+        for s in t.sources
+            s.generated || continue
+            p = _requested_path(s)
+            (basename(p) == t.name && basename(dirname(p)) == "CMakeFiles") && push!(out, _key(p))
+        end
     end
     return out
 end
@@ -755,6 +789,7 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
     root_steps = Dict{String,Set{Int}}()
     existing = String[]
     unwritten = String[]
+    symbolic = symbolic_sources(g)
     for p in requested
         s = get!(root_steps, p, Set{Int}())
         node = get(spelled, _key(p), nothing)
@@ -775,7 +810,8 @@ function plan_generators(g::TargetGraph, src::NinjaSource)::GeneratorPlan
                 classify!(0, x, :need, Set{Tuple{String,Symbol}}(), p)
             end
         end
-        isempty(s) && !built && push!(isfile(p) ? existing : unwritten, p)
+        # A custom target's own name is no file: nothing is expected to write it.
+        isempty(s) && !built && !(_key(p) in symbolic) && push!(isfile(p) ? existing : unwritten, p)
     end
 
     # The requested files each step serves: through the steps it needs.
@@ -958,8 +994,14 @@ order-only inputs, the outputs of the steps cmake orders it after and the
 project's artifacts it runs or names. A file the project's own build makes
 (a need, or the output of one of its own steps) has no edge here: it is there
 by the time this runs, or ninja says it is missing.
+
+`names` are outputs of the project's own steps that are no files: a custom
+target's own name, which its COMMAND "writes" and never creates (ROOT's
+`CMakeFiles/gitinfotxt`, which a dictionary step lists). The project's build
+has run that command; here the name is declared with a `phony` edge, ninja's
+way of saying a file may be missing, where a step lists it.
 """
-function generator_manifest(plan::GeneratorPlan)::String
+function generator_manifest(plan::GeneratorPlan; names::Vector{String} = String[])::String
     bd = plan.build_dir
     sp(p) = _escape_path(_spell(p, bd))
     io = IOBuffer()
@@ -974,7 +1016,17 @@ function generator_manifest(plan::GeneratorPlan)::String
     println(io, "rule step")
     println(io, "  command = \$cmd")
     println(io, "  description = \$desc")
-    for s in narrowed_steps(plan)
+    steps = narrowed_steps(plan)
+    # A name the project's build ran and wrote no file for (`names`), which a
+    # step here lists: declared, so that ninja does not look for the file.
+    listed = Set{String}(_key(x) for s in steps for x in Iterators.flatten((s.inputs, s.after)))
+    made_here = Set{String}(_key(o) for s in steps for o in s.outputs)
+    for n in unique(names)
+        (_key(n) in listed && !(_key(n) in made_here)) || continue
+        println(io)
+        println(io, "build ", sp(n), ": phony")
+    end
+    for s in steps
         println(io)
         print(io, "build ", join(map(sp, s.outputs), ' '), ": step")
         isempty(s.inputs) || print(io, ' ', join(map(sp, s.inputs), ' '))
@@ -1085,8 +1137,9 @@ function run_generators(g::TargetGraph; jobs::Int = Sys.CPU_THREADS,
         end
     end
 
+    symbolic = symbolic_sources(g)
     check() = begin
-        absent = filter(!isfile, plan.requested)
+        absent = filter(p -> !isfile(p) && !(_key(p) in symbolic), plan.requested)
         isempty(absent) ||
             error("GraphGenerators: the generator steps of $build_dir ran, and these generated ",
                   "sources still do not exist: ", join(absent, ", "))
@@ -1099,7 +1152,9 @@ function run_generators(g::TargetGraph; jobs::Int = Sys.CPU_THREADS,
     dir = build_dir * "/" * MANIFEST_DIR
     mkpath(dir)
     manifest = dir * "/" * MANIFEST_FILE
-    write(manifest, generator_manifest(plan))
+    # What the project's own steps ran and left no file for is a name.
+    names = String[o for s in plan.project for o in s.outputs if !ispath(o)]
+    write(manifest, generator_manifest(plan; names))
     # A fresh log makes every step dirty, so every step runs (module header).
     log = dir * "/.ninja_log"
     rm(log; force = true)

@@ -155,12 +155,18 @@ else
         # it), whose own generated header is therefore asked for too.
         g = RepliBuild.GraphMode.generator_graph(full, ["gg_db"])
         r = GGL.run_generators(g; use_llvm_env = false)
-        @test r.plan.requested == [d("dict/gg_dictcfg.h"), d("dict/da_dict.c"), d("dict/db_dict.c")]
+        # (gg_stamp is a custom target the dictionaries DEPEND on: its own name
+        # is requested, and is no file)
+        @test r.plan.requested == [d("dict/gg_dictcfg.h"), d("CMakeFiles/gg_stamp"), d("dict/da_dict.c"), d("dict/db_dict.c")]
+        @test !ispath(d("CMakeFiles/gg_stamp")) && isfile(d("dict/stamp.txt"))
         @test sort([n.target for n in r.made]) == ["gg_da", "gg_dictgen"]
         @test all(n -> n.why === :input, r.made)       # DEPENDS names both
         # The header the tool is compiled against and gg_da's dictionary are run
         # by the project's build: the tool and libgg_da are built from them.
-        @test [basename(first(s.outputs)) for s in r.plan.project] == ["gg_dictcfg.h", "da_dict.c"]
+        # So is gg_stamp's command. The narrowed step is ordered after that
+        # name, which no file stands for: the manifest declares it.
+        @test [basename(first(s.outputs)) for s in r.plan.project] == ["gg_dictcfg.h", "gg_stamp", "da_dict.c"]
+        @test occursin("build CMakeFiles/gg_stamp: phony", read(r.manifest, String))
         @test [basename(first(s.outputs)) for s in r.ran] == ["db_dict.c"]
         # 10 (the header the tool is compiled against) + 3; and 10 + 4 + 13 read from da.mod
         @test strip(read(d("dict/da_dict.c"), String)) == "int da_dict(void) { return 13; }"
@@ -176,7 +182,10 @@ else
         stamps = (mtime(d("dict/da_dict.c")), mtime(only(filter(f -> occursin(r"libgg_da\.(so|dll)$", f), built) .|> d)))
         r2 = GGL.run_generators(g; use_llvm_env = false)
         @test (mtime(d("dict/da_dict.c")), mtime(only(filter(f -> occursin(r"libgg_da\.(so|dll)$", f), built) .|> d))) == stamps
-        @test occursin("no work to do", r2.project_output)
+        # the custom target's own command runs every time (its "output" never
+        # appears), and nothing is compiled or linked for it
+        @test !occursin("Building", r2.project_output) && !occursin("Linking", r2.project_output)
+        @test !occursin("Generating", r2.project_output)
         @test [basename(first(s.outputs)) for s in r2.ran] == ["db_dict.c"]
         @test _gg_built(dbld) == built
     end
