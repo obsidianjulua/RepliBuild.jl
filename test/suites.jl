@@ -216,6 +216,7 @@ const TESTS = TestFile[
     T("test_emission_determinism.jl", :unit, [:dwarf, :c, :cpp]),
     T("test_function_pointer_types.jl", :unit, [:c, :cpp]),
     T("test_conflicted_names.jl", :unit, [:dwarf, :c, :cpp]),
+    T("test_scoped_names.jl", :unit, [:dwarf, :cpp]),
     T("test_build_graph.jl", :unit, [:graph]),
     T("test_cmake_graph.jl", :unit, [:graph]),
     T("test_graph_build.jl", :unit, [:graph]),

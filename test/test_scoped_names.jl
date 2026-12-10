@@ -1,0 +1,263 @@
+#!/usr/bin/env julia
+# Types that share a bare name in different scopes get their scoped names
+# (2026-12-10). Synthetic DWARF, text output, no toolchain.
+#
+# DWARF names a type by its bare name, and the build keyed every type by it:
+# two `Context`s nested in two classes were one entry, the definition
+# `_canonical_definition` kept, marked `conflict`. `Compiler._scope_shared_names!`
+# renames every record and enum whose bare name is defined differently in two
+# known scopes to `<scope>::<name>` before anything reads a name. What one
+# Julia type standing for them would have to be decides "differently"
+# (`_die_shape`: members' names, places and TYPES, bases, an enum's integer type
+# and enumerators), to a fixed point, so a record holding a split type is split
+# too. What is left: two shapes in ONE scope (C's two `struct state`s), a type
+# whose scope is not known, and the toolchain's types. The entry the old rule
+# kept carries `legacy_name`, which the wrapper binds the bare name to
+# (`Wrapper._shared_name_aliases`).
+#
+# The live twin is test_scoped_names_live.jl.
+#
+# Negative check: make `_scope_shared_names!` return an empty Dict at once; the
+# split testsets fail, the "left alone" ones pass.
+
+using Test
+using RepliBuild
+
+const _SN_C = RepliBuild.Compiler
+const _SN_W = RepliBuild.Wrapper
+
+# ── A tiny DIE tree writer in GNU readelf's format ───────────────────────────
+#
+# A node is `(tag, attrs, children)`; `attrs` are `name => value` pairs, a
+# value `Symbol` refers to the node of that id (`:id => :x` names a node).
+# Offsets are assigned in a first pass, so references may point forward.
+
+N(tag, attrs...; kids = Any[]) = (tag, Any[attrs...], Any[kids...])
+
+function _sn_dump(units)
+    offs = Dict{Symbol,Int}()
+    next = Ref(0x100)
+    function assign(n)
+        (tag, attrs, kids) = n
+        o = next[]
+        next[] += 0x10
+        for (k, v) in attrs
+            k === :id && (offs[v] = o)
+        end
+        foreach(assign, kids)
+        next[] += 0x10                               # the null DIE closing the children
+    end
+    foreach(u -> foreach(assign, u), units)
+    io = IOBuffer()
+    println(io, "Contents of the .debug_info section:\n")
+    next[] = 0x100
+    function render(n, depth)
+        (tag, attrs, kids) = n
+        o = next[]
+        next[] += 0x10
+        println(io, " <$depth><$(string(o; base = 16))>: Abbrev Number: 1 (DW_TAG_$tag)")
+        a = o + 1
+        for (k, v) in attrs
+            k === :id && continue
+            val = v isa Symbol ? "<0x$(string(offs[v]; base = 16))>" :
+                  k === :name ? "(indirect string, offset: 0x0): $v" : string(v)
+            println(io, "    <$(string(a; base = 16))>   DW_AT_$(rpad(String(k), 16)): $val")
+            a += 1
+        end
+        for kid in kids
+            render(kid, depth + 1)
+        end
+        println(io, " <$(depth + 1)><$(string(next[]; base = 16))>: Abbrev Number: 0")
+        next[] += 0x10
+    end
+    for (i, u) in enumerate(units)
+        println(io, "  Compilation Unit @ offset 0x$(string(i * 0x10000; base = 16)):")
+        println(io, " <0><$(string(i * 0x10000; base = 16))>: Abbrev Number: 1 (DW_TAG_compile_unit)")
+        println(io, "    <1>   DW_AT_producer    : (indirect string, offset: 0x0): clang version 23.1.3")
+        println(io, "    <2>   DW_AT_language    : 33\t(C++14)")
+        println(io, "    <3>   DW_AT_name        : (indirect string, offset: 0x0): u$i.cpp")
+        foreach(n -> render(n, 1), u)
+    end
+    return String(take!(io))
+end
+
+base(id, name, size) = N("base_type", :id => id, :name => name, :byte_size => size,
+                         :encoding => name == "float" ? "4\t(float)" : "5\t(signed)")
+mem(name, type, off) = N("member", :name => name, :type => type, :data_member_location => off)
+rec(id, name, size, members...; tag = "structure_type", file = nothing) =
+    N(tag, :id => id, :name => name, :byte_size => size,
+      (file === nothing ? () : (:decl_file => file,))...; kids = Any[members...])
+ns(name, kids...) = N("namespace", :name => name; kids = Any[kids...])
+enm(id, name, under, pairs...) =
+    N("enumeration_type", :id => id, :type => under, :name => name, :byte_size => 4;
+      kids = Any[N("enumerator", :name => n, :const_value => v) for (n, v) in pairs])
+fn(name, mangled, ret, params...) =
+    N("subprogram", :low_pc => "0x1000", :high_pc => "0x10", :linkage_name => "(indirect string, offset: 0x0): $mangled",
+      :name => name, :type => ret, :external => 1;
+      kids = Any[N("formal_parameter", :name => "p$i", :type => t) for (i, t) in enumerate(params)])
+
+parse_units(units...; file_tables = Vector{Dict{Int,String}}()) =
+    _SN_C.parse_dwarf_dump(_sn_dump(collect(units)); file_tables)
+
+@testset "types that share a bare name get their scoped names" begin
+
+    @testset "two namespaces, two layouts: two entries" begin
+        u1 = Any[base(:int, "int", 4), base(:dbl, "double", 8),
+                 ns("alpha", rec(:ai, "impl", 8, mem("n_layer", :int, 0), mem("n_head", :int, 4))),
+                 fn("take_a", "_Z6take_aN5alpha4implE", :int, :ai)]
+        u2 = Any[base(:int2, "int", 4), base(:dbl2, "double", 8),
+                 ns("beta", rec(:bi, "impl", 16, mem("scores", :dbl2, 0), mem("n_vocab", :int2, 8))),
+                 fn("take_b", "_Z6take_bN4beta4implE", :dbl2, :bi)]
+        rt, sd, _, _, ra = parse_units(u1, u2)
+        @test haskey(sd, "alpha::impl") && haskey(sd, "beta::impl") && !haskey(sd, "impl")
+        @test !haskey(sd["alpha::impl"], "conflict") && !haskey(sd["beta::impl"], "conflict")
+        @test sd["alpha::impl"]["bare_name"] == "impl"
+        @test sd["alpha::impl"]["scope"] == ""                  # scope and name spell the type joined
+        # The parameter is spelled by the scoped name, so it reaches its own layout.
+        @test rt["_Z6take_bN4beta4implE"]["parameters"][1]["c_type"] == "beta::impl"
+        @test haskey(ra, "beta::impl")
+        # The old rule kept the definition whose text sorts first: 16 bytes ("0x10" < "0x8").
+        @test get(sd["beta::impl"], "legacy_name", nothing) == "impl"
+        @test !haskey(sd["alpha::impl"], "legacy_name")
+    end
+
+    @testset "only a member's type differs, and the records holding them" begin
+        u1 = Any[base(:int, "int", 4),
+                 ns("ints", rec(:ic, "Cell", 4, mem("v", :int, 0)),
+                            rec(:ir, "Row", 8, mem("c", :ic, 0), mem("n", :int, 4)))]
+        u2 = Any[base(:int2, "int", 4), base(:flt, "float", 4),
+                 ns("reals", rec(:rc, "Cell", 4, mem("v", :flt, 0)),
+                             rec(:rr, "Row", 8, mem("c", :rc, 0), mem("n", :int2, 4)))]
+        _, sd, _, _, _ = parse_units(u1, u2)
+        for k in ("ints::Cell", "reals::Cell", "ints::Row", "reals::Row")
+            @test (k, haskey(sd, k)) == (k, true)
+        end
+        @test [m["c_type"] for m in sd["reals::Row"]["members"]] == ["reals::Cell", "int"]
+        # Before, the two `Cell`s were one type with one member type (no
+        # conflict: the layouts agree), and an `int` crossed where a `float` was read.
+        @test !haskey(sd, "Cell") && !haskey(sd, "Row")
+        # The old `Row` held the old `Cell`: the aliases agree (`_legacy_picks`).
+        legacy = Dict(String(v["legacy_name"]) => k for (k, v) in sd if haskey(v, "legacy_name"))
+        cell = legacy["Cell"]
+        @test legacy["Row"] == (cell == "ints::Cell" ? "ints::Row" : "reals::Row")
+    end
+
+    @testset "one shape in two scopes is one type" begin
+        u1 = Any[base(:int, "int", 4), ns("v1", rec(:p1, "Point", 8, mem("x", :int, 0), mem("y", :int, 4)))]
+        u2 = Any[base(:int2, "int", 4), ns("v2", rec(:p2, "Point", 8, mem("x", :int2, 0), mem("y", :int2, 4)))]
+        _, sd, _, _, _ = parse_units(u1, u2)
+        @test haskey(sd, "Point") && !haskey(sd["Point"], "conflict") && !haskey(sd["Point"], "bare_name")
+        @test !haskey(sd, "v1::Point")
+    end
+
+    @testset "the global one keeps the bare name" begin
+        u1 = Any[base(:int, "int", 4), rec(:g, "Node", 4, mem("v", :int, 0))]
+        u2 = Any[base(:dbl, "double", 8), ns("tree", rec(:t, "Node", 8, mem("w", :dbl, 0)))]
+        _, sd, _, _, _ = parse_units(u1, u2)
+        @test haskey(sd, "Node") && haskey(sd, "tree::Node")
+        @test !haskey(sd["Node"], "conflict") && !haskey(sd["Node"], "bare_name")
+        @test sd["Node"]["byte_size"] in ("0x4", "4", 4)
+    end
+
+    @testset "class-nested types and enums, a declaration among them" begin
+        u1 = Any[base(:int, "int", 4), base(:uint, "unsigned int", 4), base(:b, "bool", 1),
+                 ns("sn", rec(:dir, "Directory", 4, mem("id", :int, 0),
+                              rec(:dc, "Context", 16, mem("dir", :dirp, 0), mem("active", :b, 8)),
+                              enm(:ds, "Status", :uint, "kOpen" => 1, "kClosed" => 2);
+                              tag = "class_type"),
+                          rec(:pad, "Pad", 4, mem("n", :int, 0),
+                              rec(:pc, "Context", 8, mem("fInteractive", :b, 0)),
+                              enm(:ps, "Status", :uint, "kDrawn" => 16, "kHidden" => 32);
+                              tag = "class_type"),
+                          N("class_type", :name => "Context", :declaration => 1)),   # sn::Context, declared
+                 N("pointer_type", :id => :dirp, :type => :dir),
+                 fn("status_code", "_ZN2sn11status_codeENS_9Directory6StatusE", :int, :ds)]
+        rt, sd, _, _, _ = parse_units(u1)
+        for k in ("sn::Directory::Context", "sn::Pad::Context", "__enum__sn::Directory::Status",
+                  "__enum__sn::Pad::Status")
+            @test (k, haskey(sd, k) && !haskey(sd[k], "conflict")) == (k, true)
+        end
+        # Every enumerator of both, where one enum's were bound nowhere before.
+        @test [e["name"] for e in sd["__enum__sn::Directory::Status"]["enumerators"]] == ["kOpen", "kClosed"]
+        @test [e["name"] for e in sd["__enum__sn::Pad::Status"]["enumerators"]] == ["kDrawn", "kHidden"]
+        @test rt["_ZN2sn11status_codeENS_9Directory6StatusE"]["parameters"][1]["c_type"] == "sn::Directory::Status"
+        # The classes holding them keep their names: each is one type.
+        @test haskey(sd, "Directory") && sd["Directory"]["scope"] == "sn"
+    end
+
+    @testset "a split type inside a split type" begin
+        u1 = Any[base(:int, "int", 4),
+                 ns("a", rec(:ax, "X", 4, mem("v", :int, 0), rec(:axy, "Y", 4, mem("y", :int, 0))))]
+        u2 = Any[base(:dbl, "double", 8),
+                 ns("b", rec(:bx, "X", 8, mem("w", :dbl, 0), rec(:bxy, "Y", 8, mem("z", :dbl, 0))))]
+        _, sd, _, _, _ = parse_units(u1, u2)
+        @test haskey(sd, "a::X::Y") && haskey(sd, "b::X::Y")      # the scope reads X's own name
+        @test haskey(sd, "a::X") && haskey(sd, "b::X")
+    end
+
+    @testset "left as one conflicted entry" begin
+        # One scope, two shapes: two units' anonymous namespaces, as two C files' `struct state`.
+        u1 = Any[base(:int, "int", 4), N("namespace"; kids = Any[rec(:s1, "state", 8, mem("a", :int, 0), mem("b", :int, 4))])]
+        u2 = Any[base(:dbl, "double", 8), N("namespace"; kids = Any[rec(:s2, "state", 8, mem("v", :dbl, 0))])]
+        _, sd, _, _, _ = parse_units(u1, u2)
+        @test sd["state"]["conflict"] == true && sd["state"]["scope"] == "(anonymous namespace)"
+        @test !haskey(sd, "(anonymous namespace)::state")
+
+        # Scope not known: a class local to a function keeps its name.
+        u3 = Any[base(:int, "int", 4), ns("a", rec(:la, "Local", 4, mem("v", :int, 0))),
+                 N("subprogram", :name => "f", :low_pc => "0x2000", :high_pc => "0x10";
+                   kids = Any[rec(:lf, "Local", 8, mem("v", :int, 0), mem("w", :int, 4))])]
+        u4 = Any[base(:int2, "int", 4), ns("b", rec(:lb, "Local", 12, mem("q", :int2, 0)))]
+        _, sd2, _, _, _ = parse_units(u3, u4)
+        @test haskey(sd2, "a::Local") && haskey(sd2, "b::Local")
+        @test haskey(sd2, "Local") && !haskey(sd2["Local"], "bare_name")
+
+        # The toolchain's types are not the library's to split.
+        sys = Dict(1 => "/usr/include/c++/15/bits/stl_vector.h")
+        u5 = Any[base(:int, "int", 4), ns("std", rec(:v1, "_Vector_impl", 8, mem("p", :int, 0); file = 1))]
+        u6 = Any[base(:dbl, "double", 8), ns("other", rec(:v2, "_Vector_impl", 16, mem("q", :dbl, 0); file = 1))]
+        _, sd3, _, _, _ = parse_units(u5, u6; file_tables = [sys, sys])
+        @test !haskey(sd3, "std::_Vector_impl") && !haskey(sd3, "other::_Vector_impl")
+    end
+
+    @testset "_unscope_rewriter" begin
+        shared = Dict(("record", "impl") => ["alpha::impl", "beta::impl"],
+                      ("record", "Y") => ["a::X::Y"])
+        (re, bare_of) = _SN_C._unscope_rewriter(shared)
+        f(t) = replace(t, re => m -> bare_of[m])
+        @test f("Ptr{alpha::impl}, beta::impl*") == "Ptr{impl}, impl*"
+        @test f("xalpha::impl, alpha::impl2, z::alpha::impl") == "xalpha::impl, alpha::impl2, z::alpha::impl"
+        @test f("a::X::Y") == "Y"
+    end
+end
+
+@testset "the old names, in the wrapper" begin
+    sd = Dict{String,Any}(
+        "sn::Pad::Context" => Dict{String,Any}("legacy_name" => "Context", "bare_name" => "Context"),
+        "sn::Directory::Context" => Dict{String,Any}("bare_name" => "Context"),
+        "__enum__sn::Pad::Status" => Dict{String,Any}("legacy_name" => "Status"),
+        "__enum__q::Tuple" => Dict{String,Any}("legacy_name" => "Tuple"),       # declared `c_Tuple` before too
+        "a::Taken" => Dict{String,Any}("legacy_name" => "Taken"),
+        "a::Gone" => Dict{String,Any}("legacy_name" => "Gone"))
+    emitted = Set(["sn_Pad_Context", "sn_Directory_Context", "sn_Pad_Status", "q_Tuple", "a_Taken"])
+    aliases = _SN_W._shared_name_aliases(sd, emitted, _SN_W._sanitize_cpp_type_name, Set(["Taken"]))
+    # The old name is the one the old wrapper declared: the sanitizer's reading
+    # of the bare name, as it was then.
+    @test aliases == ["Context" => "sn_Pad_Context", "Status" => "sn_Pad_Status", "c_Tuple" => "q_Tuple"]
+    @test occursin("\nconst Context = sn_Pad_Context\n", _SN_W._shared_name_alias_chunk(aliases))
+    @test _SN_W._shared_name_alias_chunk(Pair{String,String}[]) == ""
+
+    # An enumerator the kept enum bound under its own name, moved because the
+    # other enum of that name has it too.
+    chunks = Any[_SN_W._PendingEnum("sn_Pad_Mode", "", "Cuint", ["kEdit" => 4, "kNone" => 9]),
+                 _SN_W._PendingEnum("sn_Directory_Mode", "", "Cuint", ["kNone" => 0, "kRead" => 1])]
+    sd2 = Dict{String,Any}("__enum__sn::Pad::Mode" => Dict{String,Any}("legacy_name" => "Mode"),
+                           "__enum__sn::Directory::Mode" => Dict{String,Any}())
+    finals = Dict("sn_Pad_Mode" => ["kEdit", "sn_Pad_Mode_kNone"],
+                  "sn_Directory_Mode" => ["sn_Directory_Mode_kNone", "kRead"])
+    bound = Set(["kEdit", "sn_Pad_Mode_kNone", "sn_Directory_Mode_kNone", "kRead", "sn_Pad_Mode", "sn_Directory_Mode"])
+    @test _SN_W._shared_enumerator_aliases(sd2, chunks, finals, _SN_W._sanitize_cpp_type_name, bound) ==
+          ["kNone" => "sn_Pad_Mode_kNone"]
+    @test isempty(_SN_W._shared_enumerator_aliases(sd2, chunks, finals, _SN_W._sanitize_cpp_type_name,
+                                                   union(bound, ["kNone"])))
+end

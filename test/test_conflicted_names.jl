@@ -16,6 +16,11 @@
 # shared varargs path. An enum crosses as an integer of its width, so it traps
 # only when its definitions differ in width, which the parser now records as
 # `conflict_sizes`. Synthetic DWARF for two units, text output, no toolchain.
+#
+# Since 2026-12-10 types of one name in DIFFERENT scopes are told apart by
+# their scopes (`Compiler._scope_shared_names!`, test_scoped_names.jl). The
+# units here define theirs at global scope, one scope, which nothing tells
+# apart, as C's two `struct state`s: what this file covers is what is left.
 
 using Test
 using RepliBuild
@@ -459,7 +464,7 @@ end
             for f in trapped
                 b = body(f)
                 @test (f, occursin("Base.error(\"ABI Safety Trap: cannot call '$f'", b)) == (f, true)
-                @test (f, occursin("RepliBuild keys types by their bare DWARF name", b)) == (f, true)
+                @test (f, occursin("share their name and their scope", b)) == (f, true)
                 @test (f, occursin("ccall", b) || occursin("JITManager", b)) == (f, false)
                 @test _CN_W._is_trap_chunk("function $f()\n$b\nend")
                 checked += 1
