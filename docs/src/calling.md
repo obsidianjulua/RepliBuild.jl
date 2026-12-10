@@ -780,6 +780,120 @@ A library built by an earlier RepliBuild gets all of this on a rebuild, not on
 a re-wrap. Code that used the object a vector-returning function gave back now
 gets a `Vector`: use the `_held` name where you need the object.
 
+## std::array
+
+- A parameter declared `std::array<T, N>`, `const std::array<T, N>&` or
+  `std::array<T, N>&&` takes a Julia tuple of `N` elements, or a `Ref` of one.
+- A parameter declared `std::array<T, N>&`, which the function fills or
+  changes, takes a `Ref{NTuple{N, T}}`, and what the function wrote is in it
+  when the call returns.
+- A function returning `std::array<T, N>` or `const std::array<T, N>&`
+  returns the tuple.
+- A `std::vector` of them is a Julia vector of tuples, wherever a
+  [std::vector](@ref) is converted: taken, filled, and returned.
+
+No TOML entry is needed. `T` is a number, an enum, `bool`, a pointer, a struct
+of the library that is plain data, or another `std::array` of those:
+
+| C++ | Julia |
+|:----|:------|
+| `std::array<double, 2>` | `NTuple{2, Float64}` |
+| `std::array<int, 4>` | `NTuple{4, Int32}` |
+| `std::array<Pt, 2>` (a library struct) | `NTuple{2, Pt}` |
+| `std::array<std::array<double, 3>, 3>` | `NTuple{3, NTuple{3, Float64}}` |
+| `std::vector<std::array<double, 2>>` | `Vector{NTuple{2, Float64}}` |
+| `std::vector<std::vector<std::array<double, 2>>>` | `Vector{Vector{NTuple{2, Float64}}}` |
+
+```julia
+M.sa_sum2((1.0, 2.5))                    # 3.5    (double sum2(std::array<double, 2>))
+M.sa_sum2((1, 2))                        # 3.0: a tuple of Int is converted
+M.sa_isum4((1, 2, 3, 4))                 # 10     (long long isum4(const std::array<int, 4>&))
+M.sa_trace3(((1, 0, 0), (0, 2, 0), (0, 0, 3)))   # 6.0  (double trace3(const std::array<std::array<double, 3>, 3>&))
+M.sa_pts_sum((M.Pt(1, 2), M.Pt(3, 4)))   # 10.0   (double pts_sum(const std::array<Pt, 2>&))
+
+# A polygon: its outline, then a hole.
+polygon = [[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+           [(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)]]
+M.sa_rings_points(polygon)               # 8      (size_t rings_points(const std::vector<std::vector<std::array<double, 2>>>&))
+M.sa_square(2.0)                         # [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]
+                                         #        (std::vector<std::array<double, 2>> square(double))
+v = [(1.0, 2.0)]
+M.sa_vscale(v, 2.0)                      # void vscale(std::vector<std::array<double, 2>>&, double)
+v                                        # [(2.0, 4.0), (2.0, -2.0)]
+
+r = Ref{NTuple{4, Cint}}((0, 0, 0, 0))
+M.sa_fill4(r, 5)                         # void fill4(std::array<int, 4>&, int)
+r[]                                      # (5, 6, 7, 8)
+```
+
+- **The tuple is the array**: C++ reads its elements as they are, by value or
+  by reference, and nothing is built or destroyed.
+- **A tuple of other numbers is converted first**, element by element, as for
+  a vector: `(1, 2)` passes where `std::array<double, 2>` is taken. An element
+  that does not fit is an error before any C++ runs
+  (`M.sa_bytes_sum((1, 2, 3, 256))` is an `InexactError` for
+  `std::array<unsigned char, 4>`). A tuple of another length is refused.
+- **Where the function writes the array, pass a `Ref` of exactly its tuple
+  type**, `Ref{NTuple{4, Cint}}` for `std::array<int, 4>&`: the function
+  writes into it. A tuple, or a `Ref` of a tuple of other numbers, is an
+  `ArgumentError` that names the type to use.
+- An enum's elements are integers, going in and coming back, as in a vector;
+  an enum value passes too (`M.sa_colors_code((M.Red, M.Green, M.Blue))`).
+- **Two overloads that each take a tuple of as many elements**
+  (`int pick(const std::array<int, 2>&)` beside
+  `int pick(const std::array<double, 2>&)`) each take only their own element
+  type: `M.sa_pick(Cint.((1, 2)))` reaches the first and
+  `M.sa_pick((1.0, 2.0))` the second. `M.sa_pick((1, 2))`, a tuple of `Int`,
+  reaches neither and is a `MethodError`.
+
+### What comes back
+
+A function that returns a `std::array` returns its tuple, by value and by
+`const&` alike. Returned by `const&`, the tuple is a copy of the array the
+library keeps, made when you call:
+
+```julia
+o = M.sa_origin()                        # (1.5, 2.5)    (std::array<double, 2> origin())
+x, y = o                                 # x == 1.5, y == 2.5
+M.sa_pick(o)                             # 2: it goes back where the array is taken
+M.sa_basis(1)                            # (0.0, 1.0, 0.0)  (const std::array<double, 3>& basis(int))
+M.sa_identity3()[2][2]                   # 1.0
+```
+
+What such a function returned before stays reachable under a second name:
+`<name>_struct` for one returned by value gives the struct the wrapper has for
+the array, and `<name>_ptr` for one returned by `const&` gives the address of
+the library's own array. Neither is written where the library has a function
+of that name.
+
+```julia
+M.sa_origin_struct()                     # array_double_2UL((1.5, 2.5))
+M.sa_basis_ptr(1)                        # Ptr{array_double_3UL}(…)
+convert(NTuple{2, Float64}, M.sa_origin_struct())   # (1.5, 2.5)
+```
+
+The struct goes wherever the tuple is taken, a vector of them included, and a
+`Vector` of the struct passed to a function that rewrites it (a parameter
+declared `std::vector<std::array<T, N>>&`) gets back what the function wrote,
+as structs. Read
+it through `convert`, not through its one field: the field is named by the
+C++ standard library the library was built against, and that name differs
+between them. A struct member declared `std::array<T, N>` is that struct.
+
+### What is not a tuple
+
+- A pointer to a `std::array`, and an array of `long double` or of a class
+  that is not plain data. These are what they were.
+- A library compiled as C++11: from C++14 on, the build can tell an array of
+  `N` elements from a class that only looks like one, and only then converts
+  it. A class template of the library's own named `array` is asked the same
+  way: converted when it holds its elements and nothing else, and kept as its
+  struct when it holds more.
+
+`wrap` lists the array types it converts, and those it does not, with the
+reason. A library built by an earlier RepliBuild gets all of this on a
+rebuild, not on a re-wrap.
+
 ## Containers
 
 A function that reads a `std::vector` of plain data takes a Julia vector

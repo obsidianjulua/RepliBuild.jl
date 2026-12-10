@@ -6576,8 +6576,8 @@ function compile_project(config::RepliBuildConfig)
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             (cpp_files_o, oplan) = Own.generate(config, cpp_files, oplan)
             if length(cpp_files_o) > length(cpp_files)
-                println("  ownership: $(length(oplan["rows"])) type(s) returned or taken by value that C++ " *
-                        "will not copy bytewise: asking the compiler about each")
+                println("  ownership: $(count(r -> get(r, "fixed_only", false) != true, oplan["rows"])) type(s) " *
+                        "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
                 nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
                                     "no image exports or takes an allocator of its own: compiling a function that builds one")
@@ -6590,6 +6590,9 @@ function compile_project(config::RepliBuildConfig)
                 narr = count(r -> Own.row_kind(r) === :array, oplan["rows"])
                 narr > 0 && println("  ownership: $(narr) type(s) that may be an array (a std::vector): asking the compiler, ",
                                     "and compiling a function that builds one from elements and one that reads them")
+                nfix = count(r -> Own.states_fixed(r), oplan["rows"])
+                nfix > 0 && println("  ownership: $(nfix) type(s) that may be or hold a fixed array (a std::array): asking ",
+                                    "the compiler how many elements of what")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")

@@ -74,6 +74,13 @@
 # `arr_leaf`). A wrapper then takes a Julia vector there and returns one:
 # `RepliBuild.CxxArrays` is the Julia side.
 #
+# A type that may be a FIXED array (`FunctionGen.fixed_array_key`: a
+# `std::array`), taken or returned in those positions or as the element of
+# such an array, gets no function at all: the compiler states whether it is N
+# elements of one type in the object itself and nothing else (`fixed_facts`,
+# `fixed_leaf`, `FIXED_PREAMBLE`), and a wrapper then takes a Julia `NTuple`
+# there, whose bytes those are.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -115,11 +122,15 @@ row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "stri
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed` it is marked, else plain."
 row_kind(r) = get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
-              get(r, "array", false) == true ? :array : :plain
+              get(r, "array", false) == true ? :array :
+              get(r, "fixed", false) == true ? :fixed : :plain
+
+"Whether a row states what the compiler says about a fixed array (`FIXED_PREAMBLE`): its own type's (a `fixed` row), or its leaf's (an `array` row whose elements may be one, `leaf_fixed`)."
+states_fixed(r) = row_kind(r) === :fixed || (row_kind(r) === :array && get(r, "leaf_fixed", false) == true)
 
 """
 The convention a `function` row's two functions and its context follow
@@ -139,6 +150,14 @@ it in each row's facts and `RepliBuild.CxxArrays` serves the numbers it knows
 (`CxxArrays.SERVED`). Change any of those and this number changes with it.
 """
 const ARRAY_VERSION = 1
+
+"""
+What a fixed array's facts mean (`FIXED_PREAMBLE`): the codes' order and
+what a kind number says. The unit states it in each row's facts, and
+GeneratorCpp reads only the numbers it knows (`_fixed_described`). Change
+either and this number changes with it.
+"""
+const FIXED_VERSION = 1
 
 """
     string_keys(functions, record_abi) -> Vector{String}
@@ -395,7 +414,16 @@ in those positions, named the same ways with the reference left on (the row cuts
 `arr_of`), and marked `array`, with `array_key`, the name its answers are
 filed under; one nothing crosses by value is `array_only`: the row exists for
 its two functions alone (`checked!`). A `vector<…>` no declaration names is
-written `std::` and its DWARF name.
+written `std::` and its DWARF name. One whose spelling names an `array<…>` is
+also marked `leaf_fixed`: its row states what the compiler says about its
+leaf (`FIXED_PREAMBLE`).
+
+A type that may be a fixed array (`FunctionGen.fixed_array_key`: an `array<…>`
+in the same positions) has a key there the same way, marked `fixed`, with
+`fixed_key`, the name its answers are filed under, and `fixed_only` when
+nothing crosses it by value in the sense above (a `std::array` of plain data
+never does): the row exists for its facts alone. An `array<…>` no declaration
+names is written `std::` and its DWARF name.
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
     # A declared member's symbol => the record that declares it.
@@ -448,6 +476,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     fn_set = Set{String}()               # the keys that name a std::function, in any position
     view_set = Set{String}()             # the keys that may be a view of characters (a parameter's)
     arr_keys = Dict{String,String}()     # a key that may be an array => the name its answers are filed under
+    fixed_keys = Dict{String,String}()   # a key that may be a fixed array => the name its answers are filed under
     by_value = Set{String}()             # the keys some function crosses by value
     # The keys a signature read from the DWARF spells. One only a demangled
     # name spells (`parameters_source: inferred`) is that name's spelling of a
@@ -494,6 +523,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             if akey !== nothing && FG.array_position(ret_c) in (:value, :const_ref)
                 rkey === nothing && ((rkey, ret_c) = (akey, akey))
                 get!(arr_keys, rkey, akey)
+            end
+        end
+        # A fixed array returned by value or by `const&`, the same way.
+        let xkey = FG.fixed_array_key(ret_c)
+            if xkey !== nothing && FG.array_position(ret_c) in (:value, :const_ref)
+                rkey === nothing && ((rkey, ret_c) = (xkey, xkey))
+                get!(fixed_keys, rkey, xkey)
             end
         end
         if rkey !== nothing
@@ -546,6 +582,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     get!(arr_keys, pkey, akey)
                 end
             end
+            # A fixed array, by value or by any reference, the same way.
+            let xkey = FG.fixed_array_key(pc)
+                if xkey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref)
+                    pkey === nothing && ((pkey, pc) = (xkey, xkey))
+                    get!(fixed_keys, pkey, xkey)
+                end
+            end
             pkey === nothing && continue
             String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
@@ -580,9 +623,14 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             spelled = "std::" * key
             _spellable(spelled) && (named = (spelled, true))
         end
-        # A `vector<…>` taken by reference alone has none either.
+        # A `vector<…>` taken by reference alone has none either, and an
+        # `array<…>` nothing laid out has none.
         if named === nothing && haskey(arr_keys, key)
             spelled = startswith(key, "vector<") ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
+        if named === nothing && haskey(fixed_keys, key)
+            spelled = startswith(key, "array<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
         if named === nothing
@@ -638,6 +686,18 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # Named only as an array: with no by-value crossing the row
                 # exists for its two functions alone (`checked!`).
                 key in by_value || (w["array_only"] = true)
+                # Its elements may be a fixed array (`std::vector<std::array<
+                # double, 2>>`): the row also states what the compiler says
+                # about its leaf (`FIXED_PREAMBLE`). Nominated by the name, as
+                # the array itself is.
+                occursin(r"\barray<", key) && (w["leaf_fixed"] = true)
+            end
+            if haskey(fixed_keys, key)
+                w["fixed"] = true
+                w["fixed_key"] = fixed_keys[key]
+                # Named only as a fixed array: with no by-value crossing the
+                # row exists for its facts alone (`checked!`).
+                key in by_value || (w["fixed_only"] = true)
             end
             push!(candidates, w)
         end
@@ -1064,6 +1124,167 @@ template <unsigned long long N, class Leaf> void arr_leaf() {}
 """
 
 """
+The C++ a unit with a row that states what a FIXED array is (`states_fixed`:
+a `fixed` row, nominated by `FunctionGen.fixed_array_key`, or an `array` row
+whose elements may be one) adds after the other blocks, and only such a unit,
+so that every other unit's text is what it was. It compiles no function: a
+fixed array's bytes are its elements, and nothing about one is built, read or
+ended by anything but its bytes.
+
+A type is a fixed array by what it has, never by its name: a class that is
+trivially copyable, a const one hands out its elements (`data()` gives a
+pointer to objects, or else `[0]` a reference to one), a value of it the
+compiler makes at compile time has its first element at its own address and
+says how many it holds (`size()`), and its size and alignment are exactly that
+many elements' (`fixed_is`). So `std::span<T, N>` (its elements are elsewhere),
+`std::vector` (not trivially copyable), a class with one more member than it
+counts, a zero-length array, and a class the compiler cannot make or ask at
+compile time are not. Asked of `data()` where a value made at compile time
+answers it (C++17's `std::array`), else of `[0]` (C++14's); a unit compiled as
+C++11 can ask neither, and states no fixed array.
+
+`fixed_facts<n, version, fixed_codes<levels, N..., size, align, kind>>` states
+it in its name: how many levels of fixed arrays (`std::array<std::array<double,
+3>, 3>` is two; a type that is no fixed array has none), the count of each,
+then the last level's element (the LEAF): its size, alignment and kind (the
+kinds `ARRAY_PREAMBLE` numbers). `fixed_leaf<n, leaf>` states which type the
+leaf is. A `fixed` row states them of its own type (`RB_OWN_FIXED_ROW`), beside
+the three functions every row has; an `array` row with `leaf_fixed` states
+them of its leaf (`RB_OWN_ARRAY_FIXED_ROW`), beside its own five.
+"""
+const FIXED_PREAMBLE = raw"""
+// ── A fixed array: N elements of one type, in the object itself ────────────
+// (see OwnershipUnit.FIXED_PREAMBLE; convention 1)
+//
+// A type is a fixed array by what it has, never by its name: it is a class
+// that is trivially copyable, a const one hands out its elements (`data()`, or
+// else `[0]`), a value of it made at compile time has them at its own address
+// and says how many (`size()`), and its bytes are exactly that many elements
+// and nothing else. `fixed_facts<n, version, codes>` and `fixed_leaf<n, leaf>`
+// are instantiated so that their NAMES state what the compiler found.
+#include <cstddef>
+
+namespace replibuild_force {
+
+template <class...> struct fixed_void { typedef void type; };
+template <class T> T&& fixed_val();
+
+// What a const T hands out: a pointer from `data()`, or a reference from `[0]`.
+template <class T, class = void> struct fixed_by_data { enum : bool { has = false }; typedef void elem; };
+template <class T> struct fixed_by_data<T, typename fixed_void<decltype(fixed_val<const T&>().data())>::type> {
+    typedef typename std::remove_cv<decltype(fixed_val<const T&>().data())>::type ptr;
+    enum : bool { has = std::is_pointer<ptr>::value && std::is_object<typename std::remove_pointer<ptr>::type>::value };
+    typedef typename std::remove_cv<typename std::remove_pointer<ptr>::type>::type elem;
+};
+template <class T, class = void> struct fixed_by_index { enum : bool { has = false }; typedef void elem; };
+template <class T> struct fixed_by_index<T, typename fixed_void<decltype(fixed_val<const T&>()[0])>::type> {
+    typedef decltype(fixed_val<const T&>()[0]) ref;
+    enum : bool { has = std::is_lvalue_reference<ref>::value && std::is_object<typename std::remove_reference<ref>::type>::value };
+    typedef typename std::remove_cv<typename std::remove_reference<ref>::type>::type elem;
+};
+
+// Asked of a value the compiler makes itself: where its first element is, and
+// how many it says it holds. A type that cannot be made, or asked, at compile
+// time says nothing (a substitution failure), and is no fixed array.
+template <class T> constexpr bool fixed_first_by_data() {
+    T t{};
+    return static_cast<const void*>(static_cast<const T&>(t).data()) == static_cast<const void*>(&t);
+}
+template <class T> constexpr bool fixed_first_by_index() {
+    T t{};
+    return static_cast<const void*>(&static_cast<const T&>(t)[0]) == static_cast<const void*>(&t);
+}
+template <class T> constexpr std::size_t fixed_count() { return static_cast<std::size_t>(T{}.size()); }
+
+template <class T, bool Ask, class = void> struct fixed_first_data { enum : bool { value = false }; };
+template <class T> struct fixed_first_data<T, true, typename fixed_void<char[fixed_first_by_data<T>() ? 1 : 2]>::type> {
+    enum : bool { value = fixed_first_by_data<T>() };
+};
+template <class T, bool Ask, class = void> struct fixed_first_index { enum : bool { value = false }; };
+template <class T> struct fixed_first_index<T, true, typename fixed_void<char[fixed_first_by_index<T>() ? 1 : 2]>::type> {
+    enum : bool { value = fixed_first_by_index<T>() };
+};
+template <class T, bool Ask, class = void> struct fixed_size { enum : bool { known = false }; enum : std::size_t { value = 0 }; };
+template <class T> struct fixed_size<T, true, typename fixed_void<char[fixed_count<T>() + 1]>::type> {
+    enum : bool { known = true };
+    enum : std::size_t { value = fixed_count<T>() };
+};
+// Whether `count` elements of E are T's bytes and nothing else (no E: no).
+template <class T, class E, std::size_t N, bool = std::is_object<E>::value && N >= 1> struct fixed_fills {
+    enum : bool { value = false };
+};
+template <class T, class E, std::size_t N> struct fixed_fills<T, E, N, true> {
+    enum : bool { value = sizeof(T) == N * sizeof(E) && alignof(T) == alignof(E) };
+};
+
+template <class T, bool = std::is_class<T>::value && std::is_trivially_copyable<T>::value &&
+                          std::is_default_constructible<T>::value>
+struct fixed_is {
+    enum : bool { value = false };
+    enum : std::size_t { count = 0 };
+    typedef void elem;
+};
+template <class T> struct fixed_is<T, true> {
+    // By `data()` where a value made at compile time answers it (C++17's
+    // std::array), else by `[0]` (C++14's).
+    enum : bool { by_data = fixed_first_data<T, fixed_by_data<T>::has>::value,
+                  by_index = !by_data && fixed_first_index<T, fixed_by_index<T>::has>::value };
+    typedef typename std::conditional<by_data, typename fixed_by_data<T>::elem, typename fixed_by_index<T>::elem>::type elem;
+    enum : std::size_t { count = fixed_size<T, by_data || by_index>::value };
+    enum : bool { value = (by_data || by_index) && fixed_size<T, by_data || by_index>::known &&
+                          fixed_fills<T, elem, count>::value };
+};
+
+// An element's kind: 1 bool, 2 signed integer, 3 unsigned integer, 4 floating
+// point, 5 pointer, 8 enum (signed), 9 enum (unsigned), 12 class or union,
+// 13 plain char, 15 anything else.
+template <class E, bool = std::is_enum<E>::value> struct fixed_enum_signed { enum : bool { value = false }; };
+template <class E> struct fixed_enum_signed<E, true> {
+    enum : bool { value = std::is_signed<typename std::underlying_type<E>::type>::value };
+};
+template <class E> struct fixed_kind {
+    enum : unsigned long long { value =
+        std::is_same<E, bool>::value ? 1ull :
+        std::is_same<E, char>::value ? 13ull :
+        std::is_integral<E>::value ? (std::is_signed<E>::value ? 2ull : 3ull) :
+        std::is_floating_point<E>::value ? 4ull :
+        std::is_enum<E>::value ? (fixed_enum_signed<E>::value ? 8ull : 9ull) :
+        std::is_pointer<E>::value ? 5ull :
+        (std::is_class<E>::value || std::is_union<E>::value) ? 12ull : 15ull };
+};
+
+// The shape as numbers: how many levels of fixed arrays, the count of each,
+// then the last level's element (the LEAF): its size, alignment and kind. A
+// type that is no fixed array has no level.
+template <unsigned long long...> struct fixed_codes {};
+template <class T, bool = fixed_is<T>::value, unsigned long long... Ns> struct fixed_desc {
+    typedef fixed_codes<sizeof...(Ns), Ns..., sizeof(T), alignof(T), fixed_kind<T>::value> codes;
+    typedef T leaf;
+};
+template <class T, unsigned long long... Ns> struct fixed_desc<T, true, Ns...>
+    : fixed_desc<typename fixed_is<T>::elem, fixed_is<typename fixed_is<T>::elem>::value, Ns..., fixed_is<T>::count> {};
+template <bool B> struct fixed_desc<void, B> { typedef fixed_codes<0> codes; typedef void leaf; };
+
+// The type a row's line named, with a reference and cv cut.
+template <class T> struct fixed_of { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+
+template <unsigned long long N, unsigned long long Version, class Codes> void fixed_facts() {}
+template <unsigned long long N, class Leaf> void fixed_leaf() {}
+
+}  // namespace replibuild_force
+
+#define RB_OWN_FIXED_FACTS(n, ...) \
+    template void replibuild_force::fixed_facts<n, 1, replibuild_force::fixed_desc<__VA_ARGS__>::codes>(); \
+    template void replibuild_force::fixed_leaf<n, replibuild_force::fixed_desc<__VA_ARGS__>::leaf>();
+#define RB_OWN_FIXED_ROW(n, ...) \
+    RB_OWN_ROW(n, replibuild_force::fixed_of<__VA_ARGS__>::type) \
+    RB_OWN_FIXED_FACTS(n, replibuild_force::fixed_of<__VA_ARGS__>::type)
+#define RB_OWN_ARRAY_FIXED_ROW(n, ...) \
+    RB_OWN_ARRAY_ROW(n, __VA_ARGS__) \
+    RB_OWN_FIXED_FACTS(n, RB_OWN_ARR(__VA_ARGS__)::leaf)
+"""
+
+"""
 The C++ a unit with a `function` row (`FunctionGen.std_function_key`) adds
 after the preamble, and only such a unit: what makes a `std::function` from a
 Julia function, what calls one, and the row that compiles both beside the
@@ -1430,7 +1651,9 @@ per row, `RB_OWN_STRING_ROW` for a `string` row (after `STRING_PREAMBLE`,
 which only a unit with one has), `RB_OWN_FN_ROW` for a `function` row (after
 `FN_PREAMBLE`, likewise) and `RB_OWN_VIEW_ROW` for a `view` row (after
 `VIEW_PREAMBLE`, likewise) and `RB_OWN_ARRAY_ROW` for an `array` row (after
-`ARRAY_PREAMBLE`, likewise; `row_kind`). Every row is exactly one line, which
+`ARRAY_PREAMBLE`, likewise; `row_kind`), and `RB_OWN_FIXED_ROW` for a `fixed`
+row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
+array (after `FIXED_PREAMBLE`, likewise; `states_fixed`). Every row is exactly one line, which
 is how a compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
@@ -1461,11 +1684,17 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, ARRAY_PREAMBLE)
         println(io)
     end
+    if any(states_fixed, rows)
+        print(io, FIXED_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
-              kind === :view ? "RB_OWN_VIEW_ROW" : kind === :array ? "RB_OWN_ARRAY_ROW" : "RB_OWN_ROW"
+              kind === :view ? "RB_OWN_VIEW_ROW" :
+              kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
+              kind === :fixed ? "RB_OWN_FIXED_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
     return String(take!(io))
@@ -1475,7 +1704,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -1587,6 +1816,78 @@ const ARR_WRITES = 0x20  # a const one hands out a pointer its elements can be w
 "Why a type the build asked about is no array a Julia vector is taken for (`checked!`)."
 const NOT_AN_ARRAY = "the build's compiler says it is no contiguous array (`data()` of one gives no pointer to " *
                      "its elements, or it has no `size()`)"
+
+"""
+    fixed_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per row id that states what a fixed array is
+(`states_fixed`): `(version, codes)`, read off the mangled names of the
+`replibuild_force::fixed_facts<n, version, fixed_codes<…>>` instantiations it
+defines (`FIXED_PREAMBLE`). `codes` is `[levels, N…, size, align, kind]`;
+`levels` is 0 for a type the compiler says is no fixed array.
+"""
+function fixed_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :codes),Tuple{Int,Vector{Int}}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force11fixed_factsIL[a-z](\d+)EL[a-z](\d+)ENS_11fixed_codesIJ((?:L[a-z]\d+E)*)EEEEEvv\"?\(", line)
+        m === nothing && continue
+        codes = Int[parse(Int, c.captures[1]) for c in eachmatch(r"L[a-z](\d+)E", m.captures[3])]
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), codes = codes)
+    end
+    return out
+end
+
+"""
+    fixed_leaves(ir_path; demangle) -> Dict{Int,String}
+
+The leaf type each row that states what a fixed array is names, as C++ writes
+it (`double`, `sa::Pt`): the second argument of the
+`replibuild_force::fixed_leaf<n, leaf>` instantiation the compiled unit
+defines, read from the symbol's demangled name, as `arr_leaves` reads an
+array's. A row whose symbol the demangler cannot read has no entry, and
+neither has one whose leaf is `void`.
+"""
+function fixed_leaves(ir_path::AbstractString; demangle = Compiler._demangle)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force10fixed_leafIL[a-z](\d+)E[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        dm = demangle(String(s.captures[1]))
+        dm === nothing && continue
+        m = match(r"fixed_leaf<(.*)>\(\)\s*$"s, String(dm))
+        m === nothing && continue
+        parts = Compiler._split_depth0_commas(String(m.captures[1]))
+        length(parts) >= 2 || continue
+        leaf = String(strip(join(parts[2:end], ", ")))
+        (isempty(leaf) || leaf == "void") && continue
+        out[parse(Int, s.captures[2])] = leaf
+    end
+    return out
+end
+
+"Why a type the build asked about is no fixed array a Julia tuple is taken for (`checked!`)."
+const NOT_FIXED = "the build's compiler says it is no fixed array (a value of it made at compile time does not " *
+                  "hold its elements at its own address and say how many, or its bytes are more than those " *
+                  "elements, or it is not trivially copyable)"
+
+"""
+    fixed_described(codes, leaf) -> Dict{String,Any}
+
+A fixed array as the metadata files it, from what the unit stated
+(`fixed_facts`, `fixed_leaves`): `counts`, the number of elements of each
+level, outermost first, and `elem`, the leaf's `size`, `align`, `kind` and
+`type` (its C++ name, or `nothing` where the demangler could not read it).
+"""
+function fixed_described(codes::AbstractVector, leaf)
+    levels = Int(codes[1])
+    return Dict{String,Any}("counts" => Int[Int(c) for c in codes[2:levels+1]],
+                            "elem" => Dict{String,Any}("size" => Int(codes[levels + 2]), "align" => Int(codes[levels + 3]),
+                                                       "kind" => Int(codes[levels + 4]), "type" => leaf))
+end
 
 """
     fn_facts(ir_path) -> Dict{Int,NamedTuple}
@@ -1910,7 +2211,12 @@ does an `array` row (`arr_facts`, `arr_leaves`): what the compiler found is
 kept as `arr` (the convention's version, the flags, the codes, the leaf's
 type); one that is no array keeps its three functions when something crosses
 the type by value and is skipped when the row was written for the two alone,
-and either way the plan's `not_arrays` names it with the reason.
+and either way the plan's `not_arrays` names it with the reason. A row that
+states what a fixed array is (`states_fixed`) takes the compiler's answer as
+`fixed_desc` (`fixed_described`); a `fixed` row the compiler says is no fixed
+array is named in the plan's `not_fixed_arrays`, and skipped when it was
+written for its facts alone. An array row whose leaf is no fixed array is
+kept as it is: the leaf is then whatever else it is.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compiler._demangle)
     stated = facts(ir_path)
@@ -1919,6 +2225,9 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     arr_stated = arr_facts(ir_path)
     arr_leaf = isempty(arr_stated) ? Dict{Int,String}() : arr_leaves(ir_path; demangle)
     not_arrays = get!(() -> Dict{String,Any}[], plan, "not_arrays")
+    fix_stated = fixed_facts(ir_path)
+    fix_leaf = isempty(fix_stated) ? Dict{Int,String}() : fixed_leaves(ir_path; demangle)
+    not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
@@ -1961,6 +2270,18 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
             else
                 push!(not_arrays, Dict{String,Any}("key" => String(get(r, "array_key", r["key"])), "reason" => NOT_AN_ARRAY))
                 get(r, "array_only", false) == true && return NOT_AN_ARRAY
+            end
+        end
+        # A fixed array, its own type's or its leaf's: the compiler says
+        # whether the type is one (the name only nominated it), and of what.
+        if states_fixed(r)
+            xf = get(fix_stated, id, nothing)
+            if xf !== nothing && xf.version == FIXED_VERSION && length(xf.codes) >= 5 && xf.codes[1] >= 1 &&
+               length(xf.codes) == xf.codes[1] + 4 && all(c -> c >= 1, xf.codes[2:end-1])
+                r["fixed_desc"] = fixed_described(xf.codes, get(fix_leaf, id, nothing))
+            elseif row_kind(r) === :fixed
+                push!(not_fixed, Dict{String,Any}("key" => String(get(r, "fixed_key", r["key"])), "reason" => NOT_FIXED))
+                get(r, "fixed_only", false) == true && return NOT_FIXED
             end
         end
         want = get(r, "bytes", nothing)
@@ -2020,7 +2341,20 @@ first) and `leaf` (`size`, `align`, `kind`, and `type`, its C++ name, or
 `nothing` where the demangler could not read it), which GeneratorCpp's
 `_array_plan` reads. A row written for that alone (`array_only`) has no entry
 in `types`. `not_arrays`, only where there is one: the types the build asked
-about and the compiler said are no array, each with the reason.
+about and the compiler said are no array, each with the reason. An array whose
+leaf the compiler says is a fixed array has `leaf["fixed"]`: `counts`, the
+number of elements of each level of it, outermost first, and `elem`, its own
+leaf's `size`, `align`, `kind` and `type` (`fixed_described`). One whose leaf
+the build asked about (`leaf_fixed`) and the compiler said is none has
+`leaf["fixed"] = false`; one not asked has no `fixed`.
+
+`fixed_arrays`, only where there is one: per key
+(`FunctionGen.fixed_array_key`) a type the compiler says is a fixed array: the
+convention's `version`, the object's `size` and `align`, `counts` and `elem`
+as above, which GeneratorCpp's `_fixed_param_plan` reads. A row written for
+that alone (`fixed_only`) has no entry in `types`. `not_fixed_arrays`, only
+where there is one: the types the build asked about and the compiler said are
+no fixed array, each with the reason.
 
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
@@ -2032,6 +2366,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     types = Dict{String,Any}()
     views = Dict{String,Any}()
     arrays = Dict{String,Any}()
+    fixed_arrays = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
@@ -2060,8 +2395,20 @@ function metadata(plan::AbstractDict, structs, record_abi)
                 "leaf" => Dict{String,Any}("size" => codes[depth + 1], "align" => codes[depth + 2],
                                            "kind" => codes[depth + 3], "type" => get(arr, "leaf", nothing)),
                 "from" => String(r["from"]))
+            # Its leaf is a fixed array: how many of what (`FIXED_PREAMBLE`).
+            # `false` where the build asked and the compiler said it is none.
+            xd = get(r, "fixed_desc", nothing)
+            xd isa AbstractDict ? (arrays[String(get(r, "array_key", r["key"]))]["leaf"]["fixed"] = deepcopy(xd)) :
+            states_fixed(r) && (arrays[String(get(r, "array_key", r["key"]))]["leaf"]["fixed"] = false)
         end
-        (get(r, "view_only", false) == true || get(r, "array_only", false) == true) && continue
+        xd = get(r, "fixed_desc", nothing)
+        if xd isa AbstractDict && row_kind(r) === :fixed
+            fixed_arrays[String(get(r, "fixed_key", r["key"]))] = merge!(Dict{String,Any}(
+                "version" => FIXED_VERSION, "size" => Int(r["size"]), "align" => Int(r["align"]),
+                "from" => String(r["from"])), deepcopy(xd))
+        end
+        (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
+         get(r, "fixed_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
@@ -2109,6 +2456,13 @@ function metadata(plan::AbstractDict, structs, record_abi)
         push!(not_arrays, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
     end
     isempty(not_arrays) || (out["not_arrays"] = not_arrays)
+    isempty(fixed_arrays) || (out["fixed_arrays"] = fixed_arrays)
+    not_fixed = Dict{String,Any}[]
+    for n in sort!(Any[n for n in get(plan, "not_fixed_arrays", Any[]) if n isa AbstractDict]; by = n -> String(n["key"]))
+        (haskey(fixed_arrays, String(n["key"])) || any(m -> m["key"] == n["key"], not_fixed)) && continue
+        push!(not_fixed, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
+    end
+    isempty(not_fixed) || (out["not_fixed_arrays"] = not_fixed)
     return out
 end
 

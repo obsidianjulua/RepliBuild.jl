@@ -25,6 +25,7 @@ import .._read_json
 import ..StdStrings   # a std::string return read into a String (GeneratorCpp)
 import ..CxxFunctions # what a std::function's call crosses as (GeneratorCpp)
 import ..CxxArrays    # the conventions an array's two functions are served under (GeneratorCpp)
+import ..OwnershipUnit # the convention a fixed array's description follows (GeneratorCpp)
 
 export wrap_library, wrap_basic, extract_symbols
 export TypeRegistry, SymbolInfo, ParamInfo
