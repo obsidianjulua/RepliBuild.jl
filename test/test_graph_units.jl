@@ -94,7 +94,10 @@ gulib(plan, n) = only(filter(l -> l.name == n, plan.libraries))
         # The library's config carries them: what Compiler's probes read.
         cfg = GUG._library_config(lib)
         CM = RepliBuild.ConfigurationManager
-        @test CM.get_compile_flags(cfg) == flags
+        # As the units' probes read them, on each host: Windows asks for
+        # DWARF 5 on top (ConfigurationManager.dwarf_version_flags).
+        @test CM.get_compile_flags(cfg; windows = false) == flags
+        @test CM.get_compile_flags(cfg; windows = true) == vcat(flags, "-gdwarf-5")
         @test CM.get_include_dirs(cfg) == [GU_ROOT * "/a"]
         @test isempty(cfg.compile.defines)
 
