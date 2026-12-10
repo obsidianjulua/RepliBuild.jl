@@ -229,6 +229,43 @@ gen_edge() = custom(["gen.h", "gen.c", bp("gen.h"), bp("gen.c")], COPY_CMD;
         @test occursin("lists it as a generated source", msg)
     end
 
+    @testset "a requested object the project's build makes on the way to a tool is that build's" begin
+        # ROOT's shape: rootcling (gen) links libCling (rt), and libCling takes
+        # $<TARGET_OBJECTS:clangCppInterOp> of a STATIC library (ip), which CMake
+        # lists as rt's generated sources. A dictionary step of `lib` runs gen.
+        # rt is in lib's dependency closure, so its objects are requested; the
+        # project's own build compiles them while it makes gen.
+        ip = tgt("ip", :static; sources = [src(sp("ip.c"))], artifacts = [bp("libip.a")])
+        rt = tgt("rt", :shared; deps = ["ip"], artifacts = [bp("librt.so")],
+                 sources = [src(sp("rt.c")), src(bp("CMakeFiles/ip.dir/ip.c.o"); gen = true, group = 0)])
+        gen = tgt("gen", :executable; deps = ["ip", "rt"], sources = [src(sp("gen.c"))], artifacts = [bp("gen")])
+        lib = tgt("lib", :shared; deps = ["gen", "ip", "rt"], artifacts = [bp("liblib.so")],
+                  sources = [src(sp("lib.c")), src(bp("dict.c"); gen = true)])
+        edges = [compile("CMakeFiles/ip.dir/ip.c.o", "ip"),
+                 link(["libip.a"], "STATIC_LIBRARY", "ip"),
+                 compile("CMakeFiles/rt.dir/rt.c.o", "rt"),
+                 (["librt.so"], E("C_SHARED_LIBRARY_LINKER__rt_";
+                                  ex = ["CMakeFiles/rt.dir/rt.c.o", "CMakeFiles/ip.dir/ip.c.o"]), "ld"),
+                 compile("CMakeFiles/gen.dir/gen.c.o", "gen"),
+                 (["gen"], E("C_EXECUTABLE_LINKER__gen_"; ex = ["CMakeFiles/gen.dir/gen.c.o", "librt.so"]), "ld"),
+                 custom(["dict.c"], "$(bp("gen")) $(bp("dict.c"))"; oo = ["gen"])]
+        plan = GG.plan_generators(graph(ip, rt, gen, lib), FakeNinja(edges))
+        @test plan.requested == [bp("CMakeFiles/ip.dir/ip.c.o"), bp("dict.c")]
+        @test isempty(GG.refused_needs(plan))
+        n = only(plan.needs)
+        @test (n.target, n.artifact, n.why) == ("gen", bp("gen"), :tool)
+        @test outs_of(plan) == [["dict.c"]]
+
+        # An object nothing the steps need is built from: the refusal stands.
+        iq = tgt("iq", :static; sources = [src(sp("iq.c"))], artifacts = [bp("libiq.a")])
+        alone = tgt("alone", :shared; deps = ["iq"], artifacts = [bp("libalone.so")],
+                    sources = [src(sp("alone.c")), src(bp("CMakeFiles/iq.dir/iq.c.o"); gen = true, group = 0)])
+        more = vcat(edges, [compile("CMakeFiles/iq.dir/iq.c.o", "iq"), link(["libiq.a"], "STATIC_LIBRARY", "iq")])
+        p2 = GG.plan_generators(graph(ip, rt, gen, lib, iq, alone), FakeNinja(more))
+        @test [(r.target, r.why) for r in GG.refused_needs(p2)] == [("iq", :requested)]
+        @test [(r.target, r.why) for r in GG.project_needs(p2)] == [("gen", :tool)]
+    end
+
     @testset "a step the project's build runs on the way is that build's, not the narrowed manifest's" begin
         # The tool is compiled against cfg.h, which a custom command writes and
         # the library lists as a generated source too. Building the tool runs

@@ -615,8 +615,10 @@ If you are asked to work on it:
     (declared, and order-only like every tool), and the declaration is kept.
   - Still a refusal before anything runs (`GeneratorNeedsCompile`): a file the
     graph itself lists as a generated SOURCE that a compile or a link writes
-    (`:requested`). A project build that fails is `GeneratorNeedFailed`, with
-    its output, and no step has run.
+    (`:requested`), unless the project's build makes it on the way to what
+    the steps need: ROOT's libCling, in rootcling's closure, takes a STATIC
+    library's objects (`$<TARGET_OBJECTS:clangCppInterOp>`). A project build
+    that fails is `GeneratorNeedFailed`, with its output, and no step has run.
   - The scope is graph mode's (`generator_graph`): a selected library's whole
     dependency closure, a tool it depends on included, so a header the tool
     is compiled against is requested too and comes back as the project's.
