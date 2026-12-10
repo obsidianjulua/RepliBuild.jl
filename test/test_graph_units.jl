@@ -175,6 +175,29 @@ gulib(plan, n) = only(filter(l -> l.name == n, plan.libraries))
         @test s0 === here_s && a0 === here_a
     end
 
+    @testset "a held object refused by another library's kind names both" begin
+        CO = RepliBuild.CxxObjects
+        mine = CO.Kind("Label", 8, 8, true, true, true, "e0", "c0", "m0")
+        theirs = CO.Kind("gu::Label", 8, 8, true, true, true, "e3", "c3", "m3")
+        mine.library = "/x/scene/lib/libscene.so"
+        theirs.library = "/x/shapes/lib/libshapes.so"
+        o = CO.live!(CO.Owned{NTuple{8,UInt8}}(mine))
+        msg(f) = try f(); "" catch e; sprint(showerror, e) end
+        for m in (msg(() -> CO._byvalue(NTuple{8,UInt8}, theirs, o)), msg(() -> CO._lend(NTuple{8,UInt8}, theirs, o)))
+            @test occursin("`Label` (libscene.so)", m) && occursin("`gu::Label` (libshapes.so)", m)
+            @test occursin("name the C++ type each holds differently", m)
+        end
+        # Equal names pass, whichever library's kind it is.
+        same = CO.Kind("Label", 8, 8, true, true, true, "e3", "c3", "m3")
+        same.library = theirs.library
+        @test CO._lend(NTuple{8,UInt8}, same, o).arg === o
+        # One library, two types: no word about spellings.
+        other = CO.Kind("Rect", 8, 8, true, true, true, "e1", "c1", "m1")
+        other.library = mine.library
+        m = msg(() -> CO._lend(NTuple{8,UInt8}, other, o))
+        @test occursin("`Rect` (libscene.so)", m) && !occursin("differently", m)
+    end
+
     @testset "the metadata key and a library's unfinished steps" begin
         @test GUM.metadata_key("abc") == GUM.metadata_key("abc")
         @test GUM.metadata_key("abc") != GUM.metadata_key("abd")
