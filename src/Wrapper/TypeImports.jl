@@ -480,7 +480,10 @@ libraries wrapped before it (`_earlier_library`, topological order):
 2. The owner is the first earlier library whose manifest emitted the key as its
    own (never a placeholder). Two earlier libraries that both emitted it are
    siblings: the first is taken and the rest reported.
-3. With a definition here, the owner's must be the same type: neither is
+3. With a definition here, the owner's must be the same type: the name is
+   one type on both sides (an entry marked `conflict` is one of several types
+   that share the name in that library, so this one stays this library's own,
+   reported); neither is
    local to a translation unit (`_tu_local`: declared only in source files,
    never a header; two such are two types that share a name, so this one
    stays this library's own, reported); the `scopes`
@@ -540,6 +543,22 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             if isempty(intersect(Set(String.(hs)), Set(String.(os))))
                 push!(reports, "$key: a different type from $(owner.mod)'s " *
                                "(scopes $(join(hs, ", ")) here, $(join(os, ", ")) there); stays this library's own")
+                continue
+            end
+            # A name several types share in ONE library is no single type
+            # there: `_canonical_definition` kept one of them for the name and
+            # marked it `conflict`, and nothing says the one it kept is this
+            # library's. ROOT's Core has `TDirectory::TContext` and
+            # `TVirtualPad::TContext`, kept the pad's, and RIO's `TContext`
+            # is the directory's: one scope in common, two layouts, which is
+            # the next check's ODR error and no ODR violation at all.
+            oconflict = let oe = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
+                oe isa AbstractDict && get(oe, "conflict", false) == true
+            end
+            if oconflict || get(here, "conflict", false) == true
+                push!(reports, "$key: several types share this name in $(oconflict ? owner.mod : "this library") " *
+                               "(one definition is kept for the name there, and it may not be this one); " *
+                               "stays this library's own")
                 continue
             end
             if _tu_local(here) || _tu_local(otype)

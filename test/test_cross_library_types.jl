@@ -275,6 +275,29 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
             sprint(showerror, e)
         end
         @test occursin("Mismatch", err) && occursin("XCore", err) && occursin("two layouts", err)
+        # The same two layouts where the owner has SEVERAL types of that name
+        # (its entry is the one `_canonical_definition` kept, marked
+        # `conflict`): no single type to compare with. ROOT's Core has
+        # `TDirectory::TContext` and `TVirtualPad::TContext`, and RIO's is the
+        # directory's. Own, reported, no error.
+        shared_core = deepcopy(core)
+        shared_core.metadata["struct_definitions"]["Mismatch"]["conflict"] = true
+        (ci, cr) = _XT_W._resolve_type_imports(bad, Any[shared_core]; pe = false)
+        @test !haskey(ci, "Mismatch")
+        @test any(r -> startswith(r, "Mismatch:") && occursin("several types share this name in XCore", r), cr)
+        # ...and the same when it is this library that has several
+        shared_here = deepcopy(bad)
+        shared_here["struct_definitions"]["Mismatch"]["conflict"] = true
+        (ci2, cr2) = _XT_W._resolve_type_imports(shared_here, Any[core]; pe = false)
+        @test !haskey(ci2, "Mismatch")
+        @test any(r -> startswith(r, "Mismatch:") && occursin("several types share this name in this library", r), cr2)
+        # A conflicted name with ONE layout on both sides is not imported either:
+        # which of the owner's types that layout is, nothing says.
+        same = deepcopy(_XT_HIST)
+        shared_plain = deepcopy(core)
+        shared_plain.metadata["struct_definitions"]["Plain"]["conflict"] = true
+        (pi, _) = _XT_W._resolve_type_imports(same, Any[shared_plain]; pe = false)
+        @test !haskey(pi, "Plain") && haskey(pi, "TObject")
         # The same two layouts, each declared in its own .c file: file-local
         # types that only share a name (C has one tag scope; libwebp's
         # decoder and demuxer each define a `MemBuffer`). Own, reported, no error.

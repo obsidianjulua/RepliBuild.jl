@@ -1436,7 +1436,13 @@ the test named when you touch the area.
   earlier manifests: the first earlier library that emitted it owns it when
   the scopes meet, the layout signatures agree where both have one (unequal in
   one scope is a wrap ERROR, never a silent pick) and no member is defined
-  strongly in both (an error; skipped on PE). Scope unknown keeps the type
+  strongly in both (an error; skipped on PE). **A name marked `conflict` on
+  either side is never imported and never an error** (2026-12-10): it is
+  several types in that library, one kept for the name, and nothing says the
+  kept one is the other library's. ROOT's Core has `TDirectory::TContext` and
+  `TVirtualPad::TContext` and kept the pad's; RIO's `TContext` is the
+  directory's, so "one scope, two layouts" refused RIO's whole wrap for what
+  is no ODR violation. The type stays the importing library's own, reported. Scope unknown keeps the type
   own, reported; a name reached only by declaration imports on the bare name.
   `_apply_type_imports!` gives the entry the owner's body marked `"imported"`,
   so every layout reader sees the owner's definition, and **every per-type
