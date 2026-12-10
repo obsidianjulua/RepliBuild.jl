@@ -10704,6 +10704,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
 
     # Types collected from DWARF
 
+    # Before any name is read: two types that share a bare name get their
+    # scoped names (`_scope_shared_names!`).
+    scoped_names = _scope_shared_names!(type_refs)
+    isempty(scoped_names) ||
+        println("  metadata: $(length(scoped_names)) type(s) share a name with a different type in another scope ",
+                "and are named with their scope: ", join(first(scoped_names, 6), ", "),
+                length(scoped_names) > 6 ? ", …" : "")
+
     # Collect all struct/class/enum names for type resolution
     struct_names = Set{String}()
     enum_names = Set{String}()
@@ -11920,8 +11928,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     # at global scope), when the tree settled it: what lets the
                     # ownership unit write the type's own name
                     # (`OwnershipUnit.plan`).
-                    let sp = get(type_info, "scope_parent", missing)
-                        sc = sp === missing ? nothing : _scope_of(sp, type_refs)
+                    let sc = _stated_scope(type_info, type_refs)
                         sc === nothing || (facts_entry["scope"] = sc)
                     end
                     _merge_record_facts!(record_facts, String(struct_name), facts_entry)
@@ -12074,11 +12081,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     # bare names, which is all DWARF keys records by; this is
                     # what tells `boost::core::basic_string_view<char>` from
                     # `std::string_view`.
-                    let sp = get(type_info, "scope_parent", missing)
-                        if sp !== missing
-                            sc = _scope_of(sp, type_refs)
-                            sc === nothing || (struct_def["scope"] = sc)
-                        end
+                    let sc = _stated_scope(type_info, type_refs)
+                        sc === nothing || (struct_def["scope"] = sc)
                     end
 
                     # Add template parameters if available
@@ -12207,8 +12211,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         "enumerators" => enumerators
                     ))
                     # Scope and header beside the definition (see the records above).
-                    let sp = get(type_info, "scope_parent", missing)
-                        sc = sp === missing ? nothing : _scope_of(sp, type_refs)
+                    let sc = _stated_scope(type_info, type_refs)
                         sc === nothing || push!(get!(() -> String[], enum_scopes_of, enum_key), sc)
                     end
                     let p = String(get(type_info, "decl_file_path", ""))
@@ -13138,12 +13141,107 @@ function _scope_of(parent, type_refs::AbstractDict)
         die isa AbstractDict || return nothing
         kind = get(die, "kind", nothing)
         kind in ("namespace", "struct", "class", "union") || return nothing
-        name = get(die, "name", nothing)
+        # An enclosing record that was given its scoped name
+        # (`_scope_shared_names!`) is one link of the chain by its own name.
+        name = get(die, "bare_name", get(die, "name", nothing))
         pushfirst!(parts, kind == "namespace" && (name === nothing || isempty(string(name))) ?
                           "(anonymous namespace)" : string(name))
         p = get(die, "scope_parent", missing)
     end
     return join(parts, "::")
+end
+
+# The scope a record's or enum's entry states: `_scope_of` its parent, and ""
+# for one whose name already carries its scope (`_scope_shared_names!`), so
+# that scope and name still spell the type when joined.
+function _stated_scope(type_info::AbstractDict, type_refs::AbstractDict)
+    haskey(type_info, "bare_name") && return ""
+    sp = get(type_info, "scope_parent", missing)
+    return sp === missing ? nothing : _scope_of(sp, type_refs)
+end
+
+"""
+    _scope_shared_names!(type_refs) -> Vector{String}
+
+Give every record and enum whose bare name is DEFINED DIFFERENTLY in two
+scopes its scoped name, in place, and return those names, sorted.
+
+DWARF names a type by its bare name, and everything downstream keys on that
+name: `resolve_type`, the definitions, the facts, every `c_type`. Two types
+that share one (`TDirectory::TContext` and `TVirtualPad::TContext`; an
+`EStatusBits` nested in a dozen of ROOT's classes; a pimpl `impl` per class)
+were one entry, the definition `_canonical_definition` kept, marked
+`conflict`: a by-value crossing of either was a trap, a pointer to either was
+typed with the kept one's layout, and one enum's enumerators were bound
+nowhere.
+
+This runs once the DIE table is complete and before anything reads a name. A
+name is shared when definitions of it sit in two or more scopes and do not
+all have one shape (a record's size and its members' names and offsets; an
+enum's size and enumerators). Every DIE of such a name whose scope is known
+and not the global one, a declaration included, is renamed `<scope>::<name>`
+and keeps the DWARF name as `bare_name`. One at global scope keeps its name:
+it is the type the bare name spells in C++.
+
+Left as they were, and still one entry marked `conflict`: two shapes in ONE
+scope (two `.c` files each with a `struct state`; C has no scope to tell them
+apart), and a type whose scope chain the dump does not settle.
+"""
+function _scope_shared_names!(type_refs::AbstractDict)::Vector{String}
+    kids = Dict{Any,Vector{Any}}()
+    for (_, d) in type_refs
+        d isa AbstractDict || continue
+        p = get(d, "parent", nothing)
+        p === nothing || push!(get!(() -> Any[], kids, p), d)
+    end
+    family(d) = get(d, "kind", nothing) in ("struct", "class", "union") ? "record" :
+                get(d, "kind", nothing) == "enum" ? "enum" : nothing
+    named(d) = (n = get(d, "name", nothing);
+                n isa AbstractString && !isempty(n) && !startswith(n, "unknown"))
+    function shape(off, d)
+        parts = String[string(get(d, "byte_size", ""))]
+        for k in get(kids, off, ())
+            kk = get(k, "kind", nothing)
+            if kk == "member"
+                push!(parts, string(get(k, "name", ""), "@", get(k, "offset", "")))
+            elseif kk == "enumerator"
+                push!(parts, string(get(k, "name", ""), "=", get(k, "value", "")))
+            end
+        end
+        return join(sort!(parts), ";")
+    end
+    shapes = Dict{Tuple{String,String},Dict{String,Set{String}}}()    # (family, name) => scope => shapes
+    for (off, d) in type_refs
+        d isa AbstractDict || continue
+        fam = family(d)
+        (fam === nothing || !named(d) || !haskey(d, "byte_size")) && continue
+        get(d, "declaration", false) == true && continue
+        sc = _scope_of(get(d, "scope_parent", missing), type_refs)
+        sc === nothing && continue
+        byscope = get!(() -> Dict{String,Set{String}}(), shapes, (fam, String(d["name"])))
+        push!(get!(() -> Set{String}(), byscope, sc), shape(off, d))
+    end
+    shared = Set{Tuple{String,String}}()
+    for (k, byscope) in shapes
+        length(byscope) >= 2 || continue
+        length(reduce(union, values(byscope))) >= 2 || continue
+        push!(shared, k)
+    end
+    isempty(shared) && return String[]
+    renamed = Set{String}()
+    for (_, d) in type_refs
+        d isa AbstractDict || continue
+        fam = family(d)
+        (fam === nothing || !named(d)) && continue
+        (fam, String(d["name"])) in shared || continue
+        sc = _scope_of(get(d, "scope_parent", missing), type_refs)
+        (sc === nothing || isempty(sc)) && continue
+        bare = String(d["name"])
+        d["bare_name"] = bare
+        d["name"] = sc * "::" * bare
+        push!(renamed, d["name"])
+    end
+    return sort!(collect(renamed))
 end
 
 const _RECORD_TAGS = ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type")
