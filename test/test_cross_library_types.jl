@@ -345,6 +345,52 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         @test haskey(pe_imports, "TObject")
     end
 
+    @testset "a member whose type one library only declares is an unknown size, not a second layout" begin
+        # ROOT's Hist holds MathCore's `ROOT::Fit::FitConfig` in `Fitter` and
+        # only declares it (constructor homing: the definition is in the
+        # debug information of the library that constructs one), so the
+        # member reads as size 0 there and 168 bytes in MathCore. Here XCore's
+        # Mismatch is `{ double m; }` at 8 bytes.
+        mis(size, mems...) = (h = deepcopy(_XT_HIST); h["struct_definitions"]["Mismatch"] = _xt_rec("struct", size, mems...); h)
+        err(md, owner) = try
+            _XT_W._resolve_type_imports(md, Any[owner]; pe = false)
+            ""
+        catch e
+            sprint(showerror, e)
+        end
+        checked = 0
+        # Declared only here: the same type, imported from XCore.
+        (ui, _) = _XT_W._resolve_type_imports(mis(8, _xt_mem("m", "Cfg", "Cfg", "0x0", 0)), Any[core]; pe = false)
+        @test haskey(ui, "Mismatch") && ui["Mismatch"]["module"] == "XCore"; checked += 1
+        # Same offsets, a size both know and that differs: still two layouts.
+        @test occursin("two layouts", err(mis(8, _xt_mem("m", "Cint", "int", "0x0", 4)), core)); checked += 1
+        # An unknown size changes nothing else: an offset that differs, a
+        # record size that differs, or a member more, are still two layouts.
+        @test occursin("two layouts", err(mis(8, _xt_mem("m", "Cfg", "Cfg", "0x4", 0)), core)); checked += 1
+        @test occursin("two layouts", err(mis(16, _xt_mem("m", "Cfg", "Cfg", "0x0", 0)), core)); checked += 1
+        @test occursin("two layouts", err(mis(8, _xt_mem("m", "Cfg", "Cfg", "0x0", 0),
+                                              _xt_mem("n", "Cint", "int", "0x4", 4)), core)); checked += 1
+        # A bitfield of size 0 is no unknown size: its bits decide.
+        bits(b) = (m = _xt_mem("m", "Cint", "int", "0x0", 0); m["bit_size"] = b; m["data_bit_offset"] = 0; m)
+        @test occursin("two layouts", err(mis(8, bits(3)), core)); checked += 1
+        # Declared only in the OWNER, defined here: the same answer.
+        owner_md = _xt_meta(Any[_xt_row("_Z4holdP6Holder", "hold(Holder*)"; params = (_xt_p("h", "Ptr{Holder}", "Holder*"),))],
+                            Dict{String,Any}("Holder" => _xt_rec("struct", 16, _xt_mem("a", "Cint", "int", "0x0", 4),
+                                                                 _xt_mem("cfg", "Cfg", "Cfg", "0x8", 0))))
+        (_, own_manifest, _, _, _) = _xt_wrap("XOwn", owner_md, Any[])
+        own = _xt_earlier("XOwn", own_manifest, owner_md)
+        full(size2) = (h = deepcopy(_XT_HIST); h["struct_definitions"]["Holder"] = _xt_rec("struct", 16,
+                           _xt_mem("a", "Cint", "int", "0x0", 4), _xt_mem("cfg", "Cfg", "Cfg", "0x8", size2)); h)
+        (oi, _) = _XT_W._resolve_type_imports(full(8), Any[own]; pe = false)
+        @test haskey(oi, "Holder") && oi["Holder"]["module"] == "XOwn"; checked += 1
+        # ...and a known size the owner has that differs from this library's: two layouts.
+        own_known = _xt_meta(owner_md["functions"], Dict{String,Any}("Holder" => _xt_rec("struct", 16,
+                                 _xt_mem("a", "Cint", "int", "0x0", 4), _xt_mem("cfg", "Cfg", "Cfg", "0x8", 4))))
+        (_, ok_manifest, _, _, _) = _xt_wrap("XOwn", own_known, Any[])
+        @test occursin("two layouts", err(full(8), _xt_earlier("XOwn", ok_manifest, own_known))); checked += 1
+        @test checked == 8
+    end
+
     @testset "what the importer emits" begin
         for name in ("TObject", "Plain", "Color")
             @test (name, occursin("\nconst $name = Base.parentmodule(@__MODULE__).XCore.$name\n", hist_text)) == (name, true)

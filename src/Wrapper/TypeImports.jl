@@ -469,6 +469,38 @@ function _tu_local(entry)::Bool
 end
 
 """
+    _layouts_agree(a, b) -> Bool
+
+Whether two libraries' definitions of one record describe one layout: the
+same kind, record size, alignment and bases, the same placed members at the
+same offsets (a bitfield at the same bits), and each member's size equal where
+both libraries know it. A placed member that is no bitfield and has size 0 is
+of a type that library only declares, so its size is unknown there, never
+different: under constructor homing a class's definition is in the debug
+information of the library that constructs it, and a library that only holds
+one has a declaration (ROOT's Hist holds MathCore's `ROOT::Fit::FitConfig` in
+`ROOT::Fit::Fitter`, 168 bytes in MathCore and size 0 in Hist). Two layouts
+that differ in anything else, a known size included, are two layouts.
+"""
+function _layouts_agree(a::AbstractDict, b::AbstractDict)::Bool
+    (haskey(a, "members") && haskey(b, "members")) || return _layout_signature(a) == _layout_signature(b)
+    head(d) = (get(d, "kind", ""), get(d, "byte_size", nothing), get(d, "alignment", nothing),
+               [(get(x, "offset", 0), get(x, "virtual", false)) for x in get(d, "base_classes", [])])
+    head(a) == head(b) || return false
+    placed(d) = [m for m in d["members"] if get(m, "offset", nothing) !== nothing || haskey(m, "data_bit_offset")]
+    pa, pb = placed(a), placed(b)
+    length(pa) == length(pb) || return false
+    for (x, y) in zip(pa, pb)
+        all(k -> get(x, k, nothing) == get(y, k, nothing), ("offset", "bit_size", "data_bit_offset")) || return false
+        (_size_unknown(x) || _size_unknown(y)) && continue
+        get(x, "size", nothing) == get(y, "size", nothing) || return false
+    end
+    return true
+end
+
+_size_unknown(m::AbstractDict) = get(m, "bit_size", nothing) === nothing && get(m, "size", nothing) == 0
+
+"""
     _resolve_type_imports(metadata, earlier; pe = Sys.iswindows()) -> (imports, reports)
 
 Who owns each type this wrapper's metadata defines or reaches, against the
@@ -569,7 +601,13 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             end
             hsig = _layout_signature(here)
             osig = String(something(get(otype, "layout_signature", nothing), ""))
-            if !isempty(hsig) && !isempty(osig) && hsig != osig
+            # Signatures differ also where one library only declares a
+            # member's type (`_layouts_agree`): then the owner's definition,
+            # the one its signature was made from, decides.
+            odef = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
+            agree = hsig == osig ||
+                    (odef isa AbstractDict && _layout_signature(odef) == osig && _layouts_agree(here, odef))
+            if !isempty(hsig) && !isempty(osig) && !agree
                 error("graph types: `$key` has one scope ($(join(hs, ", "))) and two layouts: " *
                       "$(owner.mod) built it as $osig, this library as $hsig. The two libraries " *
                       "were compiled with different views of one type (defines, packing or flags); " *
