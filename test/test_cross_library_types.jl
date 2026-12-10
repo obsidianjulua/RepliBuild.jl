@@ -693,6 +693,13 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         other_md["struct_definitions"]["TContext"]["scopes"] = ["TCanvas"]
         (oimports, _) = _XT_W._resolve_type_imports(other_md, Any[cearly]; pe = false)
         @test !haskey(oimports, "TContext")
+        # A member whose type this library only declares has size 0 here
+        # (#198, `_layouts_agree`): compared with the owner's entry under the
+        # owner's key (`oentry`), it is the same type, not two layouts.
+        zero_md = deepcopy(rio_md)
+        zero_md["struct_definitions"]["TContext"]["members"][1]["size"] = 0
+        (zimports, _) = _XT_W._resolve_type_imports(zero_md, Any[cearly]; pe = false)
+        @test haskey(zimports, "TContext") && zimports["TContext"]["owner_key"] == "TDirectory::TContext"
         # One scope, two layouts is the ODR error it always was.
         bad_md = deepcopy(rio_md)
         bad_md["struct_definitions"]["TContext"]["byte_size"] = "0x18"

@@ -686,10 +686,11 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             osig = String(something(get(otype, "layout_signature", nothing), ""))
             # Signatures differ also where one library only declares a
             # member's type (`_layouts_agree`): then the owner's definition,
-            # the one its signature was made from, decides.
-            odef = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
+            # the one its signature was made from, decides. That is `oentry`:
+            # the owner's entry under the owner's key, which a split name spells
+            # otherwise (`_scope_alternates`).
             agree = hsig == osig ||
-                    (odef isa AbstractDict && _layout_signature(odef) == osig && _layouts_agree(here, odef))
+                    (oentry isa AbstractDict && _layout_signature(oentry) == osig && _layouts_agree(here, oentry))
             if !isempty(hsig) && !isempty(osig) && !agree
                 error("graph types: `$key` has one scope ($(join(hs, ", "))) and two layouts: " *
                       "$(owner.mod) built it as $osig, this library as $hsig. The two libraries " *
