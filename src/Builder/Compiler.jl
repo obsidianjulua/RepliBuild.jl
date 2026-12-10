@@ -5065,6 +5065,19 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 "(implementation files, for one translation unit): " *
                 join(sort!(String[basename(h) for h in keys(dropped_defining)]), ", "))
     end
+    if ok && !isempty(forced)
+        # So does a constructor: placement new calls it, and a library with
+        # an undefined reference does not load, so the whole unit was
+        # refused for one row (ROOT's `TProtoClass(TProtoClass*)`, declared
+        # and defined nowhere). One the guard declined is neither.
+        (defined, declared) = _ir_defined_declared(probe_ir)
+        n = length(forced)
+        forced = drop!(forced, skipped, (_, f) -> begin
+            v = _constructor_variants(String(f["symbol"]))
+            (any(in(declared), v) && !any(in(defined), v)) ? "declared in its header with no body there" : nothing
+        end)
+        length(forced) < n && (text = unit_text())
+    end
     if ok && !isempty(mforced)
         # A member the unit only declares has no body in its header.
         (defined, declared) = _ir_defined_declared(probe_ir)

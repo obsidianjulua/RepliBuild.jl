@@ -87,6 +87,8 @@ else
         # note.h compiles only after <string>: what only it declares is
         # skipped with the compiler's message, which has no colour codes in
         # it although the library is built with -fdiagnostics-color=always.
+        @test [String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"] ==
+              ["declared in its header with no body there"]
         note = [String(s["reason"]) for s in ctors["skipped"] if s["class"] == "Note"]
         @test length(note) == 2
         @test all(r -> startswith(r, "its header does not compile on its own (note.h: "), note)

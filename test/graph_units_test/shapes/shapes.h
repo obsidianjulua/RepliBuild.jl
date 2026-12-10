@@ -13,6 +13,9 @@ class Rect {
 public:
     explicit Rect(int side);
     Rect(int w, int h) : w_(w), h_(h) {}
+    /* Declared and defined nowhere (ROOT's TProtoClass(TProtoClass*)): the
+       unit skips it, and must not lose every other row with it. */
+    Rect(const Rect *other);
     int area() const { return w_ * h_; }
     int width() const { return w_; }
     /* Out of line, with defaults the header alone knows. */

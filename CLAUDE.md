@@ -1067,8 +1067,13 @@ the test named when you touch the area.
   for on the shims' terms). The pass sees only a definition some CU's DWARF
   carries: under constructor homing a class whose constructors are all
   inline and unused is declaration-only everywhere, and `-fstandalone-debug`
-  (Bullet, box2d) is what makes it appear. Graph mode runs it for each
-  library (the rule on graph libraries' units, below).
+  (Bullet, box2d) is what makes it appear. A constructor the unit's IR only
+  `declare`s is skipped as having no body in its header, as a member is
+  (below): placement new calls it, the library would not load, and the
+  whole unit was refused for one row (ROOT's `TProtoClass(TProtoClass*)`,
+  declared and defined nowhere, cost Core all 2,295 rows, 2026-12-10).
+  Graph mode runs it for each library (the rule on graph libraries' units,
+  below).
   (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`.)
 - **An inline member function the library declares and defines nowhere is
   defined by the same unit** (2026-11-15, `_inline_method_plan`,
