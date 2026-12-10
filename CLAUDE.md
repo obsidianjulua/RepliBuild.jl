@@ -4624,6 +4624,10 @@ DWARF-resolved destructors — **is** built.)
     ROOT**. The recon's other route, replaying each dictionary command with
     its `-s` and `.pcm` directory pointed at RepliBuild's output, is
     ROOT-specific surgery on a command line and was not taken.
+  - Built 2026-12-10: the generated units in graph mode (the rule on graph
+    libraries' units under DWARF extraction). On Core, Thread and RIO no row
+    was skipped for a header or an include directory, so one unit group per
+    library holds there; the relinks are where the units' time goes.
   - Not built, in the order ROOT will meet them (a reading of the recon and of
     this file, to be replaced by what the first ROOT wrapper shows):
     same-named nested types and enums, a
