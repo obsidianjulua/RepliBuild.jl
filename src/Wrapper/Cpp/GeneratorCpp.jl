@@ -2521,6 +2521,12 @@ function _managed_safe_wrapper(julia_name::AbstractString, param_sig::AbstractSt
     safe_target = _sanitize_cpp_type_name(target_struct)
     ((haskey(deleters, safe_target) || haskey(deleters, target_struct)) &&
      !haskey(idiomatic_classes, safe_target) && !haskey(idiomatic_classes, target_struct)) || return nothing
+    # The `delete` the build compiled for a class Julia makes with `new`
+    # (step 3 of the deleters, marked "delete") ends what `Managed<X>(args...)`
+    # made. It says nothing about a pointer a library function returns: on
+    # llama.cpp, `llama_model_get_vocab` hands back the model's own vocabulary,
+    # and an owning wrapper of it would delete what the model still uses.
+    get(deleters, target_struct, get(deleters, safe_target, "")) == "delete" && return nothing
     managed_name = "Managed$safe_target"
     safe_func_name = "$(julia_name)_safe"
     # Use original param_names (not ccall_args which may have converted names

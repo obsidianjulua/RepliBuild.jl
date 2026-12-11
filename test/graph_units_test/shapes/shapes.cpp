@@ -45,6 +45,7 @@ int Label::alive() { return live_labels; }
 
 Label make_label(const char *s) { return Label(s); }
 int label_size_of(Label l) { return l.size(); }
+extern "C" const Label *gu_shared_label() { static Label kept("kept"); return &kept; }
 
 int text_length(const std::string &s) { return static_cast<int>(s.size()); }
 std::string shout(const std::string &s) {

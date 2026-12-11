@@ -1261,6 +1261,13 @@ the test named when you touch the area.
     destructor, `heap_constructors.deleters`); a class whose library has a
     deleter function of its own gets none, since that frees what the
     library allocated its way.
+  - **The build's `del<X>` owns only what `Managed<X>(args...)` made**: it
+    gives a class a `Managed` type, and never an `<f>_safe` wrapper that
+    adopts a pointer a library function returns (`_managed_safe_wrapper`
+    reads the deleter `delete` as step 3's). On llama.cpp it made
+    `llama_model_get_vocab_safe`, which would delete the vocabulary the
+    model keeps (the Hub check of 2026-12-10; `graph_units_test`'s
+    `gu_shared_label`).
   - Every `Managed<X>` ends once: `RepliBuild.release!(x)` deletes and
     nulls the handle, the finalizer skips a null handle, and passing a
     released object is an `ArgumentError` (`_rb_released`). A class made

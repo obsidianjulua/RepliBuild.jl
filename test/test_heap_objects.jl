@@ -111,4 +111,13 @@ const HW = RepliBuild.Wrapper
         @test HW._by_address_ctype("Ref{Node}", "gu::Node const&"; owned_class_ref = true, managed_ref = "ManagedNode") ==
               "Union{Ref{Node}, RepliBuild.CxxObjects.Owned{Node}, Base.RefValue{RepliBuild.CxxObjects.Owned{Node}}, ManagedNode}"
     end
+
+    @testset "the build's delete gives a returned pointer no owning form" begin
+        # `llama_model_get_vocab` returns the model's own vocabulary: the
+        # delete compiled for `ManagedLabel(args...)` must not adopt it.
+        safe(d) = HW._managed_safe_wrapper("get_label", "", String[], "Ptr{Label}", d, Dict{String,Any}())
+        @test safe(Dict("Label" => "delete")) === nothing
+        @test safe(Dict("Label" => "gu::Label::~Label()")) !== nothing      # the library's deleting destructor
+        @test safe(Dict("Label" => "gu::free_label(gu::Label*)")) !== nothing
+    end
 end

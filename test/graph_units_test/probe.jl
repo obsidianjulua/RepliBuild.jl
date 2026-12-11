@@ -218,6 +218,10 @@ probe("made_with_new") do p
     check(p, "label size", S.gu_Label_size(l), 3)
     RepliBuild.release!(l)
     check(p, "label ended", S.gu_Label_alive(), lb)
+    # A pointer the library keeps gets no owning `_safe` form from that
+    # delete: it ends what ManagedLabel made, not what the library hands out.
+    check(p, "kept label read", S.gu_Label_size(S.gu_shared_label()), 4)
+    check(p, "kept label not owned", isdefined(S, :gu_shared_label_safe), false)
     # Plain data is a Julia value: no Managed type makes it with new.
     isdefined(S, :ManagedRect) && hasmethod(S.ManagedRect, Tuple{Int,Int}) && push!(p, "Rect is made with new")
 end

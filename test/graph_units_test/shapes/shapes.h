@@ -123,6 +123,11 @@ private:
 Label make_label(const char *s);
 /* One taken by value: a copy for the call, ended after it. */
 int label_size_of(Label l);
+/* The library's own Label, handed out by address. The library keeps it, so
+   the build's delete (which ends a ManagedLabel Julia made) must not give the
+   wrapper an owning form of it. C linkage, as llama.cpp's
+   llama_model_get_vocab, whose vocabulary the model keeps. */
+extern "C" const Label *gu_shared_label();
 
 /* The standard library's string and vector, by reference and by value. */
 int text_length(const std::string &s);
