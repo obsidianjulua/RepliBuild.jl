@@ -398,9 +398,9 @@ _parse_json(text::AbstractString) = JSON.parse(String(text); dicttype=Dict{Strin
 # ============================================================================
 
 # The type every generated wrapper's C enums are (`OpenEnum`); wrappers name it.
-include("OpenEnums.jl")
+include("Runtime/OpenEnums.jl")
 # A `std::string` returned by value, read into a `String`; wrappers name it.
-include("StdStrings.jl")
+include("Runtime/StdStrings.jl")
 
 # Builder: config, environment, compilation, metadata extraction
 include("Builder.jl")
@@ -414,16 +414,16 @@ include("IRGen.jl")
 include("Builder/OwnershipUnit.jl")
 # A C++ object Julia holds where C++ built it, ended by the destructor the
 # build compiled for its type; wrappers name it.
-include("CxxObjects.jl")
+include("Runtime/CxxObjects.jl")
 # A Julia function where C++ takes a `std::function`, and a `std::function`
 # called from Julia; wrappers name it.
-include("CxxFunctions.jl")
+include("Runtime/CxxFunctions.jl")
 # A Julia vector where C++ takes or returns an array (a `std::vector`), copied
 # each way by the functions the build compiled for the type; wrappers name it.
-include("CxxArrays.jl")
+include("Runtime/CxxArrays.jl")
 
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
-include("RustRuntime.jl")
+include("Runtime/RustRuntime.jl")
 
 # Wrapper: Julia binding generation
 include("Wrapper.jl")

@@ -558,7 +558,14 @@ If you are asked to work on it:
   every AOT package is wrapped again (`hub_sweep.jl --rewrap`), and until
   then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
   `test_jlcs_soname_live.jl`.)
-- `Builder/OwnershipUnit.jl`, `CxxObjects.jl` — C++ ownership. The first is
+- `Runtime/` — what a generated wrapper calls at run time, one module per
+  file: `OpenEnums`, `StdStrings`, `CxxObjects`, `CxxFunctions`, `CxxArrays`,
+  `RustRuntime`. `RepliBuild.jl` includes each where its dependencies are
+  loaded (`CxxObjects` after `JITManager` and `OwnershipUnit`), so the order
+  there matters. A new runtime module goes in this folder; the change map
+  (`areas_of_path`) already has its rule. `JITManager` and `STLWrappers` are
+  called at run time too and stay in their folders.
+- `Builder/OwnershipUnit.jl`, `Runtime/CxxObjects.jl` — C++ ownership. The first is
   the build's step 4d: text in, tables out (`plan`, `unit_text`, `facts`,
   `metadata`), plus `generate`, which compiles. The second is what a
   generated wrapper calls at run time (`Owned`, `Kind`, `slot`, `born!`,
@@ -696,7 +703,7 @@ If you are asked to work on it:
   of their own (`aot_library`, which `wrap` runs) and calls one (`call_raw`).
   `RustBuild.discover_project` is `discover` for a Cargo folder.
   `Wrapper/Rust/GeneratorRust.jl` is `wrap`: the Julia module, from the
-  metadata alone. `RustRuntime.jl` is what that module calls: `Library`,
+  metadata alone. `Runtime/RustRuntime.jl` is what that module calls: `Library`,
   `invoke`, `RustPanic`.
   (`test_rust_abi.jl`, `test_rust_dwarf.jl`, `test_rust_config.jl`,
   `test_rust_thunks.jl`, `test_rust_wrap.jl`, `test_rust_glue.jl`,
