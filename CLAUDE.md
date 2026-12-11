@@ -4011,6 +4011,10 @@ Start here for any ABI question: register state is observable.
   runs only some of its neighbours.
   `areas_of_path` is the change map; a source file no rule knows selects
   everything, so a new `src/` directory needs a rule there.
+  CI's `pull_request` path filters take all of `src/` (`src/**`), never a
+  list of its folders: `src/Runtime/` was in no list and started no dev
+  suite (2026-12-11). The pkg suite matches every source file, every listed
+  test file and `Project.toml` against both workflows' filters.
 - **No test may read the Hub or a home-directory path.** Grep for the shape
   (`homedir()`, `expanduser`, `"/home/`), not the string. Vendor fixtures instead,
   with a generator script that refuses to write a vacuous fixture. Hand-run tools live

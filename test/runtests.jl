@@ -238,6 +238,82 @@ include(joinpath(@__DIR__, "suites.jl"))
     end
 end
 
+# ── Every source file starts the suites on a pull request ────────────────────
+# A workflow runs on a pull request only for the paths its `pull_request:`
+# trigger lists. tier2-linux.yml listed the folders of src/ one by one, so the
+# runtime modules, moved into src/Runtime/ on 2026-12-11, started no dev suite
+# and every check of that move was green. The filters are read from the
+# workflow files here and matched against what is on disk, so a list that
+# leaves a file out fails by naming the file.
+
+@testset "Every source file starts the suites on a pull request" begin
+    # The `paths:` of a workflow's `pull_request:` trigger, written as a block
+    # list or as an inline one.
+    function pull_request_paths(text)
+        lines = split(text, '\n')
+        indent(l) = length(l) - length(lstrip(l))
+        unquote(s) = String(strip(s, ['\'', '"', ' ']))
+        at = findfirst(l -> strip(l) == "pull_request:", lines)
+        paths = String[]
+        at === nothing && return paths
+        collecting = false
+        for l in lines[at+1:end]
+            s = strip(l)
+            (isempty(s) || startswith(s, '#')) && continue
+            indent(l) <= indent(lines[at]) && break     # the trigger's block ended
+            if startswith(s, "paths:")
+                rest = strip(s[7:end])
+                startswith(rest, '[') &&
+                    return [unquote(x) for x in split(strip(rest, ['[', ']']), ',')]
+                collecting = true
+            elseif collecting && startswith(s, "- ")
+                push!(paths, unquote(s[3:end]))
+            elseif collecting
+                break                                   # the next key of the trigger
+            end
+        end
+        return paths
+    end
+    # GitHub's filter patterns: `**` crosses directories, `*` stays in one.
+    filter_regex(p) = Regex("^" * replace(p, r"\*\*|\*|[^\w/*-]" =>
+        m -> m == "**" ? ".*" : m == "*" ? "[^/]*" : "\\" * m) * "\$")
+    covers(patterns, rel) = any(p -> occursin(filter_regex(p), rel), patterns)
+
+    # The two readers, on both ways of writing the list and on the list that
+    # had the gap.
+    @test pull_request_paths("on:\n  push:\n    paths: ['docs/**']\n  pull_request:\n" *
+                             "    paths: ['src/**', \"Project.toml\"]\n") == ["src/**", "Project.toml"]
+    @test pull_request_paths("on:\n  pull_request:\n    branches:\n      - main\n    # why\n" *
+                             "    paths:\n      - 'src/*.jl'\n\n      - 'test/**'\n    types: [opened]\n" *
+                             "\njobs:\n  - 'no'\n") == ["src/*.jl", "test/**"]
+    @test pull_request_paths("on:\n  push:\n    paths: ['src/**']\n") == String[]
+    listed = ["src/mlir/**", "src/IRGen/**", "src/Builder/**", "src/Wrapper/**", "src/Debug/**", "src/*.jl"]
+    @test covers(listed, "src/RepliBuild.jl")
+    @test covers(listed, "src/Wrapper/Cpp/GeneratorCpp.jl")
+    @test !covers(listed, "src/Runtime/CxxObjects.jl")
+    @test !covers(["src/*.jl", "Project.toml"], "src/Builder/Compiler.jl")
+    @test !covers(["Project.toml"], "Project_toml")
+    @test covers(["src/**"], "src/Runtime/CxxObjects.jl")
+
+    # What the suites test: every file under src/, every listed test file and
+    # the dependencies.
+    root = dirname(@__DIR__)
+    starters = ["Project.toml"]
+    for (dir, _, files) in walkdir(joinpath(root, "src")), f in files
+        push!(starters, replace(relpath(joinpath(dir, f), root), '\\' => '/'))
+    end
+    @test count(startswith("src/"), starters) > 50      # walkdir found the sources
+    append!(starters, ["test/" * replace(t.file, '\\' => '/') for t in TESTS])
+    for workflow in ("test.yml", "tier2-linux.yml")
+        file = joinpath(root, ".github", "workflows", workflow)
+        @test (workflow, isfile(file)) == (workflow, true)
+        isfile(file) || continue
+        patterns = pull_request_paths(read(file, String))
+        @test (workflow, length(patterns) >= 3) == (workflow, true)
+        @test (workflow, filter(rel -> !covers(patterns, rel), starters)) == (workflow, String[])
+    end
+end
+
 # ── No included file can end the suite early ─────────────────────────────────
 # `exit(0)` inside an `include` ends the whole run with a SUCCESS status: every
 # file after it silently never runs and the suite still reports green. Six

@@ -34,15 +34,12 @@ on:
         type: string
         default: ''
   pull_request:
-    # What devtests exercises: every source directory, the module roots, the
-    # dependencies, the tests, and this file.
+    # What devtests exercises: all of src/, the dependencies, the tests, and
+    # this file. All of src/ and never a list of its folders: a folder the
+    # list did not name (src/Runtime/, 2026-12-11) started no run. The pkg
+    # suite checks every source file against these patterns (runtests.jl).
     paths:
-      - 'src/mlir/**'
-      - 'src/IRGen/**'
-      - 'src/Builder/**'
-      - 'src/Wrapper/**'
-      - 'src/Debug/**'
-      - 'src/*.jl'
+      - 'src/**'
       - 'test/**'
       - 'Project.toml'
       - '.github/workflows/tier2-linux.yml'
