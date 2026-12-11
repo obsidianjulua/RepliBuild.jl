@@ -2317,10 +2317,12 @@ the test named when you touch the area.
   (2026-12-10, C++ only: ROOT's `TObject`'s `kIsOnHeap`): the build reads them
   from the DWARF onto the class's entry (`_collect_class_anon_enum!`,
   `anon_enum_constants`, value as decimal text, the type by the same rule), and
-  GeneratorCpp binds them after the header's under the same rules
-  (`_class_anon_enum_constants`). One name with one value in two classes is
-  one constant; with another value the first class in key order has it and
-  the other is reported. Needs a rebuild. (`test_anon_enum_constants.jl`,
+  GeneratorCpp binds them after the header's (`_class_anon_enum_constants`):
+  each ALWAYS as `<Class>_<name>` (C++'s `Class::name`), and as `<name>` too
+  only where every class constant of that name has one value. Two classes
+  that give one name different values give it to neither: no silent pick
+  between two C++ constants (John's terms, 2026-12-10). A taken name, bare or
+  qualified, is left out and reported. Needs a rebuild. (`test_anon_enum_constants.jl`,
   devtests `test_header_enums_live.jl`, `test_scoped_names_live.jl`.)
 - **The wrapper file is `julia/<module name>.jl`, and the module name has one
   derivation**, `ConfigurationManager.module_name_for` (`[wrap] module_name`, else

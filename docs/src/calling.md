@@ -1292,9 +1292,11 @@ one with the class in front: `ClosestRayResultCallback` and
 `btCollisionWorld_ClosestRayResultCallback`. They are the same type.
 
 The values of an unnamed `enum { … }` declared inside a class are constants
-under their own names: `class Directory { enum { kMaxDepth = 64 }; … }` gives
-`kMaxDepth`, which is `64`. When two classes give one name different values,
-the first class in alphabetical order has it, and the wrap says so.
+with the class in front, as C++ writes `Directory::kMaxDepth`:
+`class Directory { enum { kMaxDepth = 64 }; … }` gives `Directory_kMaxDepth`,
+which is `64`, and `kMaxDepth` as well. When two classes give one name
+different values, only the names with the class in front are there
+(`Directory_kLimit`, `Pad_kLimit`).
 
 ## Two types with one name
 

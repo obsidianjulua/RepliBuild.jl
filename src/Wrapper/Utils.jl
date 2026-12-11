@@ -1833,6 +1833,14 @@ the same value is that constant, and is said so. A name the screen refuses
 (`_screen_enumerator`) is left out too, since an anonymous constant has no
 enum name to be prefixed with. Each one left out is named in the wrap
 report. Returns `""` when there is nothing to bind.
+
+A constant of an unnamed enum declared inside a class (a 4-tuple whose last
+element is the class's key, `_class_anon_enum_constants`) is bound as
+`<Class>_<name>`, as C++ spells it `Class::name`, always, under the same rule
+for a taken name; and as `<name>` too only where every class constant of that
+name in the library has one value. Two classes that give one name different
+values give it to neither (no silent pick between two C++ constants): each is
+reached through its class (`TObject_kIsOnHeap`).
 """
 function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, finals::AbstractDict,
                                     sanitize; also = ())::String
@@ -1852,9 +1860,31 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     lines = String[]
     notes = String[]
     mine = Dict{String,Any}()          # the constants bound here, by name
-    for (name, jt, value) in constants
+    # The values each class constant's name has across the library's classes.
+    class_values = Dict{String,Set{Any}}()
+    for c in constants
+        length(c) >= 4 && push!(get!(() -> Set{Any}(), class_values, String(sanitize(String(c[1])))), c[3])
+    end
+    for c in constants
+        (name, jt, value) = (c[1], c[2], c[3])
         raw = String(name)
         n = String(sanitize(raw))
+        if length(c) >= 4
+            # `Class::name`: under the class's name, always.
+            q = String(sanitize(String(c[4]))) * "_" * n
+            if q in bound
+                what = haskey(taken, q) ? _describe_binding(taken[q]) * " this module defines" : "an enum type"
+                push!(notes, "`$(c[4])::$raw` is left out as `$q`: $what has the name")
+            else
+                push!(bound, q)
+                push!(lines, "const $q = $jt($value)")
+            end
+            if length(class_values[n]) > 1
+                push!(notes, "`$raw` names constants of several classes with different values; " *
+                             "each is bound only under its class (`$q`)")
+                continue
+            end
+        end
         if haskey(enumerator_of, n)
             (enum, v) = enumerator_of[n]
             push!(notes, v == value ? "`$raw` is bound already, as an enumerator of `$enum`" :
@@ -1907,9 +1937,10 @@ The constants of unnamed enums declared inside the library's records
 as `(name, Julia type, value, record)`, records in sorted order and each
 record's in declaration order. The header walk binds an unnamed enum's
 constants only at namespace scope, so these were bound nowhere. GeneratorCpp
-binds them after the header's, under the same rules
-(`_anon_enum_constants_chunk`: a taken name is left out and reported). An
-imported record's are its owner's to bind.
+binds them after the header's (`_anon_enum_constants_chunk`): each as
+`<Class>_<name>`, and as `<name>` where every class constant of that name has
+one value; a taken name is left out and reported. An imported record's are its
+owner's to bind.
 """
 function _class_anon_enum_constants(dwarf_structs)::Vector{Tuple{String,String,Int128,String}}
     out = Tuple{String,String,Int128,String}[]

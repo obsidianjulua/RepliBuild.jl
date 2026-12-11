@@ -184,6 +184,8 @@ end
             "Far" => Dict{String,Any}("kind" => "class", "byte_size" => "0x4", "members" => Any[],
                 "imported" => Dict{String,Any}("module" => "Other", "name" => "Far", "kind" => "struct"),
                 "anon_enum_constants" => Any[Any["kFar", "Cint", "1"]])))
+    # A function already named like `Obj`'s qualified constant.
+    taken_q = Dict{String,Symbol}("Obj_kTop" => :function)
     @test AE_W._class_anon_enum_constants(meta["struct_definitions"]) ==
           [("kIsOnHeap", "Cint", 16777216, "Obj"), ("kLimit", "Cint", 10, "Obj"),
            ("kTop", "Cuint", 4294967295, "Obj"), ("kShared", "Cint", 64, "Obj"),
@@ -191,16 +193,24 @@ end
     consts = AE_W._class_anon_enum_constants(filter(kv -> kv.first != "Far", meta["struct_definitions"]))
     local text
     logs = Test.collect_test_logs() do
-        text = AE_W._anon_enum_constants_chunk(consts, Dict{String,Symbol}(), Any[], Dict{String,Vector{String}}(),
+        text = AE_W._anon_enum_constants_chunk(consts, taken_q, Any[], Dict{String,Vector{String}}(),
                                                AE_W._sanitize_cpp_type_name)
     end
     said = join((string(l.message) for l in logs[1]), "\n")
-    @test occursin("\nconst kIsOnHeap = Cint(16777216)\n", text)
+    # Each under its class, as C++ writes `Obj::kIsOnHeap`; and bare where the
+    # name has one value in every class that has it.
+    @test occursin("\nconst Obj_kIsOnHeap = Cint(16777216)\n", text) && occursin("\nconst kIsOnHeap = Cint(16777216)\n", text)
     @test occursin("\nconst kTop = Cuint(4294967295)\n", text)
-    @test count("const kShared", text) == 1 && count("const kLimit", text) == 1
-    @test occursin("\nconst kLimit = Cint(10)\n", text)              # the first class in key order
-    @test occursin("`kLimit` (= 20) is left out: another anonymous enum's constant (= 10) has the name", said)
-    @test !occursin("kShared", said)                                 # the same constant twice says nothing
+    @test occursin("\nconst Obj_kShared = Cint(64)\n", text) && occursin("\nconst Pad_kShared = Cint(64)\n", text)
+    @test count(r"^const kShared ="m, text) == 1
+    # Two values for one name: no bare name, each under its class. Before,
+    # the first class in key order took it (a silent pick).
+    @test occursin("\nconst Obj_kLimit = Cint(10)\n", text) && occursin("\nconst Pad_kLimit = Cint(20)\n", text)
+    @test !occursin(r"^const kLimit ="m, text)
+    @test occursin("`kLimit` names constants of several classes with different values", said)
+    # A qualified name already taken is left out and said; the bare one still binds.
+    @test !occursin("const Obj_kTop", text) && occursin("`Obj::kTop` is left out as `Obj_kTop`", said)
+    @test !occursin("`kShared`", said)                               # the same constant twice says nothing
     @test !occursin("(from headers)", text)
 
     # Through the generator: bound after the enum section, beside the header's.
@@ -235,5 +245,6 @@ end
     end
     @test AE_W._assert_no_duplicate_toplevel_names(code, name) === nothing
     @test _ae_g(M, :kIsOnHeap) === Cint(16777216) && _ae_g(M, :kTop) === typemax(Cuint)
-    @test _ae_g(M, :kLimit) === Cint(10) && _ae_g(M, :HDR) === Cint(3)
+    @test !isdefined(M, :kLimit) && _ae_g(M, :Obj_kLimit) === Cint(10) && _ae_g(M, :Pad_kLimit) === Cint(20)
+    @test _ae_g(M, :Obj_kIsOnHeap) === Cint(16777216) && _ae_g(M, :HDR) === Cint(3)
 end

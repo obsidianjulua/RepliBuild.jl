@@ -124,11 +124,15 @@ probe("only_a_member_type_differs") do p
 end
 
 probe("unnamed_enums_in_classes") do p
-    # Directory's and Pad's `enum { … }`: constants bound by name; Pad's
-    # `kLimit` (20) is left out, Directory's (10) has the name; `kMaxDepth`
-    # is one constant, the same in both.
-    check(p, "kLimit", M.kLimit, Cint(10))
+    # Directory's and Pad's `enum { … }`: each constant under its class, as C++
+    # writes `Directory::kLimit`; the bare name too where it has one value
+    # (`kMaxDepth`). `kLimit` is 10 in one and 20 in the other: no bare name.
+    check(p, "no bare kLimit", isdefined(M, :kLimit), false)
+    check(p, "Directory_kLimit", M.Directory_kLimit, Cint(10))
+    check(p, "Pad_kLimit", M.Pad_kLimit, Cint(20))
     check(p, "kMaxDepth", M.kMaxDepth, Cint(64))
+    check(p, "Pad_kMaxDepth", M.Pad_kMaxDepth, Cint(64))
+    check(p, "Directory_kOnHeap", M.Directory_kOnHeap, Cint(0x01000000))
     check(p, "kOnHeap", M.kOnHeap, Cint(0x01000000))
     check(p, "kBig", M.kBig, Cuint(0x80000000))
     check(p, "dir_limit", M.sn_dir_limit(), Int32(10 + 64 + 1))
