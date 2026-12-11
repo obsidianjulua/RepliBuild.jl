@@ -3559,6 +3559,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     end
 
     struct_chunks = String[]
+    # Records C aligns above 16 bytes, by Julia name (`_record_storage_align`),
+    # declared after the structs (`_over_aligned_chunk`).
+    over_aligned = Dict{String,Int}()
     # The structs with a `std::string` member Julia reads in place, each with
     # those fields (`_text_members_chunk`): for the wrap's report.
     text_member_structs = Dict{String,Vector{String}}()
@@ -4006,6 +4009,14 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # Skip DWARF struct generation if we are generating a high-level idiomatic wrapper
             if haskey(idiomatic_classes, julia_struct_name)
                 continue
+            end
+
+            # A record C aligns above 16 bytes, which no storage Julia makes is,
+            # is declared to `RepliBuild.AlignedRecords` after the structs, if
+            # this loop emits it (`_over_aligned_chunk` reads the final text).
+            let a = _record_storage_align(get(dwarf_structs, struct_name, nothing), dwarf_structs;
+                                          best_dwarf_key)
+                a > 0 && (over_aligned[julia_struct_name] = a)
             end
 
             # Check if we have DWARF member information for this struct
@@ -8020,7 +8031,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         dwarf_structs, _layout_names, _sanitize_cpp_type_name,
         union(Set{String}(keys(_toplevel_names(_structs * _funcs))), _pending_enum_type_names(enum_chunks),
               imported_jl_names))
-    introspection = _dispatch_tier_chunk(_tiers, _kernels) *
+    # First, right after the structs: the records C aligns above 16 bytes, which
+    # the wrapper's own text (`T()`'s `Ref{T}()`) and every caller then place
+    # through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
+    introspection = _over_aligned_chunk(over_aligned, _structs) *
+                    _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
                                   aliases = _nested_aliases,
                                   field_name = make_cpp_identifier,

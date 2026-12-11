@@ -11,6 +11,7 @@ using ..DWARFParser
 import ..Compiler
 using Libdl
 import .._read_json
+import ..AlignedRecords
 
 export get_jit_thunk, ensure_jit_initialized, JITContext, invoke, CxxException
 
@@ -280,9 +281,12 @@ while C++ builds the object.
     end
     return :(Ref{$T}())
 end
-slot_address(slot::Base.RefValue) = Base.unsafe_convert(Ptr{Cvoid}, slot)
+# A `Ref` slot: Base's `RefValue`, or for a record C aligns above 16 bytes the
+# `AlignedRecords.AlignedRef` that `Ref{T}()` gives it. Anything else is a
+# `mutable struct` holding its C bytes, whose address is the object's.
+slot_address(slot::Base.Ref) = Base.unsafe_convert(Ptr{Cvoid}, slot)
 slot_address(slot) = pointer_from_objref(slot)
-slot_value(slot::Base.RefValue) = slot[]
+slot_value(slot::Base.Ref) = slot[]
 slot_value(slot) = slot
 
 """
@@ -610,12 +614,22 @@ function pointer_arg(::Type{ByValue{V}}, x) where {V}
     return PointerArg(Base.unsafe_convert(Ptr{Cvoid}, r), r)
 end
 
-_pointer_arg(::Type{P}, x::Ptr) where {P} = PointerArg(Ptr{Cvoid}(x), nothing)
+_pointer_arg(::Type{P}, x::Ptr{X}) where {P, X} = PointerArg(Ptr{Cvoid}(_aligned(P, X, x)), nothing)
 
 function _pointer_arg(::Type{P}, x::Union{Base.RefValue{T}, Base.RefArray{T}}) where {P, T}
     (P === Ptr{Cvoid} || (P !== Ptr{Code} && _plain_data(T))) || _refuse_pointer_arg(P, x)
-    return PointerArg(Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x)), x)
+    return PointerArg(Ptr{Cvoid}(_aligned(P, T, Base.unsafe_convert(Ptr{Cvoid}, x))), x)
 end
+
+# The address of a record C aligns above 16 bytes, checked as a `ccall` checks
+# it (`AlignedRecords.checked`): by the position's pointee and by what the
+# argument says it points at. Both are 0 for every other type, and the check
+# folds away. An array reaches the same check through Base's `cconvert`, which
+# the wrapper's `@over_aligned` line extends; an `AlignedRef` is aligned.
+_aligned(::Type{P}, ::Type{X}, p::Ptr) where {P, X} =
+    AlignedRecords.checked(_pointee(P), AlignedRecords.checked(X, p))
+_pointee(::Type{Ptr{T}}) where {T} = T
+_pointee(::Type) = Nothing
 
 function _pointer_arg(::Type{P}, x::_MemoryArray) where {P}
     P === CharBuffer && x isa Base.CodeUnits && _refuse_string_at_char_buffer(x)
