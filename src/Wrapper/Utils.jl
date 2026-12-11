@@ -2478,7 +2478,7 @@ function _stated_record_align(info, dwarf_structs, best_dwarf_key, seen::Set{Str
             ct = String(strip(replace(ct, r"\[\d*\]" => ""; count = 1)))
             sz = (n > 0 && sz > 0) ? sz ÷ n : 0
         end
-        rec = _c_member_record(jt, ct, dwarf_structs, best_dwarf_key)
+        rec = _member_record(jt, ct, dwarf_structs, best_dwarf_key)
         al = max(al, if rec !== nothing
             _held_record_align(rec, dwarf_structs, best_dwarf_key, seen)
         else
@@ -2493,6 +2493,18 @@ function _stated_record_align(info, dwarf_structs, best_dwarf_key, seen::Set{Str
         rec === nothing || (al = max(al, _held_record_align(rec, dwarf_structs, best_dwarf_key, seen)))
     end
     return al
+end
+
+# The record a member holds by value. A C spelling that is a record of the
+# library is that record before any scalar table is asked: Bullet has its own
+# `struct Int128` (two `uint64_t`, aligned 8), and a member of it is spelled
+# `Int128`, which `_c_member_record` reads as Julia's 16-aligned integer. (A
+# wrap's name screen moves such a record to `c_Int128` first; this does not
+# rely on that.)
+function _member_record(jt::String, ct::String, dwarf_structs, best_dwarf_key)
+    info = get(dwarf_structs, ct, nothing)
+    (info isa AbstractDict && haskey(info, "members")) && return (ct, info)
+    return _c_member_record(jt, ct, dwarf_structs, best_dwarf_key)
 end
 
 function _held_record_align((key, rinfo), dwarf_structs, best_dwarf_key, seen::Set{String})

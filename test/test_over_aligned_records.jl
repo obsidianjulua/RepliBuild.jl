@@ -293,6 +293,16 @@ end
         eight = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" => Any[
             oar_member("a", "Cdouble", "double", "0x0", 8), oar_member("b", "Cdouble", "double", "0x8", 8)])
         @test W._record_storage_align(eight, ds) == 0              # below 16: nothing to place
+        # A library record named like Julia's 16-aligned integer is that record
+        # (Bullet's `struct Int128 { uint64_t low, high; }`, aligned 8), not the scalar.
+        own128 = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" => Any[
+            oar_member("low", "UInt64", "uint64_t", "0x0", 8), oar_member("high", "UInt64", "uint64_t", "0x8", 8)])
+        r128 = Dict{String,Any}("kind" => "struct", "byte_size" => "0x28", "members" => Any[
+            oar_member("numerator", "Int128", "Int128", "0x0", 16),
+            oar_member("denominator", "Int128", "Int128", "0x10", 16),
+            oar_member("sign", "Cint", "int", "0x20", 4)])
+        @test W._record_storage_align(r128, merge(ds, Dict{String,Any}("Int128" => own128))) == 0
+        @test W._record_storage_align(r128, ds) == 16              # with no such record, the scalar
         # The record's own alignment, and an array of over-aligned records.
         own = Dict{String,Any}("kind" => "struct", "byte_size" => "0x40", "alignment" => 32,
                                "members" => Any[oar_member("x", "Cint", "int", "0x0", 4)])
