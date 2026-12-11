@@ -71,16 +71,18 @@ if requires("C++ default arguments, live", :libJLCS, :clangxx)
                  ("da::Hinge::setLimit(float, float)", 3), ("da::Hinge::setLimit(float, float, float)", 2),
                  ("da::Hinge::setLimit(float, float, float, float)", 1),
                  ("da::Hinge::step(float)", 2), ("da::Hinge::step(float, int)", 1),
-                 ("da::Hinge::scaled(float) const", 1)])
+                 ("da::Hinge::scaled(float) const", 1), ("da::Hinge::make(int)", 1)])
 
     @testset "the unit keeps exactly the calls the header has defaults for" begin
-        @test occursin(r"defaults: 8 call\(s\) of 5 function\(s\) with default arguments left out", build_log)
+        @test occursin(r"defaults: 9 call\(s\) of 6 function\(s\) with default arguments left out", build_log)
         unit = read(joinpath(DEFAULT_ARG_DIR, ".replibuild_cache", "replibuild_ctors.cpp"), String)
-        @test count("\nnamespace replibuild_default { ", unit) == 8
-        # The static member's short call is valid C++ (`self->make(a)`), and
-        # its row is refused by the unit itself, not by a DWARF fact a
-        # toolchain may or may not record.
+        @test count("\nnamespace replibuild_default { ", unit) == 9
+        # The static member's short call on an object is valid C++
+        # (`self->make(a)`), and that row is refused by the unit itself, not
+        # by a DWARF fact a toolchain may or may not record; its row on no
+        # object (`s<id>`, `Class::make(a)`) is the one kept.
         @test !occursin("self->make(", unit)
+        @test occursin("da::Hinge::make(static_cast<replibuild_force::id<int>&&>(a0))", unit)
         @test occursin("self->setLimit(static_cast<replibuild_force::id<float>&&>(a0), static_cast<replibuild_force::id<float>&&>(a1))", unit)
         # No default, no row: setLimit(lo), none(a), prot(a), count(a).
         @test !occursin("self->none(", unit) && !occursin("self->prot(", unit) && !occursin("self->count(", unit)
@@ -93,13 +95,16 @@ if requires("C++ default arguments, live", :libJLCS, :clangxx)
         emitted = sort([(String(r["demangled"]), Int(r["omitted"])) for r in bound if r["emitted"] == true])
         @test emitted == want
         @test all(r -> r["emitted"] == true, bound)
-        @test !any(r -> occursin("make", String(r["demangled"])), bound)
+        @test [get(r, "static", false) for r in bound if occursin("make", String(r["demangled"]))] == [true]
         fns = [f for f in md["functions"] if haskey(f, "default_arguments")]
         @test length(fns) == length(want)
         for f in fns
             @test startswith(String(f["mangled"]), "_ZN18replibuild_default")
-            @test f["parameters"][1]["name"] == "this"
-            @test f["has_object_pointer"] == true
+            static = get(f["default_arguments"], "static", false) == true
+            @test static == (f["demangled"] == "da::Hinge::make(int)")
+            @test f["has_object_pointer"] == !static
+            static || @test f["parameters"][1]["name"] == "this"
+            static && @test [p["name"] for p in f["parameters"]] == ["a"]
             @test String(f["class"]) in ("da::Hinge", "da::State")
         end
         sl = only(f for f in fns if f["demangled"] == "da::Hinge::setLimit(float, float)")
@@ -148,7 +153,8 @@ if requires("C++ default arguments, live", :libJLCS, :clangxx)
         @test occursin(r"\nfunction da_Hinge_Hinge\(this::Any, a::[^,)]+\)\n", code)
         @test occursin(r"\nfunction da_State_State\(this::Any, start::[^,)]+\)\n", code)
         @test !occursin("replibuild_default_", code)             # no function is named after the helper
-        @test !occursin(r"\nfunction da_Hinge_make\(a::[^,)]+\)\n", code)
+        # A static member's short call takes no object.
+        @test occursin(r"\nfunction da_Hinge_make\(a::[^,)]+\)\n", code)
     end
 
     @testset "the short calls, from a child" begin
@@ -157,7 +163,7 @@ if requires("C++ default arguments, live", :libJLCS, :clangxx)
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["constructor_default", "inline_constructor_default", "method_trailing_defaults",
-                 "overload_beside_defaults", "by_value_return", "no_default_no_binding"]
+                 "overload_beside_defaults", "by_value_return", "static_member_default", "no_default_no_binding"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

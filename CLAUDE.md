@@ -1089,11 +1089,9 @@ the test named when you touch the area.
   for on the shims' terms). The pass sees only a definition some CU's DWARF
   carries: under constructor homing a class whose constructors are all
   inline and unused is declaration-only everywhere, and `-fstandalone-debug`
-  (Bullet, box2d) is what makes it appear. A constructor the unit's IR only
-  `declare`s AND the library's own linked IR does not define
-  (`library_defines`) is skipped: placement new calls it, the library would
-  not load, and the whole unit was refused for one row (ROOT's
-  `TProtoClass(TProtoClass*)`, declared and defined nowhere, cost Core all
+  (Bullet, box2d) is what makes it appear. A constructor row whose
+  definition needs a symbol defined nowhere is skipped by the rule on
+  inline members below (ROOT's `TProtoClass(TProtoClass*)` cost Core all
   2,295 rows, 2026-12-10). **Never the unit's IR alone**: a library built
   with hidden visibility defines its constructors out of line and keeps
   them out of the dynamic table, the plan forces them, and the unit's link
@@ -1134,11 +1132,32 @@ the test named when you touch the area.
     and a row left with none is skipped as "its header does not compile on
     its own", which the wrap report groups apart. Row tracing is only
     sound once the includes are.
-  - **A member the unit's IR only `declare`s is skipped**: it has no body in
-    its header (an out-of-line member kept hidden, or in a file the build
-    does not compile), and its address in a constant is a data relocation
-    the loader resolves eagerly, so the library would not load. The probe
-    compiles to IR for this, not `-fsyntax-only`.
+  - **A row whose definition reaches, through the unit's own definitions, a
+    symbol nothing the library loads with defines is skipped before the
+    relink** (2026-12-10, `_unit_reach` over the probe's IR, against
+    `_library_provides`: the library's linked IR and its built file, hidden
+    definitions included, and the dynamic tables of its whole `DT_NEEDED`
+    closure, read from files and never loaded). It asks for every row kind:
+    a constructor the unit only declares (ROOT's
+    `TProtoClass(TProtoClass*)`), an inline member calling one defined
+    nowhere (MathCore's `IntRndm()` calling `IntRndm_impl()`), a
+    default-argument call of such a member. Each such row cost its library
+    the whole unit: the relink's load check failed and the build fell back
+    without it. That fallback stays the last line, and its warning names
+    the rows that reach the undefined symbol (`_forced_rows_reaching`).
+    Where the closure cannot be read (PE: imports resolve at link) the
+    relink is the check.
+  - **A member the unit only `declare`s is skipped whatever the library
+    has**: it has no body in its header, and one the library defines out
+    of line and keeps hidden is not its API. Taken as provided, llama.cpp's
+    445 hidden members were bound and `llama_model::size()` took
+    `llama_model_size(model)`'s Julia name and signature: ten C API
+    functions called internals instead (the Hub check of 2026-12-10). A
+    default-argument row likewise needs its member in the symbol table or
+    defined by the unit. A constructor is different: a hidden one the
+    library defines is provided, and the unit's link exports it, which is
+    how llama.cpp's classes are built (as on `main`). The probe compiles to
+    IR for this, not `-fsyntax-only`.
   - A virtual member comes with the vtable and is never forced. A member of
     a class template's specialization is `[types] templates`' to
     instantiate (`_TEMPLATE_MEMBER_SKIP`): forced, Bullet's
@@ -1216,14 +1235,23 @@ the test named when you touch the area.
     parameters; the parameters and return type are the function's own DWARF.
     An entry carries `default_arguments` (`of`, `omitted`). A function taking
     `Class*` first is called as a member is on Itanium, mingw included.
-  - **A static member's row is refused in the unit, not from DWARF**: each
-    member row names `&Class::f` through `replibuild_force::nonstatic<full
-    parameters>`, which has no plain-function overload, so a static member's
-    short call does not compile. `has_object_pointer == false` on the
-    member's definition is only a second guard: clang 22 does not record it
-    for every static member, and CI's LLVM 22 cells bound one (the LLVM 23
+  - **A member's short call has two rows, and the unit decides which is
+    its own, not DWARF**: the call on an object (`d<id>(Class* self, …)`)
+    names `&Class::f` through `replibuild_force::nonstatic<full
+    parameters>`, which has no plain-function overload, and the call on no
+    object (`s<id>(…)`, `Class::f(prefix)`, 2026-12-10) names it through
+    `replibuild_force::plainfn`, which has no member-pointer overload: for
+    any member exactly one compiles. The static one takes the identity of
+    the static member with fewer parameters (no `this`,
+    `has_object_pointer` false; `default_arguments.static`), so ROOT's
+    `TFile::Open(path)` is a call. `has_object_pointer` on the member's
+    definition is only a second guard: clang 22 does not record it for
+    every static member, and CI's LLVM 22 cells bound one (the LLVM 23
     cells and the dev box did not). A check that reads a DWARF fact needs a
-    toolchain-independent twin, or a test on both LLVMs.
+    toolchain-independent twin, or a test on both LLVMs. A function of no
+    parameters reads as `parameters_source: inferred` however it was read,
+    so a static call that leaves out every argument is taken as described
+    when its return type was read from DWARF.
   - `replibuild_default::` must stay OUT of `extract_symbols_from_binary`'s
     filter (`replibuild_force::` is in it): these are API.
 
@@ -4484,10 +4512,10 @@ DWARF-resolved destructors — **is** built.)
 - `[wrap] exclude_symbols` does not reach enums or records (2026-11-16): it
   filters functions and globals. An enum or type a recipe wants out has no
   key (Jolt tried it on `EIterationStatus`: "matched nothing").
-- Default arguments outside the forced unit's reach (2026-11-15): a static
-  member's short call (static-ness is not known when the unit is written), a
-  free function's (no class DIE declares it), an operator's, and a class
-  template specialization's members.
+- Default arguments outside the forced unit's reach (2026-11-15): a free
+  function's (no class DIE declares it), an operator's, and a class
+  template specialization's members. (A static member's short call is
+  built since 2026-12-10.)
 - The forced unit's reach (2026-11-15): a free
   inline function or operator, which no class DIE declares; an inline
   destructor nothing emitted (a destructor has no address to take); a

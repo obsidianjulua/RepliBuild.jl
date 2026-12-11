@@ -33,9 +33,45 @@ class Hidden {
 public:
     __attribute__((visibility("hidden"))) explicit Hidden(int v);
     int value() const;
+    /* A member defined out of line and kept hidden is not the library's API:
+       the unit leaves it unbound (llama.cpp's 445 such members would have
+       taken its C API's Julia names). */
+    __attribute__((visibility("hidden"))) int doubled() const;
 
 private:
     int v_;
+};
+
+/* An inline member that calls a member declared and defined nowhere (ROOT's
+   MersenneTwisterEngine::IntRndm and IntRndm_impl): twice()'s row is skipped
+   before the relink, and read()'s, beside it, stays. */
+class Gauge {
+public:
+    explicit Gauge(int v);
+    int read() const { return v_; }
+    int twice() const { return 2 * read_impl(); }
+
+private:
+    int read_impl() const;
+    int v_;
+};
+
+/* Static members with default arguments (ROOT's TFile::Open(path, option =
+   "")), beside a static overload a pointer chooses: open("abc") is the
+   first, called with its default, open(handle) the second. */
+struct Handle {
+    int v;
+};
+
+class Store {
+public:
+    explicit Store(int n);
+    static int open(const char *path, int mode = 2);
+    static int open(Handle *h);
+    static int count(int extra = 5);
+
+private:
+    int n_;
 };
 
 /* A class with a destructor, returned by value: the caller ends it. `alive`

@@ -4315,7 +4315,8 @@ end
 # =============================================================================
 
 "The mangled-name prefix of default-argument function `id`: `_ZN18replibuild_default2d7E`."
-_default_shim_prefix(id::Integer) = (n = "d$(id)"; "_ZN18replibuild_default$(length(n))$(n)E")
+_default_shim_prefix(id::Integer; static::Bool = false) =
+    (n = (static ? "s" : "d") * string(id); "_ZN18replibuild_default$(length(n))$(n)E")
 
 """
     _default_argument_plan(struct_defs, record_abi, symbols, exclude_patterns;
@@ -4327,6 +4328,10 @@ its parameters, one row (`id`, `class`, `symbol`, `type`, `name`, `ctor`,
 `const`, `parameters`: the prefix, `omitted`, `headers`, `defined`,
 `demangled`: `Class::f(prefix)`). Whether the header has defaults for the
 omitted parameters is not known here; the unit's compile answers per row.
+A member function that is not `const` has a second row for the same call
+on no object (`static`): the call of a static member. Whether a member is
+static is not asked of the debug info (clang 22 does not say so for every
+one): of the two rows, exactly one compiles (`_default_argument_line`).
 
 Left out: an implicit or deleted member, a private or protected one, a
 destructor, an operator, a member the unit cannot name, a class template's
@@ -4388,12 +4393,16 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
                 key = (sp.type, sp.name, sp.isconst, prefix)
                 (key in full || key in seen) && continue
                 push!(seen, key)
-                push!(rows, Dict{String,Any}(
+                row = Dict{String,Any}(
                     "class" => name, "symbol" => sym, "type" => sp.type, "name" => sp.name, "ctor" => ctor,
                     "const" => sp.isconst, "parameters" => prefix, "full" => sp.parameters,
                     "omitted" => length(sp.parameters) - k,
                     "headers" => headers, "defined" => is_defined,
-                    "demangled" => "$(sp.type)::$(sp.name)($(join(prefix, ", ")))" * (sp.isconst ? " const" : "")))
+                    "demangled" => "$(sp.type)::$(sp.name)($(join(prefix, ", ")))" * (sp.isconst ? " const" : ""))
+                push!(rows, row)
+                # ...and the same call of a static member, with no object: of
+                # the two rows exactly one compiles (`plainfn`, `nonstatic`).
+                (ctor || sp.isconst) || push!(rows, merge(row, Dict{String,Any}("static" => true)))
             end
         end
     end
@@ -4422,6 +4431,15 @@ template <class... A> struct nonstatic {
     template <class R, class C> static int mc(R (C::*)(A...) const);
 };
 }
+// A static member's row (`s<id>`, no object) names the member through
+// `plainfn`, which has no overload for a member pointer: of a member's two
+// rows exactly one compiles, without asking the debug info whether it is
+// static (clang 22 does not say so for every one).
+namespace replibuild_force {
+template <class... A> struct plainfn {
+    template <class R> static int f(R (*)(A...));
+};
+}
 """
 
 "One default-argument row's line in the unit: the function making the short call."
@@ -4436,8 +4454,13 @@ function _default_argument_line(f::AbstractDict)::String
     if get(f, "ctor", false) == true
         return "namespace replibuild_default { void d$(id)($sig) { ::new (static_cast<void*>(self)) $(f["type"])($args); } }" * tail
     end
-    call = "self->$(f["name"])($args)"
     full = join(String[String(p) for p in get(f, "full", params)], ", ")
+    if get(f, "static", false) == true
+        call = "$(f["type"])::$(f["name"])($args)"
+        member = "replibuild_force::plainfn<$full>::f(&$(f["type"])::$(f["name"]))"
+        return "namespace replibuild_default { auto s$(id)($decl) -> decltype((void)$member, $call) { return $call; } }" * tail
+    end
+    call = "self->$(f["name"])($args)"
     member = "replibuild_force::nonstatic<$full>::$(get(f, "const", false) == true ? "mc" : "m")(&$(f["type"])::$(f["name"]))"
     return "namespace replibuild_default { auto d$(id)($sig) -> decltype((void)$member, $call) { return $call; } }" * tail
 end
@@ -4693,12 +4716,276 @@ function _unit_row_of_line(text::AbstractString)
     return rows
 end
 
-"The functions the IR files define, whatever their linkage or visibility."
-function _ir_defined_names(ir_files)::Set{String}
+# An IR name after `@`: a quoted string or the characters LLVM allows bare.
+const _IR_NAME = raw"(\"[^\"]*\"|[-a-zA-Z$._0-9]+)"
+_ir_unquote(n::AbstractString) = startswith(n, "\"") ? String(n[2:end-1]) : String(n)
+
+# The part of a global's line before its `global`, `constant` or `alias`
+# word: where `external` and `extern_weak` say it is no definition.
+function _ir_global_head(rhs::AbstractString)
+    m = match(r"\b(?:global|constant|alias|ifunc)\b", rhs)
+    return m === nothing ? rhs : SubString(rhs, 1, m.offset - 1)
+end
+
+"""
+    _ir_defined_symbols(ir_files) -> Set{String}
+
+Every name the IR files define: functions (`define`), global variables and
+constants that are not `external`, and aliases, whatever their linkage or
+visibility. What a library's own linked IR defines, hidden definitions
+included, which its generated units may call.
+"""
+function _ir_defined_symbols(ir_files)::Set{String}
     names = Set{String}()
+    fn = Regex("@" * _IR_NAME * raw"\(")
+    gv = Regex("^@" * _IR_NAME * raw" = (.*)$")
     for f in ir_files
         isfile(f) || continue
-        union!(names, first(_ir_defined_declared(f)))
+        for line in eachline(f)
+            if startswith(line, "define ")
+                m = match(fn, line)
+                m === nothing || push!(names, _ir_unquote(m.captures[1]))
+            elseif startswith(line, "@")
+                m = match(gv, line)
+                m === nothing && continue
+                occursin(r"\bextern(?:al|_weak)\b", _ir_global_head(m.captures[2])) && continue
+                push!(names, _ir_unquote(m.captures[1]))
+            end
+        end
+    end
+    return names
+end
+
+"""
+    _ir_symbol_graph(ir_path) -> (defined, declared, weak)
+
+What a module defines and what each definition names: `defined` maps every
+function, global and alias the module defines to the names its body, its
+initializer or its aliasee mention; `declared` is every name it only
+declares, and `weak` those declared `extern_weak`, which the loader leaves
+null when nothing defines them.
+"""
+function _ir_symbol_graph(ir_path::AbstractString)
+    defined = Dict{String,Vector{String}}()
+    declared = Set{String}()
+    weak = Set{String}()
+    ref = Regex("@" * _IR_NAME)
+    fn = Regex("@" * _IR_NAME * raw"\(")
+    gv = Regex("^@" * _IR_NAME * raw" = (.*)$")
+    refs_in(text, self) = unique!(String[n for n in (_ir_unquote(m.captures[1]) for m in eachmatch(ref, text)) if n != self])
+    current = nothing
+    body = String[]
+    for line in eachline(ir_path)
+        if current !== nothing
+            if line == "}"
+                defined[current] = unique!(body)
+                current = nothing
+            else
+                append!(body, refs_in(line, current))
+            end
+            continue
+        end
+        if startswith(line, "define ")
+            m = match(fn, line)
+            m === nothing && continue
+            current = _ir_unquote(m.captures[1])
+            body = refs_in(line, current)
+            if endswith(rstrip(line), "}")         # a body on the define line itself
+                defined[current] = unique!(body)
+                current = nothing
+            end
+        elseif startswith(line, "declare ")
+            m = match(fn, line)
+            m === nothing && continue
+            n = _ir_unquote(m.captures[1])
+            push!(declared, n)
+            occursin("extern_weak", line) && push!(weak, n)
+        elseif startswith(line, "@")
+            m = match(gv, line)
+            m === nothing && continue
+            n = _ir_unquote(m.captures[1])
+            head = _ir_global_head(m.captures[2])
+            if occursin(r"\bextern_weak\b", head)
+                push!(declared, n); push!(weak, n)
+            elseif occursin(r"\bexternal\b", head)
+                push!(declared, n)
+            else
+                defined[n] = refs_in(m.captures[2], n)
+            end
+        end
+    end
+    return (defined, declared, weak)
+end
+
+"""
+Names a library resolves with no IR defining them and no shared library
+exporting them: what the static linker supplies (`__dso_handle` from the
+start files, the GOT and dynamic section, section bounds), and the
+toolchain's own helpers. A name that is not C++ (no `_Z`) and starts with
+`__` is taken for the latter (libgcc's and compiler-rt's builtins, linked
+statically): a library's own C function with such a name that nothing
+defines is then left to the link, which still refuses the unit.
+"""
+function _linker_provided(n::AbstractString)::Bool
+    n in ("__dso_handle", "_GLOBAL_OFFSET_TABLE_", "_DYNAMIC", "__ImageBase", "_init", "_fini") && return true
+    (startswith(n, "__start_") || startswith(n, "__stop_") || startswith(n, "llvm.")) && return true
+    return startswith(n, "__") && !startswith(n, "_Z")
+end
+
+"""
+    _unit_reach(graph, provides) -> function (roots) -> Union{Nothing,String}
+
+For a module's symbol graph (`_ir_symbol_graph`) and the names everything
+it will be linked and loaded with defines (`provides`), a function of a
+row's root names that answers the first name the roots reach, through the
+module's own definitions, that nothing defines, or `nothing`. A root the
+module neither defines nor declares is not part of it (a constructor the
+unit's guard declined) and reaches nothing. Answers are remembered across
+rows.
+"""
+function _unit_reach(graph, provides::AbstractSet{String})
+    (defined, declared, weak) = graph
+    memo = Dict{String,Union{Nothing,String}}()
+    function visit(n::String)
+        haskey(memo, n) && return memo[n]
+        if haskey(defined, n)
+            memo[n] = nothing                  # a cycle back here reaches nothing new
+            for r in defined[n]
+                x = visit(r)
+                if x !== nothing
+                    memo[n] = x
+                    return x
+                end
+            end
+            return nothing
+        end
+        r = (n in provides || n in weak || _linker_provided(n)) ? nothing : n
+        memo[n] = r
+        return r
+    end
+    return roots -> begin
+        for n in roots
+            (haskey(defined, n) || n in declared) || continue
+            x = visit(String(n))
+            x === nothing || return x
+        end
+        nothing
+    end
+end
+
+"""
+    _runpath_dirs(dynamic_section, origin) -> Vector{String}
+
+The `DT_RUNPATH` (else `DT_RPATH`) directories of GNU `readelf -d` output,
+`\$ORIGIN` read as `origin`, in the file's order.
+"""
+function _runpath_dirs(dynamic_section::AbstractString, origin::AbstractString)::Vector{String}
+    m = match(r"\(RUNPATH\)\s+Library runpath:\s*\[([^\]]*)\]", dynamic_section)
+    m === nothing && (m = match(r"\(RPATH\)\s+Library rpath:\s*\[([^\]]*)\]", dynamic_section))
+    m === nothing && return String[]
+    return String[replace(String(d), r"\$\{?ORIGIN\}?" => origin) for d in split(m.captures[1], ':') if !isempty(d)]
+end
+
+"""
+    _ldconfig_paths(listing; arch) -> Dict{String,String}
+
+`soname => path` from `ldconfig -p`, the first entry of the host's
+architecture (`x86-64`, `AArch64`) for each soname, else the first.
+"""
+function _ldconfig_paths(listing::AbstractString; arch::Symbol = Sys.ARCH)::Dict{String,String}
+    tag = arch === :x86_64 ? "x86-64" : arch === :aarch64 ? "AArch64" : string(arch)
+    best = Dict{String,String}()
+    other = Dict{String,String}()
+    for line in split(listing, '\n')
+        m = match(r"^\s*(\S+)\s+\(([^)]*)\)\s+=>\s+(\S+)\s*$", line)
+        m === nothing && continue
+        (so, tags, path) = (String(m.captures[1]), String(m.captures[2]), String(m.captures[3]))
+        occursin(tag, tags) ? get!(best, so, path) : get!(other, so, path)
+    end
+    for (so, path) in other
+        get!(best, so, path)
+    end
+    return best
+end
+
+const _SYSTEM_LIBRARY_DIRS = ("/lib64", "/usr/lib64", "/lib", "/usr/lib",
+                              "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu",
+                              "/lib/aarch64-linux-gnu", "/usr/lib/aarch64-linux-gnu")
+
+"""
+    _load_closure_names(lib_path) -> Union{Nothing,Set{String}}
+
+What the shared libraries `lib_path` loads with define: every `DT_NEEDED`
+entry, its own, and so on, each found as the loader finds it (the needing
+file's runpath, then the loader's cache, then the system directories) and
+read from its dynamic symbol table (`_runtime_defined_names`). Read from
+files, never by loading one. `nothing` when one cannot be found or read,
+and on PE, which resolves its imports at link time.
+"""
+function _load_closure_names(lib_path::AbstractString)::Union{Nothing,Set{String}}
+    host_record_abi() === :win64 && return nothing
+    cache = let (out, code) = try BuildBridge.execute("ldconfig", ["-p"]) catch; ("", 1) end
+        code == 0 ? _ldconfig_paths(out) : Dict{String,String}()
+    end
+    names = Set{String}()
+    seen = Set{String}()
+    queue = String[String(lib_path)]
+    while !isempty(queue)
+        path = popfirst!(queue)
+        (out, code) = try BuildBridge.execute("readelf", ["-d", path]) catch; ("", 1) end
+        code == 0 || return nothing
+        dirs = _runpath_dirs(out, dirname(path))
+        for so in _needed_sonames(out)
+            so in seen && continue
+            push!(seen, so)
+            found = nothing
+            for d in vcat(dirs, [dirname(get(cache, so, ""))], collect(_SYSTEM_LIBRARY_DIRS))
+                isempty(d) && continue
+                p = joinpath(d, so)
+                isfile(p) && (found = p; break)
+            end
+            found === nothing && return nothing
+            defs = _runtime_defined_names(found)
+            defs === nothing && return nothing
+            union!(names, defs)
+            push!(queue, found)
+        end
+    end
+    return names
+end
+
+"""
+    _library_provides(linked_ir, binary_path) -> Union{Nothing,Set{String}}
+
+What a generated unit linked into a library may call: what the library's own
+linked IR defines (`_ir_defined_symbols`: hidden definitions included), what
+the built file defines (`_image_defined_names`: a static archive's too), and
+what every library it loads with exports (`_load_closure_names`). `nothing`
+when one of the last two cannot be read.
+"""
+function _library_provides(linked_ir, binary_path::AbstractString)::Union{Nothing,Set{String}}
+    closure = _load_closure_names(binary_path)
+    closure === nothing && return nothing
+    image = _image_defined_names(binary_path)
+    image === nothing && return nothing
+    return union!(_ir_defined_symbols(_ir_list(linked_ir)), closure, image)
+end
+
+"""
+    _image_defined_names(binary_path) -> Union{Nothing,Set{String}}
+
+Every name the built file itself defines, from its full symbol table (`nm
+--defined-only`): hidden and local definitions, and what a static archive
+it was linked with brought in, which neither its IR nor the libraries it
+loads with show.
+"""
+function _image_defined_names(binary_path::AbstractString)::Union{Nothing,Set{String}}
+    (out, code) = try BuildBridge.execute("nm", ["--defined-only", String(binary_path)]) catch; ("", 1) end
+    code == 0 || return nothing
+    names = Set{String}()
+    for line in split(out, '\n')
+        f = split(line)
+        length(f) >= 3 && push!(names, String(f[3]))
     end
     return names
 end
@@ -4806,7 +5093,7 @@ symbols of the kept rows are written beside the unit for the link
 function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector{String},
                                      plan::AbstractDict, mplan::AbstractDict,
                                      dplan::AbstractDict = Dict{String,Any}("candidates" => Any[]);
-                                     library_defines::Union{Nothing,AbstractSet{String}} = nothing)
+                                     provides::Union{Nothing,AbstractSet{String}} = nothing)
     copyrows(p, k) = Dict{String,Any}[Dict{String,Any}(f) for f in get(p, k, Any[])]
     forced = copyrows(plan, "forced")
     skipped = copyrows(plan, "skipped")
@@ -5076,42 +5363,66 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 "(implementation files, for one translation unit): " *
                 join(sort!(String[basename(h) for h in keys(dropped_defining)]), ", "))
     end
-    if ok && !isempty(forced) && library_defines !== nothing
-        # A constructor the unit only declares and the library's own IR
-        # (`library_defines`) does not define either is defined nowhere:
-        # placement new calls it, a library with that undefined reference
-        # does not load, and the whole unit was refused for one row (ROOT's
-        # `TProtoClass(TProtoClass*)`). One the library defines out of line
-        # and keeps hidden is kept: the unit's link makes it exportable
-        # (`_forced_exportable_ir`), which is how llama.cpp's are bound. One
-        # the guard declined is neither declared nor defined.
-        (defined, declared) = _ir_defined_declared(probe_ir)
+    # What each row's definition reaches, through the unit's own definitions,
+    # that nothing the library loads with defines (`_unit_reach` over the
+    # unit's IR, against `provides`: the library's own linked IR, hidden
+    # definitions included, and the libraries it loads with). The relink of
+    # a unit with one such reference fails its load check, and the whole unit
+    # was refused for one row: ROOT's `TProtoClass(TProtoClass*)` (a
+    # constructor declared and defined nowhere) and MathCore's inline
+    # `MersenneTwisterEngine::IntRndm()`, which calls `IntRndm_impl()`,
+    # defined nowhere. A definition the library has but keeps hidden is
+    # provided (the unit's link makes it exportable: llama.cpp's
+    # constructors). Without `provides` (PE, or a library whose load
+    # closure could not be read) a member only declared in the unit is
+    # skipped, as before, and the relink is the last check.
+    graph = (ok && isfile(probe_ir)) ? _ir_symbol_graph(probe_ir) : nothing
+    reach = (graph === nothing || provides === nothing) ? nothing : _unit_reach(graph, provides)
+    function needs(roots, own)
+        reach === nothing && return nothing
+        x = reach(roots)
+        x === nothing && return nothing
+        x in own && return "declared in its header with no body there, and defined nowhere the library loads from"
+        dm = _demangle(x)
+        return "its definition needs $(dm === nothing ? x : dm), which nothing the library loads with defines"
+    end
+    if ok && !isempty(forced) && reach !== nothing
         n = length(forced)
         forced = drop!(forced, skipped, (_, f) -> begin
             v = _constructor_variants(String(f["symbol"]))
-            (any(in(declared), v) && !any(in(defined), v) && !any(in(library_defines), v)) ?
-                "declared in its header with no body there, and defined nowhere in the library" : nothing
+            needs(v, v)
         end)
         length(forced) < n && (text = unit_text())
     end
     if ok && !isempty(mforced)
-        # A member the unit only declares has no body in its header.
+        # A member the unit only declares has no body in its header, and is
+        # skipped whether or not the library defines it: one it defines out
+        # of line and keeps hidden is not its API, and exporting it was a
+        # second Julia function under its C API's name (llama.cpp's 445 hidden
+        # members: `llama_model::size()` took `llama_model_size(model)`'s
+        # place). A member the unit defines is kept only when nothing its
+        # body reaches is undefined.
         (defined, declared) = _ir_defined_declared(probe_ir)
         n = length(mforced)
-        mforced = drop!(mforced, mskipped, (_, f) ->
-            (String(f["symbol"]) in declared && !(String(f["symbol"]) in defined)) ?
-            "declared in its header with no body there" : nothing)
+        mforced = drop!(mforced, mskipped, (_, f) -> begin
+            sym = String(f["symbol"])
+            (sym in declared && !(sym in defined)) && return "declared in its header with no body there"
+            needs([sym], [sym])
+        end)
         length(mforced) < n && (text = unit_text())
     end
     if ok && !isempty(dforced)
-        # A row stays when the member it calls is defined: by the library, or
-        # by this unit (an inline member the call itself made clang emit). A
-        # call to a member defined nowhere would leave an undefined symbol.
-        # Each kept row learns its function's symbol from the unit's IR.
+        # A row stays when the member it calls is the library's API (in its
+        # symbol table) or this unit defines it (an inline member the call
+        # itself made clang emit), and nothing the row's function reaches is
+        # undefined. A member the library keeps hidden is not its API (the
+        # rule on members above). Each kept row learns its function's symbol
+        # from the unit's IR: `d<id>` for a call on an object, `s<id>` for a
+        # static member's.
         (defined, _) = _ir_defined_declared(probe_ir)
         shim_of = Dict{String,String}()
         for d in defined
-            m = match(r"^_ZN18replibuild_default\d+d(\d+)E", d)
+            m = match(r"^_ZN18replibuild_default\d+[ds](\d+)E", d)
             m === nothing || (shim_of[String(m.captures[1])] = d)
         end
         n = length(dforced)
@@ -5119,9 +5430,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         for f in dforced
             target = String(f["symbol"])
             names = get(f, "ctor", false) == true ? _constructor_variants(target) : [target]
-            (get(f, "defined", false) == true || any(in(defined), names)) || continue
             shim = get(shim_of, string(Int(f["id"])), nothing)
             shim === nothing && continue
+            (get(f, "defined", false) == true || any(in(defined), names)) || continue
+            (reach === nothing || reach([shim]) === nothing) || continue
             f["shim"] = shim
             push!(kept, f)
         end
@@ -5140,6 +5452,47 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         JSON.print(io, symbols)
     end
     return (vcat(cpp_files, [unit_path]), result()...)
+end
+
+"""
+    _forced_rows_reaching(ir_path, plan, mplan, dplan, why) -> Vector{String}
+
+The forced unit's rows (constructors, members, default-argument calls) whose
+definitions reach, through the unit's own definitions in its IR at
+`ir_path`, the undefined symbol a failed relink's reason names (`undefined
+symbol: X`), as their demangled names. Empty when the reason names none or
+the IR is not there.
+"""
+function _forced_rows_reaching(ir_path::AbstractString, plan::AbstractDict, mplan::AbstractDict,
+                               dplan::AbstractDict, why::AbstractString)::Vector{String}
+    m = match(r"undefined (?:symbol|reference to)[:\s]+[`']?([^\s`']+)", why)
+    (m === nothing || !isfile(ir_path)) && return String[]
+    target = String(m.captures[1])
+    (defined, _, _) = _ir_symbol_graph(ir_path)
+    function reaches(roots)
+        seen = Set{String}()
+        stack = String[String(r) for r in roots]
+        while !isempty(stack)
+            n = pop!(stack)
+            n == target && return true
+            (n in seen || !haskey(defined, n)) && continue
+            push!(seen, n)
+            append!(stack, defined[n])
+        end
+        return false
+    end
+    out = String[]
+    label(sym) = (d = _demangle(sym); d === nothing ? String(sym) : String(d))
+    for f in get(plan, "forced", Any[])
+        reaches(_constructor_variants(String(f["symbol"]))) && push!(out, label(String(f["symbol"])))
+    end
+    for f in get(mplan, "forced", Any[])
+        reaches([String(f["symbol"])]) && push!(out, label(String(f["symbol"])))
+    end
+    for f in get(dplan, "bound", Any[])
+        haskey(f, "shim") && reaches([String(f["shim"])]) && push!(out, String(get(f, "demangled", f["shim"])))
+    end
+    return out
 end
 
 "The line of a failed build's error that says why, for the wrap report."
@@ -6760,12 +7113,15 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
        (left > 0 || !(isempty(get(plan, "forced", Any[])) && isempty(get(mplan, "forced", Any[])) &&
                       isempty(get(dplan, "candidates", Any[]))))
         planned = (plan, mplan, dplan)
-        # What the library's own IR defines, hidden or not: a forced
-        # constructor only the unit declares is defined nowhere unless it is
-        # here.
-        library_defines = isempty(get(plan, "forced", Any[])) ? nothing : _ir_defined_names(_ir_list(u.linked_ir))
+        # What a row's definition may call: what the library's own IR
+        # defines, hidden or not, and what the libraries it loads with
+        # export (`_library_provides`).
+        provides = _library_provides(u.linked_ir, u.binary_path)
+        provides === nothing &&
+            println("  forced unit: the libraries $(basename(u.binary_path)) loads with could not all be read: ",
+                    "a row's undefined references are left to the link")
         (sources_b, plan, mplan, dplan) = generate_inline_definitions(config, u.sources, plan, mplan, dplan;
-                                                                      library_defines = library_defines)
+                                                                      provides = provides)
         if length(sources_b) > length(u.sources)
             nforced = length(plan["forced"])
             nforced > 0 &&
@@ -6787,6 +7143,13 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             failed = _relink_with!(u, sources_b)
             if failed !== nothing
                 why = _forced_unit_link_reason(failed)
+                # An undefined symbol the load check names: the rows that
+                # reach it are the ones the check before the relink
+                # (`_unit_reach`) should have caught.
+                culprits = _forced_rows_reaching(_ir_output_path(get_build_path(config), sources_b[end]),
+                                                 plan, mplan, dplan, why)
+                isempty(culprits) || (why = why * " (reached from " * join(first(culprits, 8), ", ") *
+                                            (length(culprits) > 8 ? ", …" : "") * ")")
                 @warn "The library did not build with RepliBuild's forced unit (the inline constructors, " *
                       "member functions and default-argument calls it defines); it is built without it." reason = why
                 (plan, mplan, dplan) = _forced_unit_refused(plan, mplan, dplan, why)
@@ -11940,6 +12303,34 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
         k = findfirst(n -> haskey(by_symbol, n), names)
         target = k === nothing ? nothing : by_symbol[names[k]]
         params = get(f, "parameters", Any[])
+        if get(row, "static", false) == true
+            # A static member's call: the prefix alone, no object. Its own
+            # DWARF must have supplied exactly that, and a member described
+            # as taking an object is no static one.
+            # A function of no parameters is `inferred` however it was read;
+            # its return type says whether the debug info described it.
+            described = get(f, "parameters_source", "") == "dwarf" ||
+                        (isempty(params) && get(f, "return_type_source", "") == "dwarf")
+            if length(params) != length(row["parameters"]) || !described ||
+               (target !== nothing && get(target, "has_object_pointer", nothing) === true)
+                push!(drop, String(f["mangled"]))
+                continue
+            end
+            params = Any[Dict{String,Any}(p) for p in params]
+            if target !== nothing
+                tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+                for i in eachindex(params)
+                    i <= length(tp) || break
+                    n = String(get(tp[i], "name", ""))
+                    isempty(n) || (params[i]["name"] = n)
+                end
+            end
+            f["parameters"] = params
+            f["has_object_pointer"] = false
+            f["default_arguments"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]),
+                                                      "static" => true)
+            continue
+        end
         # The function's own DWARF must have supplied the object and the
         # prefix; an inferred list would make `this` out of a real argument.
         if length(params) != length(row["parameters"]) + 1 || get(f, "parameters_source", "") != "dwarf" ||

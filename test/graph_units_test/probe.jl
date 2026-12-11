@@ -54,11 +54,31 @@ probe("default_arguments") do p
     end
 end
 
+# Gauge::read() is forced beside twice(), whose row needs a symbol defined nowhere.
+probe("member_beside_undefined") do p
+    with_storage(S, :Gauge) do g
+        S.gu_Gauge_Gauge(g, 9)
+        check(p, "read", S.gu_Gauge_read(g), 9)
+        isdefined(S, :gu_Gauge_twice) && push!(p, "twice is bound")
+    end
+end
+
+# Static members called with their defaults left out, beside a static overload
+# a pointer chooses: a String goes to open(path), a handle to open(h).
+probe("static_defaults") do p
+    check(p, "open(path)", S.gu_Store_open("abc"), 32)
+    check(p, "open(path, mode)", S.gu_Store_open("abc", 4), 34)
+    check(p, "open(handle)", S.gu_Store_open(Ref(S.Handle(Cint(7)))), 7)
+    check(p, "count()", S.gu_Store_count(), 105)
+    check(p, "count(extra)", S.gu_Store_count(1), 101)
+end
+
 # A constructor the library defines and keeps hidden, exported by the unit's link.
 probe("hidden_constructor") do p
     with_storage(S, :Hidden) do h
         S.gu_Hidden_Hidden(h, 7)
         check(p, "value", S.gu_Hidden_value(h), 7)
+        isdefined(S, :gu_Hidden_doubled) && push!(p, "the hidden member doubled() is bound")
     end
 end
 
