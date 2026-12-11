@@ -389,7 +389,7 @@ const GRAPH_FILES = ("src/Builder/BuildGraph.jl", "src/Builder/CMakeGraph.jl", "
 const DWARF_FILES = ("src/Builder/Compiler.jl", "src/Builder/DWARFParser.jl")
 const RUST_FILES = ("src/Builder/RustBuild.jl", "src/Builder/RustABI.jl", "src/Builder/RustDWARF.jl",
                     "src/Builder/RustGlue.jl",
-                    "src/IRGen/RustThunks.jl", "src/RustRuntime.jl", "src/Wrapper/Rust/GeneratorRust.jl")
+                    "src/IRGen/RustThunks.jl", "src/Runtime/RustRuntime.jl", "src/Wrapper/Rust/GeneratorRust.jl")
 
 """
     areas_of_path(path) -> Vector{Symbol} | :all | Symbol[]
@@ -402,7 +402,9 @@ build's seams they read: the symbol table, the DWARF dumper, the `define`-line
 readers); the
 DWARF sources are `:dwarf` and both generators (they read what they parse);
 the other builder files are `:build`; the shared generator code is both
-generators; IRGen and the dialect are `:dialect` and `:cpp`.
+generators; IRGen and the dialect are `:dialect` and `:cpp`; what a generated
+wrapper calls at run time (`src/Runtime/`) is both generators, its Rust file
+`:rust`.
 """
 function areas_of_path(path::AbstractString)
     p = replace(String(path), '\\' => '/')
@@ -418,6 +420,7 @@ function areas_of_path(path::AbstractString)
     startswith(p, "src/IRGen/") && return [:dialect, :cpp]
     startswith(p, "src/mlir/") && return [:dialect, :cpp]
     startswith(p, "src/Debug/") && return [:cpp]
+    startswith(p, "src/Runtime/") && return [:c, :cpp]
     startswith(p, "src/") && return :all
     endswith(p, ".md") && return Symbol[]
     startswith(p, "test/") && return Symbol[]      # test files select themselves (run.jl)

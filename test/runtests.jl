@@ -221,6 +221,13 @@ include(joinpath(@__DIR__, "suites.jl"))
     @test areas_of_path("src/Wrapper/C/GeneratorC.jl") == [:c]
     @test areas_of_path("src/Wrapper/Utils.jl") == [:c, :cpp]
     @test areas_of_path("src/Builder/Compiler.jl") == [:dwarf, :build, :c, :cpp]
+    @test areas_of_path("src/Runtime/CxxObjects.jl") == [:c, :cpp]
+    @test areas_of_path("src/Runtime/RustRuntime.jl") == [:rust]
+    # A file the map names one by one is a file: moved without its entry, it
+    # falls to its new folder's rule and nothing says so.
+    for listed in (GRAPH_FILES, DWARF_FILES, RUST_FILES), rel in listed
+        @test (rel, isfile(joinpath(dirname(@__DIR__), rel))) == (rel, true)
+    end
     @test areas_of_path("Project.toml") === :all
     @test areas_of_path("docs/src/index.md") == Symbol[]
     for (root, _, files) in walkdir(joinpath(dirname(@__DIR__), "src")), f in files
