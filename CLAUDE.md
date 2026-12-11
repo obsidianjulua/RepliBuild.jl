@@ -1242,7 +1242,7 @@ the test named when you touch the area.
   `replibuild_new::n<id>(…) { return new T(…); }`, so the class's own
   `operator new` runs (ROOT's TObject marks an object on the heap there).
   - **Plain data is the compiler's answer, never a name's**: the row's
-    return type is `replibuild_force::heap_object<T>::type`, whose
+    return type is `replibuild_force::heap_object<T>::replibuild_heap_type`, whose
     `static_assert` refuses a class trivially copyable and trivially
     destructible with the message `replibuild_plain_data`; that class is a
     Julia value (`heap_constructors.plain`). One class's rows go together:

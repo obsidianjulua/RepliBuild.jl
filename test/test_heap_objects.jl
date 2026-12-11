@@ -50,12 +50,12 @@ const HW = RepliBuild.Wrapper
 
     @testset "a row's line, a class's delete, and tracing them" begin
         l = HO._heap_line(rows[1])
-        @test l == "namespace replibuild_new { replibuild_force::heap_object<gu::Node>::type n0(" *
+        @test l == "namespace replibuild_new { replibuild_force::heap_object<gu::Node>::replibuild_heap_type n0(" *
                    "replibuild_force::id<int> a0, replibuild_force::id<int> a1) { return new gu::Node(" *
                    "static_cast<replibuild_force::id<int>&&>(a0), static_cast<replibuild_force::id<int>&&>(a1)); } }" *
                    "   // _ZN2gu4NodeC4Eii less 0"
         @test HO._heap_line(rows[2]) ==
-              "namespace replibuild_new { replibuild_force::heap_object<gu::Node>::type n1() { return new gu::Node(); } }" *
+              "namespace replibuild_new { replibuild_force::heap_object<gu::Node>::replibuild_heap_type n1() { return new gu::Node(); } }" *
               "   // _ZN2gu4NodeC4Eii less 2"
         @test HO._heap_del_line("gu::Node") == "template void replibuild_force::del<gu::Node>(gu::Node*);   // delete gu::Node"
         text = HO._inline_ctor_unit_text(hdr, Any[], Any[], Any[], rows, ["gu::Node"])

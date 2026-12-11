@@ -4502,7 +4502,9 @@ namespace replibuild_force {
 template <class T> struct heap_object {
     static_assert(!(std::is_trivially_copyable<T>::value && std::is_trivially_destructible<T>::value),
                   "replibuild_plain_data");
-    using type = T*;
+    // Not `type`: the debug info files a typedef under its bare name, and a
+    // library's own `type` would be read as this one.
+    using replibuild_heap_type = T*;
 };
 template <class T> void del(T* p) { delete p; }
 }
@@ -4515,7 +4517,7 @@ function _heap_line(f::AbstractDict)::String
     decl = join(["replibuild_force::id<$p> a$(i - 1)" for (i, p) in enumerate(params)], ", ")
     args = join(["static_cast<replibuild_force::id<$p>&&>(a$(i - 1))" for (i, p) in enumerate(params)], ", ")
     t = String(f["type"])
-    return "namespace replibuild_new { replibuild_force::heap_object<$t>::type n$(id)($decl) { return new $t($args); } }" *
+    return "namespace replibuild_new { replibuild_force::heap_object<$t>::replibuild_heap_type n$(id)($decl) { return new $t($args); } }" *
            "   // $(f["symbol"]) less $(f["omitted"])"
 end
 
