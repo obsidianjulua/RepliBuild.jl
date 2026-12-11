@@ -5395,24 +5395,28 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         length(forced) < n && (text = unit_text())
     end
     if ok && !isempty(mforced)
+        # A member the unit only declares has no body in its header, and is
+        # skipped whether or not the library defines it: one it defines out
+        # of line and keeps hidden is not its API, and exporting it was a
+        # second Julia function under its C API's name (llama.cpp's 445 hidden
+        # members: `llama_model::size()` took `llama_model_size(model)`'s
+        # place). A member the unit defines is kept only when nothing its
+        # body reaches is undefined.
+        (defined, declared) = _ir_defined_declared(probe_ir)
         n = length(mforced)
-        if reach !== nothing
-            mforced = drop!(mforced, mskipped, (_, f) -> (sym = String(f["symbol"]); needs([sym], [sym])))
-        else
-            # A member the unit only declares has no body in its header.
-            (defined, declared) = _ir_defined_declared(probe_ir)
-            mforced = drop!(mforced, mskipped, (_, f) ->
-                (String(f["symbol"]) in declared && !(String(f["symbol"]) in defined)) ?
-                "declared in its header with no body there" : nothing)
-        end
+        mforced = drop!(mforced, mskipped, (_, f) -> begin
+            sym = String(f["symbol"])
+            (sym in declared && !(sym in defined)) && return "declared in its header with no body there"
+            needs([sym], [sym])
+        end)
         length(mforced) < n && (text = unit_text())
     end
     if ok && !isempty(dforced)
-        # A row stays when everything its function reaches is defined: the
-        # member it calls, by the library or by this unit (an inline member
-        # the call itself made clang emit), and what that calls. Without
-        # `provides`, when the member is in the library's symbol table or
-        # the unit defines it. Each kept row learns its function's symbol
+        # A row stays when the member it calls is the library's API (in its
+        # symbol table) or this unit defines it (an inline member the call
+        # itself made clang emit), and nothing the row's function reaches is
+        # undefined. A member the library keeps hidden is not its API (the
+        # rule on members above). Each kept row learns its function's symbol
         # from the unit's IR: `d<id>` for a call on an object, `s<id>` for a
         # static member's.
         (defined, _) = _ir_defined_declared(probe_ir)
@@ -5428,11 +5432,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             names = get(f, "ctor", false) == true ? _constructor_variants(target) : [target]
             shim = get(shim_of, string(Int(f["id"])), nothing)
             shim === nothing && continue
-            if reach !== nothing
-                reach([shim]) === nothing || continue
-            else
-                (get(f, "defined", false) == true || any(in(defined), names)) || continue
-            end
+            (get(f, "defined", false) == true || any(in(defined), names)) || continue
+            (reach === nothing || reach([shim]) === nothing) || continue
             f["shim"] = shim
             push!(kept, f)
         end

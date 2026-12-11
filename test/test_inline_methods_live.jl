@@ -110,7 +110,7 @@ if requires("forced inline member functions, live", :libJLCS, :clangxx)
         @test all(f -> f["emitted"] == true, plan["forced"])
         skipped = Dict(String(s["symbol"]) => String(s["reason"]) for s in plan["skipped"])
         tmpl = RepliBuild.Compiler._TEMPLATE_MEMBER_SKIP
-        @test skipped == Dict("_ZN2im4Body12declaredOnlyEi" => "declared in its header with no body there, and defined nowhere the library loads from",
+        @test skipped == Dict("_ZN2im4Body12declaredOnlyEi" => "declared in its header with no body there",
                               # A class template's members are `[types] templates`' to ask for.
                               "_ZN2im3ArrIiE2atEi" => tmpl, "_ZNK2im3ArrIiE4sizeEv" => tmpl)
         # The parser's rows behind the plan.

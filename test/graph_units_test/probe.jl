@@ -78,6 +78,7 @@ probe("hidden_constructor") do p
     with_storage(S, :Hidden) do h
         S.gu_Hidden_Hidden(h, 7)
         check(p, "value", S.gu_Hidden_value(h), 7)
+        isdefined(S, :gu_Hidden_doubled) && push!(p, "the hidden member doubled() is bound")
     end
 end
 

@@ -16,6 +16,7 @@ int Store::open(const char *path, int mode) {
 int Store::open(Handle *h) { return h->v; }
 int Store::count(int extra) { return 100 + extra; }
 int Hidden::value() const { return v_; }
+int Hidden::doubled() const { return 2 * v_; }
 int Rect::scaled(int k, int extra) const { return w_ * h_ * k + extra; }
 int Rect::grow(int dw, int dh) { w_ += dw; h_ += dh; return w_ * h_; }
 

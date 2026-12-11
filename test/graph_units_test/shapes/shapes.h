@@ -33,6 +33,10 @@ class Hidden {
 public:
     __attribute__((visibility("hidden"))) explicit Hidden(int v);
     int value() const;
+    /* A member defined out of line and kept hidden is not the library's API:
+       the unit leaves it unbound (llama.cpp's 445 such members would have
+       taken its C API's Julia names). */
+    __attribute__((visibility("hidden"))) int doubled() const;
 
 private:
     int v_;

@@ -83,6 +83,10 @@ else
         methods = sh["inline_methods"]
         @test sort([(f["symbol"], f["emitted"]) for f in methods["forced"]]) ==
               [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true), ("_ZNK2gu5Gauge4readEv", true)]
+        # A member the library defines and keeps hidden is not its API.
+        @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu6Hidden7doubledEv"] ==
+              ["declared in its header with no body there"]
+        @test !("_ZNK2gu6Hidden7doubledEv" in dynamic("shapes"))
         # twice() calls read_impl(), declared and defined nowhere: its row is
         # skipped before the relink, and nothing else is lost.
         @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu5Gauge5twiceEv"] ==

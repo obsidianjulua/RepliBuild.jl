@@ -1115,19 +1115,27 @@ the test named when you touch the area.
     relink** (2026-12-10, `_unit_reach` over the probe's IR, against
     `_library_provides`: the library's linked IR and its built file, hidden
     definitions included, and the dynamic tables of its whole `DT_NEEDED`
-    closure, read from files and never loaded). One question for every row
-    kind: a constructor the unit only declares (ROOT's
+    closure, read from files and never loaded). It asks for every row kind:
+    a constructor the unit only declares (ROOT's
     `TProtoClass(TProtoClass*)`), an inline member calling one defined
-    nowhere (MathCore's `IntRndm()` calling `IntRndm_impl()`), a member with
-    no body anywhere, a default-argument call of one. A definition the
-    library keeps hidden is provided, and the unit's link exports it
-    (llama.cpp's constructors). Each such row cost its library the whole
-    unit: the relink's load check failed and the build fell back without
-    it. That fallback stays the last line, and its warning names the rows
-    that reach the undefined symbol (`_forced_rows_reaching`). Where the
-    closure cannot be read (PE: imports resolve at link) the old rule holds:
-    a member the unit only declares is skipped. The probe compiles to IR
-    for this, not `-fsyntax-only`.
+    nowhere (MathCore's `IntRndm()` calling `IntRndm_impl()`), a
+    default-argument call of such a member. Each such row cost its library
+    the whole unit: the relink's load check failed and the build fell back
+    without it. That fallback stays the last line, and its warning names
+    the rows that reach the undefined symbol (`_forced_rows_reaching`).
+    Where the closure cannot be read (PE: imports resolve at link) the
+    relink is the check.
+  - **A member the unit only `declare`s is skipped whatever the library
+    has**: it has no body in its header, and one the library defines out
+    of line and keeps hidden is not its API. Taken as provided, llama.cpp's
+    445 hidden members were bound and `llama_model::size()` took
+    `llama_model_size(model)`'s Julia name and signature: ten C API
+    functions called internals instead (the Hub check of 2026-12-10). A
+    default-argument row likewise needs its member in the symbol table or
+    defined by the unit. A constructor is different: a hidden one the
+    library defines is provided, and the unit's link exports it, which is
+    how llama.cpp's classes are built (as on `main`). The probe compiles to
+    IR for this, not `-fsyntax-only`.
   - A virtual member comes with the vtable and is never forced. A member of
     a class template's specialization is `[types] templates`' to
     instantiate (`_TEMPLATE_MEMBER_SKIP`): forced, Bullet's
