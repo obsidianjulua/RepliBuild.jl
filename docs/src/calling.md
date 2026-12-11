@@ -384,6 +384,31 @@ A class has a `Managed` type when the library has a release function for it (a
 function taking a pointer to the class whose name contains delete, destroy or
 free), or when the class has a virtual destructor.
 
+### Make an object with `new`
+
+For a class that is not plain data (it has a destructor, a virtual method,
+or a member that owns memory, like a `std::string`), the owning type also
+takes the class's constructor arguments: it makes the object with C++ `new`,
+so the class's own `operator new` runs, and deletes it when Julia collects
+it.
+
+```julia
+n = ManagedNode(5)                    # new gu::Node(5): its `tag` takes its default, 7
+gu_Node_value(n)                      # 5
+gu_node_value(n)                      # a function taking `const Node&` takes it too
+gu_Tagged_tag(n)                      # so does a method of its base class: 7
+
+RepliBuild.release!(n)                # delete it now; the garbage collector then does nothing
+```
+
+One method covers every constructor, and every call that leaves default
+arguments out. A class that is plain data (only numbers and pointers, no
+destructor) has no such method: make it as a Julia value, `Rect(2, 3)` for
+its fields or its constructor wrapper on a `Ref`. `wrap` lists the classes
+it makes with `new` and the ones it treats as plain data.
+
+Using an object after `release!` is an error, not a crash.
+
 ### Construct an object yourself
 
 A constructor wrapper builds the object in memory you provide, like placement

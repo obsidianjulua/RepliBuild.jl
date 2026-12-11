@@ -1234,6 +1234,44 @@ the test named when you touch the area.
     filter (`replibuild_force::` is in it): these are API.
 
   (`test_default_args.jl`, devtests `test_default_args_live.jl`.)
+- **A class that is not plain data is made from Julia with `new`, and owned
+  by its `Managed<X>`** (2026-12-10, `_heap_constructor_plan`, John's terms:
+  by value when a Julia user changes and passes the object back, else a
+  handle to an object that stays in the library). For each public
+  constructor and each prefix of its parameters the forced unit has one row,
+  `replibuild_new::n<id>(…) { return new T(…); }`, so the class's own
+  `operator new` runs (ROOT's TObject marks an object on the heap there).
+  - **Plain data is the compiler's answer, never a name's**: the row's
+    return type is `replibuild_force::heap_object<T>::type`, whose
+    `static_assert` refuses a class trivially copyable and trivially
+    destructible with the message `replibuild_plain_data`; that class is a
+    Julia value (`heap_constructors.plain`). One class's rows go together:
+    the assertion fires once per class.
+  - Rows otherwise follow the forced unit's rules (one line, compile or
+    drop, a prefix with no defaults dropped silently, the reach rule), are
+    API like `replibuild_default::`, and take the identity
+    `_rb_new_<Class>(prefix)`: a free function, `heap_constructor`
+    (`_apply_heap_identity!`).
+  - **One owning type, the existing one**: `Managed<X>(args...) =
+    Managed<X>(_rb_new_X(args...))`, one forwarding method, so dispatch is
+    the raw function's overload rules. `X` stays the record: `X()` is the
+    zeroed record and a by-value return is `Owned{X}` of it, which a
+    mutable owning `X` would break. Only where the deleter is `delete` (D0,
+    or the build's `replibuild_force::del<X>` for a class with no virtual
+    destructor, `heap_constructors.deleters`); a class whose library has a
+    deleter function of its own gets none, since that frees what the
+    library allocated its way.
+  - Every `Managed<X>` ends once: `RepliBuild.release!(x)` deletes and
+    nulls the handle, the finalizer skips a null handle, and passing a
+    released object is an `ArgumentError` (`_rb_released`). A class made
+    with `new` also passes at `Ref{X}` (`_by_address_ctype`'s
+    `managed_ref`, in the loop and the overload prediction) and, on a plain
+    call, at a pointer to a base it begins with (`_primary_bases`); a
+    second base under multiple inheritance takes `X_as_Base(x)`.
+  - Internal names are `_rb_`: the raw functions are not exported.
+
+  (`test_heap_objects.jl`, devtests `test_graph_units_live.jl`'s
+  `made_with_new`.)
 - **`[types] records` makes a class no source mentions visible** (2026-11-15,
   `generate_visible_records`). Debug info describes the types a unit uses, so
   a header-only class nothing in the library mentions (Bullet's

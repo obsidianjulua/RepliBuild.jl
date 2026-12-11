@@ -7,6 +7,22 @@ Rect::Rect(int side) : w_(side), h_(side) {}
 Hidden::Hidden(int v) : v_(v) {}
 Gauge::Gauge(int v) : v_(v) {}
 
+Tagged::Tagged(int tag) : tag_(tag) {}
+Tagged::~Tagged() {}
+int Tagged::tag() const { return tag_; }
+
+static void *last_new = nullptr;
+static int live_nodes = 0;
+void *Node::operator new(std::size_t n) { last_new = ::operator new(n); return last_new; }
+void Node::operator delete(void *p) { ::operator delete(p); }
+Node::Node(int v, int tag) : Tagged(tag), v_(v), heap_(this == last_new) { last_new = nullptr; ++live_nodes; }
+Node::~Node() { --live_nodes; }
+bool Node::on_heap() const { return heap_; }
+int Node::value() const { return v_; }
+int Node::live() { return live_nodes; }
+int node_value(const Node &n) { return n.value(); }
+int node_ptr_value(Node *n) { return n->value() + 1; }
+
 Store::Store(int n) : n_(n) {}
 int Store::open(const char *path, int mode) {
     int n = 0;

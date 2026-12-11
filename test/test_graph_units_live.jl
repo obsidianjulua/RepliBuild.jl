@@ -83,6 +83,13 @@ else
         methods = sh["inline_methods"]
         @test sort([(f["symbol"], f["emitted"]) for f in methods["forced"]]) ==
               [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true), ("_ZNK2gu5Gauge4readEv", true)]
+        # Made with new: a class that is not plain data (Node, Label), not one
+        # that is (Rect); Label has no deleting destructor, so the build's
+        # delete is its deleter.
+        hc = sh["heap_constructors"]
+        @test "Rect" in hc["plain"] && !("Node" in hc["plain"]) && !("Label" in hc["plain"])
+        @test any(r -> r["class"] == "Node" && r["emitted"] == true, hc["bound"])
+        @test haskey(hc["deleters"], "Label")
         # A member the library defines and keeps hidden is not its API.
         @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu6Hidden7doubledEv"] ==
               ["declared in its header with no body there"]
@@ -93,7 +100,8 @@ else
               ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
         bound = sh["default_arguments"]["bound"]
         @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true]) ==
-              ["gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()", "gu::Store::open(char const*)"]
+              ["gu::Node::Node(int)", "gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()",
+               "gu::Store::open(char const*)"]
         # A static member's short call takes no object.
         sopen = only(f for f in sh["functions"] if get(get(f, "default_arguments", Dict()), "static", false) == true &&
                                                   occursin("open", String(f["demangled"])))
@@ -151,7 +159,7 @@ else
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
-                 "hidden_constructor", "member_beside_undefined", "static_defaults", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
+                 "hidden_constructor", "member_beside_undefined", "static_defaults", "made_with_new", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
                  "cross_library_by_value", "one_owner"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
