@@ -129,6 +129,46 @@ probe("thunk_call") do p
     check_none_misplaced!(p)
 end
 
+# A record aligned to 16 whose Julia struct is aligned 8: Julia's own storage
+# of it is at 16, and `Ref` stays Base's; a caller's struct after a `UInt64`
+# puts it 8 bytes past a multiple of 16.
+struct UserHolder16
+    tag::UInt64
+    v::G.V16
+end
+
+probe("declared_16") do p
+    RepliBuild.AlignedRecords.alignment(G.V16) == 16 || push!(p, "V16 not declared at 16")
+    RepliBuild.AlignedRecords.alignment(G.Pair16) == 16 || push!(p, "Pair16 not declared at 16")
+    Base.datatype_alignment(G.V16) < 16 || push!(p, "V16's Julia struct is aligned 16: the case proves nothing")
+    Ref(G.V16(1.0, 2.0)) isa Base.RefValue || push!(p, "Ref(V16) is a $(typeof(Ref(G.V16(1.0, 2.0))))")
+end
+
+v16_round(a) = (r = Ref(G.V16(0.0, 0.0)); G.v16_set(r, a, 2a) == 0 && r[].a == a && r[].b == 2a)
+
+probe("julia_storage_16") do p
+    all(i -> v16_round(Float64(i)), 1:500) || push!(p, "a Ref round trip failed")
+    v = G.V16[G.V16(0.0, 0.0) for _ in 1:3]
+    G.v16_set(v, 1.0, 2.0) == 0 || push!(p, "an array's first element misplaced")
+    r = Ref(G.Pair16())
+    G.pair16_set(r, 3.0, 4.0) == 0 || push!(p, "Pair16.v misplaced")
+    r[].v.a == 3.0 || push!(p, "Pair16.v not written")
+    check_none_misplaced!(p)
+end
+
+probe("user_holder_16_refused") do p
+    h = Ref(UserHolder16(7, G.V16(5.0, 6.0)))
+    GC.@preserve h begin
+        pv = Ptr{G.V16}(pointer_from_objref(h) + fieldoffset(UserHolder16, 2))
+        UInt(pv) % 16 == 8 || push!(p, "the user's field is at $(UInt(pv) % 16) past 16; the case proves nothing")
+        refused(() -> G.v16_set(pv, 1.0, 1.0)) || push!(p, "v16_set took the misplaced V16")
+        refused(() -> G.v16_touch(pv, 1.0)) || push!(p, "v16_touch took the misplaced V16")
+    end
+    h[].v == G.V16(5.0, 6.0) || push!(p, "the user's V16 was written")
+    G.v16_touch(Ref(G.V16(0.0, 0.0)), 1.0) == 0 || push!(p, "v16_touch on a Ref misplaced")
+    check_none_misplaced!(p)
+end
+
 # Last: without the fix this is a segmentation fault on x86-64.
 probe("aligned_stores_never_misplaced") do p
     h = Ref(UserHolder(7, G.State()))
@@ -139,6 +179,14 @@ probe("aligned_stores_never_misplaced") do p
     r = Ref(G.state_make(UInt64(8)))
     G.state_clear(r)
     r[].total == 0 || push!(p, "state_clear on Ref(x) did not clear")
+    h16 = Ref(UserHolder16(7, G.V16(5.0, 6.0)))
+    GC.@preserve h16 begin
+        pv = Ptr{G.V16}(pointer_from_objref(h16) + fieldoffset(UserHolder16, 2))
+        refused(() -> G.v16_clear(pv)) || push!(p, "v16_clear took the misplaced V16")
+    end
+    r16 = Ref(G.V16(5.0, 6.0))
+    G.v16_clear(r16)
+    r16[] == G.V16(0.0, 0.0) || push!(p, "v16_clear on Ref(x) did not clear")
 end
 
 println("PROBE_DONE")

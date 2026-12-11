@@ -10,7 +10,10 @@
 # xxhash, 2026-12-10). The wrapper now declares such a record
 # (`RepliBuild.AlignedRecords.@over_aligned`): `Ref(x)` is storage at 64, and
 # an address that is not a multiple of 64 is refused before the library runs,
-# on a plain call and through a thunk.
+# on a plain call and through a thunk. `V16` (two `double`s, `_Alignas(16)`) is
+# the same class at 16, as Jolt's `Vec3` and box2d3's `b2Vec2W` are: its Julia
+# struct is aligned 8, Julia's own storage of it is at 16, and a caller's
+# struct can put it 8 bytes past 16; it is declared with the checks alone.
 #
 # This builds test/over_aligned_test as C and as C++ (one source) in a
 # temporary copy, wraps it and drives it from a child (probe.jl), whose last
@@ -73,7 +76,8 @@ end
 
 const OVER_ALIGNED_CASES = ["declared", "ref_is_storage_at_64", "library_pointer", "by_value_return",
                             "library_holder", "user_holder_refused", "arrays_aligned_or_refused",
-                            "thunk_call", "aligned_stores_never_misplaced"]
+                            "thunk_call", "declared_16", "julia_storage_16", "user_holder_16_refused",
+                            "aligned_stores_never_misplaced"]
 
 function over_aligned_check(lang)
     wrapper = over_aligned_build(lang)
@@ -82,6 +86,8 @@ function over_aligned_check(lang)
         text = isfile(wrapper) ? read(wrapper, String) : ""
         @test occursin("\nRepliBuild.AlignedRecords.@over_aligned State 64\n", text)
         @test occursin("\nRepliBuild.AlignedRecords.@over_aligned Holder 64\n", text)
+        @test occursin("\nRepliBuild.AlignedRecords.@over_aligned Pair16 16\n", text)
+        @test occursin("\nRepliBuild.AlignedRecords.@over_aligned V16 16\n", text)
     end
     @testset "driven from a child" begin
         r = run_isolated(`$(joinpath(OVER_ALIGNED_DIR, "probe.jl")) $wrapper $lang`)
@@ -96,7 +102,7 @@ function over_aligned_check(lang)
 end
 
 # One top-level testset, so a red C half does not hide the C++ half.
-@testset "a record C aligns above 16 bytes is never handed to C misplaced, live" begin
+@testset "a record aligned to 16 bytes or more is never handed to C misplaced, live" begin
     @testset "C" begin
         over_aligned_check("c")
     end

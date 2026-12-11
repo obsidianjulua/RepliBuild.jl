@@ -1971,23 +1971,37 @@ the test named when you touch the area.
   `packed` record with naturally placed members has the unpacked record's
   DIEs. `_c_record_align` over-estimating is harmless for a return buffer and
   wrong for a slot, so it never chooses a carrier. Win64 marks no `byval`.
-- **A record C aligns above 16 bytes is placed by `AlignedRecords`, never by
-  Julia** (2026-12-10; the Hub's xxhash, where a caller's struct holding
-  `XXH3_state_s` put it 8 past a multiple of 16 and the library's `movdqa`
-  faulted). No storage Julia makes is aligned past 16 (a type can claim 64
-  through `VecElement`s; its heap objects and stack slots still start at 16).
-  The record keeps its struct, and the wrapper writes one
+- **A record C aligns to 16 bytes or more is placed by `AlignedRecords`
+  where Julia's placement falls short** (2026-12-10; the Hub's xxhash, where
+  a caller's struct holding `XXH3_state_s` put it 8 past a multiple of 16 and
+  the library's `movdqa` faulted). No storage Julia makes is aligned past 16
+  (a type can claim 64 through `VecElement`s; its heap objects and stack
+  slots still start at 16), and every `Ref`, array and stack slot it makes is
+  at 16; a field of a struct is placed at the struct's Julia alignment. The
+  record keeps its struct, and the wrapper writes one
   `RepliBuild.AlignedRecords.@over_aligned T A` line per such record after
-  the structs (`_over_aligned_chunk`, both generators): `Ref(x)`, `Ref{T}()`
-  and `Ref{T}(x)` are an `AlignedRef` at `A`, and every address of a `T` a
-  `ccall` takes as `Ptr{T}` or `Ref{T}` is checked (`Checked`, `checked`), so
-  one that is not a multiple of `A` is an `ArgumentError` before the library
-  runs; a Tier 2 call checks the same in `JITManager.pointer_arg`.
+  the structs (`_over_aligned_chunk`, both generators): every address of a
+  `T` a `ccall` takes as `Ptr{T}` or `Ref{T}` is checked (`Checked`,
+  `checked`), so one that is not a multiple of `A` is an `ArgumentError`
+  before the library runs; a Tier 2 call checks the same in
+  `JITManager.pointer_arg`. Above 16, `Ref(x)`, `Ref{T}()` and `Ref{T}(x)`
+  are also an `AlignedRef` at `A`.
   - **Which records is `_record_storage_align`, never `_c_record_align`**:
-    only alignments DWARF states, on the record, a member, a held record at
-    any depth and a base class. `_c_record_align`'s stand-in for a member it
-    cannot measure (the largest power of two dividing the size) would call a
-    576-byte record 64-aligned and refuse the library's own pointers to it.
+    alignments DWARF states (the record, a member, a held record at any
+    depth, a base class) and what a scalar member measures (`long double`,
+    `__int128`), nothing for a member it cannot measure. `_c_record_align`'s
+    stand-in for one (the largest power of two dividing the size) would call
+    a 576-byte record 64-aligned and refuse the library's own pointers to it.
+  - **At exactly 16 only a struct whose Julia struct is aligned less is
+    declared** (two `double`s: 8; a byte blob: 1; Jolt's `Vec3`, box2d3's
+    `b2Vec2W`), with the checks alone: its `Ref` stays Base's, which Julia
+    places at 16 (measured: heap objects, `alloca … align 16`, arrays).
+    One Julia aligns to 16 itself (an `Int128` field, at any depth:
+    `_julia_aligned_16`, read off the field lines) and a `mutable struct`
+    (a heap object of its own) are not. Declaring is always safe: a check
+    refuses only an address that is not aligned. Asking Julia for 16
+    instead takes a field type it aligns so, which changes what users read
+    and construct: a zero-size field raises no struct's alignment.
   - The methods are written per argument family (`Ptr`, `Ref`, `Array`,
     `GenericMemory`, a value): Base has `cconvert(::Type{Ptr{T}}, x::C{T})`
     for several containers, and one for any `x` is ambiguous with each. A
@@ -2004,10 +2018,11 @@ the test named when you touch the area.
     a precompiled `const R = Ref(x)` comes back elsewhere, and the first use
     moves the value to the aligned place there.
 
-  Reaches a package on a re-wrap. A record aligned to 16 whose Julia struct
-  is aligned less is not covered (Not Yet Built). (`test_over_aligned_records.jl`,
+  Reaches a package on a re-wrap. Below 16 nothing is declared: no
+  instruction a compiler emits for an ordinary access faults on an address
+  misaligned for one (atomics aside). (`test_over_aligned_records.jl`,
   devtests `test_over_aligned_records_live.jl` on `test/over_aligned_test`,
-  whose last case is the `movaps` fault without the fix.)
+  whose last case is the `movaps` fault without the fix, at 64 and at 16.)
 - **A signature spells a record or enum the way it is declared**, which is
   `_sanitize_c_type_name` of its C name. GeneratorC re-spells every return and
   parameter type through `_as_declared`, a table of the names the sanitizer
@@ -4347,7 +4362,7 @@ Where the time goes was measured on Jolt, the largest Hub package
   changes C++ struct field lists, so it is John's call.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25, 2026-11-10 and 2026-12-10: storage and
-  addresses above 16 are `AlignedRecords`', the Generators invariant). GeneratorCpp's own ccall
+  addresses at 16 and above are `AlignedRecords`', the Generators invariant). GeneratorCpp's own ccall
   path has no aligned buffer, and every alignment DWARF records (the record's,
   a member's, a nested record's) keeps a function off it. An
   alignment only a typedef carries (`typedef struct S T
@@ -4723,15 +4738,6 @@ DWARF-resolved destructors — **is** built.)
   Yggdrasil's `L/LLVMDowngrader` does with `LLVM_full_jll`'s archives on
   every OS. Windows would gain a libJLCS with no MSYS2 MLIR to build it;
   macOS is refused at load for other reasons (the macOS entry above).
-- A record C aligns to exactly 16 whose Julia struct is aligned less
-  (2026-12-10): an `alignas(16)` record of integers or doubles, a byte blob
-  of a SIMD union (Jolt's `Vec3`, box2d3's `b2Vec2W`). Julia can give such a
-  type 16, but the emitted struct does not ask for it, so a caller's struct
-  holding one can put it 8 past a multiple of 16, where `movaps` faults: the
-  class `AlignedRecords` closes above 16. `Ref(x)` is 16-aligned on the heap
-  already. The fix is the same declaration at a lower threshold, or a struct
-  that asks for 16 (a field type Julia aligns so); either changes Jolt's and
-  box2d3's wrappers, so it needs those packages run.
 - Codegen `.ll → .so` still shells to clang; not internalised. (The linker it
   starts is the bundled LLD for C on Linux since 2026-11-17; C++, Windows and
   the AOT thunks library still link with the system's.)
