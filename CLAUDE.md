@@ -966,6 +966,13 @@ the test named when you touch the area.
   cells were the ones that showed it (2026-11-15). Any other fact a
   definition DIE records outside that `Dict(...)` needs the same carry.
   (`test_dwarf_attribution.jl`, both link orders vendored.)
+- **A subprogram is the context of its own children** (2026-12-10,
+  `set_ctx_at_depth!` in the type pass). Only type DIEs set one before, so
+  a function template's parameters (`replibuild_force::del<T>`'s `T`) were
+  filed under the record last seen at the subprogram's depth, and a
+  record's `template_params` followed the order of the compile units
+  (`test_determinism_fixture.jl`, once the forced unit gave it a fourth
+  unit). Needs a rebuild.
 - **A function stays open across a subprogram nested in it** (2026-12-03).
   A function's DIE can hold another subprogram: the `operator()` of a
   lambda's closure class, a member of a local class. Where that local type
@@ -1261,6 +1268,15 @@ the test named when you touch the area.
     destructor, `heap_constructors.deleters`); a class whose library has a
     deleter function of its own gets none, since that frees what the
     library allocated its way.
+  - **The export list leaves the `_rb_` names out when it is first copied**
+    (`generate_introspective_module_cpp`): the enum exports go in at a
+    position taken then, and only appends follow. Filtered after it, ROOT's
+    Hist (1,037 rows) indexed past the end and every other wrapper with
+    `new` rows exported its enums out of place.
+  - A base pointer conversion of `Managed<X>` names no factory class's
+    struct that is defined after it (`_base_defined_here`): pv.h's `Dog`
+    under `Animal` refused the whole wrap. Through a thunk the object still
+    passes.
   - **The build's `del<X>` owns only what `Managed<X>(args...)` made**: it
     gives a class a `Managed` type, and never an `<f>_safe` wrapper that
     adopts a pointer a library function returns (`_managed_safe_wrapper`

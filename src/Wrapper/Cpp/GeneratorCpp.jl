@@ -5231,6 +5231,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         n = _julia_function_name(String(func["name"]), String(func["mangled"]))
         n in get!(() -> String[], heap_ctors, cls) || push!(heap_ctors[cls], n)
     end
+    # A base whose Julia type is a factory class's owning struct is defined
+    # after this section, unless a record's field named it (it is then in the
+    # early slot): a method naming it here would not load (pv.h's `Animal`
+    # under `Dog`). Such an object still passes through a thunk, which asks
+    # for `Ptr{Cvoid}`.
+    _base_defined_here(b) = !haskey(idiomatic_classes, b) || b in idiomatic_named_early
     heap_owned = String[]                           # classes `Managed<X>(args…)` makes
     heap_unowned = String[]                         # classes made with `new` that no Managed type owns
 
@@ -5326,7 +5332,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     Base.cconvert(::Type{Ref{$safe_s_name}}, obj::$managed_name) = obj
                     unsafe_convert(::Type{Ref{$safe_s_name}}, obj::$managed_name) =
                         (h = obj.handle; h == C_NULL && _rb_released(obj); h)
-                    $(join(["unsafe_convert(::Type{Ptr{$b}}, obj::$managed_name) =\n    (h = obj.handle; h == C_NULL && _rb_released(obj); Ptr{$b}(h))\n" for b in _primary_bases(s_name)]))
+                    $(join(["unsafe_convert(::Type{Ptr{$b}}, obj::$managed_name) =\n    (h = obj.handle; h == C_NULL && _rb_released(obj); Ptr{$b}(h))\n" for b in _primary_bases(s_name) if _base_defined_here(b)]))
                     """)
                 else
                     push!(heap_unowned, safe_s_name)
@@ -7799,7 +7805,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
     # Export statement (unique to handle overloaded functions)
     # Include enum types, enum values, struct types, and functions
-    all_exports = copy(exports)
+    # RepliBuild's own functions (`_rb_…`) are the wrapper's, not the library's
+    # API, and are left out HERE, before the enum position below is taken:
+    # filtered after it, they shifted the position (ROOT's Hist, 1,037 of
+    # them: an index past the end; elsewhere enums exported out of place).
+    all_exports = String[n for n in exports if !startswith(n, "_rb_")]
 
     # Enum types and enumerators go here, in `sort!(collect(enum_types))`
     # order, but are spliced in below once `_render_enum_chunks` has settled
@@ -7965,9 +7975,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # Before it, `operator()`/`[]`/`,` get their old shared name back beside
     # their own, deduplicated as it always was (`_operator_legacy_aliases`).
     (func_chunks, _legacy_operator_names) = _operator_legacy_aliases(func_chunks)
-    append!(all_exports, _legacy_operator_names)
-    # RepliBuild's own functions (`_rb_…`) are the wrapper's, not the library's API.
-    filter!(n -> !startswith(n, "_rb_"), all_exports)
+    # Only ever appended to from the enum position on, so it stays valid.
+    append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_operator_names))
     func_chunks = _dedup_method_chunks(func_chunks)
 
     # Each section is joined ONCE and reused for both the export filter and the

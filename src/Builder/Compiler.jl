@@ -5469,6 +5469,9 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # the expected outcome for most rows, so nothing is recorded.
             dforced = Dict{String,Any}[f for (k, f) in enumerate(dforced) if !(k in bad_default)]
         end
+        # The delete rows as the unit was written, before this round drops a
+        # plain class's heap rows below: a delete row is named by its index.
+        dl = isempty(bad_del) ? String[] : del_types()
         if !isempty(bad_heap)
             # Plain data is the class's answer, for every row of it: only its
             # first row's line is named (the assertion fires once per class).
@@ -5484,7 +5487,6 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                                        if !haskey(bad_heap, k) && !(String(h["class"]) in hplain)]
         end
         if !isempty(bad_del)
-            dl = del_types()
             foreach(k -> push!(dels_bad, dl[k]), bad_del)
         end
         if !(isempty(bad_ctor) && isempty(bad_method))
@@ -10031,6 +10033,17 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             end
         end
 
+        # A subprogram is the context of its own children. Without this the
+        # context at its depth stayed the record seen there last, and a
+        # function template's parameters (`replibuild_force::del<T>`'s `T`)
+        # were filed under that record, so a record's `template_params`
+        # followed the order of the compile units.
+        if contains(line, "DW_TAG_subprogram")
+            sub_match = match(r"<(\d+)><([^>]+)>", line)
+            isnothing(sub_match) ||
+                set_ctx_at_depth!(parse(Int, sub_match.captures[1]), "subprogram:0x" * sub_match.captures[2])
+        end
+
         # Extract template type parameter
         # Example: <2><2448>: DW_TAG_template_type_parameter
         #          <2449>   DW_AT_type        : <0x1d9>  (actual type in instantiation)
@@ -12649,6 +12662,10 @@ function _apply_heap_identity!(functions::AbstractVector, bound::AbstractDict)
         params = Any[Dict{String,Any}(p) for p in params]
         if target !== nothing
             tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+            # A base-object constructor of a class with a virtual base has its
+            # VTT as a parameter of its own, one more than the declaration
+            # (`Left(int x)` is `C2(this, vtt, x)`): its names start after it.
+            length(tp) == length(params) + Int(row["omitted"]) + 1 && (tp = tp[2:end])
             for i in eachindex(params)
                 i <= length(tp) || break
                 n = String(get(tp[i], "name", ""))

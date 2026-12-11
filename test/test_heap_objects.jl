@@ -7,10 +7,72 @@
 # Toolchain-free. test_graph_units_live.jl builds, wraps and calls them.
 
 using Test
+using Libdl
 using RepliBuild
 
 const HO = RepliBuild.Compiler
 const HW = RepliBuild.Wrapper
+
+# A C++ wrapper generated from synthetic metadata: one library function, one
+# enum, a struct `Box` and, with `heap`, `heap` rows that make a Box with
+# `new` (`_rb_new_Box`, k ints each). Returns the module's text and its export
+# list, in order.
+function _ho_wrap(heap::Int)
+    dir = mktempdir()
+    write(joinpath(dir, "replibuild.toml"), """
+    [project]
+    name = "heapexports"
+    root = "$(escape_string(dir))"
+    [wrap]
+    language = "cpp"
+    [types]
+    strictness = "warn"
+    allow_unknown_structs = true
+    [cache]
+    enabled = false
+    """)
+    cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+    int(n) = Dict{String,Any}("name" => n, "julia_type" => "Cint", "c_type" => "int")
+    fn(name, mangled, params; extra...) = merge(Dict{String,Any}(
+        "name" => name, "mangled" => mangled, "demangled" => name, "class" => "",
+        "is_method" => false, "is_vararg" => false, "is_noexcept" => true, "nounwind" => true,
+        "exported" => true, "has_object_pointer" => false, "parameters" => Any[params...],
+        "return_type" => Dict{String,Any}("c_type" => "int", "julia_type" => "Cint", "size" => 4)),
+        Dict{String,Any}(String(k) => v for (k, v) in extra))
+    functions = Any[fn("takes", "_Z5takesi", [int("x")])]
+    for k in 0:heap-1
+        push!(functions, fn("_rb_new_Box", "_ZN14replibuild_new2n$(k)E" * (k == 0 ? "v" : "i"^k),
+                            [int("a$i") for i in 1:k];
+                            return_type = Dict{String,Any}("c_type" => "Box*", "julia_type" => "Ptr{Box}", "size" => 8),
+                            heap_constructor = Dict{String,Any}("class" => "Box", "omitted" => 0,
+                                                                "of" => "_ZN3BoxC4E" * (k == 0 ? "v" : "i"^k))))
+    end
+    ent(n, v) = Dict{String,Any}("name" => n, "value" => v)
+    meta = Dict{String,Any}(
+        "functions" => functions,
+        "globals" => Dict{String,Any}(), "function_pointer_typedefs" => Dict{String,Any}(),
+        "struct_definitions" => Dict{String,Any}(
+            "Box" => Dict{String,Any}("kind" => "struct", "byte_size" => "0x4",
+                "members" => Any[Dict{String,Any}("name" => "v", "c_type" => "int", "julia_type" => "Cint",
+                                                  "offset" => "0x0", "size" => 4)]),
+            "__enum__Mode" => Dict{String,Any}("kind" => "enum", "underlying_type" => "int", "julia_type" => "Cint",
+                "byte_size" => "0x4", "enumerators" => Any[ent("MODE_A", 0), ent("MODE_B", 1)])),
+        "heap_constructors" => Dict{String,Any}(
+            "deleters" => heap == 0 ? Dict{String,Any}() :
+                Dict{String,Any}("Box" => "_ZN16replibuild_force3delI3BoxEEvPT_")))
+    libref = Sys.iswindows() ? Libdl.dlpath("msvcrt") :
+             abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
+    local res
+    Test.collect_test_logs() do
+        res = HW.generate_introspective_module_cpp(cfg, libref, meta, "HeapExports", HW.create_type_registry(cfg), false)
+    end
+    code = res isa AbstractString ? String(res) : String(first(res))
+    exports = String[]
+    for m in eachmatch(r"^export (.+)$"m, code)
+        append!(exports, strip.(split(m.captures[1], ",")))
+    end
+    return (code, exports)
+end
 
 @testset "Objects made with new" begin
     hdr = ["/src/lib/include/lib.h"]
@@ -119,5 +181,27 @@ const HW = RepliBuild.Wrapper
         @test safe(Dict("Label" => "delete")) === nothing
         @test safe(Dict("Label" => "gu::Label::~Label()")) !== nothing      # the library's deleting destructor
         @test safe(Dict("Label" => "gu::free_label(gu::Label*)")) !== nothing
+    end
+
+    @testset "the export list: no `_rb_` name, enums where they were" begin
+        # The enum exports are put in after the library's functions, at a
+        # position taken before the struct names are added. With the `_rb_`
+        # names removed AFTER that position was taken, it went stale: past
+        # the end when more of them stood before it than names after it
+        # (ROOT's Hist, 1,037 rows: a BoundsError, no wrapper), and enums
+        # out of place otherwise.
+        (_, plain) = _ho_wrap(0)
+        (code, made) = _ho_wrap(12)          # more `_rb_` rows than names after the position
+        @test occursin("ManagedBox(args...) = ManagedBox(_rb_new_Box(args...))", code)
+        @test !any(startswith("_rb_"), made)
+        # Without the rows' own names, the order is the one without `new` rows.
+        @test filter(!in(setdiff(made, plain)), made) == plain
+        @test findfirst(==("Mode"), made) == findfirst(==("takes"), made) + 1
+        @test "ManagedBox" in made
+        # Fewer rows than names after the position: no error, and the enums
+        # went in that many names late.
+        (_, few) = _ho_wrap(2)
+        @test filter(!in(setdiff(few, plain)), few) == plain
+        @test findfirst(==("Mode"), few) == findfirst(==("takes"), few) + 1
     end
 end
