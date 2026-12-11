@@ -567,6 +567,88 @@ end
 
 function __init__()
     Base.Experimental.register_error_hint(_pointer_arg_hint, MethodError)
+    _rb_save_julia_signals!()
+    return nothing
+end
+
+# ── Julia's signal handlers, kept across a library's open ───────────────────
+#
+# A library may install its own handlers when it is opened: CERN ROOT's libCore
+# does in its static initializers, for SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT,
+# SIGUSR2 and SIGSYS among others. Julia's runtime handles those itself, and its
+# collector stops threads through SIGSEGV at a safepoint, so the first collection
+# with more than one thread then ends the process in the library's handler.
+#
+# The handlers Julia has set when RepliBuild loads are saved here (every signal
+# whose disposition is not the default: what Julia's runtime installed or
+# ignored). A library a wrapper opens through `initialize_global_jit` is checked
+# right after the open, and any of those signals whose handler the open replaced
+# is given Julia's back, with one warning naming the library and the signals.
+# Linux only. A wrapper that opens its library in its own text (an AOT thunks
+# wrapper, a plain C wrapper) is not covered.
+
+const _RB_SIGACTION_BYTES = 256          # more than `struct sigaction` on any Linux libc
+const _RB_JULIA_SIGNALS = Dict{Cint,Vector{UInt8}}()
+const _RB_SIGNALS_WARNED = Set{Tuple{String,Cint}}()
+const _RB_SIGNAL_NAMES = Dict{Cint,String}(2 => "SIGINT", 4 => "SIGILL", 5 => "SIGTRAP", 6 => "SIGABRT",
+                                           7 => "SIGBUS", 8 => "SIGFPE", 10 => "SIGUSR1", 11 => "SIGSEGV",
+                                           12 => "SIGUSR2", 13 => "SIGPIPE", 31 => "SIGSYS")
+
+# The current `struct sigaction` of `sig`, as bytes, or `nothing`.
+function _rb_sigaction(sig::Cint)
+    buf = zeros(UInt8, _RB_SIGACTION_BYTES)
+    ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{UInt8}), sig, C_NULL, buf) == 0 || return nothing
+    return buf
+end
+
+# The handler: the first member of `struct sigaction` (the union of `sa_handler`
+# and `sa_sigaction`); 0 is SIG_DFL, 1 is SIG_IGN.
+_rb_handler(buf::Vector{UInt8}) = GC.@preserve buf unsafe_load(Ptr{UInt}(pointer(buf)))
+
+function _rb_save_julia_signals!()
+    Sys.islinux() || return nothing
+    empty!(_RB_JULIA_SIGNALS)
+    for sig in Cint(1):Cint(64)
+        buf = _rb_sigaction(sig)
+        (buf === nothing || _rb_handler(buf) == 0) && continue
+        _RB_JULIA_SIGNALS[sig] = buf
+    end
+    return nothing
+end
+
+"""
+    _rb_keep_julia_signals(library) -> Vector{Cint}
+
+Give every signal Julia had set when RepliBuild loaded its saved handler back
+where something replaced it, and warn once per `library` and signal. Returns
+the signals put back.
+"""
+function _rb_keep_julia_signals(library::AbstractString)::Vector{Cint}
+    restored = Cint[]
+    Sys.islinux() || return restored
+    for sig in sort!(collect(keys(_RB_JULIA_SIGNALS)))
+        saved = _RB_JULIA_SIGNALS[sig]
+        now = _rb_sigaction(sig)
+        (now === nothing || _rb_handler(now) == _rb_handler(saved)) && continue
+        ccall(:sigaction, Cint, (Cint, Ptr{UInt8}, Ptr{Cvoid}), sig, saved, C_NULL) == 0 && push!(restored, sig)
+    end
+    fresh = [s for s in restored if !((String(library), s) in _RB_SIGNALS_WARNED)]
+    if !isempty(fresh)
+        foreach(s -> push!(_RB_SIGNALS_WARNED, (String(library), s)), fresh)
+        @warn "$(basename(library)) replaced Julia's handler for " *
+              join([get(_RB_SIGNAL_NAMES, s, "signal $s") for s in fresh], ", ") *
+              " when it was opened; Julia's are back. Julia's collector needs them: with the " *
+              "library's, a collection on more than one thread ends the process."
+    end
+    return restored
+end
+
+# Open `path` (the loader runs its initializers now, before any Julia code runs
+# on another thread) and keep Julia's signal handlers.
+function _rb_open_keeping_signals(path::AbstractString)
+    Sys.islinux() || return nothing
+    Libdl.dlopen(path; throw_error = false)
+    _rb_keep_julia_signals(path)
     return nothing
 end
 
@@ -1425,6 +1507,9 @@ library's initialization failure never disables another's Tier 2.
 """
 function initialize_global_jit(binary_path::String)
     rp = try realpath(binary_path) catch; abspath(binary_path) end
+    # Opened first, and Julia's signal handlers kept (`_rb_keep_julia_signals`):
+    # a library's initializers may replace them, and the collector needs them.
+    _rb_open_keeping_signals(rp)
     lock(GLOBAL_JIT.lock) do
         # Engine (or recorded failure) already exists for this binary → no-op.
         for eng in GLOBAL_JIT.engines

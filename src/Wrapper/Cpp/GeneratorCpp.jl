@@ -2494,7 +2494,7 @@ IS a record or enum in the metadata is rewritten; builtin spellings (`Cint`,
 `Any`) never are.
 """
 function _record_name_as_emitted(julia_type::AbstractString, records)::String
-    m = match(r"^(Ref|Ptr)\{([A-Za-z_][A-Za-z0-9_]*)\}$", julia_type)
+    m = match(r"^(Ref|Ptr)\{([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\}$", julia_type)
     if m !== nothing
         inner = String(m.captures[2])
         inner in records || return String(julia_type)
@@ -4403,7 +4403,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     # paths below read it), `:bytes` when the record cannot be
                     # a field here. Never re-sanitized: `c__` reads as `c_`.
                     _library_field_type = function (t::String)
-                        m = match(r"^((?:Ptr\{)*)([A-Za-z_][A-Za-z0-9_]*)(\}*)$", t)
+                        # A name the build gave its scope (`ns::Outer::Inner`,
+                        # `Compiler._scope_shared_names!`) is one name too.
+                        m = match(r"^((?:Ptr\{)*)([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)(\}*)$", t)
                         m === nothing && return nothing
                         ptrs = count("Ptr{", m.captures[1])
                         ptrs == length(m.captures[3]) || return nothing
@@ -5106,6 +5108,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     #     runtime. The same helper is correct for every dynamic type.
     # Transitive virtual bases (Diamond -> Left -> virtual VBase) compose:
     # static-adjust to the intermediate base, dynamic from there.
+    # Each upcast helper as (name, class key, base spelling), for the names the
+    # old rule gave them (`_legacy_derived_aliases`).
+    upcast_pairs = Tuple{String,String,String}[]
     let upcast_seen = Set{String}(), upcast_chunks = String[]
         # Walk a class's base DAG collecting every reachable upcast target:
         # (base_type, :static, accumulated_offset, 0) for non-virtual chains,
@@ -5175,6 +5180,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 fn = "$(d_name)_as_$(b_name)"
                 fn in upcast_seen && continue
                 push!(upcast_seen, fn)
+                push!(upcast_pairs, (fn, String(s_name), String(base_type)))
 
                 if kind == :static
                     push!(upcast_chunks, """
@@ -8027,20 +8033,28 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                             imported_jl_names)
     # A class-nested type also answers to the name its functions carry
     # (`_nested_type_aliases`), unless the module binds that name already.
-    _nested_aliases = _nested_type_aliases(
-        dwarf_structs, _layout_names, _sanitize_cpp_type_name,
-        union(Set{String}(keys(_toplevel_names(_structs * _funcs))), _pending_enum_type_names(enum_chunks),
-              imported_jl_names))
+    _alias_taken = union(Set{String}(keys(_toplevel_names(_structs * _funcs))), _pending_enum_type_names(enum_chunks),
+                         imported_jl_names)
+    _nested_aliases = _nested_type_aliases(dwarf_structs, _layout_names, _sanitize_cpp_type_name, _alias_taken)
+    # A type that shared its bare name with another scope's keeps that name
+    # where the old rule gave it to this one (`_shared_name_aliases`).
+    _shared_aliases = _shared_name_aliases(dwarf_structs, _layout_names, _sanitize_cpp_type_name,
+                                           union(_alias_taken, Set{String}(first.(_nested_aliases))))
+    # ...and what is named after such a type: its `Managed` type, its upcasts.
+    _derived_aliases = _legacy_derived_aliases(dwarf_structs, _sanitize_cpp_type_name, upcast_pairs,
+                                               union(_alias_taken, Set{String}(first.(_nested_aliases)),
+                                                     Set{String}(first.(_shared_aliases))))
     # First, right after the structs: the records C aligns above 16 bytes, which
     # the wrapper's own text (`T()`'s `Ref{T}()`) and every caller then place
     # through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
     introspection = _over_aligned_chunk(over_aligned, _structs) *
                     _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
-                                  aliases = _nested_aliases,
+                                  aliases = vcat(_nested_aliases, _shared_aliases),
                                   field_name = make_cpp_identifier,
                                   fields = _emitted_struct_fields(_structs)) *
-                    _nested_type_alias_chunk(_nested_aliases)
+                    _nested_type_alias_chunk(_nested_aliases) *
+                    _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases))
 
     # Also derived from the FINAL text: the thunk-address slots the emitted call
     # sites read. Must stay below the dedup for the same reason the tier table
@@ -8110,16 +8124,50 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # of the module binds; then the own enums against everything, imports included.
     own_text = header * thunk_slots * init_block * metadata_section *
                _structs * union_accessor_defs * introspection * function_section * _funcs * footer
+    # An enum emitted, or imported, only because a bare name was split by scope
+    # takes no bare enumerator name from one that had it (`_split_new_enum_names`;
+    # an import of that kind gives way to this library's other enums, `reserved`).
+    fresh_enums = _split_new_enum_names(dwarf_structs, _sanitize_cpp_type_name)
+    reserved = Set{String}(first(m) for c in enum_chunks if c isa _PendingEnum && !(c.name in fresh_enums)
+                           for m in c.members)
     (imports_section, imported_enum_names) =
         _type_imports_chunk(dwarf_structs, _sanitize_cpp_type_name, metadata, get_output_path(config),
-                            _toplevel_names(own_text))
+                            _toplevel_names(own_text); reserved = reserved)
     taken = _toplevel_names(own_text * imports_section)
-    (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken)
+    (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken; fresh = fresh_enums)
+    # A member of an enum the old rule kept, which the collision rule prefixes,
+    # also answers to the old prefix (`_legacy_enumerator_aliases`).
+    legacy_enumerator_aliases = let enums = Tuple{String,String,Vector{String},Vector{String}}[]
+        key_of = Dict(_sanitize_cpp_type_name(replace(String(k), r"^__enum__" => "")) => String(k)
+                      for k in keys(dwarf_structs) if startswith(String(k), "__enum__"))
+        for c in enum_chunks
+            c isa _PendingEnum || continue
+            l = _legacy_name_here(get(dwarf_structs, get(key_of, c.name, ""), nothing))
+            l isa AbstractString || continue
+            push!(enums, (c.name, _sanitize_cpp_type_name(l), String[first(m) for m in c.members],
+                          get(enum_member_names, c.name, String[])))
+        end
+        for k in sort!(collect(String, keys(dwarf_structs)))
+            imp = _import_of(dwarf_structs[k])
+            imp === nothing && continue
+            l = _legacy_name_here(dwarf_structs[k])
+            en = get(imp, "enumerators", nothing)
+            (l isa AbstractString && en isa AbstractVector) || continue
+            name = _type_julia_spelling(k, _sanitize_cpp_type_name)
+            push!(enums, (name, _sanitize_cpp_type_name(l),
+                          String[String(e[1]) for e in en if e isa AbstractVector && length(e) >= 2],
+                          get(imported_enum_names, name, String[])))
+        end
+        _legacy_enumerator_aliases(enums, union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
+                                                Set{String}(Iterators.flatten(values(enum_member_names)))))
+    end
     # The constants of anonymous enums, against everything bound by now
     # (`_anon_enum_constants_chunk`).
-    _enums = join(rendered_enums) *
-             _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
-                                        enum_member_names, _sanitize_cpp_type_name)
+    _enums = join(rendered_enums) * _shared_name_alias_chunk(legacy_enumerator_aliases) *
+             _anon_enum_constants_chunk(vcat(collect(Any, get(metadata, "header_anon_enum_constants", ())),
+                                             _class_anon_enum_constants(dwarf_structs)),
+                                        taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name;
+                                        also = first.(legacy_enumerator_aliases))
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
@@ -8130,6 +8178,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         push!(enum_exports, enum_name)
         append!(enum_exports, get(enum_member_names, enum_name, get(imported_enum_names, enum_name, String[])))
     end
+    # ...and the names that types and their values had before a split by scope.
+    append!(enum_exports, first.(_shared_aliases), first.(_derived_aliases), first.(legacy_enumerator_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

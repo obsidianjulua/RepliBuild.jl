@@ -175,6 +175,7 @@ from CMake.
 | `targets` | every library | The CMake library targets to build and wrap. The libraries they link are included. Naming a program is an error. |
 | `options` | none | Arguments for CMake's configure step: `["-DBUILD_TESTING=OFF"]`. |
 | `build_type` | `"Release"` | `CMAKE_BUILD_TYPE`. |
+| `project_targets` | none | Targets of the project's own build that `build` also makes with it: files the libraries read when they run (data, plugin lists). Naming something that is not a target is an error. |
 
 An unknown key or a wrong type in `[graph]` is an error. In a graph project
 `[compile]`, `[types]` and the `[wrap]` keys other than `module_name` do not

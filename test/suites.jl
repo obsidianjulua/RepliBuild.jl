@@ -161,6 +161,7 @@ const TESTS = TestFile[
     T("test_thunk_manifest.jl", :unit, [:cpp]),
     T("test_stl_table_matching.jl", :unit, [:build, :cpp]),
     T("test_jit_runtime_symbols.jl", :unit, [:build, :cpp]),
+    T("test_signal_guard.jl", :unit, [:cpp]),
     T("test_libcxx_exports.jl", :unit, [:build, :cpp]),
     T("test_platform_overlay.jl", :unit, [:build]),
     T("test_portable_paths.jl", :unit, [:build]),
@@ -217,11 +218,13 @@ const TESTS = TestFile[
     T("test_emission_determinism.jl", :unit, [:dwarf, :c, :cpp]),
     T("test_function_pointer_types.jl", :unit, [:c, :cpp]),
     T("test_conflicted_names.jl", :unit, [:dwarf, :c, :cpp]),
+    T("test_scoped_names.jl", :unit, [:dwarf, :cpp]),
     T("test_build_graph.jl", :unit, [:graph]),
     T("test_cmake_graph.jl", :unit, [:graph]),
     T("test_graph_build.jl", :unit, [:graph]),
     T("test_graph_generators.jl", :unit, [:graph]),
     T("test_graph_run_tree.jl", :unit, [:graph]),
+    T("test_graph_project_targets.jl", :unit, [:graph]),
     T("test_graph_mode.jl", :unit, [:graph]),
     T("test_graph_units.jl", :unit, [:graph, :build]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp]),
@@ -241,6 +244,7 @@ const TESTS = TestFile[
     # The pipeline end to end on stress_test, and ingest on c_test's library.
     T("test_pipeline_live.jl", :dev, [:build], locks = ["stress_test"], after = ["fixture:stress_test"]),
     T("test_jit_runtime_symbols_live.jl", :dev, [:build, :cpp], locks = ["stl_test"], after = ["fixture:stl_test"]),
+    T("test_signal_guard_live.jl", :dev, [:cpp], locks = ["signal_guard_test"]),
     T("test_ingest_live.jl", :dev, [:build, :c], locks = ["c_test"], after = ["fixture:c_test"]),
     T("test_registry_local_first.jl", :dev, [:build], locks = ["c_test"], after = ["fixture:c_test"]),
     # The dialect: templates, exceptions, unwinding, AOT, invariants, producers, ABI.
@@ -262,6 +266,7 @@ const TESTS = TestFile[
     T("test_stdarray_live.jl", :dev, [:build, :cpp], locks = ["stdarray_test"]),
     T("test_const_twins_live.jl", :dev, [:build, :cpp], locks = ["const_twin_test"]),
     T("test_member_static_live.jl", :dev, [:build, :cpp], locks = ["member_static_test"]),
+    T("test_scoped_names_live.jl", :dev, [:dwarf, :cpp], locks = ["scoped_names_test"]),
     T("test_win64_abi.jl", :dev, [:dialect]),
     T("test_jlcs_producers.jl", :dev, [:dialect]),
     T("test_struct_abi.jl", :dev, [:dialect, :cpp]),
@@ -361,6 +366,7 @@ const TESTS = TestFile[
     # A graph library's generated units: forced, ownership, thread-local.
     T("test_graph_units_live.jl", :dev, [:graph, :build, :cpp, :dialect], locks = ["graph_units_test"]),
     T("test_graph_run_tree_live.jl", :dev, [:graph], locks = ["runtree_test"]),
+    T("test_graph_project_targets_live.jl", :dev, [:graph], locks = ["project_targets_test"]),
     T("test_cross_library_types_live.jl", :dev, [:graph, :cpp], locks = ["xlib_test"]),
     # The Rust front end, with cargo.
     T("test_rust_build_live.jl", :dev, [:rust, :build], locks = ["rust_test"]),
@@ -387,7 +393,7 @@ const GRAPH_FILES = ("src/Builder/BuildGraph.jl", "src/Builder/CMakeGraph.jl", "
 const DWARF_FILES = ("src/Builder/Compiler.jl", "src/Builder/DWARFParser.jl")
 const RUST_FILES = ("src/Builder/RustBuild.jl", "src/Builder/RustABI.jl", "src/Builder/RustDWARF.jl",
                     "src/Builder/RustGlue.jl",
-                    "src/IRGen/RustThunks.jl", "src/RustRuntime.jl", "src/Wrapper/Rust/GeneratorRust.jl")
+                    "src/IRGen/RustThunks.jl", "src/Runtime/RustRuntime.jl", "src/Wrapper/Rust/GeneratorRust.jl")
 
 """
     areas_of_path(path) -> Vector{Symbol} | :all | Symbol[]
@@ -400,7 +406,9 @@ build's seams they read: the symbol table, the DWARF dumper, the `define`-line
 readers); the
 DWARF sources are `:dwarf` and both generators (they read what they parse);
 the other builder files are `:build`; the shared generator code is both
-generators; IRGen and the dialect are `:dialect` and `:cpp`.
+generators; IRGen and the dialect are `:dialect` and `:cpp`; what a generated
+wrapper calls at run time (`src/Runtime/`) is both generators, its Rust file
+`:rust`.
 """
 function areas_of_path(path::AbstractString)
     p = replace(String(path), '\\' => '/')
@@ -416,6 +424,7 @@ function areas_of_path(path::AbstractString)
     startswith(p, "src/IRGen/") && return [:dialect, :cpp]
     startswith(p, "src/mlir/") && return [:dialect, :cpp]
     startswith(p, "src/Debug/") && return [:cpp]
+    startswith(p, "src/Runtime/") && return [:c, :cpp]
     startswith(p, "src/") && return :all
     endswith(p, ".md") && return Symbol[]
     startswith(p, "test/") && return Symbol[]      # test files select themselves (run.jl)

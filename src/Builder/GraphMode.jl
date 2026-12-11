@@ -542,6 +542,10 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
 
     g = configure(config)
     check_targets(config, g)
+    # What a library reads at run time and no generator needs, made by the
+    # project's own build (`[graph] project_targets`).
+    GraphGenerators.make_project_targets(g, gc.project_targets;
+        announce = t -> println("  project targets: $(join(t, ", ")), made by the project's own build system"))
     run = GraphGenerators.run_generators(generator_graph(g, _only(gc)); announce = _announce_generators)
     isempty(run.ran) || println("  generators: $(length(run.ran)) step(s) ran")
     plan = graph_plan(config, g)

@@ -31,6 +31,14 @@ protected:
 struct Plain { int x; double y; };
 enum Color { RED = 1, GREEN = 2, BLUE = 3 };
 
+// Two nested types of one name: xa has both and names each with its scope
+// (`Dir_Ctx`, `Pad_Ctx`); xb uses Dir's alone, keeps the bare name `Ctx`, and
+// must import xa's `Dir::Ctx` (ROOT's Core and RIO with `TContext`).
+struct Dir { struct Ctx { int depth; int id; }; int n; };
+struct Pad { struct Ctx { double zoom; }; int n; };
+
+Dir::Ctx make_dir_ctx(int depth, int id);
+Pad::Ctx make_pad_ctx(double zoom);
 Shape *create_shape(int id);
 void destroy_shape(Shape *s);
 Leaf *make_leaf(int v);

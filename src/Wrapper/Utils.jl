@@ -1709,8 +1709,16 @@ canonical's), the final member names as BOUND, unescaped, which is what the
 export list carries. `_assert_no_duplicate_toplevel_names` checks the result
 on the written text, so a collision this rule misses is refused, never
 redefined.
+
+`fresh` names the enums this wrapper emits only because the build split a bare
+name by scope (`_split_new_enum_names`: ROOT's `TObject::EStatusBits`, which
+the old rule never emitted). An enumerator such an enum shares with exactly
+one enum that is not fresh stays that enum's, bare, as it was before the split
+(`ROOT::EObjBits`' `kCanDelete`); only the fresh ones are prefixed. Owners all
+fresh, or several not fresh, follow the rule above.
 """
-function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
+function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol};
+                             fresh::AbstractSet = Set{String}())
     enum_types = _pending_enum_type_names(chunks)
     owners = Dict{String,Vector{String}}()
     for c in chunks
@@ -1723,9 +1731,17 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
     # collides with (NameScreen.jl): a name Julia or the wrapper's own text
     # already uses is prefixed like a collision. Asked once per name.
     screened = Dict{String,Union{Nothing,Symbol}}()
-    bound_elsewhere(base) = haskey(taken, base) || base in enum_types || length(owners[base]) > 1
-    collides(base) = bound_elsewhere(base) ||
-                     get!(() -> _screen_enumerator(base), screened, base) !== nothing
+    # Owners of one enumerator: it is bare for none of them, except where one
+    # owner is not `fresh` and every other is: that one keeps it.
+    function shared_with_others(base, ename)
+        own = owners[base]
+        length(own) > 1 || return false
+        old = filter(o -> !(o in fresh), own)
+        return !(length(old) == 1 && old[1] == ename)
+    end
+    bound_elsewhere(base, ename) = haskey(taken, base) || base in enum_types || shared_with_others(base, ename)
+    collides(base, ename) = bound_elsewhere(base, ename) ||
+                            get!(() -> _screen_enumerator(base), screened, base) !== nothing
 
     # Names the module ends up holding besides the renamed enumerators, so a
     # prefixed name can be checked against them before it is assigned.
@@ -1734,7 +1750,7 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
     for c in chunks
         c isa _PendingEnum || continue
         for (base, _) in c.members
-            collides(base) || push!(used, base)
+            collides(base, c.name) || push!(used, base)
         end
     end
 
@@ -1765,7 +1781,7 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol})
         members = Pair{String,Any}[]
         notes = String[]
         for (base, value) in c.members
-            if collides(base)
+            if collides(base, c.name)
                 final = "$(c.name)_$(base)"
                 while final in used
                     final *= "_"
@@ -1817,6 +1833,14 @@ the same value is that constant, and is said so. A name the screen refuses
 (`_screen_enumerator`) is left out too, since an anonymous constant has no
 enum name to be prefixed with. Each one left out is named in the wrap
 report. Returns `""` when there is nothing to bind.
+
+A constant of an unnamed enum declared inside a class (a 4-tuple whose last
+element is the class's key, `_class_anon_enum_constants`) is bound as
+`<Class>_<name>`, as C++ spells it `Class::name`, always, under the same rule
+for a taken name; and as `<name>` too only where every class constant of that
+name in the library has one value. Two classes that give one name different
+values give it to neither (no silent pick between two C++ constants): each is
+reached through its class (`TObject_kIsOnHeap`).
 """
 function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, finals::AbstractDict,
                                     sanitize; also = ())::String
@@ -1835,13 +1859,44 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     union!(bound, String.(also))
     lines = String[]
     notes = String[]
-    for (name, jt, value) in constants
+    mine = Dict{String,Any}()          # the constants bound here, by name
+    # The values each class constant's name has across the library's classes.
+    class_values = Dict{String,Set{Any}}()
+    for c in constants
+        length(c) >= 4 && push!(get!(() -> Set{Any}(), class_values, String(sanitize(String(c[1])))), c[3])
+    end
+    for c in constants
+        (name, jt, value) = (c[1], c[2], c[3])
         raw = String(name)
         n = String(sanitize(raw))
+        if length(c) >= 4
+            # `Class::name`: under the class's name, always.
+            q = String(sanitize(String(c[4]))) * "_" * n
+            if q in bound
+                what = haskey(taken, q) ? _describe_binding(taken[q]) * " this module defines" : "an enum type"
+                push!(notes, "`$(c[4])::$raw` is left out as `$q`: $what has the name")
+            else
+                push!(bound, q)
+                push!(lines, "const $q = $jt($value)")
+            end
+            if length(class_values[n]) > 1
+                push!(notes, "`$raw` names constants of several classes with different values; " *
+                             "each is bound only under its class (`$q`)")
+                continue
+            end
+        end
         if haskey(enumerator_of, n)
             (enum, v) = enumerator_of[n]
             push!(notes, v == value ? "`$raw` is bound already, as an enumerator of `$enum`" :
                                       "`$raw` (= $value) is left out: an enumerator of `$enum` (= $v) has the name")
+            continue
+        end
+        # Two anonymous enums with a constant of one name (two classes'): the
+        # first binds it; the same value again is that constant, another is
+        # left out like any taken name.
+        if haskey(mine, n)
+            mine[n] == value || push!(notes, "`$raw` (= $value) is left out: another anonymous enum's " *
+                                             "constant (= $(mine[n])) has the name")
             continue
         end
         if n in bound
@@ -1855,6 +1910,7 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
             continue
         end
         push!(bound, n)
+        mine[n] = value
         push!(lines, "const $n = $jt($value)")
     end
     isempty(notes) ||
@@ -1863,7 +1919,7 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     isempty(lines) && return ""
     return """
     # =============================================================================
-    # Constants of anonymous enums (from headers)
+    # Constants of anonymous enums$(any(c -> length(c) >= 4, constants) ? "" : " (from headers)")
     # =============================================================================
     # `enum { A, B = 4 };` declares constants and no type. Each is a `Cint`,
     # as C gives them, unless a value of its enum does not fit one.
@@ -1871,6 +1927,34 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     $(join(lines, "\n"))
 
     """
+end
+
+"""
+    _class_anon_enum_constants(dwarf_structs) -> Vector{Tuple{String,String,Int128,String}}
+
+The constants of unnamed enums declared inside the library's records
+(`Compiler._collect_class_anon_enum!`: `TObject`'s `kIsOnHeap`, `kZombie`, …),
+as `(name, Julia type, value, record)`, records in sorted order and each
+record's in declaration order. The header walk binds an unnamed enum's
+constants only at namespace scope, so these were bound nowhere. GeneratorCpp
+binds them after the header's (`_anon_enum_constants_chunk`): each as
+`<Class>_<name>`, and as `<name>` where every class constant of that name has
+one value; a taken name is left out and reported. An imported record's are its
+owner's to bind.
+"""
+function _class_anon_enum_constants(dwarf_structs)::Vector{Tuple{String,String,Int128,String}}
+    out = Tuple{String,String,Int128,String}[]
+    for key in sort!(collect(String, keys(dwarf_structs)))
+        info = dwarf_structs[key]
+        (info isa AbstractDict && _emits_type(key, info)) || continue
+        for r in get(info, "anon_enum_constants", ())
+            (r isa AbstractVector && length(r) >= 3) || continue
+            v = tryparse(Int128, string(r[3]))
+            v === nothing && continue
+            push!(out, (String(r[1]), String(r[2]), v, key))
+        end
+    end
+    return out
 end
 
 """
@@ -3821,7 +3905,9 @@ function _nested_type_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
         scopes = get(info, "scopes", nothing)
         scope = scopes isa AbstractVector ? (length(scopes) == 1 ? scopes[1] : nothing) : get(info, "scope", nothing)
         (scope isa AbstractString && !isempty(scope)) || continue
-        outer = get(dwarf_structs, _innermost_scope_component(scope), nothing)
+        # The enclosing record by its whole scope first: one the build split by
+        # scope is keyed so (`llama_model::impl` for `layer_dev`).
+        outer = get(dwarf_structs, scope, get(dwarf_structs, _innermost_scope_component(scope), nothing))
         (outer isa AbstractDict && get(outer, "kind", "struct") in ("struct", "class", "union")) || continue
         name = String(sanitize(key))
         name in emitted_names || continue
@@ -3849,6 +3935,197 @@ function _nested_type_alias_chunk(aliases::AbstractVector{<:Pair})::String
     $(join(("const $(a) = $(n)" for (a, n) in aliases), "\n"))
 
     """
+end
+
+"""
+    _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken) -> Vector{Pair{String,String}}
+
+`old name => emitted name` for each type whose bare name it shared with a type
+of another scope (`Compiler._scope_shared_names!`). Such types are emitted
+under their scoped names (`sn_Directory_Context`, `sn_Pad_Context`); up to
+4.6.x all of them were one type under the bare name (`Context`), with the
+layout of the definition the build kept. That definition's entry carries
+`legacy_name`, and the bare name stays bound to it here, so code that named
+the type keeps the type it named (`docs/src/support.md`, "The names in your
+wrapper"). Records and enums alike (an enum's key is `__enum__<name>`).
+
+Only for a target the module emits (`emitted_names`), and an alias name a
+module can bind that nothing else here binds (`_free_alias_name`). Sorted by
+alias; an alias two entries would claim is bound to neither.
+"""
+function _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken)::Vector{Pair{String,String}}
+    out = Dict{String,String}()
+    dropped = Set{String}()
+    for key in sort(collect(String, keys(dwarf_structs)))
+        info = dwarf_structs[key]
+        info isa AbstractDict || continue
+        bare = get(info, "legacy_name", nothing)
+        bare isa AbstractString || continue
+        # `legacy_name` marks the old pick; it is set where the bare name stays
+        # an entry of its own too (a global definition), and that name is that
+        # entry's, never an alias.
+        haskey(dwarf_structs, (startswith(key, "__enum__") ? "__enum__" : "") * bare) && continue
+        target = String(sanitize(replace(key, r"^__enum__" => "")))
+        target in emitted_names || continue
+        alias = String(sanitize(String(bare)))
+        alias == target && continue
+        (_free_alias_name(alias, taken) && !(alias in emitted_names) && !(alias in dropped)) || continue
+        if haskey(out, alias)
+            delete!(out, alias)
+            push!(dropped, alias)
+            continue
+        end
+        out[alias] = target
+    end
+    return [a => out[a] for a in sort!(collect(keys(out)))]
+end
+
+"""
+    _legacy_derived_aliases(dwarf_structs, sanitize, upcasts, bound) -> Vector{Pair{String,String}}
+
+`old name => name as bound` for what the generator names after a type, where
+the type is split by scope and so has a scoped Julia name now: the `Managed`
+type of the old pick (`ManagedWalker` is `Managedsn_Pad_Walker`), and each
+upcast helper whose class or base was spelled by the bare name
+(`ConeConstraint_as_Constraint` is `ConeConstraint_as_JPH_Constraint`; Jolt).
+An upcast's base was always spelled bare by the old rule, whichever definition
+it kept, and its offset is the inheritance edge's own, so the old helper did
+what the new one does. `upcasts` is `(name, class key, base spelling)` per
+helper emitted. Only names that are free (`bound`); a name two would claim is
+bound to neither.
+"""
+function _legacy_derived_aliases(dwarf_structs, sanitize, upcasts, bound)::Vector{Pair{String,String}}
+    jl(k) = replace(String(sanitize(String(k))), r"[^a-zA-Z0-9_]" => "_")
+    # The old name of a key: itself unless split; a split one's bare name if
+    # it was the old pick and the bare name is not an entry of its own.
+    function old_key(k; as_base::Bool = false)
+        info = get(dwarf_structs, k, nothing)
+        info isa AbstractDict || return String(k)
+        b = get(info, "bare_name", nothing)
+        b isa AbstractString || return String(k)
+        as_base && return String(b)
+        (haskey(info, "legacy_name") && !haskey(dwarf_structs, b)) ? String(b) : nothing
+    end
+    out = Dict{String,String}()
+    dropped = Set{String}()
+    taken = Set{String}(String.(bound))
+    function claim!(old, new)
+        (old == new || old in dropped || !_free_alias_name(old, taken)) && return
+        if haskey(out, old)
+            out[old] == new && return
+            delete!(out, old)
+            push!(dropped, old)
+            return
+        end
+        out[old] = new
+    end
+    for k in sort!(collect(String, keys(dwarf_structs)))
+        startswith(k, "__enum__") && continue
+        o = old_key(k)
+        (o === nothing || o == k) && continue
+        new = "Managed" * jl(k)
+        new in taken && claim!("Managed" * jl(o), new)
+    end
+    for (fn, d, b) in upcasts
+        od = old_key(d)
+        od === nothing && continue
+        claim!(jl(od) * "_as_" * jl(old_key(b; as_base = true)), String(fn))
+    end
+    return [a => out[a] for a in sort!(collect(keys(out)))]
+end
+
+"""
+    _split_new_enum_names(dwarf_structs, sanitize) -> Set{String}
+
+The Julia names of the enums this wrapper emits only because the build split a
+bare name by scope (`Compiler._scope_shared_names!`): the old rule kept ONE
+definition per name (`legacy_name` marks it) and emitted nothing else. Fresh
+are a split entry without `legacy_name`, and an entry that kept the bare name
+(a global one) where another entry is the one the old rule kept. The enum
+section gives these way: an enumerator they share with one enum that is not
+fresh stays that enum's, bare (`_render_enum_chunks`'s `fresh`), so a split
+takes no bare name away from an enum that had it (ROOT's `kCanDelete`, of
+`ROOT::EObjBits`, beside the newly emitted `TObject::EStatusBits`).
+"""
+function _split_new_enum_names(dwarf_structs, sanitize)::Set{String}
+    out = Set{String}()
+    kept_elsewhere = Set{String}()     # bare names whose old pick is another entry
+    for (k, v) in dwarf_structs
+        (startswith(String(k), "__enum__") && v isa AbstractDict) || continue
+        l = _legacy_name_here(v)
+        l isa AbstractString && l != replace(String(k), r"^__enum__" => "") && push!(kept_elsewhere, String(l))
+    end
+    for (k, v) in dwarf_structs
+        key = String(k)
+        (startswith(key, "__enum__") && v isa AbstractDict) || continue
+        name = key[length("__enum__")+1:end]
+        fresh = haskey(v, "bare_name") ? _legacy_name_here(v) === nothing : name in kept_elsewhere
+        fresh && push!(out, String(sanitize(name)))
+    end
+    return out
+end
+
+# The name the old rule gave the type `info` is this library's entry for: its
+# `legacy_name`, or, for an entry imported from an earlier library, what this
+# library's own entry said (`_apply_type_imports!`).
+function _legacy_name_here(info)
+    info isa AbstractDict || return nothing
+    l = get(info, "legacy_name", nothing)
+    l isa AbstractString && return l
+    imp = get(info, "imported", nothing)
+    return imp isa AbstractDict ? get(imp, "legacy_name", nothing) : nothing
+end
+
+"""
+    _legacy_enumerator_aliases(enums, bound) -> Vector{Pair{String,String}}
+
+`old name => name as bound` for each member of an enum the old rule kept for a
+split name that the collision rule binds under a prefix. The old wrapper
+prefixed it with the enum's old name (`ELogLevel_kUnset`, of `ROOT::ELogLevel`,
+whose bare name is now the global enum's), and the enum has another name now
+(`ROOT_ELogLevel_kUnset`). `enums` is `(Julia name, old name, bases, finals)`
+per enum, own or imported; an alias is made where the old prefixed name is one
+a module can bind and nothing here binds (`bound`).
+"""
+function _legacy_enumerator_aliases(enums, bound)::Vector{Pair{String,String}}
+    out = Pair{String,String}[]
+    taken = Set{String}(String.(bound))
+    for (name, old, bases, finals) in enums
+        (old == name || isempty(old)) && continue
+        for (base, final) in zip(bases, finals)
+            final == base && continue
+            prev = "$(old)_$(base)"
+            (prev == final || !_free_alias_name(prev, taken)) && continue
+            push!(taken, prev)
+            push!(out, prev => final)
+        end
+    end
+    return out
+end
+
+"The section of `_shared_name_aliases`, or `\"\"` with nothing to alias."
+function _shared_name_alias_chunk(aliases::AbstractVector{<:Pair})::String
+    isempty(aliases) && return ""
+    return """
+    # ── Names that types and their values had before a split by scope ────────
+    # Up to 4.6.x the types that shared one name in different scopes were one
+    # type under that name. Each is now its own, under its scoped name; each
+    # name below is the old one, bound to what it named then.
+    $(join(("const $(a) = $(n)" for (a, n) in aliases), "\n"))
+
+    """
+end
+
+# A name an alias may take: a plain identifier, not all underscores, that
+# Julia parses and lets a module bind (`_reserved_word`, `_bindable_name`),
+# that a module which has bound nothing does not know (`_fresh_binding`), and
+# that is not in `taken`.
+function _free_alias_name(raw::AbstractString, taken)::Bool
+    occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", raw) || return false
+    all(==('_'), raw) && return false
+    (_reserved_word(raw) || !_bindable_name(raw)) && return false
+    _fresh_binding(raw) === nothing || return false
+    return !(raw in taken)
 end
 
 """
@@ -4345,10 +4622,15 @@ _x87_trap_body(julia_name::AbstractString, crossings::Vector{String}) =
 
 # Why a by-value crossing of a name several types share is refused: the text
 # after the `FunctionGen.conflict_crossings` phrases in every generator's stub.
+# Types of one name in different scopes are told apart by their scopes
+# (`Compiler._scope_shared_names!`); what is left shares the scope too, or its
+# scope is not known (C gives each file its own `struct state`; a class local
+# to a function).
 const _CONFLICT_TRAP_NOTE =
-    "RepliBuild keys types by their bare DWARF name and keeps one definition per " *
-    "name, which need not be the one this function means, so no call could pass " *
-    "it correctly. Keep the function out with [wrap] exclude_symbols."
+    "Those types share their name and their scope, or their scope is not known " *
+    "(C gives each file its own `struct state`), so RepliBuild keeps one definition " *
+    "for the name, which need not be the one this function means, and no call could " *
+    "pass it correctly. Keep the function out with [wrap] exclude_symbols."
 
 """
     _conflict_trap_body(julia_name, crossings) -> String

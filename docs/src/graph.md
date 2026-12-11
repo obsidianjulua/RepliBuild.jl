@@ -68,6 +68,7 @@ options    = ["-DBUILD_SHARED_LIBS=ON",
 | `targets` | The library targets you want, by their CMake names (the first argument of `add_library`). Leave it out for every library in the project. |
 | `options` | What you would pass to `cmake` on the command line. Use it to switch off tests, tools and examples, and to ask for shared libraries (`-DBUILD_SHARED_LIBS=ON`) when the project leaves that open. |
 | `build_type` | `CMAKE_BUILD_TYPE`. Default `"Release"`. |
+| `project_targets` | Targets of the project's own build to make as well, for files the libraries read when they run: `["move_artifacts"]` in CERN ROOT, which copies its plugin lists and other data into place. `build` has the project's own build system make them and says so; a name that is not a target of the project is an error. |
 
 `discover` does not write a `[graph]` section. Add it by hand.
 
