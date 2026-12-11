@@ -134,7 +134,10 @@ if requires("The ownership unit, live", :clangxx)
         # One row a type, whatever kind of row it is (a `std::vector` has an array row).
         @test count(l -> occursin(r"^RB_OWN_(?:[A-Z]+_)?ROW\(", l), eachline(unit)) == length(types)
         @test count(l -> startswith(l, "RB_OWN_ARRAY_ROW("), eachline(unit)) == 1
-        @test !any(f -> occursin("replibuild", String(f["mangled"])) || occursin("replibuild", String(get(f, "demangled", ""))),
+        # The forced unit's `replibuild_new::` (objects made with `new`) and
+        # `replibuild_default::` rows are API by design; nothing else is.
+        api(f) = occursin(r"^_ZN(14replibuild_new|18replibuild_default)", String(f["mangled"]))
+        @test !any(f -> !api(f) && (occursin("replibuild", String(f["mangled"])) || occursin("replibuild", String(get(f, "demangled", "")))),
                    md["functions"])
         @test !any(k -> occursin("own<", k) || occursin("own_args", k) || occursin("own_facts", k),
                    keys(md["struct_definitions"]))

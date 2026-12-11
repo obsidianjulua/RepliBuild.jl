@@ -988,6 +988,13 @@ the test named when you touch the area.
   cells were the ones that showed it (2026-11-15). Any other fact a
   definition DIE records outside that `Dict(...)` needs the same carry.
   (`test_dwarf_attribution.jl`, both link orders vendored.)
+- **A subprogram is the context of its own children** (2026-12-10,
+  `set_ctx_at_depth!` in the type pass). Only type DIEs set one before, so
+  a function template's parameters (`replibuild_force::del<T>`'s `T`) were
+  filed under the record last seen at the subprogram's depth, and a
+  record's `template_params` followed the order of the compile units
+  (`test_determinism_fixture.jl`, once the forced unit gave it a fourth
+  unit). Needs a rebuild.
 - **A function stays open across a subprogram nested in it** (2026-12-03).
   A function's DIE can hold another subprogram: the `operator()` of a
   lambda's closure class, a member of a local class. Where that local type
@@ -1256,6 +1263,60 @@ the test named when you touch the area.
     filter (`replibuild_force::` is in it): these are API.
 
   (`test_default_args.jl`, devtests `test_default_args_live.jl`.)
+- **A class that is not plain data is made from Julia with `new`, and owned
+  by its `Managed<X>`** (2026-12-10, `_heap_constructor_plan`, John's terms:
+  by value when a Julia user changes and passes the object back, else a
+  handle to an object that stays in the library). For each public
+  constructor and each prefix of its parameters the forced unit has one row,
+  `replibuild_new::n<id>(…) { return new T(…); }`, so the class's own
+  `operator new` runs (ROOT's TObject marks an object on the heap there).
+  - **Plain data is the compiler's answer, never a name's**: the row's
+    return type is `replibuild_force::heap_object<T>::replibuild_heap_type`, whose
+    `static_assert` refuses a class trivially copyable and trivially
+    destructible with the message `replibuild_plain_data`; that class is a
+    Julia value (`heap_constructors.plain`). One class's rows go together:
+    the assertion fires once per class.
+  - Rows otherwise follow the forced unit's rules (one line, compile or
+    drop, a prefix with no defaults dropped silently, the reach rule), are
+    API like `replibuild_default::`, and take the identity
+    `_rb_new_<Class>(prefix)`: a free function, `heap_constructor`
+    (`_apply_heap_identity!`).
+  - **One owning type, the existing one**: `Managed<X>(args...) =
+    Managed<X>(_rb_new_X(args...))`, one forwarding method, so dispatch is
+    the raw function's overload rules. `X` stays the record: `X()` is the
+    zeroed record and a by-value return is `Owned{X}` of it, which a
+    mutable owning `X` would break. Only where the deleter is `delete` (D0,
+    or the build's `replibuild_force::del<X>` for a class with no virtual
+    destructor, `heap_constructors.deleters`); a class whose library has a
+    deleter function of its own gets none, since that frees what the
+    library allocated its way.
+  - **The export list leaves the `_rb_` names out when it is first copied**
+    (`generate_introspective_module_cpp`): the enum exports go in at a
+    position taken then, and only appends follow. Filtered after it, ROOT's
+    Hist (1,037 rows) indexed past the end and every other wrapper with
+    `new` rows exported its enums out of place.
+  - A base pointer conversion of `Managed<X>` names no factory class's
+    struct that is defined after it (`_base_defined_here`): pv.h's `Dog`
+    under `Animal` refused the whole wrap. Through a thunk the object still
+    passes.
+  - **The build's `del<X>` owns only what `Managed<X>(args...)` made**: it
+    gives a class a `Managed` type, and never an `<f>_safe` wrapper that
+    adopts a pointer a library function returns (`_managed_safe_wrapper`
+    reads the deleter `delete` as step 3's). On llama.cpp it made
+    `llama_model_get_vocab_safe`, which would delete the vocabulary the
+    model keeps (the Hub check of 2026-12-10; `graph_units_test`'s
+    `gu_shared_label`).
+  - Every `Managed<X>` ends once: `RepliBuild.release!(x)` deletes and
+    nulls the handle, the finalizer skips a null handle, and passing a
+    released object is an `ArgumentError` (`_rb_released`). A class made
+    with `new` also passes at `Ref{X}` (`_by_address_ctype`'s
+    `managed_ref`, in the loop and the overload prediction) and, on a plain
+    call, at a pointer to a base it begins with (`_primary_bases`); a
+    second base under multiple inheritance takes `X_as_Base(x)`.
+  - Internal names are `_rb_`: the raw functions are not exported.
+
+  (`test_heap_objects.jl`, devtests `test_graph_units_live.jl`'s
+  `made_with_new`.)
 - **`[types] records` makes a class no source mentions visible** (2026-11-15,
   `generate_visible_records`). Debug info describes the types a unit uses, so
   a header-only class nothing in the library mentions (Bullet's

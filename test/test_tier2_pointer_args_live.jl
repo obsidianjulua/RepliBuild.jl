@@ -116,7 +116,8 @@ if requires("pointer arguments of a Tier 2 call, live", :libJLCS, :clangxx)
         @test occursin("RepliBuild.StdStrings.string_arg(s, ", body("str_size_ref"))
         @test !occursin("pointer_arg", body("str_size_ref"))
         # An owning type converts to the untyped pointer a base's `this` takes.
-        @test occursin("unsafe_convert(::Type{Ptr{Cvoid}}, obj::ManagedSquare) = Ptr{Cvoid}(obj.handle)", code)
+        # A released object (`RepliBuild.release!`) is refused, never passed as null.
+        @test occursin("unsafe_convert(::Type{Ptr{Cvoid}}, obj::ManagedSquare) =\n    (h = obj.handle; h == C_NULL && _rb_released(obj); Ptr{Cvoid}(h))", code)
         # Every `this` of a Tier 2 call is converted, never handed to `invoke` as it came.
         methods_ = [String(m.captures[2]) for m in eachmatch(r"^function (\w+)\(this::Any[^\n]*\n(.*?)^end"ms, code)]
         tier2 = filter(b -> occursin("JITManager.invoke", b), methods_)

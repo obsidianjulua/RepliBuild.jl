@@ -194,8 +194,10 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
     n = length(units)
 
     @testset "the DWARF has the shapes under test" begin
-        # Not vacuous: one C unit and two C++ units, each defining what it should.
-        @test n == 3
+        # Not vacuous: one C unit and two C++ units, each defining what it should,
+        # and the build's own forced unit (its classes are made with `new`).
+        @test n == 4
+        @test occursin(r"DW_AT_name\s*:.*replibuild_ctors\.cpp", dump)
         @test count(l -> occursin(r"DW_AT_name\s*:.*: dt_traits$", l), split(dump, '\n')) >= 2
         @test occursin(r"DW_AT_name\s*:.*: _Bool\n", dump) && occursin(r"DW_AT_name\s*:.*: bool\n", dump)
         @test occursin("(lambda at ", dump)
@@ -219,7 +221,7 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
         # definition DIEs is read first does follow the unit order.)
         types(t) = DT_C._canonical_text(Any[t[2], t[3], t[4]])
         reftypes = types(ref)
-        orders = [[3, 2, 1], [2, 1, 3], [2, 3, 1]]
+        orders = [collect(n:-1:1), [2; 1; 3:n], [2:n; 1]]
         for o in orders
             d2, t2 = _dt_relayout(dump, tables, o; shift = 0x1000)
             @test (o, types(_dt_tables(d2, t2)) == reftypes) == (o, true)

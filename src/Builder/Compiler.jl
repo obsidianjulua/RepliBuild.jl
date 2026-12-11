@@ -4412,6 +4412,118 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
     return Dict{String,Any}("candidates" => rows)
 end
 
+"""
+    _heap_constructor_plan(struct_defs, record_abi, symbols, exclude_patterns;
+                           demangle = _demangle) -> Dict
+
+`candidates`: for every public constructor a library record declares
+(`record_abi[name]["constructors"]`, an implicit one only with no
+parameters) and every prefix of its parameters, one row of the forced unit
+that makes the object on the heap (`_heap_line`: `new T(args…)`, so the
+class's own `operator new` runs): `id`, `class`, `symbol` (the constructor's
+`C4` key), `type`, `parameters` (the prefix), `full`, `omitted`, `headers`.
+Whether the header has defaults for a shorter call is the unit's compile to
+answer, as for `_default_argument_plan`; so is whether the class is plain
+data (`replibuild_force::heap_object`), which a Julia value is, never a heap
+object. Left out: what `_default_argument_plan` leaves out of a record, a
+deleted, private or protected constructor, a constructor template, one
+`[wrap] exclude_symbols` drops, and a prefix another constructor declares in
+full. Sorted by class, then symbol, longest prefix first.
+"""
+function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
+                                exclude_patterns::Vector{String}; demangle = _demangle)
+    rows = Dict{String,Any}[]
+    for name in sort!(collect(String, keys(struct_defs)))
+        startswith(name, "__enum__") && continue
+        def = struct_defs[name]
+        def isa AbstractDict || continue
+        entry = get(record_abi, name, nothing)
+        entry isa AbstractDict || continue
+        ctors = get(entry, "constructors", nothing)
+        (ctors isa AbstractVector && !isempty(ctors)) || continue
+        (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
+        _is_stdlib_scope(get(def, "scope", "")) && continue
+        headers = _inline_ctor_headers_of(get(def, "decl_files", String[]))
+        isempty(headers) && continue
+        spelled = Tuple{String,Any,Tuple{String,Vector{String}}}[]
+        for c in ctors
+            c isa AbstractDict || continue
+            sym = String(get(c, "symbol", ""))
+            (isempty(sym) || occursin(r"C4I", sym)) && continue
+            dm = demangle(sym)
+            dm === nothing && continue
+            sp = _constructor_spelling(dm)
+            sp === nothing && continue
+            push!(spelled, (sym, c, (String(sp[1]), String[String(p) for p in sp[2]])))
+        end
+        full = Set{Vector{String}}(sp[2] for (_, _, sp) in spelled)
+        seen = Set{Vector{String}}()
+        for (sym, c, (type, params)) in spelled
+            (get(c, "deleted", false) == true || get(c, "accessibility", "public") != "public") && continue
+            get(c, "artificial", false) == true && !isempty(params) && continue
+            if !isempty(exclude_patterns)
+                dm = String(demangle(sym))
+                variants = _constructor_variants(sym)
+                kept = _without_excluded_symbols(Set{String}(variants),
+                                                 [Dict{String,Any}("mangled" => v, "demangled" => dm) for v in variants],
+                                                 exclude_patterns)
+                length(kept) < length(variants) && continue
+            end
+            for k in length(params):-1:0
+                prefix = params[1:k]
+                (k < length(params) && prefix in full) && continue   # that call is a sibling's own
+                prefix in seen && continue
+                push!(seen, prefix)
+                push!(rows, Dict{String,Any}("class" => name, "symbol" => sym, "type" => type,
+                                             "parameters" => prefix, "full" => params,
+                                             "omitted" => length(params) - k, "headers" => headers))
+            end
+        end
+    end
+    for (i, r) in enumerate(rows)
+        r["id"] = i - 1
+    end
+    return Dict{String,Any}("candidates" => rows)
+end
+
+"""
+The preamble of the unit's heap rows. `heap_object<T>` is the return type of
+every row that makes a `T` with `new`: it does not compile for a class the
+compiler calls plain data (trivially copyable and trivially destructible),
+which a Julia value is and C++ does not own, and its message
+(`replibuild_plain_data`) is how the build tells that refusal from any other.
+`del<T>` deletes one, through the class's own `operator delete` and, for a
+class with a virtual destructor, the object's dynamic type: the finalizer of
+a class with no deleting destructor of its own (`D0`) calls it.
+"""
+const _HEAP_PREAMBLE = raw"""
+// ── Objects made on the heap (see _heap_constructor_plan) ───────────────────
+namespace replibuild_force {
+template <class T> struct heap_object {
+    static_assert(!(std::is_trivially_copyable<T>::value && std::is_trivially_destructible<T>::value),
+                  "replibuild_plain_data");
+    // Not `type`: the debug info files a typedef under its bare name, and a
+    // library's own `type` would be read as this one.
+    using replibuild_heap_type = T*;
+};
+template <class T> void del(T* p) { delete p; }
+}
+"""
+
+"One heap row's line in the unit: a function that makes the object with `new`."
+function _heap_line(f::AbstractDict)::String
+    id = Int(f["id"])
+    params = String[String(p) for p in f["parameters"]]
+    decl = join(["replibuild_force::id<$p> a$(i - 1)" for (i, p) in enumerate(params)], ", ")
+    args = join(["static_cast<replibuild_force::id<$p>&&>(a$(i - 1))" for (i, p) in enumerate(params)], ", ")
+    t = String(f["type"])
+    return "namespace replibuild_new { replibuild_force::heap_object<$t>::replibuild_heap_type n$(id)($decl) { return new $t($args); } }" *
+           "   // $(f["symbol"]) less $(f["omitted"])"
+end
+
+"One class's delete row in the unit: `replibuild_force::del<T>` instantiated."
+_heap_del_line(t::AbstractString) = "template void replibuild_force::del<$t>($t*);   // delete $t"
+
 "The preamble of the unit's default-argument rows."
 const _DEFAULT_ARGUMENT_PREAMBLE = raw"""
 // ── Default arguments (see _default_argument_plan) ──────────────────────────
@@ -4542,7 +4654,8 @@ which is how a compiler diagnostic is traced back to its row
 (`_unit_row_of_line`).
 """
 function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
-                                methods::AbstractVector = Any[], defaults::AbstractVector = Any[])::String
+                                methods::AbstractVector = Any[], defaults::AbstractVector = Any[],
+                                heap::AbstractVector = Any[], dels::AbstractVector = Any[])::String
     io = IOBuffer()
     println(io, "// Auto-generated by RepliBuild: the library's inline constructors and member functions that no translation unit of it defined")
     for h in headers
@@ -4566,12 +4679,23 @@ function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
             println(io, _inline_method_line(i - 1, f))
         end
     end
-    if !isempty(defaults)
+    if !isempty(defaults) || !isempty(heap)
         println(io)
         print(io, _DEFAULT_ARGUMENT_PREAMBLE)
         println(io)
         for f in defaults
             println(io, _default_argument_line(f))
+        end
+    end
+    if !isempty(heap) || !isempty(dels)
+        println(io)
+        print(io, _HEAP_PREAMBLE)
+        println(io)
+        for f in heap
+            println(io, _heap_line(f))
+        end
+        for t in dels
+            println(io, _heap_del_line(t))
         end
     end
     return String(take!(io))
@@ -4698,12 +4822,14 @@ function _unit_bad_lines(output::AbstractString, path::AbstractString)::Dict{Int
     return bad
 end
 
-"The row a line of the unit states: `(:ctor, k)`, `(:method, k)` or `(:default, k)`, 1-based in its list, else `nothing`."
+"The row a line of the unit states: `(:ctor, k)`, `(:method, k)`, `(:default, k)`, `(:heap, k)` or `(:del, k)`, 1-based in its list, else `nothing`."
 function _unit_row_of_line(text::AbstractString)
     rows = Dict{Int,Tuple{Symbol,Int}}()
     nc = 0
     nm = 0
     nd = 0
+    nh = 0
+    nx = 0
     for (i, line) in enumerate(split(text, '\n'))
         if startswith(line, "template void replibuild_force::ctor<")
             rows[i] = (:ctor, nc += 1)
@@ -4711,6 +4837,10 @@ function _unit_row_of_line(text::AbstractString)
             rows[i] = (:method, nm += 1)
         elseif startswith(line, "namespace replibuild_default { ")
             rows[i] = (:default, nd += 1)
+        elseif startswith(line, "namespace replibuild_new { ")
+            rows[i] = (:heap, nh += 1)
+        elseif startswith(line, "template void replibuild_force::del<")
+            rows[i] = (:del, nx += 1)
         end
     end
     return rows
@@ -5043,9 +5173,11 @@ function _strong_definitions(ir_path::AbstractString)::Vector{String}
 end
 
 # The forced unit's own definitions with external linkage: the default-argument
-# entry points (`namespace replibuild_default`). Everything else it writes is a
-# template instantiation or a `static`.
-_is_forced_unit_own(symbol::AbstractString) = startswith(symbol, "_ZN18replibuild_default")
+# entry points (`namespace replibuild_default`) and the functions that make an
+# object with `new` (`namespace replibuild_new`). Everything else it writes is
+# a template instantiation or a `static`.
+_is_forced_unit_own(symbol::AbstractString) =
+    startswith(symbol, "_ZN18replibuild_default") || startswith(symbol, "_ZN14replibuild_new")
 
 """
     _foreign_strong_definitions(ir_path) -> Vector{String}
@@ -5093,7 +5225,8 @@ symbols of the kept rows are written beside the unit for the link
 function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector{String},
                                      plan::AbstractDict, mplan::AbstractDict,
                                      dplan::AbstractDict = Dict{String,Any}("candidates" => Any[]);
-                                     provides::Union{Nothing,AbstractSet{String}} = nothing)
+                                     provides::Union{Nothing,AbstractSet{String}} = nothing,
+                                     heap::Union{Nothing,AbstractDict} = nothing)
     copyrows(p, k) = Dict{String,Any}[Dict{String,Any}(f) for f in get(p, k, Any[])]
     forced = copyrows(plan, "forced")
     skipped = copyrows(plan, "skipped")
@@ -5102,6 +5235,26 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # The default-argument rows (`_default_argument_plan`): most of them are
     # calls the header has no defaults for, dropped below without a word.
     dforced = copyrows(dplan, "candidates")
+    # The heap rows (`_heap_constructor_plan`): one per constructor and
+    # prefix, `new T(args…)`. A plain-data class refuses all of its rows
+    # (`replibuild_plain_data`) and is a Julia value; a call the header has no
+    # defaults for is dropped without a word, as a default-argument row is.
+    # `heap` comes back with `bound`, `plain`, `skipped` and `deleters`.
+    hforced = heap === nothing ? Dict{String,Any}[] : copyrows(heap, "candidates")
+    hplain = Set{String}()
+    hskipped = Dict{String,Any}[]
+    hdels = Dict{String,String}()                 # class => its delete row's symbol
+    dels_bad = Set{String}()                      # types whose delete row did not compile
+    del_types() = String[t for t in sort!(unique(String[String(f["type"]) for f in hforced])) if !(t in dels_bad)]
+    function heap_done!()
+        heap === nothing && return
+        heap["candidates"] = Any[]
+        heap["bound"] = Any[f for f in hforced]
+        heap["plain"] = sort!(collect(hplain))
+        heap["skipped"] = Any[x for x in hskipped]
+        heap["deleters"] = hdels
+        return
+    end
     result() = (Dict{String,Any}("forced" => forced, "skipped" => skipped),
                 Dict{String,Any}("forced" => mforced, "skipped" => mskipped),
                 Dict{String,Any}("candidates" => Any[], "bound" => dforced))
@@ -5109,8 +5262,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     mkpath(cache_dir)
     unit_path = joinpath(cache_dir, "replibuild_ctors.cpp")
     rm(_forced_symbols_path(config); force = true)
-    if !(config.wrap.language == :cpp && !(isempty(forced) && isempty(mforced) && isempty(dforced)))
+    if !(config.wrap.language == :cpp && !(isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)))
         empty!(dforced)
+        empty!(hforced)
+        heap_done!()
         return (cpp_files, result()...)
     end
 
@@ -5131,8 +5286,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         end
         return keep
     end
-    unit_text() = _inline_ctor_unit_text(unit_headers(vcat(forced, mforced, dforced)),
-                                         forced, mforced, dforced)
+    unit_text() = _inline_ctor_unit_text(unit_headers(vcat(forced, mforced, dforced, hforced)),
+                                         forced, mforced, dforced, hforced, del_types())
     # Each row of `rows` compiled alone (`-fsyntax-only`): the compiler's first
     # error line per row, or `nothing`. The rows are tried in groups first
     # (`_alone_verdicts`); a row's verdict and its text are still its own
@@ -5162,7 +5317,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     function check_headers!()
         headers_checked && return
         headers_checked = true
-        hs = sort!(unique(String[h for f in vcat(forced, mforced, dforced) for h in f["headers"]]))
+        hs = sort!(unique(String[h for f in vcat(forced, mforced, dforced, hforced) for h in f["headers"]]))
         verdict = Vector{Union{Nothing,String}}(nothing, length(hs))
         Threads.@threads for i in eachindex(hs)
             path = joinpath(cache_dir, "replibuild_ctors_probe_h_$(i).cpp")
@@ -5172,7 +5327,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         end
         bad_header = Dict{String,String}(hs[i] => verdict[i] for i in eachindex(hs) if verdict[i] !== nothing)
         isempty(bad_header) && return
-        for f in vcat(forced, mforced, dforced)
+        for f in vcat(forced, mforced, dforced, hforced)
             f["was_headers"] = f["headers"]
             f["headers"] = String[h for h in f["headers"] if !haskey(bad_header, h)]
         end
@@ -5184,7 +5339,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         forced = drop!(forced, skipped, no_header)
         mforced = drop!(mforced, mskipped, no_header)
         dforced = Dict{String,Any}[f for f in dforced if !isempty(f["headers"])]
-        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced))
+        hforced = Dict{String,Any}[f for f in hforced if !isempty(f["headers"])]
+        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced, hforced))
         return
     end
     # A header that DEFINES functions or variables with external linkage is an
@@ -5222,7 +5378,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         end
         empty!(shim_headers)
         append!(shim_headers, kept)
-        hs = sort!(unique(String[h for f in vcat(forced, mforced, dforced) for h in f["headers"]]))
+        hs = sort!(unique(String[h for f in vcat(forced, mforced, dforced, hforced) for h in f["headers"]]))
         verdict = Vector{Union{Nothing,String}}(nothing, length(hs))
         Threads.@threads for i in eachindex(hs)
             verdict[i] = defines(vcat(shim_headers, [hs[i]]), "h$(i)")
@@ -5232,7 +5388,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         end
         isempty(bad) && return false
         merge!(dropped_defining, bad)
-        for f in vcat(forced, mforced, dforced)
+        for f in vcat(forced, mforced, dforced, hforced)
             f["was_headers"] = f["headers"]
             f["headers"] = String[h for h in f["headers"] if !haskey(bad, h)]
         end
@@ -5245,7 +5401,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         forced = drop!(forced, skipped, no_header)
         mforced = drop!(mforced, mskipped, no_header)
         dforced = Dict{String,Any}[f for f in dforced if !isempty(f["headers"])]
-        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced))
+        hforced = Dict{String,Any}[f for f in hforced if !isempty(f["headers"])]
+        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced, hforced))
         return true
     end
     # A header source (`[compile] header_sources`) is compiled once, by itself: no
@@ -5254,7 +5411,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # such a header only after the unit has defined its functions again.
     units = _header_source_paths(config)
     if !isempty(units)
-        for f in vcat(forced, mforced, dforced)
+        for f in vcat(forced, mforced, dforced, hforced)
             hs = String[String(h) for h in f["headers"]]
             keep = String[h for h in hs if !_is_header_source(units, h)]
             (isempty(keep) && !isempty(hs)) && (f["header_source"] = first(hs))
@@ -5266,6 +5423,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         forced = drop!(forced, skipped, in_unit)
         mforced = drop!(mforced, mskipped, in_unit)
         dforced = Dict{String,Any}[f for f in dforced if !haskey(f, "header_source")]
+        hforced = Dict{String,Any}[f for f in hforced if !haskey(f, "header_source")]
     end
     # The include block by itself, before any row is judged: a header that
     # is half of a pair (Jolt's `WrapShaderBegin.h` opens namespaces its
@@ -5275,7 +5433,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # constructors, every one its HelloWorld needs) before the per-header
     # check, which ran only once no row was named, could see the culprit.
     let (inc_ok, _) = _unit_probe(config, probe, _inline_ctor_unit_text(
-            unit_headers(vcat(forced, mforced, dforced)), Any[]))
+            unit_headers(vcat(forced, mforced, dforced, hforced)), Any[]))
         inc_ok || check_headers!()
     end
     text = unit_text()
@@ -5288,7 +5446,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # the first unit showed to be implementation files.
     for pass in 1:2
     for _ in 1:12
-        (isempty(forced) && isempty(mforced) && isempty(dforced)) && break
+        (isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)) && break
         (ok, out) = _unit_probe(config, probe, text; ir = probe_ir)
         ok && break
         bad = _unit_bad_lines(out, probe)
@@ -5296,10 +5454,14 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         bad_ctor = Dict{Int,String}()
         bad_method = Dict{Int,String}()
         bad_default = Set{Int}()
+        bad_heap = Dict{Int,String}()
+        bad_del = Set{Int}()
         for (line, why) in bad
             r = get(rows, line, nothing)
             r === nothing && continue
             r[1] === :default ? push!(bad_default, r[2]) :
+            r[1] === :heap ? (bad_heap[r[2]] = why) :
+            r[1] === :del ? push!(bad_del, r[2]) :
                 ((r[1] === :ctor ? bad_ctor : bad_method)[r[2]] = why)
         end
         if !isempty(bad_default)
@@ -5307,11 +5469,31 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # the expected outcome for most rows, so nothing is recorded.
             dforced = Dict{String,Any}[f for (k, f) in enumerate(dforced) if !(k in bad_default)]
         end
+        # The delete rows as the unit was written, before this round drops a
+        # plain class's heap rows below: a delete row is named by its index.
+        dl = isempty(bad_del) ? String[] : del_types()
+        if !isempty(bad_heap)
+            # Plain data is the class's answer, for every row of it: only its
+            # first row's line is named (the assertion fires once per class).
+            for (k, why) in bad_heap
+                h = hforced[k]
+                if occursin("replibuild_plain_data", why)
+                    push!(hplain, String(h["class"]))
+                elseif Int(h["omitted"]) == 0
+                    push!(hskipped, merge(row(h), Dict{String,Any}("reason" => "does not compile: $why")))
+                end
+            end
+            hforced = Dict{String,Any}[h for (k, h) in enumerate(hforced)
+                                       if !haskey(bad_heap, k) && !(String(h["class"]) in hplain)]
+        end
+        if !isempty(bad_del)
+            foreach(k -> push!(dels_bad, dl[k]), bad_del)
+        end
         if !(isempty(bad_ctor) && isempty(bad_method))
             forced = drop!(forced, skipped, (k, _) -> haskey(bad_ctor, k) ? "does not compile: $(bad_ctor[k])" : nothing)
             mforced = drop!(mforced, mskipped, (k, _) -> haskey(bad_method, k) ? "does not compile: $(bad_method[k])" : nothing)
-        elseif !isempty(bad_default)
-            # Only default-argument rows were named this round.
+        elseif !(isempty(bad_default) && isempty(bad_heap) && isempty(bad_del))
+            # Only default-argument, heap or delete rows were named this round.
         elseif stage == 0
             stage = 1
             # No row is named: a header does not compile on its own
@@ -5346,6 +5528,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         forced = drop!(forced, skipped, (_, _) -> "the unit did not compile: $msg")
         mforced = drop!(mforced, mskipped, (_, _) -> "the unit did not compile: $msg")
         dforced = Dict{String,Any}[]
+        hforced = Dict{String,Any}[]
     end
     if ok && isfile(probe_ir)
         # Whatever the header check could not attribute: a unit that still
@@ -5356,6 +5539,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             forced = drop!(forced, skipped, (_, _) -> why)
             mforced = drop!(mforced, mskipped, (_, _) -> why)
             dforced = Dict{String,Any}[]
+            hforced = Dict{String,Any}[]
         end
     end
     if !isempty(dropped_defining)
@@ -5440,17 +5624,65 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         dforced = kept
         length(dforced) < n && (text = unit_text())
     end
+    if ok && !isempty(hforced)
+        # Each kept heap row learns its function's symbol (`n<id>`) and is
+        # kept only when nothing it reaches is undefined; each class its
+        # delete row's (`del<T>`), matched by the type the row spells.
+        (defined, _) = _ir_defined_declared(probe_ir)
+        shim_of = Dict{String,String}()
+        del_of = Dict{String,String}()
+        for d in defined
+            m = match(r"^_ZN14replibuild_new\d+n(\d+)E", d)
+            if m !== nothing
+                shim_of[String(m.captures[1])] = d
+            elseif startswith(d, "_ZN16replibuild_force3delI")
+                dm = _demangle(d)
+                mm = dm === nothing ? nothing : match(r"^void replibuild_force::del<(.*)>\(", dm)
+                mm === nothing || (del_of[String(mm.captures[1])] = d)
+            end
+        end
+        n = length(hforced)
+        kept = Dict{String,Any}[]
+        for h in hforced
+            shim = get(shim_of, string(Int(h["id"])), nothing)
+            shim === nothing && continue
+            if reach !== nothing
+                x = reach([shim])
+                if x !== nothing
+                    dm = _demangle(x)
+                    Int(h["omitted"]) == 0 &&
+                        push!(hskipped, merge(row(h), Dict{String,Any}("reason" =>
+                            "its definition needs $(dm === nothing ? x : dm), which nothing the library loads with defines")))
+                    continue
+                end
+            end
+            h["shim"] = shim
+            push!(kept, h)
+        end
+        hforced = kept
+        for h in hforced
+            sym = get(del_of, String(h["type"]), nothing)
+            (sym === nothing || (reach !== nothing && reach([sym]) !== nothing)) && continue
+            hdels[String(h["class"])] = sym
+        end
+        length(hforced) < n && (text = unit_text())
+    end
     rm(probe; force = true)
     rm(probe_ir; force = true)
-    (isempty(forced) && isempty(mforced) && isempty(dforced)) && return (cpp_files, result()...)
+    if isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)
+        heap_done!()
+        return (cpp_files, result()...)
+    end
 
     _write_if_changed(unit_path, text)
     symbols = sort!(unique(vcat(String[String(f["symbol"]) for f in mforced],
                                 String[String(f["shim"]) for f in dforced],
+                                String[String(h["shim"]) for h in hforced], collect(values(hdels)),
                                 [_constructor_variants(String(f["symbol"])) for f in forced]...)))
     open(_forced_symbols_path(config), "w") do io
         JSON.print(io, symbols)
     end
+    heap_done!()
     return (vcat(cpp_files, [unit_path]), result()...)
 end
 
@@ -5464,7 +5696,8 @@ symbol: X`), as their demangled names. Empty when the reason names none or
 the IR is not there.
 """
 function _forced_rows_reaching(ir_path::AbstractString, plan::AbstractDict, mplan::AbstractDict,
-                               dplan::AbstractDict, why::AbstractString)::Vector{String}
+                               dplan::AbstractDict, why::AbstractString;
+                               heap::AbstractDict = Dict{String,Any}())::Vector{String}
     m = match(r"undefined (?:symbol|reference to)[:\s]+[`']?([^\s`']+)", why)
     (m === nothing || !isfile(ir_path)) && return String[]
     target = String(m.captures[1])
@@ -5491,6 +5724,9 @@ function _forced_rows_reaching(ir_path::AbstractString, plan::AbstractDict, mpla
     end
     for f in get(dplan, "bound", Any[])
         haskey(f, "shim") && reaches([String(f["shim"])]) && push!(out, String(get(f, "demangled", f["shim"])))
+    end
+    for f in get(heap, "bound", Any[])
+        haskey(f, "shim") && reaches([String(f["shim"])]) && push!(out, "new " * label(String(f["symbol"])))
     end
     return out
 end
@@ -7102,6 +7338,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
     # ...and the calls that leave default arguments out (`default_arguments`):
     # one function per call the header has defaults for.
     dplan = something(get(first_meta, "default_arguments", nothing), Dict{String,Any}("candidates" => Any[]))
+    # ...and the functions that make an object with `new` (`heap_constructors`).
+    hplan = something(get(first_meta, "heap_constructors", nothing), Dict{String,Any}("candidates" => Any[]))
+    hplan isa AbstractDict || (hplan = Dict{String,Any}("candidates" => Any[]))
+    hplan = Dict{String,Any}(hplan)
     # ...less what a library this one links defines already (graph mode).
     left = 0
     if plan isa AbstractDict && mplan isa AbstractDict && dplan isa AbstractDict
@@ -7111,7 +7351,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
     if config.wrap.language == :cpp && config.binary.type != :executable &&
        plan isa AbstractDict && mplan isa AbstractDict && dplan isa AbstractDict &&
        (left > 0 || !(isempty(get(plan, "forced", Any[])) && isempty(get(mplan, "forced", Any[])) &&
-                      isempty(get(dplan, "candidates", Any[]))))
+                      isempty(get(dplan, "candidates", Any[])) && isempty(get(hplan, "candidates", Any[]))))
         planned = (plan, mplan, dplan)
         # What a row's definition may call: what the library's own IR
         # defines, hidden or not, and what the libraries it loads with
@@ -7121,7 +7361,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             println("  forced unit: the libraries $(basename(u.binary_path)) loads with could not all be read: ",
                     "a row's undefined references are left to the link")
         (sources_b, plan, mplan, dplan) = generate_inline_definitions(config, u.sources, plan, mplan, dplan;
-                                                                      provides = provides)
+                                                                      provides = provides, heap = hplan)
         if length(sources_b) > length(u.sources)
             nforced = length(plan["forced"])
             nforced > 0 &&
@@ -7135,6 +7375,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             ndef > 0 &&
                 println("  defaults: $(ndef) call(s) of $(length(unique(String[f["symbol"] for f in dplan["bound"]]))) function(s) " *
                         "with default arguments left out: compiling their entry points")
+            nheap = length(get(hplan, "bound", Any[]))
+            nheap > 0 &&
+                println("  new: $(nheap) way(s) to make an object of $(length(unique(String[h["class"] for h in hplan["bound"]]))) class(es) " *
+                        "with C++ new; $(length(get(hplan, "plain", Any[]))) class(es) are plain data, made as Julia values")
             # The forced unit is RepliBuild's own addition to the library. If
             # the library does not build with it, the library the project's
             # sources make still does: it is linked again without the unit, and
@@ -7147,12 +7391,14 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 # reach it are the ones the check before the relink
                 # (`_unit_reach`) should have caught.
                 culprits = _forced_rows_reaching(_ir_output_path(get_build_path(config), sources_b[end]),
-                                                 plan, mplan, dplan, why)
+                                                 plan, mplan, dplan, why; heap = hplan)
                 isempty(culprits) || (why = why * " (reached from " * join(first(culprits, 8), ", ") *
                                             (length(culprits) > 8 ? ", …" : "") * ")")
                 @warn "The library did not build with RepliBuild's forced unit (the inline constructors, " *
                       "member functions and default-argument calls it defines); it is built without it." reason = why
                 (plan, mplan, dplan) = _forced_unit_refused(plan, mplan, dplan, why)
+                hplan = Dict{String,Any}("candidates" => Any[], "bound" => Any[], "plain" => get(hplan, "plain", Any[]),
+                                         "skipped" => Any[], "deleters" => Dict{String,Any}())
                 rm(_forced_symbols_path(config); force = true)
                 _relink_without!(u)
             end
@@ -7166,8 +7412,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                   nounwind=u.nounwind, byval=u.byval,
                                                   thread_locals=u.thread_locals,
                                                   inline_constructors=plan, inline_methods=mplan,
-                                                  default_arguments=dplan)
-        forced_plans = (; inline_constructors = plan, inline_methods = mplan, default_arguments = dplan)
+                                                  default_arguments=dplan, heap_constructors=hplan)
+        forced_plans = (; inline_constructors = plan, inline_methods = mplan, default_arguments = dplan,
+                          heap_constructors = hplan)
     end
 
     # Step 4d: what the compiler says about each type the library returns or
@@ -9786,6 +10033,17 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             end
         end
 
+        # A subprogram is the context of its own children. Without this the
+        # context at its depth stayed the record seen there last, and a
+        # function template's parameters (`replibuild_force::del<T>`'s `T`)
+        # were filed under that record, so a record's `template_params`
+        # followed the order of the compile units.
+        if contains(line, "DW_TAG_subprogram")
+            sub_match = match(r"<(\d+)><([^>]+)>", line)
+            isnothing(sub_match) ||
+                set_ctx_at_depth!(parse(Int, sub_match.captures[1]), "subprogram:0x" * sub_match.captures[2])
+        end
+
         # Extract template type parameter
         # Example: <2><2448>: DW_TAG_template_type_parameter
         #          <2449>   DW_AT_type        : <0x1d9>  (actual type in instantiation)
@@ -12366,6 +12624,64 @@ when the attribute is absent, which is every C record.
 _record_pass_convention(cc) = cc == 5 ? "value" : cc == 4 ? "reference" : nothing
 
 """
+    _heap_function_name(class) -> String
+
+The name a function that makes an object of `class` with `new` is known by:
+`_rb_new_<class>`, the class's spelling with everything that is not an
+identifier character made `_`. RepliBuild's own (`_rb_`), so no library name
+takes it.
+"""
+_heap_function_name(class::AbstractString) = "_rb_new_" * replace(String(class), r"[^A-Za-z0-9_]" => "_")
+
+"""
+    _apply_heap_identity!(functions, bound) -> functions
+
+Each function that makes an object with `new` (`bound`: its symbol → its
+plan row) is a free function of the parameters it was compiled with, no
+receiver, and says so: `heap_constructor` (`of`: the constructor, `omitted`,
+`class`). Its parameters keep the constructor's names where the constructor
+has an entry. One whose own DWARF did not give exactly that list is dropped.
+"""
+function _apply_heap_identity!(functions::AbstractVector, bound::AbstractDict)
+    isempty(bound) && return functions
+    by_symbol = Dict{String,Any}(String(get(f, "mangled", "")) => f for f in functions)
+    drop = Set{String}()
+    for f in functions
+        row = get(bound, String(get(f, "mangled", "")), nothing)
+        row === nothing && continue
+        target_sym = String(row["symbol"])
+        k = findfirst(n -> haskey(by_symbol, n), reverse(_constructor_variants(target_sym)))
+        target = k === nothing ? nothing : by_symbol[reverse(_constructor_variants(target_sym))[k]]
+        params = get(f, "parameters", Any[])
+        described = get(f, "parameters_source", "") == "dwarf" ||
+                    (isempty(params) && get(f, "return_type_source", "") == "dwarf")
+        if length(params) != length(row["parameters"]) || !described
+            push!(drop, String(f["mangled"]))
+            continue
+        end
+        params = Any[Dict{String,Any}(p) for p in params]
+        if target !== nothing
+            tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+            # A base-object constructor of a class with a virtual base has its
+            # VTT as a parameter of its own, one more than the declaration
+            # (`Left(int x)` is `C2(this, vtt, x)`): its names start after it.
+            length(tp) == length(params) + Int(row["omitted"]) + 1 && (tp = tp[2:end])
+            for i in eachindex(params)
+                i <= length(tp) || break
+                n = String(get(tp[i], "name", ""))
+                isempty(n) || (params[i]["name"] = n)
+            end
+        end
+        f["parameters"] = params
+        f["has_object_pointer"] = false
+        f["heap_constructor"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]),
+                                                 "class" => String(row["class"]))
+    end
+    isempty(drop) || filter!(f -> !(String(get(f, "mangled", "")) in drop), functions)
+    return functions
+end
+
+"""
     _string_constructor(constructors, params_of) -> Union{Nothing,Tuple{String,Bool}}
 
 Of a `basic_string`'s declared constructors (their `C4`/`C1`/`C2` linkage
@@ -13331,6 +13647,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       inline_constructors::Union{Nothing,AbstractDict}=nothing,
                                       inline_methods::Union{Nothing,AbstractDict}=nothing,
                                       default_arguments::Union{Nothing,AbstractDict}=nothing,
+                                      heap_constructors::Union{Nothing,AbstractDict}=nothing,
                                       thread_locals::Union{Nothing,Set{String}}=nothing,
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                       ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
@@ -13389,6 +13706,17 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     for sym in symbols
         r = get(bound_defaults, String(get(sym, "mangled", "")), nothing)
         r === nothing || (sym["demangled"] = String(r["demangled"]))
+    end
+    # ...and a function that makes an object with `new` (`_heap_constructor_plan`)
+    # is `_rb_new_<Class>(prefix)`, a free function: RepliBuild's own, which
+    # its wrapper's owning type calls (`Managed<Class>(args…)`).
+    bound_heap = heap_constructors === nothing ? Dict{String,Any}() :
+        Dict{String,Any}(String(r["shim"]) => r for r in get(heap_constructors, "bound", Any[])
+                         if r isa AbstractDict && haskey(r, "shim"))
+    for sym in symbols
+        r = get(bound_heap, String(get(sym, "mangled", "")), nothing)
+        r === nothing && continue
+        sym["demangled"] = _heap_function_name(String(r["class"])) * "(" * join(String[String(p) for p in r["parameters"]], ", ") * ")"
     end
 
     # Parse function signatures (basic type inference from symbol names)
@@ -13497,6 +13825,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         prepend!(functions, _vtable_only_function_rows(vplan, dwarf_return_types))
     end
     _apply_default_argument_identity!(functions, bound_defaults)
+    _apply_heap_identity!(functions, bound_heap)
     _mark_noexcept!(functions, candidates, nounwind)
     _mark_byval_params!(functions, byval)
 
@@ -13541,6 +13870,23 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                         for f in get(default_arguments, "bound", Any[])])
     elseif config.wrap.language == :cpp
         _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+    else
+        Dict{String,Any}("candidates" => Any[], "bound" => Any[])
+    end
+
+    # The functions that make an object with `new`: on the first extraction
+    # the candidates the unit will try, on the second the ones it compiled,
+    # with the classes that are plain data and each class's delete function.
+    hargs = if heap_constructors !== nothing
+        bound_now = Set{String}(String(f["mangled"]) for f in functions if haskey(f, "heap_constructor"))
+        Dict{String,Any}("candidates" => Any[],
+                         "bound" => Any[(r = Dict{String,Any}(f); r["emitted"] = String(get(r, "shim", "")) in bound_now; r)
+                                        for f in get(heap_constructors, "bound", Any[])],
+                         "plain" => Any[x for x in get(heap_constructors, "plain", Any[])],
+                         "skipped" => Any[x for x in get(heap_constructors, "skipped", Any[])],
+                         "deleters" => Dict{String,Any}(get(heap_constructors, "deleters", Dict{String,Any}())))
+    elseif config.wrap.language == :cpp
+        _heap_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
     end
@@ -13635,6 +13981,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         # ...and the calls that leave default arguments out
         # (`_default_argument_plan`): `bound` rows name each function's symbol.
         "default_arguments" => dargs,
+        # ...and the functions that make an object with `new`
+        # (`_heap_constructor_plan`): `bound` rows name each function's
+        # symbol, `plain` the classes made as Julia values, `deleters` each
+        # class's `delete` (for a class with no deleting destructor).
+        "heap_constructors" => hargs,
         # The pure virtual member functions: `bound` rows have a `vtable_only`
         # function row each, `skipped` rows a reason (`_vtable_only_plan`).
         "vtable_methods" => vplan,
@@ -14674,6 +15025,7 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                    inline_constructors::Union{Nothing,AbstractDict}=nothing,
                                    inline_methods::Union{Nothing,AbstractDict}=nothing,
                                    default_arguments::Union{Nothing,AbstractDict}=nothing,
+                                   heap_constructors::Union{Nothing,AbstractDict}=nothing,
                                    thread_locals::Union{Nothing,Set{String}}=nothing,
                                    tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                    ownership::Union{Nothing,AbstractDict}=nothing)::String
@@ -14683,6 +15035,7 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                             inline_constructors=inline_constructors,
                                             inline_methods=inline_methods,
                                             default_arguments=default_arguments,
+                                            heap_constructors=heap_constructors,
                                             thread_locals=thread_locals,
                                             tls_accessors=tls_accessors,
                                             ownership=ownership)

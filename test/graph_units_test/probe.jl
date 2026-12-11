@@ -177,6 +177,55 @@ probe("cross_library_by_value") do p
     end
 end
 
+@noinline function _nodes_made(n)
+    for _ in 1:n
+        S.ManagedNode(1)
+    end
+    return nothing
+end
+
+# Made with C++ new from Julia, owned by the Managed type: the class's own
+# operator new ran, the object passes where Node*, const Node& and its base's
+# this are taken, `release!` ends it once, and the collector ends the rest.
+probe("made_with_new") do p
+    base = S.gu_Node_live()
+    n = S.ManagedNode(5)                               # tag left out: 7
+    check(p, "type", typeof(n), S.ManagedNode)
+    check(p, "on_heap", S.gu_Node_on_heap(n), true)
+    check(p, "value", S.gu_Node_value(n), 5)
+    check(p, "as Node*", S.gu_node_ptr_value(n), 6)
+    check(p, "as const Node&", S.gu_node_value(n), 5)
+    check(p, "as its base", S.gu_Tagged_tag(n), 7)
+    check(p, "tag given", S.gu_Tagged_tag(S.ManagedNode(1, 3)), 3)
+    check(p, "alive", S.gu_Node_live() >= base + 1, true)
+    RepliBuild.release!(n)
+    RepliBuild.release!(n)                             # ended once
+    released = try S.gu_Node_value(n); "no error" catch e; sprint(showerror, e) end
+    occursin("released", released) || push!(p, "a released object passed on: $released")
+    # Left to the collector: made in a function of their own, so no frame of
+    # this one holds any, and counted against the objects alive before.
+    before = S.gu_Node_live()
+    _nodes_made(2000)
+    for _ in 1:5
+        GC.gc(true)
+        S.gu_Node_live() <= before && break
+        sleep(0.05)
+    end
+    check(p, "all left to the collector ended", S.gu_Node_live() <= before, true)
+    # A class with no deleting destructor: the build's delete owns it.
+    lb = S.gu_Label_alive()
+    l = S.ManagedLabel("abc")
+    check(p, "label size", S.gu_Label_size(l), 3)
+    RepliBuild.release!(l)
+    check(p, "label ended", S.gu_Label_alive(), lb)
+    # A pointer the library keeps gets no owning `_safe` form from that
+    # delete: it ends what ManagedLabel made, not what the library hands out.
+    check(p, "kept label read", S.gu_Label_size(S.gu_shared_label()), 4)
+    check(p, "kept label not owned", isdefined(S, :gu_shared_label_safe), false)
+    # Plain data is a Julia value: no Managed type makes it with new.
+    isdefined(S, :ManagedRect) && hasmethod(S.ManagedRect, Tuple{Int,Int}) && push!(p, "Rect is made with new")
+end
+
 # What shapes defines is shapes' alone: one Julia type, and Rect's inline
 # members bound by shapes' wrapper, never again by scene's.
 probe("one_owner") do p

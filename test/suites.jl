@@ -224,6 +224,7 @@ const TESTS = TestFile[
     T("test_graph_mode.jl", :unit, [:graph]),
     T("test_graph_units.jl", :unit, [:graph, :build]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp]),
+    T("test_heap_objects.jl", :unit, [:build, :cpp]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
     T("test_rust_abi.jl", :unit, [:rust, :build]),
     T("test_rust_dwarf.jl", :unit, [:rust]),

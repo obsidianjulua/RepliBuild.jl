@@ -192,7 +192,7 @@ spell a position through this.
 """
 function _by_address_ctype(ctype::AbstractString, c_type::AbstractString; object_address::Bool = false,
                            value_ref_bytes::Int = 0, owned_value::Bool = false, owned_ref::Bool = false,
-                           owned_class_ref::Bool = false)
+                           owned_class_ref::Bool = false, managed_ref::Union{Nothing,AbstractString} = nothing)
     (object_address || JLCSIRGenerator.FunctionGen._stl_by_value(c_type)) && return "Ptr{Cvoid}"
     # A reference to a container the wrapper returns as its bytes and has only
     # a placeholder struct for (`_value_ref_bytes`): the typed pointer, or a
@@ -208,11 +208,13 @@ function _by_address_ctype(ctype::AbstractString, c_type::AbstractString; object
     owned_value && return "Union{$(ctype), $(_OWNED){$(ctype)}, $(_MOVED){$(ctype)}}"
     # A reference to such a class (`owned_class_ref`): what `Ref{T}` takes,
     # the object, or a `Ref` of the object (how the plain value was passed).
-    if owned_class_ref
-        m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ctype))
-        m === nothing || return "Union{$(ctype), $(_OWNED){$(m.captures[1])}, Base.RefValue{$(_OWNED){$(m.captures[1])}}}"
-    end
-    return String(ctype)
+    # A reference to a class made with `new` (`managed_ref`, its owning type):
+    # the owning type too.
+    m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ctype))
+    held = (owned_class_ref && m !== nothing) ? ", $(_OWNED){$(m.captures[1])}, Base.RefValue{$(_OWNED){$(m.captures[1])}}" : ""
+    made = (managed_ref !== nothing && m !== nothing) ? ", $(managed_ref)" : ""
+    isempty(held) && isempty(made) && return String(ctype)
+    return "Union{$(ctype)$(held)$(made)}"
 end
 
 const _OWNED = "RepliBuild.CxxObjects.Owned"
@@ -770,6 +772,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   string_param = _ -> false, object_address = _ -> false,
                                   value_ref_bytes = (_, _) -> 0, owned_value = (_, _) -> false,
                                   owned_ref = _ -> false, owned_class_ref = _ -> false,
+                                  managed_ref = _ -> nothing,
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
                                   array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing)
     # name and relaxed signature => (symbol, each parameter's type, what a receiver points at)
@@ -795,7 +798,8 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                            value_ref_bytes = value_ref_bytes(ct, String(get(p, "c_type", ""))),
                                            owned_value = owned_value(ct, String(get(p, "c_type", ""))),
                                            owned_ref = owned_ref(String(get(p, "c_type", ""))),
-                                           owned_class_ref = owned_class_ref(ct)))
+                                           owned_class_ref = owned_class_ref(ct),
+                                           managed_ref = managed_ref(ct)))
                         for p in raw]
         # A `std::string` parameter the wrapper builds from a Julia string
         # (`_string_param_plan`) is spelled `_STD_STRING_PARAM` here as in the
@@ -2517,6 +2521,12 @@ function _managed_safe_wrapper(julia_name::AbstractString, param_sig::AbstractSt
     safe_target = _sanitize_cpp_type_name(target_struct)
     ((haskey(deleters, safe_target) || haskey(deleters, target_struct)) &&
      !haskey(idiomatic_classes, safe_target) && !haskey(idiomatic_classes, target_struct)) || return nothing
+    # The `delete` the build compiled for a class Julia makes with `new`
+    # (step 3 of the deleters, marked "delete") ends what `Managed<X>(args...)`
+    # made. It says nothing about a pointer a library function returns: on
+    # llama.cpp, `llama_model_get_vocab` hands back the model's own vocabulary,
+    # and an owning wrapper of it would delete what the model still uses.
+    get(deleters, target_struct, get(deleters, safe_target, "")) == "delete" && return nothing
     managed_name = "Managed$safe_target"
     safe_func_name = "$(julia_name)_safe"
     # Use original param_names (not ccall_args which may have converted names
@@ -2991,6 +3001,19 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         deleters_mangled[s] = func["mangled"]
         push!(deleting_dtors, s)
     end
+    # 3. Else the `delete` the build compiled for a class it makes with `new`
+    #    (`heap_constructors.deleters`: `replibuild_force::del<X>`, C++
+    #    `delete` through the class's own `operator delete`), for a class with
+    #    a destructor that is not virtual, which has no deleting destructor.
+    heap_meta = get(metadata, "heap_constructors", nothing)
+    heap_meta isa AbstractDict || (heap_meta = Dict{String,Any}())
+    for (cls, sym) in sort!(collect(get(heap_meta, "deleters", Dict{String,Any}())); by = first)
+        cls = String(cls)
+        (cls in struct_types && !_imported(cls) && !haskey(deleters, cls)) || continue
+        deleters[cls] = "delete"
+        deleters_mangled[cls] = String(sym)
+        push!(deleting_dtors, cls)
+    end
 
     # =============================================================================
     # IDIOMATIC CLASS WRAPPER PREPARATION
@@ -3013,6 +3036,31 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             b === nothing || push!(found, b)
         end
         return found
+    end
+    # The emitted bases a class begins with: each non-virtual base at offset 0,
+    # and its own, a pointer to which is the object's own address.
+    function _primary_bases(key)
+        out = String[]
+        cur = key
+        seen = Set{String}()
+        while haskey(dwarf_structs, cur) && !(cur in seen)
+            push!(seen, cur)
+            nxt = nothing
+            for base in get(dwarf_structs[cur], "base_classes", Any[])
+                base isa AbstractDict || continue
+                get(base, "virtual", false) == true && continue
+                off = get(base, "offset", 0)
+                (off isa Integer && Int(off) == 0) || continue
+                b = _struct_key(replace(String(get(base, "type", "")), r"^(class|struct)\s+" => ""))
+                b === nothing && continue
+                push!(out, _sanitize_cpp_type_name(b))
+                nxt = b
+                break
+            end
+            nxt === nothing && break
+            cur = nxt
+        end
+        return out
     end
     _derives_from(d, b, seen = Set{String}()) =
         !(d in seen) && (push!(seen, d); any(x -> x == b || _derives_from(x, b, seen), _base_keys(d)))
@@ -5171,11 +5219,38 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         end
     end
 
+    # The functions the build compiled that make an object with `new`
+    # (`heap_constructor` in the metadata), by class, under the Julia name the
+    # function loop gives them: `Managed<X>(args…)` forwards to them.
+    heap_ctors = Dict{String,Vector{String}}()      # struct key -> Julia names
+    for func in functions
+        h = get(func, "heap_constructor", nothing)
+        h isa AbstractDict || continue
+        cls = String(get(h, "class", ""))
+        cls in struct_types || continue
+        n = _julia_function_name(String(func["name"]), String(func["mangled"]))
+        n in get!(() -> String[], heap_ctors, cls) || push!(heap_ctors[cls], n)
+    end
+    # A base whose Julia type is a factory class's owning struct is defined
+    # after this section, unless a record's field named it (it is then in the
+    # early slot): a method naming it here would not load (pv.h's `Animal`
+    # under `Dog`). Such an object still passes through a thunk, which asks
+    # for `Ptr{Cvoid}`.
+    _base_defined_here(b) = !haskey(idiomatic_classes, b) || b in idiomatic_named_early
+    heap_owned = String[]                           # classes `Managed<X>(args…)` makes
+    heap_unowned = String[]                         # classes made with `new` that no Managed type owns
+
     if !isempty(deleters)
         push!(managed_chunks, """
         # =============================================================================
         # Managed Types (Auto-Finalizers)
         # =============================================================================
+        # Each owns the C++ object its handle points at, and ends it when Julia
+        # collects it, or at once with `RepliBuild.release!(x)`; a released one
+        # is ended once, and passing it on is an error.
+
+        @noinline _rb_released(x) = Base.throw(Base.ArgumentError(
+            Base.string("this C++ object (", Base.typeof(x), ") was released with RepliBuild.release!, and is no longer an object")))
 
         """)
         
@@ -5205,25 +5280,77 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     end
                     obj = new(ptr)
                     finalizer(obj) do x
-                        # Call deleter: $deleter_sym(x.handle)
+                        # Call deleter: $deleter_sym(x.handle), unless released
+                        x.handle == C_NULL && return
                         ccall((:$deleter_sym, LIBRARY_PATH), Cvoid, (Ptr{$safe_s_name},), x.handle)
                     end
                     return obj
                 end
             end
 
+            # End it now: the finalizer then ends nothing
+            function RepliBuild.release!(x::$managed_name)
+                h = x.handle
+                h == C_NULL && return nothing
+                x.handle = Ptr{$safe_s_name}(C_NULL)
+                ccall((:$deleter_sym, LIBRARY_PATH), Cvoid, (Ptr{$safe_s_name},), h)
+                return nothing
+            end
+
             # Allow passing Managed object to ccall expecting Ptr
-            unsafe_convert(::Type{Ptr{$safe_s_name}}, obj::$managed_name) = obj.handle
+            unsafe_convert(::Type{Ptr{$safe_s_name}}, obj::$managed_name) =
+                (h = obj.handle; h == C_NULL && _rb_released(obj); h)
             # ... and to a call through a thunk, which asks an owning object for an
             # untyped pointer (`JITManager.pointer_arg`): a base class's `this` takes it too
-            unsafe_convert(::Type{Ptr{Cvoid}}, obj::$managed_name) = Ptr{Cvoid}(obj.handle)
+            unsafe_convert(::Type{Ptr{Cvoid}}, obj::$managed_name) =
+                (h = obj.handle; h == C_NULL && _rb_released(obj); Ptr{Cvoid}(h))
             
             export $managed_name
 
             """)
+            # Made with C++ `new` (the build's `_rb_new_<X>` functions, the
+            # class's own `operator new`) and owned here: only where what ends
+            # it is `delete` (the deleting destructor, or the build's), never a
+            # library deleter, which frees what the library allocated its way.
+            hn = get(heap_ctors, s_name, nothing)
+            if hn !== nothing
+                if s_name in deleting_dtors
+                    push!(heap_owned, safe_s_name)
+                    push!(managed_chunks, """
+                    \"\"\"
+                        $managed_name(args...) -> $managed_name
+
+                    Make a C++ `$(s_name)` with `new` (its own `operator new`) from `args`, as
+                    its constructors take them (`$(join(hn, "`, `"))`: one per constructor,
+                    and per call that leaves default arguments out), owned by this object:
+                    it is deleted when Julia collects it, or at `RepliBuild.release!(x)`.
+                    It passes wherever C++ takes a `$(s_name)*` or a `$(s_name)&`.
+                    \"\"\"
+                    $managed_name(args...) = $managed_name($(first(hn))(args...))
+
+                    # Where C++ takes a reference to it, and a pointer to a base it begins with
+                    Base.cconvert(::Type{Ref{$safe_s_name}}, obj::$managed_name) = obj
+                    unsafe_convert(::Type{Ref{$safe_s_name}}, obj::$managed_name) =
+                        (h = obj.handle; h == C_NULL && _rb_released(obj); h)
+                    $(join(["unsafe_convert(::Type{Ptr{$b}}, obj::$managed_name) =\n    (h = obj.handle; h == C_NULL && _rb_released(obj); Ptr{$b}(h))\n" for b in _primary_bases(s_name) if _base_defined_here(b)]))
+                    """)
+                else
+                    push!(heap_unowned, safe_s_name)
+                end
+            end
         end
         
         append!(struct_chunks, managed_chunks)
+    end
+    let plain = get(heap_meta, "plain", Any[])
+        isempty(heap_owned) || println("  wrap: $(length(heap_owned)) class(es) made with C++ new by their Managed type ",
+                                       "(`Managed<X>(args...)`): ", join(first(sort(heap_owned), 8), ", "),
+                                       length(heap_owned) > 8 ? ", …" : "")
+        isempty(heap_unowned) || println("  wrap: $(length(heap_unowned)) class(es) made with C++ new that no Managed type ",
+                                         "owns (its library's own deleter frees them, or it has none): ",
+                                         join(first(sort(heap_unowned), 8), ", "), length(heap_unowned) > 8 ? ", …" : "")
+        isempty(plain) || println("  wrap: $(length(plain)) class(es) are plain data, made as Julia values, not with new: ",
+                                  join(first(sort(String[String(x) for x in plain]), 8), ", "), length(plain) > 8 ? ", …" : "")
     end
 
     # =============================================================================
@@ -5631,6 +5758,13 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         jn = _sanitize_cpp_type_name(String(key))
         _value_struct(jn) && push!(owned_struct_names, jn)
     end
+    # A reference to a class made with `new`: its owning type passes there too.
+    heap_owned_set = Set{String}(heap_owned)
+    _managed_ref(ct) = begin
+        isempty(heap_owned_set) && return nothing
+        m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ct))
+        (m !== nothing && String(m.captures[1]) in heap_owned_set) ? "Managed" * String(m.captures[1]) : nothing
+    end
     # A reference to a class a return hands back as the object itself.
     _owned_class_ref(ct) = begin
         isempty(owned_struct_names) && return false
@@ -5866,6 +6000,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
         value_ref_bytes = (ct, c) -> _value_ref_bytes(ct, c, placeholder_struct_names, record_abi),
         owned_value = _owned_value, owned_ref = _owned_ref, owned_class_ref = _owned_class_ref,
+        managed_ref = _managed_ref,
         function_param = (_, c) -> (fp = _function_param(c);
                                     fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)),
         view_param = (m, i, ct, c) -> _function_param(c) === nothing && _view_plan(m, i, c, ct) !== nothing,
@@ -6250,7 +6385,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                            object_address, value_ref_bytes,
                                            owned_value = _owned_value(actual_c_type, String(get(param, "c_type", ""))),
                                            owned_ref = value_ref_bytes > 0 && _owned_ref(String(get(param, "c_type", ""))),
-                                           owned_class_ref = _owned_class_ref(actual_c_type))
+                                           owned_class_ref = _owned_class_ref(actual_c_type),
+                                           managed_ref = _managed_ref(actual_c_type))
             let spelled = splan isa Tuple ? _STD_STRING_PARAM :
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                           (aplan !== nothing && strict) ? _array_strict(aplan, _array_pointer_type(aplan)) :
@@ -7681,7 +7817,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
     # Export statement (unique to handle overloaded functions)
     # Include enum types, enum values, struct types, and functions
-    all_exports = copy(exports)
+    # RepliBuild's own functions (`_rb_…`) are the wrapper's, not the library's
+    # API, and are left out HERE, before the enum position below is taken:
+    # filtered after it, they shifted the position (ROOT's Hist, 1,037 of
+    # them: an index past the end; elsewhere enums exported out of place).
+    all_exports = String[n for n in exports if !startswith(n, "_rb_")]
 
     # Enum types and enumerators go here, in `sort!(collect(enum_types))`
     # order, but are spliced in below once `_render_enum_chunks` has settled
@@ -7847,7 +7987,8 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # Before it, `operator()`/`[]`/`,` get their old shared name back beside
     # their own, deduplicated as it always was (`_operator_legacy_aliases`).
     (func_chunks, _legacy_operator_names) = _operator_legacy_aliases(func_chunks)
-    append!(all_exports, _legacy_operator_names)
+    # Only ever appended to from the enum position on, so it stays valid.
+    append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_operator_names))
     func_chunks = _dedup_method_chunks(func_chunks)
 
     # Each section is joined ONCE and reused for both the export filter and the

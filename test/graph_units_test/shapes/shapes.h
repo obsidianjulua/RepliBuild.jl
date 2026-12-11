@@ -1,6 +1,7 @@
 #ifndef GU_SHAPES_H
 #define GU_SHAPES_H
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,37 @@ private:
     int n_;
 };
 
+/* Made on the heap from Julia: a class with its own operator new, which, as
+   ROOT's TObject does, lets the constructor tell an object made with new
+   from one made in place; a virtual destructor; a primary base. */
+class Tagged {
+public:
+    explicit Tagged(int tag);
+    virtual ~Tagged();
+    int tag() const;
+
+private:
+    int tag_;
+};
+
+class Node : public Tagged {
+public:
+    static void *operator new(std::size_t n);
+    static void operator delete(void *p);
+    explicit Node(int v, int tag = 7);
+    ~Node() override;
+    bool on_heap() const;
+    int value() const;
+    static int live();
+
+private:
+    int v_;
+    bool heap_;
+};
+
+int node_value(const Node &n);
+int node_ptr_value(Node *n);
+
 /* A class with a destructor, returned by value: the caller ends it. `alive`
    counts the ones not ended yet. */
 class Label {
@@ -91,6 +123,11 @@ private:
 Label make_label(const char *s);
 /* One taken by value: a copy for the call, ended after it. */
 int label_size_of(Label l);
+/* The library's own Label, handed out by address. The library keeps it, so
+   the build's delete (which ends a ManagedLabel Julia made) must not give the
+   wrapper an owning form of it. C linkage, as llama.cpp's
+   llama_model_get_vocab, whose vocabulary the model keeps. */
+extern "C" const Label *gu_shared_label();
 
 /* The standard library's string and vector, by reference and by value. */
 int text_length(const std::string &s);
