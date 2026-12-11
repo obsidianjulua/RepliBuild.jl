@@ -445,8 +445,10 @@ end
         # class's `this` (`Ptr{Base}`) is not; `pointer_arg` asks an owning
         # object for `Ptr{Cvoid}`, as the factory structs and the STL wrappers
         # already answer.
-        @test occursin("unsafe_convert(::Type{Ptr{Rec}}, obj::ManagedRec) = obj.handle", code)
-        @test occursin("unsafe_convert(::Type{Ptr{Cvoid}}, obj::ManagedRec) = Ptr{Cvoid}(obj.handle)", code)
+        # A released object (`RepliBuild.release!`) has a null handle, which
+        # either conversion refuses (`_rb_released`) instead of passing it on.
+        @test occursin("unsafe_convert(::Type{Ptr{Rec}}, obj::ManagedRec) =\n    (h = obj.handle; h == C_NULL && _rb_released(obj); h)", code)
+        @test occursin("unsafe_convert(::Type{Ptr{Cvoid}}, obj::ManagedRec) =\n    (h = obj.handle; h == C_NULL && _rb_released(obj); Ptr{Cvoid}(h))", code)
         @test count("obj::ManagedRec) =", code) == 2
         @test hasmethod(Base.unsafe_convert, Tuple{Type{Ptr{Cvoid}}, RepliBuild.STLWrappers.CppVector{Cint}})
         @test hasmethod(Base.unsafe_convert, Tuple{Type{Ptr{Cvoid}}, RepliBuild.STLWrappers.CppString})
