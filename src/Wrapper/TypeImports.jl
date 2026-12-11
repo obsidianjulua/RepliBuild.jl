@@ -898,6 +898,29 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
+    _fresh_imports(dwarf_structs, sanitize) -> Set{String}
+
+The imports, by their name here, that exist only because a bare name was split
+by scope (`Compiler._scope_shared_names!`): a split entry of this library
+(`split_here`, which was this library's own enum before the split, a conflicted
+name never being imported), or one matched through the other spelling
+(`owner_key`). In the import section they give way to the imports and own enums
+that are not (`_type_imports_chunk`), so an older wrapper's bare enumerator
+names stay where they were (RIO's `kSTLstring`, EReadWrite's). Returning an
+empty set takes the rule out.
+"""
+function _fresh_imports(dwarf_structs, sanitize)::Set{String}
+    out = Set{String}()
+    for (k, v) in dwarf_structs
+        imp = _import_of(v)
+        imp === nothing && continue
+        (get(imp, "split_here", false) == true || haskey(imp, "owner_key")) &&
+            push!(out, _type_julia_spelling(k, sanitize))
+    end
+    return out
+end
+
+"""
     _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir, taken)
         -> (text, enumerator_names)
 
@@ -926,7 +949,7 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
                              taken::AbstractDict = Dict{String,Symbol}(); reserved = Set{String}())
     lines = Tuple{String,String,String}[]
     enums = Tuple{String,String,String,Vector{Any}}[]   # (module, name here, owner's name, enumerators)
-    fresh_imports = Set{String}()
+    fresh_imports = _fresh_imports(dwarf_structs, sanitize)
     also = Tuple{String,String,String}[]
     for (k, v) in dwarf_structs
         imp = _import_of(v)
@@ -939,9 +962,6 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
             push!(also, (String(imp["module"]), String(imp["name"]), String(imp["name"])))
         en = get(imp, "enumerators", nothing)
         en isa AbstractVector && !isempty(en) && push!(enums, (String(imp["module"]), name, String(imp["name"]), en))
-        # An import that exists only because a bare name was split by scope (a
-        # split entry here, or matched through the other spelling) gives way.
-        (get(imp, "split_here", false) == true || haskey(imp, "owner_key")) && push!(fresh_imports, name)
     end
     enumerator_names = Dict{String,Vector{String}}()
     isempty(lines) && return ("", enumerator_names)

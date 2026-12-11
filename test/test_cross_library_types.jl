@@ -746,6 +746,11 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         @test occursin("\nconst kSTLstring = Base.parentmodule(@__MODULE__).XOwn.EReadWrite_kSTLstring\n", itext)
         @test occursin("\nconst ROOT_ESTLType_kSTLstring = Base.parentmodule(@__MODULE__).XOwn.ESTLType_kSTLstring\n", itext)
         @test occursin("\nconst ESTLType_kSTLstring = ROOT_ESTLType_kSTLstring\n", itext)
+        # The rule's own question: which imports exist only because of a split.
+        (fi, _) = _XT_W._resolve_type_imports(deepcopy(imp_md), Any[oearly]; pe = false)
+        fmd = deepcopy(imp_md)
+        _XT_W._apply_type_imports!(fmd, fi)
+        @test _XT_W._fresh_imports(fmd["struct_definitions"], _XT_W._sanitize_cpp_type_name) == Set(["ROOT_ESTLType"])
         # Negative: the same import read as old takes the name from EReadWrite.
         (neg_imports, _) = _XT_W._resolve_type_imports(deepcopy(imp_md), Any[oearly]; pe = false)
         neg_md = deepcopy(imp_md)
