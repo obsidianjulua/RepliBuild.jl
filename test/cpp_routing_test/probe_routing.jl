@@ -10,7 +10,9 @@ wrapper = ARGS[1]
 include(wrapper)
 using .CppRouting
 
-bytes(x) = (r = Ref(x); GC.@preserve r copy(unsafe_wrap(Array, Ptr{UInt8}(pointer_from_objref(r)), sizeof(x))))
+# The value's address through `unsafe_convert`, which every `Ref` answers: a
+# 32-aligned record's `Ref` is `RepliBuild.AlignedRecords.AlignedRef`, not a `RefValue`.
+bytes(x) = (r = Ref(x); GC.@preserve r copy(unsafe_wrap(Array, Ptr{UInt8}(Base.unsafe_convert(Ptr{Cvoid}, r)), sizeof(x))))
 field(T, b::Vector{UInt8}, off) = GC.@preserve b unsafe_load(Ptr{T}(pointer(b) + off))
 
 function probe(f, name)

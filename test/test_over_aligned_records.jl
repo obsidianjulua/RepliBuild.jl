@@ -158,10 +158,13 @@ function oar_behaviour(code, M)
     # old offset, and the first use moves it to the aligned place.
     v = S(ntuple(i -> UInt64(i), 8), UInt64(99), ntuple(_ -> 0x00, 56))
     rv = Ref(v)
-    o = rv.off
+    o = rv.box.off
     o2 = o >= 16 ? o - 16 : o + 16
-    copyto!(rv.mem, o2 + 1, rv.mem, o + 1, sizeof(S)); rv.off = o2
-    @test rv[] == v && rv.off == o && oar_mod(Base.unsafe_convert(Ptr{S}, rv)) == 0
+    copyto!(rv.box.mem, o2 + 1, rv.box.mem, o + 1, sizeof(S)); rv.box.off = o2
+    @test rv[] == v && rv.box.off == o && oar_mod(Base.unsafe_convert(Ptr{S}, rv)) == 0
+    # `pointer_from_objref(Ref(x))`, an idiom for a `RefValue`, raises here
+    # instead of reading the storage's bookkeeping as the value.
+    @test_throws ErrorException pointer_from_objref(rv)
 
     # The shape of what a user does: a struct of their own holding the record.
     # Julia puts `s` 8 bytes past a multiple of 16 (the Hub audit's segfault);

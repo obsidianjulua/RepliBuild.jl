@@ -51,6 +51,13 @@ cannot place (above [`STORAGE_ALIGN`](@ref)); 0 for every other type. Its
 """
 alignment(::Type) = 0
 
+# The storage an `AlignedRef` holds: the bytes, over-allocated by the
+# alignment, and where in them the value is.
+mutable struct _Buffer
+    mem::Memory{UInt8}
+    off::Int
+end
+
 """
     AlignedRef{T} <: Ref{T}
 
@@ -63,17 +70,21 @@ It keeps where in its buffer the value is, never the address: a buffer that
 was copied (a `const R = Ref(x)` of a precompiled package, a deserialized
 one) is somewhere else, and the value is moved to the aligned place there the
 first time it is used.
+
+It is immutable, over a mutable box, so that `pointer_from_objref(Ref(x))`
+raises: that idiom reads a `RefValue`'s value, and on this type it would read
+the box. Take the address with `Base.unsafe_convert(Ptr{T}, r)`, which every
+`Ref` answers.
 """
-mutable struct AlignedRef{T} <: Ref{T}
-    mem::Memory{UInt8}
-    off::Int
+struct AlignedRef{T} <: Ref{T}
+    box::_Buffer
     function AlignedRef{T}() where {T}
         A = alignment(T)
         A > 0 || throw(ArgumentError("`$T` is not a record a wrapper declared over-aligned"))
         isbitstype(T) || throw(ArgumentError("`$T` is not plain data: its value is not its C bytes"))
         mem = Memory{UInt8}(undef, sizeof(T) + A - 1)
         fill!(mem, 0x00)
-        return new{T}(mem, _aligned_offset(mem, A))
+        return new{T}(_Buffer(mem, _aligned_offset(mem, A)))
     end
 end
 
@@ -82,26 +93,29 @@ _aligned_offset(mem::Memory{UInt8}, A::Int) = (b = UInt(pointer(mem)); Int((A - 
 # The value's address. Julia's collector does not move an object, so `off` is
 # right unless the buffer was copied (see the docstring).
 @inline function _address(r::AlignedRef{T}) where {T}
-    off = _aligned_offset(r.mem, alignment(T))
-    off == r.off || _move!(r, off)
-    return Ptr{T}(pointer(r.mem) + off)
+    b = r.box
+    off = _aligned_offset(b.mem, alignment(T))
+    off == b.off || _move!(b, off, sizeof(T))
+    return Ptr{T}(pointer(b.mem) + off)
 end
 
-@noinline function _move!(r::AlignedRef{T}, off::Int) where {T}
-    copyto!(r.mem, off + 1, r.mem, r.off + 1, sizeof(T))     # memmove: the ranges may overlap
-    r.off = off
+@noinline function _move!(b::_Buffer, off::Int, n::Int)
+    copyto!(b.mem, off + 1, b.mem, b.off + 1, n)     # memmove: the ranges may overlap
+    b.off = off
     return nothing
 end
 
 function AlignedRef{T}(x) where {T}
     r = AlignedRef{T}()
-    GC.@preserve r unsafe_store!(_address(r), convert(T, x))
+    b = r.box
+    GC.@preserve b unsafe_store!(_address(r), convert(T, x))
     return r
 end
 
-Base.getindex(r::AlignedRef) = GC.@preserve r unsafe_load(_address(r))
+Base.getindex(r::AlignedRef) = (b = r.box; GC.@preserve b unsafe_load(_address(r)))
 function Base.setindex!(r::AlignedRef{T}, x) where {T}
-    GC.@preserve r unsafe_store!(_address(r), convert(T, x))
+    b = r.box
+    GC.@preserve b unsafe_store!(_address(r), convert(T, x))
     return r
 end
 Base.unsafe_convert(::Type{Ptr{T}}, r::AlignedRef{T}) where {T} = _address(r)

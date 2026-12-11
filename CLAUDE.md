@@ -1994,9 +1994,15 @@ the test named when you touch the area.
     view of an array of `T` converts as Base converts it, unchecked.
   - A `mutable struct` record keeps Base's `RefValue` (a function that fills
     `Ref(u)` fills `u`); its address is still checked.
-  - Code that takes the address of a `Ref` slot reads it with
-    `unsafe_convert`, never `pointer_from_objref` (`JITManager.slot_address`
-    is defined for `Base.Ref`): `Ref{T}()` is not a `RefValue` for such a `T`.
+  - Code that takes the address of a `Ref` reads it with `unsafe_convert`,
+    never `pointer_from_objref` (`JITManager.slot_address` is defined for
+    `Base.Ref`): `Ref{T}()` is not a `RefValue` for such a `T`. `AlignedRef`
+    is immutable over a mutable box so that `pointer_from_objref` raises on it
+    instead of reading the box as the value (the routing probe's `bytes`
+    helper did, and read garbage, before it was immutable).
+  - `AlignedRef` keeps the value's offset in its buffer, never its address:
+    a precompiled `const R = Ref(x)` comes back elsewhere, and the first use
+    moves the value to the aligned place there.
 
   Reaches a package on a re-wrap. A record aligned to 16 whose Julia struct
   is aligned less is not covered (Not Yet Built). (`test_over_aligned_records.jl`,

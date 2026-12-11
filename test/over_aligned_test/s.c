@@ -2,6 +2,9 @@
 #include "s.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#  include <malloc.h>
+#endif
 
 static unsigned misplaced;
 
@@ -11,14 +14,26 @@ static int off64(const void *p) {
     return r;
 }
 
+/* MinGW has no posix_memalign; its aligned allocation is the CRT's own. */
 State *state_new(void) RB_NOEXCEPT {
     void *p = NULL;
+#ifdef _WIN32
+    p = _aligned_malloc(sizeof(State), 64);
+    if (p == NULL) return NULL;
+#else
     if (posix_memalign(&p, 64, sizeof(State)) != 0) return NULL;
+#endif
     memset(p, 0, sizeof(State));
     return (State *)p;
 }
 
-void state_free(State *s) RB_NOEXCEPT { free(s); }
+void state_free(State *s) RB_NOEXCEPT {
+#ifdef _WIN32
+    _aligned_free(s);
+#else
+    free(s);
+#endif
+}
 
 int state_reset(State *s, uint64_t seed) RB_NOEXCEPT {
     int r = off64(s);
