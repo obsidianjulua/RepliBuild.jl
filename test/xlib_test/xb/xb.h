@@ -33,5 +33,6 @@ Leaf *spawn_subleaf(int v);
 Holder make_holder(int x);
 Pt xb_pt(Pt p);
 int mode_twice(Mode m);
+int dir_ctx_sum(Dir::Ctx c);       // xa's Dir::Ctx, the only Ctx xb knows
 
 #endif

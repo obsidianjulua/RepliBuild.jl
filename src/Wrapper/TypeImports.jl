@@ -468,6 +468,75 @@ function _tu_local(entry)::Bool
     return all(f -> lowercase(last(splitext(String(f)))) in _TU_SOURCE_EXTS, files)
 end
 
+# The earlier libraries whose manifests emitted `key` as their own type (never
+# a placeholder), in load order, each with its manifest row.
+function _emitted_by(earlier::AbstractVector, key::AbstractString)
+    owners = Any[]
+    for e in earlier
+        t = get(get(e.manifest, "types", Dict{String,Any}()), key, nothing)
+        t isa AbstractDict || continue
+        get(t, "kind", "") == "placeholder" && continue
+        push!(owners, (e, t))
+    end
+    return owners
+end
+
+"""
+    _scope_alternates(key, here) -> Vector{Tuple{String,String,String}}
+
+The other spelling another library may have for the type `key` names here, as
+`(key there, scope, bare name)`. A library that has two types of one bare name
+in different scopes gives each its scoped name (`Compiler._scope_shared_names!`:
+`TDirectory::TContext`, with `bare_name`); one that knows only one of them
+keeps the bare name (`TContext`, scope `TDirectory`). They are one C++ type.
+So a split entry here may be a bare one there, of its scope; and a bare entry
+here with exactly one known scope may be a split one there. A name with no
+entry here (reached by declaration only) has no scope to go by and has none.
+"""
+function _scope_alternates(key::AbstractString, here)::Vector{Tuple{String,String,String}}
+    out = Tuple{String,String,String}[]
+    here isa AbstractDict || return out
+    pre = startswith(key, "__enum__") ? "__enum__" : ""
+    name = String(key[length(pre)+1:end])
+    b = get(here, "bare_name", nothing)
+    if b isa AbstractString
+        endswith(name, "::" * b) && push!(out, (pre * b, String(chop(name; tail = length(b) + 2)), String(b)))
+    else
+        hs = get(here, "scopes", nothing)
+        if hs isa AbstractVector && length(hs) == 1 && !isempty(String(hs[1]))
+            push!(out, (pre * String(hs[1]) * "::" * name, String(hs[1]), name))
+        end
+    end
+    return out
+end
+
+# Whether the owner's `alt` entry is the type `_scope_alternates` looks for: a
+# split entry of that bare name, or a bare entry declared in that scope.
+function _is_scoped_twin(owner, alt::AbstractString, scope::AbstractString, bare::AbstractString)::Bool
+    (e, t) = owner
+    oe = get(get(e.metadata, "struct_definitions", Dict{String,Any}()), alt, nothing)
+    oe isa AbstractDict || return false
+    pre = startswith(alt, "__enum__") ? "__enum__" : ""
+    if alt == pre * bare
+        haskey(oe, "bare_name") && return false
+        os = get(t, "scopes", get(oe, "scopes", nothing))
+        return os isa AbstractVector && scope in String.(os)
+    end
+    return get(oe, "bare_name", nothing) == bare
+end
+
+# The scopes a type was declared in: what its entry lists, except that a split
+# entry (`bare_name`) lists "" (its name carries the scope) and is in the scope
+# its key spells.
+function _effective_scopes(key::AbstractString, entry, listed)
+    entry isa AbstractDict || return listed
+    b = get(entry, "bare_name", nothing)
+    b isa AbstractString || return listed
+    name = replace(String(key), r"^__enum__" => "")
+    endswith(name, "::" * b) || return listed
+    return Any[String(chop(name; tail = length(b) + 2))]
+end
+
 """
     _layouts_agree(a, b) -> Bool
 
@@ -511,7 +580,12 @@ libraries wrapped before it (`_earlier_library`, topological order):
    enum (`header_enums`) with no DWARF entry here, in sorted order.
 2. The owner is the first earlier library whose manifest emitted the key as its
    own (never a placeholder). Two earlier libraries that both emitted it are
-   siblings: the first is taken and the rest reported.
+   siblings: the first is taken and the rest reported. With none, the other
+   spelling of a name one library split by scope (`_scope_alternates`): this
+   library's `TContext` of scope `TDirectory` is an earlier one's
+   `TDirectory::TContext`, and the other way round; the import binds both
+   names here (`_type_imports_chunk`). The checks below compare scopes as the
+   keys spell them (`_effective_scopes`).
 3. With a definition here, the owner's must be the same type: the name is
    one type on both sides (an entry marked `conflict` is one of several types
    that share the name in that library, so this one stays this library's own,
@@ -549,13 +623,24 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
                                     header_enum_keys)))
     strong_index = nothing      # built at the first type an earlier library also emitted
     for key in candidates
-        owners = Any[]
-        for e in earlier
-            types = get(e.manifest, "types", Dict{String,Any}())
-            t = get(types, key, nothing)
-            t isa AbstractDict || continue
-            get(t, "kind", "") == "placeholder" && continue
-            push!(owners, (e, t))
+        here = get(defs, key, nothing)
+        owners = _emitted_by(earlier, key)
+        # The key the owner has it under: this one, or the other spelling of a
+        # name one library split by scope and the other did not
+        # (`_scope_alternates`).
+        there = key
+        if isempty(owners)
+            for (alt, scope, bare) in _scope_alternates(key, here)
+                found = filter(o -> _is_scoped_twin(o, alt, scope, bare), _emitted_by(earlier, alt))
+                isempty(found) && continue
+                owners = found
+                there = alt
+                push!(reports, "$key: $(found[1][1].mod) emits it as `$alt`, " *
+                               (alt == bare ? "the only one of that name there" :
+                                              "having another type of that name in another scope") *
+                               "; imported under both names")
+                break
+            end
         end
         isempty(owners) && continue
         (owner, otype) = owners[1]
@@ -563,10 +648,10 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             push!(reports, "$key: emitted by $(join([o[1].mod for o in owners], " and ")); " *
                            "$(owner.mod), first in load order, is taken as its owner")
         end
-        here = get(defs, key, nothing)
+        oentry = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), there, nothing)
         if here isa AbstractDict
-            hs = get(here, "scopes", nothing)
-            os = get(otype, "scopes", nothing)
+            hs = _effective_scopes(key, here, get(here, "scopes", nothing))
+            os = _effective_scopes(there, oentry, get(otype, "scopes", nothing))
             if !(hs isa AbstractVector) || !(os isa AbstractVector)
                 push!(reports, "$key: scope unknown on $(hs isa AbstractVector ? owner.mod : "this library")" *
                                " (metadata from before `scopes`; rebuild), so it stays this library's own")
@@ -584,9 +669,7 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             # `TVirtualPad::TContext`, kept the pad's, and RIO's `TContext`
             # is the directory's: one scope in common, two layouts, which is
             # the next check's ODR error and no ODR violation at all.
-            oconflict = let oe = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
-                oe isa AbstractDict && get(oe, "conflict", false) == true
-            end
+            oconflict = oentry isa AbstractDict && get(oentry, "conflict", false) == true
             if oconflict || get(here, "conflict", false) == true
                 push!(reports, "$key: several types share this name in $(oconflict ? owner.mod : "this library") " *
                                "(one definition is kept for the name there, and it may not be this one); " *
@@ -603,10 +686,11 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             osig = String(something(get(otype, "layout_signature", nothing), ""))
             # Signatures differ also where one library only declares a
             # member's type (`_layouts_agree`): then the owner's definition,
-            # the one its signature was made from, decides.
-            odef = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
+            # the one its signature was made from, decides. That is `oentry`:
+            # the owner's entry under the owner's key, which a split name spells
+            # otherwise (`_scope_alternates`).
             agree = hsig == osig ||
-                    (odef isa AbstractDict && _layout_signature(odef) == osig && _layouts_agree(here, odef))
+                    (oentry isa AbstractDict && _layout_signature(oentry) == osig && _layouts_agree(here, oentry))
             if !isempty(hsig) && !isempty(osig) && !agree
                 error("graph types: `$key` has one scope ($(join(hs, ", "))) and two layouts: " *
                       "$(owner.mod) built it as $osig, this library as $hsig. The two libraries " *
@@ -623,8 +707,11 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
                                        "Two libraries claim to define it; neither can own it.")
             end
         end
-        oentry = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
         oentry isa AbstractDict || continue        # the owner's metadata moved from under its manifest
+        entry = deepcopy(oentry)
+        # The owner's old pick is the owner's: this library's own is what
+        # `_apply_type_imports!` records (`_legacy_name_here`).
+        delete!(entry, "legacy_name")
         imports[key] = Dict{String,Any}(
             "module" => owner.mod,
             "julia_name" => String(otype["julia_name"]),
@@ -633,9 +720,10 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             "class_risk" => get(otype, "class_risk", false) == true,
             "managed" => get(otype, "managed", nothing),
             "enumerators" => get(otype, "enumerators", nothing),
-            "owner_entry" => deepcopy(oentry),
-            "record_abi" => deepcopy(get(get(owner.metadata, "record_abi", Dict{String,Any}()), key, nothing)),
-            "raii" => deepcopy(_raii_rows(owner.metadata, key)),
+            "owner_entry" => entry,
+            "owner_key" => there,
+            "record_abi" => deepcopy(get(get(owner.metadata, "record_abi", Dict{String,Any}()), there, nothing)),
+            "raii" => deepcopy(_raii_rows(owner.metadata, there)),
             "owner_library" => owner.library,
             "manifest_path" => owner.manifest_path,
             "manifest_sha" => isfile(owner.manifest_path) ?
@@ -667,6 +755,20 @@ function _apply_type_imports!(metadata, imports::AbstractDict)
                                              "kind" => imp["kind"], "layout" => imp["layout"],
                                              "class_risk" => imp["class_risk"],
                                              "enumerators" => get(imp, "enumerators", nothing))
+        # Matched through the other spelling (`_scope_alternates`): the owner's
+        # name is bound here too.
+        get(imp, "owner_key", key) == key || (entry["imported"]["owner_key"] = imp["owner_key"])
+        # What this library's own entry said about a split (`_scope_shared_names!`):
+        # an import that is a split entry here was this library's own before the
+        # split (`_type_imports_chunk`'s fresh imports), and the name the old rule
+        # gave it is this library's (`_legacy_enumerator_aliases`).
+        let mine = get(defs, key, nothing)
+            if mine isa AbstractDict
+                haskey(mine, "bare_name") && (entry["imported"]["split_here"] = true)
+                l = get(mine, "legacy_name", nothing)
+                l isa AbstractString && (entry["imported"]["legacy_name"] = l)
+            end
+        end
         defs[key] = entry
         if imp["record_abi"] !== nothing && !haskey(abi, key)
             abi[key] = deepcopy(imp["record_abi"])
@@ -796,6 +898,29 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
+    _fresh_imports(dwarf_structs, sanitize) -> Set{String}
+
+The imports, by their name here, that exist only because a bare name was split
+by scope (`Compiler._scope_shared_names!`): a split entry of this library
+(`split_here`, which was this library's own enum before the split, a conflicted
+name never being imported), or one matched through the other spelling
+(`owner_key`). In the import section they give way to the imports and own enums
+that are not (`_type_imports_chunk`), so an older wrapper's bare enumerator
+names stay where they were (RIO's `kSTLstring`, EReadWrite's). Returning an
+empty set takes the rule out.
+"""
+function _fresh_imports(dwarf_structs, sanitize)::Set{String}
+    out = Set{String}()
+    for (k, v) in dwarf_structs
+        imp = _import_of(v)
+        imp === nothing && continue
+        (get(imp, "split_here", false) == true || haskey(imp, "owner_key")) &&
+            push!(out, _type_julia_spelling(k, sanitize))
+    end
+    return out
+end
+
+"""
     _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir, taken)
         -> (text, enumerator_names)
 
@@ -807,7 +932,13 @@ from either module (`World.Happy === Hello.Happy`; the Hub's hello_world report,
 2026-11-11). An enumerator whose name the importer binds itself (`taken`:
 `_toplevel_names` of the wrapper without this section), names as an imported
 type, or shares with another imported enum is bound as `<enum>_<name>`, the
-rule the owner's `_render_enum_chunks` applies, with a comment saying so. Then
+rule the owner's `_render_enum_chunks` applies, with a comment saying so, and
+the same exception for a split by scope: an import that exists only because of
+one (a split entry here, `split_here`, or one matched through the other
+spelling) gives way to an import that does not, and to this library's own enums
+that are not fresh (`reserved`), so it takes no bare name an older wrapper
+bound (RIO's `kSTLstring`, EReadWrite's, beside the newly imported
+`ROOT::ESTLType`). Then
 `IMPORTED_FROM` (each owner's manifest, relative to this wrapper, and its digest
 as imported) and `_check_type_imports`, which `__init__` calls to warn when an
 owner was re-wrapped since. `enumerator_names` maps each imported enum's name
@@ -815,19 +946,28 @@ here to the enumerator names bound here, for the export list. Empty when
 nothing is imported, so a single-library wrapper is unchanged.
 """
 function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::AbstractString,
-                             taken::AbstractDict = Dict{String,Symbol}())
+                             taken::AbstractDict = Dict{String,Symbol}(); reserved = Set{String}())
     lines = Tuple{String,String,String}[]
     enums = Tuple{String,String,String,Vector{Any}}[]   # (module, name here, owner's name, enumerators)
+    fresh_imports = _fresh_imports(dwarf_structs, sanitize)
+    also = Tuple{String,String,String}[]
     for (k, v) in dwarf_structs
         imp = _import_of(v)
         imp === nothing && continue
         name = _type_julia_spelling(k, sanitize)
         push!(lines, (String(imp["module"]), name, String(imp["name"])))
+        # A type this library names `TContext` and its owner `TDirectory_TContext`
+        # answers to both here, as it would were it this library's own.
+        haskey(imp, "owner_key") && String(imp["name"]) != name &&
+            push!(also, (String(imp["module"]), String(imp["name"]), String(imp["name"])))
         en = get(imp, "enumerators", nothing)
         en isa AbstractVector && !isempty(en) && push!(enums, (String(imp["module"]), name, String(imp["name"]), en))
     end
     enumerator_names = Dict{String,Vector{String}}()
     isempty(lines) && return ("", enumerator_names)
+    for l in also
+        (haskey(taken, l[2]) || any(x -> x[2] == l[2], lines)) || push!(lines, l)
+    end
     sort!(unique!(lines))
     sort!(enums; by = e -> (e[1], e[2]))
     io = IOBuffer()
@@ -860,7 +1000,14 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
             (e isa AbstractVector && length(e) >= 2) || continue
             base = String(e[1])
             owner_bound = String(e[2])
-            collides = haskey(taken, base) || any(l -> l[2] == base, lines) || length(owners_of[base]) > 1
+            # As in `_render_enum_chunks`: a fresh import takes no bare name from
+            # an import that is not fresh, nor from this library's own enums
+            # that are not (`reserved`).
+            shared = let own = owners_of[base], old = filter(o -> !(o in fresh_imports), own)
+                length(own) > 1 && !(length(old) == 1 && old[1] == name)
+            end
+            collides = haskey(taken, base) || any(l -> l[2] == base, lines) || shared ||
+                       (name in fresh_imports && base in reserved)
             final = collides ? "$(name)_$(base)" : base
             while collides && final in used
                 final *= "_"
@@ -947,6 +1094,9 @@ function _type_imports_file(imports::AbstractDict)
             "module" => imp["module"], "julia_name" => imp["julia_name"],
             "owner_entry" => imp["owner_entry"], "record_abi" => imp["record_abi"],
             "raii" => imp["raii"], "owner_library" => imp["owner_library"])
+        # The owner's key, where it spells the type otherwise (`_scope_alternates`).
+        k = get(imp, "owner_key", key)
+        k == key || (out[String(key)]["owner_key"] = k)
     end
     return Dict{String,Any}("version" => 1, "imports" => out)
 end

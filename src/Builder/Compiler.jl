@@ -10704,6 +10704,16 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
 
     # Types collected from DWARF
 
+    # Before any name is read: two types that share a bare name get their
+    # scoped names (`_scope_shared_names!`).
+    shared_names = _scope_shared_names!(type_refs; toolchain = ti -> _dropped_by_provenance(ti, type_refs))
+    if !isempty(shared_names)
+        scoped_names = sort!(reduce(vcat, values(shared_names)))
+        println("  metadata: $(length(scoped_names)) type(s) share a name with a different type in another scope ",
+                "and are named with their scope: ", join(first(scoped_names, 6), ", "),
+                length(scoped_names) > 6 ? ", …" : "")
+    end
+
     # Collect all struct/class/enum names for type resolution
     struct_names = Set{String}()
     enum_names = Set{String}()
@@ -11854,12 +11864,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     # was a dead type that changed name whenever the checkout moved or the
     # source above the lambda gained a line. Measured on llama.cpp: 53 of
     # them, and no function, global or other struct reached one.
-    function drops_type(ti)
-        ti isa Dict || return false
-        _is_system_decl_file(get(ti, "decl_file_path", "")) && return true
-        parent = get(ti, "anon_parent", nothing)
-        return parent !== nothing && drops_type(get(type_refs, parent, nothing))
-    end
+    drops_type(ti) = _dropped_by_provenance(ti, type_refs)
 
     # Extract struct definitions with member information.
     #
@@ -11920,8 +11925,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     # at global scope), when the tree settled it: what lets the
                     # ownership unit write the type's own name
                     # (`OwnershipUnit.plan`).
-                    let sp = get(type_info, "scope_parent", missing)
-                        sc = sp === missing ? nothing : _scope_of(sp, type_refs)
+                    let sc = _stated_scope(type_info, type_refs)
                         sc === nothing || (facts_entry["scope"] = sc)
                     end
                     _merge_record_facts!(record_facts, String(struct_name), facts_entry)
@@ -12074,11 +12078,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     # bare names, which is all DWARF keys records by; this is
                     # what tells `boost::core::basic_string_view<char>` from
                     # `std::string_view`.
-                    let sp = get(type_info, "scope_parent", missing)
-                        if sp !== missing
-                            sc = _scope_of(sp, type_refs)
-                            sc === nothing || (struct_def["scope"] = sc)
-                        end
+                    let sc = _stated_scope(type_info, type_refs)
+                        sc === nothing || (struct_def["scope"] = sc)
                     end
 
                     # Add template parameters if available
@@ -12132,10 +12133,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             end
         end
     end
+    # Which entry the bare-name rule kept, asked before the choices below mark
+    # their winners (`_legacy_picks`).
+    legacy_records = _legacy_picks(struct_candidates, shared_names, "record")
     for (struct_name, defs) in struct_candidates
         struct_defs[struct_name] = _canonical_definition(defs)
         _record_provenance!(struct_defs[struct_name], defs, get(decl_files_of, struct_name, String[]))
     end
+    _mark_shared_names!(struct_defs, legacy_records, shared_names, "record")
     toolchain_defs = Dict{String,Dict{String,Any}}(name => _canonical_definition(defs)
                                                    for (name, defs) in toolchain_candidates)
     for (name, defs) in toolchain_candidates
@@ -12166,11 +12171,17 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     toolchain_enum_candidates = Dict{String,Vector{Dict{String,Any}}}()   # by `__enum__<name>`
     enum_scopes_of = Dict{String,Vector{String}}()
     enum_decl_files_of = Dict{String,Vector{String}}()
+    # The constants of unnamed enums declared inside a record (`TObject`'s
+    # `enum { kIsOnHeap = 0x01000000, … }`), by the record's key, in dump order
+    # (`_class_anon_enum_constants!`).
+    class_anon = Dict{String,Vector{Any}}()
     for offset in die_order
         type_info = type_refs[offset]
         if isa(type_info, Dict) && get(type_info, "kind", nothing) == "enum"
             enum_name = get(type_info, "name", "unknown")
-            if enum_name != "unknown" && enum_name != "unknown_enum"
+            if enum_name in ("unknown", "unknown_enum")
+                _collect_class_anon_enum!(class_anon, type_info, type_refs, resolve_type, drops_type)
+            else
                 # Get underlying type
                 underlying_type_ref = get(type_info, "underlying_type", nothing)
                 underlying_c_type = "int"  # Default
@@ -12207,8 +12218,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         "enumerators" => enumerators
                     ))
                     # Scope and header beside the definition (see the records above).
-                    let sp = get(type_info, "scope_parent", missing)
-                        sc = sp === missing ? nothing : _scope_of(sp, type_refs)
+                    let sc = _stated_scope(type_info, type_refs)
                         sc === nothing || push!(get!(() -> String[], enum_scopes_of, enum_key), sc)
                     end
                     let p = String(get(type_info, "decl_file_path", ""))
@@ -12218,11 +12228,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             end
         end
     end
+    legacy_enums = _legacy_picks(enum_candidates, shared_names, "enum")
     for (enum_name, defs) in enum_candidates
         enum_defs[enum_name] = _canonical_definition(defs)
         _record_provenance!(enum_defs[enum_name], get(enum_scopes_of, enum_name, String[]),
                             get(enum_decl_files_of, enum_name, String[]))
     end
+    _mark_shared_names!(enum_defs, legacy_enums, shared_names, "enum")
+    _class_anon_enum_constants!(struct_defs, class_anon)
     # The toolchain's enumerator-less enums wait beside its records, under the
     # key they will have in `struct_defs`.
     for (enum_key, defs) in toolchain_enum_candidates
@@ -13138,12 +13151,386 @@ function _scope_of(parent, type_refs::AbstractDict)
         die isa AbstractDict || return nothing
         kind = get(die, "kind", nothing)
         kind in ("namespace", "struct", "class", "union") || return nothing
-        name = get(die, "name", nothing)
+        # An enclosing record that was given its scoped name
+        # (`_scope_shared_names!`) is one link of the chain by its own name.
+        name = get(die, "bare_name", get(die, "name", nothing))
         pushfirst!(parts, kind == "namespace" && (name === nothing || isempty(string(name))) ?
                           "(anonymous namespace)" : string(name))
         p = get(die, "scope_parent", missing)
     end
     return join(parts, "::")
+end
+
+# A type the provenance gate drops (`parse_dwarf_dump`'s `drops_type`):
+# declared in a toolchain header, or an anonymous type named after a parent the
+# gate drops.
+function _dropped_by_provenance(ti, type_refs::AbstractDict)::Bool
+    ti isa AbstractDict || return false
+    _is_system_decl_file(get(ti, "decl_file_path", "")) && return true
+    parent = get(ti, "anon_parent", nothing)
+    return parent !== nothing && _dropped_by_provenance(get(type_refs, parent, nothing), type_refs)
+end
+
+# The scope a record's or enum's entry states: `_scope_of` its parent, and ""
+# for one whose name already carries its scope (`_scope_shared_names!`), so
+# that scope and name still spell the type when joined.
+function _stated_scope(type_info::AbstractDict, type_refs::AbstractDict)
+    haskey(type_info, "bare_name") && return ""
+    sp = get(type_info, "scope_parent", missing)
+    return sp === missing ? nothing : _scope_of(sp, type_refs)
+end
+
+"""
+    _scope_shared_names!(type_refs; toolchain) -> Dict{Tuple{String,String},Vector{String}}
+
+Give every record and enum whose bare name is DEFINED DIFFERENTLY in two
+scopes its scoped name, in place. Returns, per `(family, bare name)` it split
+(`family` is `"record"` or `"enum"`), the scoped names it gave, sorted.
+
+DWARF names a type by its bare name, and everything downstream keys on that
+name: `resolve_type`, the definitions, the facts, every `c_type`. Two types
+that share one (`TDirectory::TContext` and `TVirtualPad::TContext`; an
+`EStatusBits` nested in a dozen of ROOT's classes; a pimpl `impl` per class)
+were one entry, the definition `_canonical_definition` kept, marked
+`conflict`: a by-value crossing of either was a trap, a pointer to either was
+typed with the kept one's layout, and one enum's enumerators were bound
+nowhere.
+
+This runs once the DIE table is complete and before anything reads a name. A
+name is shared when definitions of it sit in two or more scopes and do not all
+have one shape (`_die_shape`: what the one Julia type standing for them would
+be: size, alignment, the call convention, every member's name, place and
+type, every base; an enum's size, integer type and enumerators). Every DIE of
+such a name whose scope is known and not the global one, a declaration
+included, is renamed `<scope>::<name>` and keeps the DWARF name as
+`bare_name`. One at global scope keeps its name: it is the type the bare name
+spells in C++.
+
+A member's type is spelled with the names as they stand, so the pass runs to
+a fixed point: two `Outer`s that hold `a::Inner` and `b::Inner` are one shape
+until `Inner` is split, and then two. Otherwise the holder would be one entry
+whose kept member type is right for one of them only, and no trap would say so.
+
+A type whose scope chain the dump does not settle (a class local to a
+function) does not take part in deciding a split; where the name is split it
+is named `(local)::<name>`, since it has no name at global scope to keep, and
+the bare name stays the old pick's. Where the name is not split it keeps it.
+
+Left as they were, and still one entry marked `conflict` where the layouts
+disagree: two shapes in ONE scope (two `.c` files each with a `struct state`;
+two units' anonymous namespaces, both `(anonymous namespace)`; local types of
+one split name, all `(local)`), and a type
+declared in a toolchain header (`toolchain`, the provenance gate's question):
+the toolchain's own nested helpers (`_Vector_impl`, `_Alloc_hider`) are set
+aside from the library's types, and the readers of a standard type's layout
+find its parts by their DWARF names.
+"""
+function _scope_shared_names!(type_refs::AbstractDict; toolchain = _ -> false)::Dict{Tuple{String,String},Vector{String}}
+    out = Dict{Tuple{String,String},Vector{String}}()
+    order = _die_order(type_refs)
+    kids = Dict{String,Vector{Any}}()
+    for off in order
+        d = type_refs[off]
+        d isa AbstractDict || continue
+        p = get(d, "parent", nothing)
+        p isa AbstractString && push!(get!(() -> Any[], kids, p), d)
+    end
+    family(d) = get(d, "kind", nothing) in ("struct", "class", "union") ? "record" :
+                get(d, "kind", nothing) == "enum" ? "enum" : nothing
+    named(d) = (n = get(d, "name", nothing);
+                n isa AbstractString && !isempty(n) && !startswith(n, "unknown"))
+    defined(d) = family(d) == "record" ? haskey(d, "byte_size") :
+                 get(d, "declaration", false) != true && get(d, "byte_size", nothing) !== nothing
+
+    # Every named, non-toolchain record and enum, by (family, bare name), with
+    # its scope (`nothing`: unknown).
+    groups = Dict{Tuple{String,String},Vector{Tuple{String,Union{Nothing,String}}}}()
+    for off in order
+        d = type_refs[off]
+        d isa AbstractDict || continue
+        fam = family(d)
+        (fam === nothing || !named(d) || toolchain(d)) && continue
+        sc = _scope_of(get(d, "scope_parent", missing), type_refs)
+        push!(get!(() -> Tuple{String,Union{Nothing,String}}[], groups, (fam, String(d["name"]))), (off, sc))
+    end
+    # Only names defined in two known scopes can be split.
+    candidates = Tuple{String,String}[]
+    for (k, dies) in groups
+        scopes = Set{String}(sc for (off, sc) in dies if sc !== nothing && defined(type_refs[off]))
+        length(scopes) >= 2 && push!(candidates, k)
+    end
+    isempty(candidates) && return out
+    sort!(candidates)
+
+    split = Set{Tuple{String,String}}()
+    while true
+        progressed = false
+        for k in candidates
+            k in split && continue
+            shapes = Dict{String,Set{String}}()
+            for (off, sc) in groups[k]
+                (sc === nothing || !defined(type_refs[off])) && continue
+                push!(get!(() -> Set{String}(), shapes, sc), _die_shape(off, type_refs, kids))
+            end
+            length(reduce(union, values(shapes))) >= 2 || continue
+            push!(split, k)
+            progressed = true
+            names = Set{String}()
+            for (off, sc) in groups[k]
+                sc == "" && continue
+                d = type_refs[off]
+                d["bare_name"] = k[2]
+                # A type of unknown scope is one local to a function: it has no
+                # name at global scope to keep, and the bare name stays the old
+                # pick's (Jolt's `Edge` in `MeshShape.cpp` beside
+                # `JPH::ConvexHullBuilder::Edge`).
+                d["name"] = (sc === nothing ? "(local)" : sc) * "::" * k[2]
+                push!(names, d["name"])
+            end
+            out[k] = sort!(collect(names))
+        end
+        progressed || break
+    end
+    return out
+end
+
+# The Julia integer type of an unnamed enum's constants that do not all fit a
+# `Cint`, by the C spelling of the enum's integer type; `nothing` for one this
+# has no name for.
+const _ANON_ENUM_WIDE_TYPES = Dict(
+    "unsigned int" => "Cuint", "long" => "Clong", "unsigned long" => "Culong",
+    "long long" => "Clonglong", "unsigned long long" => "Culonglong",
+    "int64_t" => "Int64", "uint64_t" => "UInt64", "uint32_t" => "UInt32", "int32_t" => "Int32",
+    "__int128" => "Int128", "unsigned __int128" => "UInt128")
+
+"""
+    _collect_class_anon_enum!(out, enum_die, type_refs, resolve, drops) -> out
+
+An unnamed enum declared inside a record (`class TObject { enum { kIsOnHeap
+= 0x01000000, … }; }`) declares constants and no type. The header walk binds
+an unnamed enum's constants only at namespace scope; this collects one nested
+in a library record from the debug information, as `[name, Julia type, value]`
+rows under the record's key: a `Cint`, the type C gives an enumeration
+constant, unless a value does not fit one, which keeps the enum's integer type
+(`_ANON_ENUM_WIDE_TYPES`), as for a header's. The value is decimal text, so no
+JSON reader narrows it. A declaration, one whose record is unknown or the
+toolchain's, and one with no enumerators give nothing.
+"""
+function _collect_class_anon_enum!(out::AbstractDict, ti::AbstractDict, type_refs::AbstractDict, resolve, drops)
+    get(ti, "declaration", false) == true && return out
+    drops(ti) && return out
+    sp = get(ti, "scope_parent", missing)
+    sp isa AbstractString || return out
+    rec = get(type_refs, sp, nothing)
+    (rec isa AbstractDict && get(rec, "kind", nothing) in ("struct", "class", "union")) || return out
+    drops(rec) && return out
+    key = get(rec, "name", nothing)
+    (key isa AbstractString && !isempty(key) && !startswith(key, "unknown")) || return out
+    ens = [e for e in get(ti, "enumerators", ()) if e isa AbstractDict && get(e, "value", nothing) isa Integer]
+    isempty(ens) && return out
+    jt = if all(e -> typemin(Int32) <= e["value"] <= typemax(Int32), ens)
+        "Cint"
+    else
+        u = get(ti, "underlying_type", nothing)
+        get(_ANON_ENUM_WIDE_TYPES, u === nothing ? "int" : _strip_qualifiers(resolve(u, type_refs)), nothing)
+    end
+    jt === nothing && return out
+    rows = get!(() -> Any[], out, String(key))
+    for e in ens
+        push!(rows, Any[String(e["name"]), jt, string(e["value"])])
+    end
+    return out
+end
+
+_strip_qualifiers(t::AbstractString) = String(strip(replace(t, r"\b(?:const|volatile)\b" => "")))
+
+"""
+    _class_anon_enum_constants!(struct_defs, collected) -> struct_defs
+
+Each record's unnamed-enum constants (`_collect_class_anon_enum!`) on its
+entry, as `anon_enum_constants`, beside the definition after the choice (like
+`scopes`), each name once: every unit that includes the class has its own copy
+of the enum. A record with no entry gets nothing. GeneratorCpp binds them
+(`Wrapper._class_anon_enum_constants`).
+"""
+function _class_anon_enum_constants!(struct_defs::AbstractDict, collected::AbstractDict)
+    for key in sort!(collect(keys(collected)))
+        def = get(struct_defs, key, nothing)
+        def isa AbstractDict || continue
+        seen = Set{String}()
+        rows = Any[]
+        for r in collected[key]
+            r[1] in seen && continue
+            push!(seen, r[1])
+            push!(rows, r)
+        end
+        isempty(rows) || (def["anon_enum_constants"] = rows)
+    end
+    return struct_defs
+end
+
+"""
+    _legacy_picks(candidates, shared, family) -> Dict{String,String}
+
+For each bare name `_scope_shared_names!` split in `family`, the key of the
+entry the bare-name rule would have kept: `_canonical_definition`'s choice
+over every definition the name had, each compared as that rule saw it, with
+its scope back in its `scope` and every split name spelled bare again
+(`_unscope_rewriter`). The wrapper binds the bare name to that entry
+(`_shared_name_aliases`), so code that named the type keeps the type it named.
+
+Definitions that read alike once unscoped were one Julia type to the old rule
+(two `Row`s that differ only in which `Cell` they hold, whose only difference
+then was the `scope` beside them). Of those, the one whose split names are the
+old rule's own picks is taken, so the old `Row` is the one holding the old
+`Cell`, as the old `Row`'s field was; the old rule's own text (`scope`
+included) decides what is left. The picks are asked again until they settle.
+"""
+function _legacy_picks(candidates::AbstractDict, shared::AbstractDict, fam::AbstractString)::Dict{String,String}
+    out = Dict{String,String}()
+    isempty(shared) && return out
+    (re, bare_of) = _unscope_rewriter(shared)
+    unscope(t) = replace(t, re => m -> bare_of[m])
+    stray(t) = count(m -> get(out, bare_of[m.match], m.match) != m.match, eachmatch(re, t))
+    names = sort!([k for k in keys(shared) if k[1] == fam])
+    for _ in 1:8
+        before = copy(out)
+        for k in names
+            bare = k[2]
+            best = nothing
+            best_key = nothing
+            for key in vcat(bare, shared[k])
+                for def in get(candidates, key, ())
+                    plain = def
+                    old = def
+                    if haskey(def, "scope")
+                        plain = copy(def)
+                        delete!(plain, "scope")
+                        if key != bare
+                            old = copy(def)
+                            sc = String(chop(key; tail = length(bare) + 2))
+                            # A local type had no scope to state.
+                            sc == "(local)" ? delete!(old, "scope") : (old["scope"] = sc)
+                        end
+                    end
+                    t = _canonical_text(plain)
+                    rank = (unscope(t), stray(t), unscope(_canonical_text(old)))
+                    if best === nothing || rank < best
+                        best = rank
+                        best_key = key
+                    end
+                end
+            end
+            best_key === nothing || (out[bare] = best_key)
+        end
+        out == before && break
+    end
+    return out
+end
+
+# The names `_scope_shared_names!` gave, as one regex matching any of them as a
+# whole name (not inside `xa::T` or `a::T2`), longest first, and each one's
+# bare name.
+function _unscope_rewriter(shared::AbstractDict)
+    pairs = Pair{String,String}[]
+    for ((_, bare), scoped) in shared, s in scoped
+        push!(pairs, s => bare)
+    end
+    sort!(pairs; by = p -> (-length(first(p)), first(p)))
+    re = isempty(pairs) ? r"(?!)" :
+         Regex("(?<![A-Za-z0-9_:])(?:" * join(("\\Q" * first(p) * "\\E" for p in pairs), "|") * ")(?![A-Za-z0-9_])")
+    return (re, Dict{String,String}(pairs))
+end
+
+"""
+    _mark_shared_names!(defs, legacy, shared, family)
+
+On each entry a split name gave (`_scope_shared_names!`), the DWARF name as
+`bare_name`; on the entry the bare-name rule kept (`_legacy_picks`),
+`legacy_name`, which is what the wrapper binds the bare name to, and how it
+tells the enums the old rule emitted from those it did not
+(`Wrapper._split_new_enum_names`). Beside the definitions, after the choice,
+like `scopes`. Says so when the bare name stays an entry of its own (a
+definition at global scope, or of unknown scope) that the old rule did not
+keep: that name now spells another type, and no alias can say otherwise.
+"""
+function _mark_shared_names!(defs::AbstractDict, legacy::AbstractDict, shared::AbstractDict, fam::AbstractString)
+    for k in sort!(collect(keys(shared)))
+        k[1] == fam || continue
+        bare = k[2]
+        for key in shared[k]
+            haskey(defs, key) && (defs[key]["bare_name"] = bare)
+        end
+        l = get(legacy, bare, nothing)
+        (l === nothing || l == bare || !haskey(defs, l)) && continue
+        # Marked even where the bare name stays an entry of its own, which then
+        # binds it and the alias is not made: the wrapper also asks which
+        # entries the old rule emitted (`Wrapper._split_new_enum_names`).
+        defs[l]["legacy_name"] = bare
+        haskey(defs, bare) &&
+            println("  metadata: `$bare` names the type at global scope (or of unknown scope) on its own now; ",
+                    "the definition one name stood for before was `$l`'s")
+    end
+    return defs
+end
+
+"""
+    _die_shape(off, type_refs, kids) -> String
+
+What one Julia type standing for the record or enum DIE at `off` would have to
+be, as text: two definitions of one shape can share a type, two of different
+shapes cannot (`_scope_shared_names!`). For a record its kind, size,
+alignment, call convention (`DW_AT_calling_convention`), each member's name,
+offset, bits and type (`_die_type_spelling`), and each base. For an enum its
+size, integer type and enumerators.
+"""
+function _die_shape(off::AbstractString, type_refs::AbstractDict, kids::AbstractDict)::String
+    d = type_refs[off]
+    parts = String[]
+    if get(d, "kind", nothing) == "enum"
+        push!(parts, string("enum|", get(d, "byte_size", ""), "|",
+                            _die_type_spelling(get(d, "underlying_type", nothing), type_refs)))
+        for e in get(d, "enumerators", ())
+            push!(parts, string("=", get(e, "name", ""), "=", get(e, "value", "")))
+        end
+        return join(parts, ";")
+    end
+    push!(parts, string(get(d, "kind", ""), "|", get(d, "byte_size", ""), "|", get(d, "alignment", ""),
+                        "|", get(d, "calling_convention", "")))
+    for m in get(d, "members", ())
+        push!(parts, string("m|", get(m, "name", ""), "|", get(m, "offset", ""), "|", get(m, "bit_size", ""),
+                            "|", get(m, "data_bit_offset", ""), "|", get(m, "bit_offset_legacy", ""),
+                            "|", _die_type_spelling(get(m, "type", nothing), type_refs)))
+    end
+    for k in get(kids, off, ())
+        get(k, "kind", nothing) == "inheritance" || continue
+        push!(parts, string("b|", _die_type_spelling(get(k, "base_type", nothing), type_refs), "|",
+                            get(k, "offset", ""), "|", get(k, "virtual", false)))
+    end
+    return join(parts, ";")
+end
+
+# A type DIE as text, with the names the DIEs have now: a record or enum by its
+# name (never its members, so a cycle through a pointer ends there), a typedef
+# by what it names, a pointer, reference, qualifier or array around its target.
+function _die_type_spelling(ref, type_refs::AbstractDict, depth::Int = 0)::String
+    ref === nothing && return "void"
+    depth > 32 && return "…"
+    t = get(type_refs, ref, nothing)
+    t isa AbstractString && return t                    # a base type is stored as its name
+    t isa AbstractDict || return "?"
+    kind = get(t, "kind", "")
+    kind in ("struct", "class", "union", "enum") && return string(kind, " ", get(t, "name", ""))
+    if kind == "typedef"
+        tgt = get(t, "target", nothing)
+        return tgt === nothing ? string(get(t, "name", "")) : _die_type_spelling(tgt, type_refs, depth + 1)
+    elseif kind == "array"
+        return string("[", join(string.(get(t, "dimensions", ())), ","), "]",
+                      _die_type_spelling(get(t, "element_type", nothing), type_refs, depth + 1))
+    elseif kind == "subroutine"
+        return "fn"
+    end
+    return string(kind, "(", _die_type_spelling(get(t, "target", nothing), type_refs, depth + 1), ")")
 end
 
 const _RECORD_TAGS = ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type")

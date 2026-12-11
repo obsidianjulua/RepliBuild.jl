@@ -272,7 +272,8 @@ function trap_cause(msg::AbstractString)
         m = match(r"by value, ([^;.]*?), so no thunk could call it", msg)
         return "SysV refusal: " * (m === nothing ? "?" : String(m.captures[1]))
     end
-    occursin("keys types by their bare DWARF name", msg) && return "conflicted type name"
+    (occursin("keys types by their bare DWARF name", msg) || occursin("share their name and their scope", msg)) &&
+        return "conflicted type name"
     # A returned `std::function` the build did not describe: nothing could hold it.
     occursin("an object the wrapper holds where C++ built it, and cannot here", msg) &&
         return "std::function returned by value, not described by the build (rebuild)"

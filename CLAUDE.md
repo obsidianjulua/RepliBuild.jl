@@ -1403,23 +1403,50 @@ the test named when you touch the area.
   parent the provenance gate drops is dropped with it (`drops_type`): that is a
   lambda's closure, declared in the project but named after libc++'s
   `__func<(lambda at <path>:<line>:<col>)>`.
-- **Types are keyed by bare name, and one name can have several definitions**: the
-  same type spelled differently by C and C++ units (`_Bool`/`bool`, `_anon1`/`data`),
-  or distinct types sharing a name (a pimpl `impl` per class). `_canonical_definition`
-  keeps one by content and marks `conflict` when layouts differ, with every
-  definition's size in `conflict_sizes`. A pass that lets one
-  DIE win iterates `_die_order`, never `type_refs`, whose hash order moves with the
-  Julia release and every offset shift. Everything downstream keys on the bare name
-  (`resolve_type`, member and signature `c_type`s, `_cpp_innermost_scope`), so
-  qualified keys would be a cross-cutting change. (`test_emission_determinism.jl`,
-  devtests `test_determinism_fixture.jl`.)
+- **A type is keyed by its name, with its scope where one bare name is defined
+  differently in two scopes** (2026-12-10, `_scope_shared_names!`). DWARF names a
+  type by its bare name. Before any name is read, every record and enum whose bare
+  name has two or more shapes over two or more known scopes is renamed
+  `<scope>::<name>` in `type_refs`, declarations included, keeping `bare_name`. A
+  shape is what one Julia type standing for them would have to be (`_die_shape`:
+  size, alignment, call convention, each member's name, place and TYPE, each
+  base; an enum's integer type and enumerators), and the pass runs to a fixed
+  point, since a record holding a split type differs only once that type is
+  split: compared at bare names, two `Row`s holding `ints::Cell` and
+  `reals::Cell` were one entry that crossed by value with the wrong member type
+  and no trap. A split entry's `scope` is `""` (`_stated_scope`: scope and name,
+  joined, spell the type); one at global scope keeps the bare name.
+  - Left as before: two shapes in ONE scope (C's two `struct state`s; two units'
+    anonymous namespaces), a type of unknown scope (local to a function), and the
+    toolchain's types (`_dropped_by_provenance`: the string reader and the STL
+    paths find their parts by DWARF name). In C++ two units' GLOBAL types of one
+    name are merged into one DWARF type by the link (LLVM uniques C++ types by
+    mangled name), so the DWARF is wrong for one unit and nothing can tell.
+  - What one name still covers keeps the old rule: `_canonical_definition` keeps
+    one by content and marks `conflict` when layouts differ, with every
+    definition's size in `conflict_sizes`; the same type spelled differently by C
+    and C++ units (`_Bool`/`bool`, `_anon1`/`data`) is one entry.
+  - A pass that lets one DIE win iterates `_die_order`, never `type_refs`, whose
+    hash order moves with the Julia release and every offset shift.
+  - A split name contains `::` with no `<>`: a reader that takes a spelling for
+    an identifier must accept `ns::T` (`_library_field_type`,
+    `_record_name_as_emitted`), or the type falls to bytes.
+  - The entry the old rule kept carries `legacy_name` (`_legacy_picks`, which
+    also keeps the old `Row` with the old `Cell`): the wrapper binds the bare
+    name to it (Generators). A bare name that keeps a global definition of its
+    own spells that one now; `_mark_shared_names!` prints each such name.
+
+  Needs a rebuild. (`test_scoped_names.jl`, `test_emission_determinism.jl`,
+  devtests `test_scoped_names_live.jl`, `test_determinism_fixture.jl`.)
 - **No call passes a conflicted name by value**, nor a record holding one by value
   at any depth. An enum crosses as an integer of its width, so it traps only when
   its `conflict_sizes` differ. `FunctionGen.conflicted_within` is the one walk:
   `by_value_crossing` returns `:conflict`, `is_ccall_safe` sends a C++ function to
   BRANCH 1's trap, and GeneratorC and the shared varargs path trap with
-  `_conflict_trap_body`. (`test_conflicted_names.jl`, devtests
-  `test_conflict_trap_fixture.jl`.)
+  `_conflict_trap_body`. Since scoped names, what is conflicted shares its scope
+  too, or has none known, and `_CONFLICT_TRAP_NOTE` says so. (`test_conflicted_names.jl`, devtests
+  `test_conflict_trap_fixture.jl`, whose C++ same-scope types are in anonymous
+  namespaces.)
 - **A constant GNU readelf prints from four or eight bytes is hex**
   (`DW_AT_count : 0x10000`; one or two bytes print in decimal). Read it with
   `_dwarf_count`, never `(\d+)`, which takes the `0`: an array of 65536
@@ -1669,7 +1696,16 @@ the test named when you touch the area.
   metadata keys `scopes` and `decl_files` are collected BESIDE the definitions
   (`_record_provenance!`), never inside them, or a header path would decide
   which definition `_canonical_definition` keeps. A single-library wrap has
-  no earlier manifests and stays byte-identical. (`test_cross_library_types.jl`,
+  no earlier manifests and stays byte-identical. **A name one library split by
+  scope and the other did not is one type** (2026-12-10): Core has
+  `TDirectory::TContext` (split, `bare_name`), RIO only `TContext` of scope
+  `TDirectory`. With no owner on the key, `_scope_alternates` gives the other
+  spelling (a bare key needs exactly one known scope), `_is_scoped_twin` checks
+  the owner's entry is that type, the scope check compares scopes as the keys
+  spell them (`_effective_scopes`: a split entry lists `""`), and every other
+  check is the same; the importer binds its own name and the owner's
+  (`TContext` and `TDirectory_TContext`), `type_imports.json` names
+  `owner_key`, and the owner's `legacy_name` is not copied. (`test_cross_library_types.jl`,
   devtests `test_cross_library_types_live.jl` on `test/xlib_test/`.)
 - **Receiver (`this`) gates**: `FunctionGen._has_receiver` and GeneratorCpp's
   `_cpp_this_param` must agree (corpus test in `test_symbol_hygiene.jl` over the
@@ -2181,7 +2217,12 @@ the test named when you touch the area.
   `_toplevel_names` of the rest of the wrapper's text: an enumerator whose name
   is also a record, function, global, constant, enum type or another enum's
   enumerator is bound as `<enum>_<name>` (both enums move when two share a
-  member), the rest keep their names byte for byte. `_enumerator_julia_name` is
+  member), the rest keep their names byte for byte. One exception: an enum
+  emitted only because a bare name was split by scope (`_split_new_enum_names`,
+  the `fresh` keyword) gives way, so an enumerator it shares with exactly one
+  enum that is not fresh stays that enum's, bare. ROOT's Core lost
+  `kCanDelete` and six more of `ROOT::EObjBits` to the newly emitted
+  `TObject::EStatusBits` until this (2026-12-10). `_enumerator_julia_name` is
   the one derivation, and the export list carries the names the enum's `const`s
   bind. Never push enum text into `enum_chunks` directly, and never bind a
   top-level name twice from any emitter: `_assert_no_duplicate_toplevel_names`
@@ -2196,9 +2237,36 @@ the test named when you touch the area.
   name never changes, since consumers use it. An alias needs exactly one
   scope, no `conflict`, and a scope whose innermost component is a record of
   the metadata (a namespace alone gives none), and is dropped when the
-  module binds the name already (a free function `World_Mark`). It does not
-  disambiguate two same-named types; that is still the open problem below.
-  (`test_nested_type_aliases.jl`, devtests `test_nested_type_aliases_live.jl`.)
+  module binds the name already (a free function `World_Mark`). A type the
+  build split by scope (`_scope_shared_names!`) is keyed by its scoped name
+  and needs none. (`test_nested_type_aliases.jl`, devtests
+  `test_nested_type_aliases_live.jl`.)
+- **A bare name split by scope stays bound to what it named** (2026-12-10,
+  `_shared_name_aliases`, GeneratorCpp only; John's terms, 2026-12-10: a name
+  that worked keeps working, never a silent pick between two C++ things, the
+  scoped name always, the bare one only where unambiguous). Up to 4.6.x the types that
+  shared a bare name were one type under it. The entry the old rule kept
+  carries `legacy_name` (also where the bare name stays an entry of its own,
+  and then no alias is made), and the wrapper binds and exports `const <bare>
+  = <scoped>` (`const Context = sn_Pad_Context`). `STRUCT_SIZES` is keyed by
+  the old name as well. The old name is the sanitizer's reading of the bare
+  name, as it was then (`c_Tuple`). An enumerator name the old wrapper bound
+  stays bound by the enum that bound it: the enums the split newly emits give
+  way in the collision rule (`_split_new_enum_names`, derived from
+  `legacy_name`; the enumerator invariant above). A member of a kept enum that
+  the rule still prefixes also answers to the old prefix
+  (`_legacy_enumerator_aliases`: ROOT's `ELogLevel_kUnset` is
+  `ROOT_ELogLevel_kUnset`, the bare `ELogLevel` being the global enum's now).
+  In a graph the same holds for imports: an import that exists only because of
+  a split (a split entry here, `split_here`, or one matched through the other
+  spelling) gives way in the import section to the imports and own enums that
+  are not (`_type_imports_chunk`'s `reserved`; RIO's `kSTLstring`), and
+  `_apply_type_imports!` keeps this library's own `legacy_name` on the import.
+  What no alias can keep, ROOT's `EEditMode` family in RIO, follows the bare
+  name's meaning (the open problem). The header enum walk names
+  an enum by its bare name, so `Generator.jl` drops a header enum whose bare
+  name a split DWARF enum has: emitted, it was a third `Mode`. Taking the
+  type aliases out is `_shared_name_aliases` and its call sites.
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be
@@ -2254,7 +2322,17 @@ the test named when you touch the area.
   a name the screen refuses is left out the same way. A typedef'd anonymous
   enum is spelled by its typedef and stays a named one; an enum nested in a
   struct is not walked, as for named ones. Not exported, like every header
-  enum. (`test_anon_enum_constants.jl`, devtests `test_header_enums_live.jl`.)
+  enum. **An unnamed enum declared inside a class gives constants too**
+  (2026-12-10, C++ only: ROOT's `TObject`'s `kIsOnHeap`): the build reads them
+  from the DWARF onto the class's entry (`_collect_class_anon_enum!`,
+  `anon_enum_constants`, value as decimal text, the type by the same rule), and
+  GeneratorCpp binds them after the header's (`_class_anon_enum_constants`):
+  each ALWAYS as `<Class>_<name>` (C++'s `Class::name`), and as `<name>` too
+  only where every class constant of that name has one value. Two classes
+  that give one name different values give it to neither: no silent pick
+  between two C++ constants (John's terms, 2026-12-10). A taken name, bare or
+  qualified, is left out and reported. Needs a rebuild. (`test_anon_enum_constants.jl`,
+  devtests `test_header_enums_live.jl`, `test_scoped_names_live.jl`.)
 - **The wrapper file is `julia/<module name>.jl`, and the module name has one
   derivation**, `ConfigurationManager.module_name_for` (`[wrap] module_name`, else
   CamelCase of `[project] name`), behind `get_module_name` and
@@ -4326,15 +4404,20 @@ Where the time goes was measured on Jolt, the largest Hub package
   `byval` and is right. GeneratorC's parameters, its `[wrap.varargs]` path and
   Tier 2 are covered (the invariants above; `test_c_sret_abi.jl`,
   `test_varargs_emission.jl`, `test_sysv_live.jl`).
-- **Distinct types sharing a bare name keep one definition between them**
-  (2026-10-23). It is marked `conflict` in the metadata, and the build names them
-  (llama.cpp: pimpl `impl`s, `input_decision`, `llm_graph_input_kpool`). A by-value
-  crossing of one is an ABI trap, but every other reference by that name gets the
-  kept layout: a `Ptr{T}`/`Ref{T}` parameter, a method's receiver, a global, a
-  field of another record. No wrapped Hub function reached one by value or those
-  ways when measured. Disambiguating needs scoped names through `resolve_type`, the
-  generators and the thunks, and C's case (two `.c` files, two `struct state`s) has
-  no scope to qualify by.
+- **Types of one name that the scope cannot tell apart keep one definition
+  between them** (narrowed 2026-12-10 by `_scope_shared_names!`): two C files'
+  `struct state`, two units' anonymous namespaces, a class local to a function,
+  the toolchain's own types. It is marked `conflict`; a by-value crossing of one
+  is an ABI trap, and every other reference by that name gets the kept layout.
+  C has no scope to qualify by. Still keyed by the bare name, too: typedef
+  names (two `ns::T` typedefs of different types), the header enum walk
+  (`ClangJLBridge` names `alpha::Mode` `Mode`; one the DWARF split is dropped in
+  `Generator.jl`), and `DWARFParser` (the llvm-dwarfdump reader behind
+  `jlcs.type_info`), which merges two virtual classes of one name into one type
+  info. A virtual call is right regardless (its slot is the method's own and the
+  vptr is at 0 under Itanium; the `virtual_calls` probe of
+  `test_scoped_names_live.jl`), but nothing else may read that type info's
+  layout for a split class.
 - **A public member can read as `private` in `record_abi`** (found
   2026-12-07 on the Hub's jsoncpp, built at `-O2`; not fixed). 31 of the 175
   member declarations of `Json::Value` have no `DW_AT_accessibility`,
@@ -4405,9 +4488,6 @@ operator names, a record's pointer to a factory class, factories that share
 a constructor signature, and a global or no-argument function named like its
 struct. Still open:
 
-- **Same-named enums in two scopes collapse** (`Mode`, `ns::Mode`): one's
-  enumerators are bound nowhere and its functions return the other type. The
-  bare-name problem above, with constants lost.
 - **Two library names that collide after a move are refused, not resolved**:
   a library that defines both a struct-named global `conf` and its own
   `conf_`, or a global `conf` beside a function `conf_ptr(void)`. The

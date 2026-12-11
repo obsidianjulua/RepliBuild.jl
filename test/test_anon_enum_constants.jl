@@ -158,3 +158,93 @@ end
 @testset "no anonymous enums, no section" begin
     @test AE_W._anon_enum_constants_chunk((), Dict{String,Symbol}(), Any[], Dict{String,Vector{String}}(), identity) == ""
 end
+
+# An unnamed enum declared inside a class (2026-12-10). ROOT's `TObject` has
+# `enum { kIsOnHeap = 0x01000000, kNotDeleted, kZombie, … }`; the header walk
+# does not walk a class, so these were bound nowhere. The build collects them
+# from the debug information onto the class's entry
+# (`Compiler._collect_class_anon_enum!`, `anon_enum_constants`), and the C++
+# generator binds them after the header's, under the same rules. Live: the
+# `sn` fixture (test_scoped_names_live.jl).
+@testset "an unnamed enum inside a class" begin
+    meta = Dict{String,Any}(
+        "functions" => Any[], "globals" => Dict{String,Any}(), "function_pointer_typedefs" => Dict{String,Any}(),
+        "struct_definitions" => Dict{String,Any}(
+            "Obj" => Dict{String,Any}("kind" => "class", "byte_size" => "0x4",
+                "members" => Any[Dict{String,Any}("name" => "n", "c_type" => "int", "julia_type" => "Cint",
+                                                  "offset" => "0x0", "size" => 4)],
+                "anon_enum_constants" => Any[Any["kIsOnHeap", "Cint", "16777216"], Any["kLimit", "Cint", "10"],
+                                             Any["kTop", "Cuint", "4294967295"], Any["kShared", "Cint", "64"]]),
+            "Pad" => Dict{String,Any}("kind" => "class", "byte_size" => "0x4",
+                "members" => Any[Dict{String,Any}("name" => "m", "c_type" => "int", "julia_type" => "Cint",
+                                                  "offset" => "0x0", "size" => 4)],
+                # One name, one value: that constant. One name, another value: left out.
+                "anon_enum_constants" => Any[Any["kShared", "Cint", "64"], Any["kLimit", "Cint", "20"]]),
+            # An imported class's constants are its owner's.
+            "Far" => Dict{String,Any}("kind" => "class", "byte_size" => "0x4", "members" => Any[],
+                "imported" => Dict{String,Any}("module" => "Other", "name" => "Far", "kind" => "struct"),
+                "anon_enum_constants" => Any[Any["kFar", "Cint", "1"]])))
+    # A function already named like `Obj`'s qualified constant.
+    taken_q = Dict{String,Symbol}("Obj_kTop" => :function)
+    @test AE_W._class_anon_enum_constants(meta["struct_definitions"]) ==
+          [("kIsOnHeap", "Cint", 16777216, "Obj"), ("kLimit", "Cint", 10, "Obj"),
+           ("kTop", "Cuint", 4294967295, "Obj"), ("kShared", "Cint", 64, "Obj"),
+           ("kShared", "Cint", 64, "Pad"), ("kLimit", "Cint", 20, "Pad")]
+    consts = AE_W._class_anon_enum_constants(filter(kv -> kv.first != "Far", meta["struct_definitions"]))
+    local text
+    logs = Test.collect_test_logs() do
+        text = AE_W._anon_enum_constants_chunk(consts, taken_q, Any[], Dict{String,Vector{String}}(),
+                                               AE_W._sanitize_cpp_type_name)
+    end
+    said = join((string(l.message) for l in logs[1]), "\n")
+    # Each under its class, as C++ writes `Obj::kIsOnHeap`; and bare where the
+    # name has one value in every class that has it.
+    @test occursin("\nconst Obj_kIsOnHeap = Cint(16777216)\n", text) && occursin("\nconst kIsOnHeap = Cint(16777216)\n", text)
+    @test occursin("\nconst kTop = Cuint(4294967295)\n", text)
+    @test occursin("\nconst Obj_kShared = Cint(64)\n", text) && occursin("\nconst Pad_kShared = Cint(64)\n", text)
+    @test count(r"^const kShared ="m, text) == 1
+    # Two values for one name: no bare name, each under its class. Before,
+    # the first class in key order took it (a silent pick).
+    @test occursin("\nconst Obj_kLimit = Cint(10)\n", text) && occursin("\nconst Pad_kLimit = Cint(20)\n", text)
+    @test !occursin(r"^const kLimit ="m, text)
+    @test occursin("`kLimit` names constants of several classes with different values", said)
+    # A qualified name already taken is left out and said; the bare one still binds.
+    @test !occursin("const Obj_kTop", text) && occursin("`Obj::kTop` is left out as `Obj_kTop`", said)
+    @test !occursin("`kShared`", said)                               # the same constant twice says nothing
+    @test !occursin("(from headers)", text)
+
+    # Through the generator: bound after the enum section, beside the header's.
+    (code, M, _, name) = let
+        dir = mktempdir()
+        write(joinpath(dir, "replibuild.toml"), """
+        [project]
+        name = "classanon"
+        root = "$(escape_string(dir))"
+        [wrap]
+        language = "cpp"
+        [types]
+        strictness = "warn"
+        allow_unknown_structs = true
+        [cache]
+        enabled = false
+        """)
+        cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+        md = deepcopy(meta)
+        delete!(md["struct_definitions"], "Far")
+        md["header_anon_enum_constants"] = Tuple{String,String,Int128}[("HDR", "Cint", 3)]
+        libref = Sys.iswindows() ? Libdl.dlpath("msvcrt") :
+                 abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
+        local res
+        Test.collect_test_logs() do
+            res = AE_W.generate_introspective_module_cpp(cfg, libref, md, "ClassAnon", AE_W.create_type_registry(cfg), false)
+        end
+        c = String(first(res))
+        holder = Module(:ClassAnonHolder)
+        Base.include_string(holder, c)
+        (c, _ae_g(holder, :ClassAnon), nothing, "ClassAnon")
+    end
+    @test AE_W._assert_no_duplicate_toplevel_names(code, name) === nothing
+    @test _ae_g(M, :kIsOnHeap) === Cint(16777216) && _ae_g(M, :kTop) === typemax(Cuint)
+    @test !isdefined(M, :kLimit) && _ae_g(M, :Obj_kLimit) === Cint(10) && _ae_g(M, :Pad_kLimit) === Cint(20)
+    @test _ae_g(M, :Obj_kIsOnHeap) === Cint(16777216) && _ae_g(M, :HDR) === Cint(3)
+end
