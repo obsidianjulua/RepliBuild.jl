@@ -627,6 +627,14 @@ If you are asked to work on it:
 
   (`test_graph_generators.jl`, devtests `test_graph_generators_live.jl`,
   which also builds, wraps and calls the fixture as a `[graph]` project.)
+  **`[graph] project_targets` names targets of the project's own build that
+  `build` makes beside the libraries** (2026-12-10, `make_project_targets`):
+  what a library reads at run time and no generator step needs (ROOT's
+  `move_artifacts` copies `etc/plugins` into the build tree). `ninja <targets>`
+  in the build tree, announced first, right after the configure; a name that
+  is no target of the configured graph is refused before anything runs. The
+  build cannot say what a library reads, so the recipe does.
+  (`test_graph_project_targets.jl`, devtests `test_graph_project_targets_live.jl`.)
 - `Builder/GraphBuild.jl` — the build-graph executor. `build_graph` compiles each
   translation unit under its own compile group and links one library per
   `:shared`/`:module` target (and per static target nothing folds) into
