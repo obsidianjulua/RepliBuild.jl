@@ -20,7 +20,7 @@
 #   :c        GeneratorC and the shared generator code (Utils, Generator, DispatchLogic)
 #   :cpp      GeneratorCpp, the shared generator code, IRGen, Debug
 #   :dialect  src/mlir and IRGen: the JLCS dialect and the IR it is fed
-#   :graph    BuildGraph, CMakeGraph, GraphGenerators, GraphBuild, GraphMode
+#   :graph    BuildGraph, CMakeGraph, GraphGenerators, GraphRunTree, GraphBuild, GraphMode
 #   :rust     the Rust front end: RustBuild, RustABI, RustDWARF, RustGlue
 #
 # `areas_of_path` maps a changed path to areas; a file is selected when it
@@ -220,6 +220,7 @@ const TESTS = TestFile[
     T("test_cmake_graph.jl", :unit, [:graph]),
     T("test_graph_build.jl", :unit, [:graph]),
     T("test_graph_generators.jl", :unit, [:graph]),
+    T("test_graph_run_tree.jl", :unit, [:graph]),
     T("test_graph_mode.jl", :unit, [:graph]),
     T("test_graph_units.jl", :unit, [:graph, :build]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
@@ -355,6 +356,7 @@ const TESTS = TestFile[
     T("test_graph_mode_live.jl", :dev, [:graph], locks = ["graph_mode_test"]),
     # A graph library's generated units: forced, ownership, thread-local.
     T("test_graph_units_live.jl", :dev, [:graph, :build, :cpp, :dialect], locks = ["graph_units_test"]),
+    T("test_graph_run_tree_live.jl", :dev, [:graph], locks = ["runtree_test"]),
     T("test_cross_library_types_live.jl", :dev, [:graph, :cpp], locks = ["xlib_test"]),
     # The Rust front end, with cargo.
     T("test_rust_build_live.jl", :dev, [:rust, :build], locks = ["rust_test"]),
@@ -376,6 +378,7 @@ const NOTHING_PATHS = ["docs/", "README.md", "CHANGELOG.md", "CLAUDE.md", "LICEN
                        ".claude/", ".gitattributes", "examples/"]
 
 const GRAPH_FILES = ("src/Builder/BuildGraph.jl", "src/Builder/CMakeGraph.jl", "src/Builder/GraphGenerators.jl",
+                     "src/Builder/GraphRunTree.jl",
                      "src/Builder/GraphBuild.jl", "src/Builder/GraphMode.jl")
 const DWARF_FILES = ("src/Builder/Compiler.jl", "src/Builder/DWARFParser.jl")
 const RUST_FILES = ("src/Builder/RustBuild.jl", "src/Builder/RustABI.jl", "src/Builder/RustDWARF.jl",
