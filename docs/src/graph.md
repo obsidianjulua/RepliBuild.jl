@@ -169,6 +169,59 @@ Two types count as the same only when they really are:
 - The same type with different layouts in two libraries: `wrap` stops with an
   error naming both. It never picks one silently.
 
+## C++ libraries
+
+Each C++ library of the project is wrapped as a C++ library of its own would
+be ([Call the wrapper](calling.md)): constructors and member functions a
+header defines, calls that leave default arguments out, objects returned by
+value that the wrapper holds and ends, `std::string`, `std::vector` and the
+other standard types, and thread-local variables.
+
+For a project `gu_fixture` whose library `shapes` has this header:
+
+```cpp
+namespace gu {
+class Rect {
+public:
+    explicit Rect(int side);                 // defined in shapes.cpp
+    Rect(int w, int h) : w_(w), h_(h) {}     // defined here, used by nothing
+    int area() const { return w_ * h_; }     // the same
+    int scaled(int k, int extra = 3) const;  // a default argument
+private:
+    int w_, h_;
+};
+
+class Label {                                // has a destructor
+public:
+    explicit Label(const char *s);
+    ~Label();
+    int size() const;
+private:
+    std::string text_;
+};
+
+Label make_label(const char *s);             // returns one by value
+}
+```
+
+```julia
+include("julia/GuFixture.jl")
+
+S = GuFixture.Shapes
+r = Libc.malloc(S.struct_size(:Rect))
+S.gu_Rect_Rect(r, 2, 3)          # a constructor defined in the header
+S.gu_Rect_area(r)                # 6: a member defined in the header
+S.gu_Rect_scaled(r, 4)           # 27: `extra` takes its default, 3
+l = S.gu_make_label("abcd")      # held, and ended when Julia collects it
+S.gu_Label_size(l)               # 4
+Libc.free(r)
+```
+
+A class one library defines is that library's, in every library that uses
+it: its constructors and members are called through the module of the
+library that defines them (`GuFixture.Shapes` above), never through another
+library's module.
+
 ## Rebuilding and registering
 
 - Unchanged files are not recompiled and unchanged libraries are not linked
@@ -183,8 +236,8 @@ Two types count as the same only when they really are:
 - **The other recipe keys do not apply.** `[compile]`, `[types]`, and the
   `[wrap]` keys for macros, variadic functions, renames and exclusions are not
   used in a graph project: flags come from CMake, and each library is wrapped
-  as it is. A macro or `static inline` function therefore has no Julia
-  function; call the exported function it forwards to. `[link]
+  as it is. A macro or a `static inline` function outside a class therefore
+  has no Julia function; call the exported function it forwards to. `[link]
   optimization_level` does apply.
 - **Types are shared within one project**, not between two separately wrapped
   projects.

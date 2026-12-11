@@ -62,7 +62,8 @@ it. A wrapper holds one per type. `name` is the C++ type, for messages;
 C++ can copy- and move-construct one.
 
 The functions' addresses are found in the wrapped library at first use
-(`resolve!`), never when the wrapper is written or precompiled.
+(`resolve!`), never when the wrapper is written or precompiled; `library` is
+the file they were found in, for messages.
 """
 mutable struct Kind
     const name::String
@@ -78,12 +79,14 @@ mutable struct Kind
     copier::Ptr{Cvoid}
     mover::Ptr{Cvoid}
     process::UInt
+    library::String
     # For a `std::function` type, how one is called (`CxxFunctions.Signature`,
     # which sets it); `nothing` for every other type.
     call::Any
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
-            String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), nothing)
+            String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
+            nothing)
 end
 
 """
@@ -109,6 +112,7 @@ function resolve!(kind::Kind, library::AbstractString)
         kind.ender = find(kind.end_symbol)
         kind.copier = find(kind.copy_symbol)
         kind.mover = find(kind.move_symbol)
+        kind.library = String(library)
         kind.process = _PROCESS[]
     end
     return kind
@@ -386,8 +390,20 @@ struct Passed{T}
     spend::Union{Nothing,Owned{T}}
 end
 
-@noinline _refuse_kind(k::Kind, o::Owned) =
-    throw(ArgumentError("a C++ `$(_kind(o).name)` was passed where the function takes a `$(k.name)` by value."))
+# Where a kind's functions are, for the refusal below: its library's file name.
+_kind_library(k::Kind) = isempty(k.library) ? "" : " (" * basename(k.library) * ")"
+
+# Two wrappers of a graph each hold a kind for a type one library owns and the
+# other passes by value; they are taken for one type when the names are equal,
+# so a name spelled two ways is this refusal, with both names and libraries.
+@noinline function _refuse_kind(k::Kind, o::Owned)
+    have = _kind(o)
+    two = !isempty(k.library) && !isempty(have.library) && k.library != have.library
+    throw(ArgumentError("a C++ `$(have.name)`$(_kind_library(have)) was passed where the function takes a " *
+                        "`$(k.name)`$(_kind_library(k)) by value." *
+                        (two ? " The two libraries' wrappers name the C++ type each holds differently: if " *
+                               "they are one type, that is a spelling of its name the two builds do not share." : "")))
+end
 
 """
     byvalue(T, kind, library, x) -> Passed{T}

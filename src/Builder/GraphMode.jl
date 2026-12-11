@@ -30,15 +30,27 @@
 # emitted again, so one C++ type is one Julia type across the graph
 # (Wrapper/TypeImports.jl; docs/updates/CROSS_LIBRARY_TYPES.md).
 #
+# Each library then gets the units a single library's build compiles after its
+# first link (`Compiler.run_generated_units!`): the forced unit (inline
+# constructors and member functions, calls with default arguments left out),
+# the ownership unit and the thread-local accessors, each compiled under the
+# library's unit group (`GraphBuild.unit_group`) and linked in with a relink.
+# Libraries go in load order, so a library's dependencies have theirs first,
+# and what a library it links already defines is left to that library.
+#
 # Caching: GraphBuild skips the compile of an unchanged translation unit and
 # the link of a library whose link key is unchanged (`GraphBuild._link_key`),
-# and this module skips metadata extraction for a library whose link key is the
-# one its metadata was extracted from. Every build still configures, runs the
-# generator steps and checks every unit and link key.
+# and this module skips the units and the metadata of a library whose metadata
+# key (`metadata_key`) is the one its link key gives. A library whose last
+# build did not get that far (or was made before graph mode compiled units) is
+# linked again from its own units first, since its library may be the first
+# link or a relink. Every build still configures, runs the generator steps and
+# checks every unit and link key.
 
 module GraphMode
 
 using TOML
+import SHA
 
 import ..ConfigurationManager
 import ..ConfigurationManager: RepliBuildConfig, GraphConfig, module_name_for, get_module_name,
@@ -339,11 +351,167 @@ end
 # BUILD
 # ============================================================================
 
-"Where a library's metadata key is kept: the link key its metadata was extracted from."
+"Where a library's metadata key is kept (`metadata_key`)."
 _metadata_key_path(lib::LibraryPlan) = lib.dir * "/metadata.key"
+
+"""
+What the steps after a library's link are, as a version: a graph built before
+they compiled generated units has a metadata key without it, and is
+extracted again (with its units) on its next build.
+"""
+const METADATA_STEPS = "replibuild-graph-metadata-v2: generated units"
+
+"""
+    metadata_key(link_key) -> String
+
+The key a library's metadata and generated units are current for: its link key
+(`GraphBuild._link_key`: its units' IR and arguments, its link arguments, the
+keys of the libraries it links) and `METADATA_STEPS`, as one SHA-256 through
+`Compiler._key_feed!`.
+"""
+function metadata_key(link_key::AbstractString)::String
+    ctx = SHA.SHA256_CTX()
+    Compiler._key_feed!(ctx, METADATA_STEPS)
+    Compiler._key_feed!(ctx, String(link_key))
+    return bytes2hex(SHA.digest!(ctx))
+end
+
+"""
+    _metadata_current(lib) -> Bool
+
+Whether `lib`'s metadata, units and library are those of its last link: its
+link key and metadata key are on disk and agree, and its metadata is there.
+"""
+function _metadata_current(lib::LibraryPlan)::Bool
+    lk = GraphBuild.link_key_path(lib)
+    mk = _metadata_key_path(lib)
+    (isfile(lk) && isfile(mk) && isfile(_metadata_path(lib))) || return false
+    return strip(read(mk, String)) == metadata_key(strip(read(lk, String)))
+end
+
+"""
+    _forget_unfinished_links(plan)
+
+Remove the link key of every library whose steps after the link did not
+finish (`_metadata_current`), so `GraphBuild.build_graph` links it again from
+its own units. Its library on disk may be the first link or a relink with a
+unit, and the steps start from the first.
+"""
+function _forget_unfinished_links(plan::GraphPlan)
+    for lib in plan.libraries
+        _metadata_current(lib) || rm(GraphBuild.link_key_path(lib); force = true)
+    end
+    return nothing
+end
+
+"""
+    linked_records(plan, lib) -> Dict{String,Any}
+
+The `struct_definitions` and `record_abi` of the libraries `lib` links, from
+their metadata (written before `lib`'s: libraries go in load order), the
+first library in link order for a name two describe. The ownership unit of
+`lib` plans with them where its own debug info only declares a class
+(`Compiler._with_linked_records`). Empty for a C library.
+"""
+function linked_records(plan::GraphPlan, lib::LibraryPlan)::Dict{String,Any}
+    lib.bucket == :cpp || return Dict{String,Any}()
+    structs = Dict{String,Any}()
+    abi = Dict{String,Any}()
+    byid = Dict(l.id => l for l in plan.libraries)
+    for d in lib.link_dependencies
+        dep = get(byid, d, nothing)
+        (dep === nothing || !isfile(_metadata_path(dep))) && continue
+        m = _read_json(_metadata_path(dep))
+        for (k, v) in get(m, "struct_definitions", Dict{String,Any}())
+            haskey(structs, k) || (structs[k] = v)
+        end
+        for (k, v) in get(m, "record_abi", Dict{String,Any}())
+            haskey(abi, k) || (abi[k] = v)
+        end
+    end
+    isempty(structs) && isempty(abi) && return Dict{String,Any}()
+    return Dict{String,Any}("struct_definitions" => structs, "record_abi" => abi)
+end
+
+"""
+    provided_symbols(plan, lib) -> Dict{String,String}
+
+What the libraries `lib` links define (their dynamic symbol tables, read after
+their own units: libraries go in load order), as symbol => library file name,
+the first library in link order for a name two define. The forced unit of
+`lib` leaves those rows to them (`Compiler._left_to_linked`). Empty for a C
+library, which has no forced unit.
+"""
+function provided_symbols(plan::GraphPlan, lib::LibraryPlan)::Dict{String,String}
+    out = Dict{String,String}()
+    lib.bucket == :cpp || return out
+    byid = Dict(l.id => l for l in plan.libraries)
+    for d in lib.link_dependencies
+        dep = get(byid, d, nothing)
+        dep === nothing && continue
+        names = Compiler._runtime_defined_names(dep.library)
+        names === nothing && continue
+        for n in names
+            haskey(out, n) || (out[n] = basename(dep.library))
+        end
+    end
+    return out
+end
 
 "The metadata file `Compiler.save_compilation_metadata` writes beside `lib`'s library."
 _metadata_path(lib::LibraryPlan) = dirname(lib.library) * "/compilation_metadata.json"
+
+"""
+    finish_libraries(config, plan, names, results; force = false) -> Int
+
+What every library of `plan` gets after `GraphBuild.build_graph` linked it,
+in load order, so a library's dependencies are done before it: `nounwind`,
+`byval` and thread-locals off the linked IR, the first extraction, the
+generated units with their relinks and extractions
+(`Compiler.run_generated_units!`), its `graph_target.toml` naming them, and
+`verify_wrap_surface`; then its metadata key. A library whose metadata is
+current (`_metadata_current`) is passed over unless `force`. Returns how many
+were extracted. When it returns, every library is linked for good.
+"""
+function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::AbstractDict,
+                          results::AbstractVector; force::Bool = false)::Int
+    byid = Dict(r.id => r for r in results)
+    extracted = 0
+    for lib in plan.libraries   # load order: what a library links has its units first
+        r = byid[lib.id]
+        mkey = _metadata_key_path(lib)
+        !force && _metadata_current(lib) && continue
+        key = metadata_key(strip(read(GraphBuild.link_key_path(lib), String)))
+        # Gone before extraction, so a failed one leaves nothing claiming success.
+        rm(mkey; force = true)
+        cfg = library_config(config, lib, names)
+        println("  metadata: $(lib.name)")
+        nounwind = Compiler._nounwind_definitions(r.linked_ir)
+        byval = Compiler._byval_definitions(r.linked_ir)
+        thread_locals = Compiler._thread_local_definitions(r.linked_ir)
+        metadata = Compiler.save_compilation_metadata(cfg, r.sources, r.library;
+                                                      nounwind = nounwind, byval = byval,
+                                                      thread_locals = thread_locals)
+        build_dir = ConfigurationManager.get_build_path(cfg)
+        units = Compiler.GeneratedUnits(cfg, r.sources, r.ir_files, r.linked_ir, r.library,
+                                        nounwind, byval, thread_locals,
+                                        files -> GraphBuild.units_ir(lib, files, build_dir),
+                                        ir -> GraphBuild.relink(lib, cfg, ir);
+                                        provided = provided_symbols(plan, lib),
+                                        linked_records = linked_records(plan, lib))
+        metadata = Compiler.run_generated_units!(units, metadata)
+        library = GraphBuild._posix(units.binary_path)
+        library == lib.library ||
+            error("graph mode: $(lib.name) was relinked to $library, not to $(lib.library)")
+        generated = units.sources[length(r.sources)+1:end]
+        GraphBuild._write_manifest(lib, library, GraphBuild._posix.(Compiler._ir_list(units.linked_ir));
+                                   generated = generated)
+        Compiler.verify_wrap_surface(cfg, library, metadata)
+        write(mkey, key)
+        extracted += 1
+    end
+    return extracted
+end
 
 """
     build_graph_project(config; force = false) -> String
@@ -351,13 +519,19 @@ _metadata_path(lib::LibraryPlan) = dirname(lib.library) * "/compilation_metadata
 `RepliBuild.build` for a `[graph]` project. Configure (`configure`), run the
 build-time generators (`GraphGenerators.run_generators`), compile and link the
 selected libraries and the shared libraries they link (`GraphBuild.build_graph`),
-then, for each library, what `Compiler.compile_project` does after its link:
-`nounwind` and `byval` off the linked IR, `compilation_metadata.json` beside the
-library (`save_compilation_metadata`) and `verify_wrap_surface`. Writes the
-graph manifest (`graph.toml`) and returns the output directory.
+then, for each library in load order, what `Compiler.compile_project` does
+after its link (`finish_libraries`): `nounwind` and `byval` off the linked
+IR, `compilation_metadata.json` beside the library
+(`save_compilation_metadata`), the generated units with their relinks and
+extractions (`Compiler.run_generated_units!`, each unit compiled under the
+library's unit group, `GraphBuild.units_ir`, and linked as the first link
+was, `GraphBuild.relink`) and `verify_wrap_surface`. After
+`finish_libraries` every library is linked for good. Writes the graph
+manifest (`graph.toml`) and returns the output directory.
 
-A library whose link key is the one its metadata was extracted from keeps that
-metadata. `force` recompiles, relinks and re-extracts everything.
+A library whose metadata key is the one its link key gives (`metadata_key`)
+keeps its metadata, units and library. `force` recompiles, relinks and
+re-extracts everything.
 """
 function build_graph_project(config::RepliBuildConfig; force::Bool = false)::String
     gc = config.graph
@@ -371,35 +545,14 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
     isempty(run.ran) || println("  generators: $(length(run.ran)) step(s) ran")
     plan = graph_plan(config, g)
     names = module_names(plan, graph_module)
+    _forget_unfinished_links(plan)
     results = GraphBuild.build_graph(plan; optimization_level = config.link.optimization_level,
                                      fallback = config.link.fallback, force,
                                      module_names = names, graph = gc)
-    byid = Dict(r.id => r for r in results)
-
-    extracted = 0
-    for lib in plan.libraries
-        r = byid[lib.id]
-        key = strip(read(GraphBuild.link_key_path(lib), String))
-        mkey = _metadata_key_path(lib)
-        if !force && isfile(_metadata_path(lib)) && isfile(mkey) && strip(read(mkey, String)) == key
-            continue
-        end
-        # Gone before extraction, so a failed one leaves nothing claiming success.
-        rm(mkey; force = true)
-        cfg = library_config(config, lib, names)
-        println("  metadata: $(lib.name)")
-        nounwind = Compiler._nounwind_definitions(r.linked_ir)
-        byval = Compiler._byval_definitions(r.linked_ir)
-        # A thread-local global is marked and, with no accessor compiled for
-        # it here (compile_project's step 4c), refused by the wrapper.
-        thread_locals = Compiler._thread_local_definitions(r.linked_ir)
-        metadata = Compiler.save_compilation_metadata(cfg, r.sources, r.library;
-                                                      nounwind = nounwind, byval = byval,
-                                                      thread_locals = thread_locals)
-        Compiler.verify_wrap_surface(cfg, r.library, metadata)
-        write(mkey, key)
-        extracted += 1
-    end
+    extracted = finish_libraries(config, plan, names, results; force)
+    # Every library is linked for good from here on: its first link and the
+    # relinks of its generated units are done, and so is its metadata. What
+    # needs the final files of every library goes after this line.
     n = length(plan.libraries)
     println(extracted == 0 ? "  metadata: $n cached" :
             "  metadata: $extracted/$n extracted ($(n - extracted) cached)")

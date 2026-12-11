@@ -109,6 +109,8 @@ the `:shared` targets it links against, deps first, found as `link_names` in
 spells them, and `link_args` everything `create_library` gets on top of the
 dependencies: relative rpaths or the import library, then `link_libraries` as
 link-line arguments. `skipped_sources` are sources left out by language.
+`unit_group` is the compile group RepliBuild's generated units are compiled
+under (`unit_group`), `nothing` for a library none can be compiled for.
 """
 struct LibraryPlan
     id::String
@@ -129,6 +131,7 @@ struct LibraryPlan
     system_include_dirs::Vector{String}
     defines::Vector{String}
     skipped_sources::Vector{String}
+    unit_group::Union{Nothing,CompileGroup}
 end
 
 """
@@ -466,6 +469,88 @@ function _link_args(out::String, name::String, dep_names::Vector{String},
 end
 
 """
+    unit_group(byid, id, tus, bucket) -> Union{Nothing,CompileGroup}
+
+The compile group the generated units of a library are compiled under
+(`Compiler.run_generated_units!`: the forced unit, the ownership unit, the
+thread-local accessors): one per library, never one per group. Of the groups
+its translation units `tus` compile under in the bucket's language (`CXX`
+for `:cpp`, `C` for `:c`), the one of the library's own target `id` that
+compiles the most of them, the first such in `tus` on a tie; a folded
+target's only when the library's own target has none in that language. Its
+flags and defines as the build system wrote them, its include path first,
+then every other include directory of the library in the order its units
+name them. `nothing` when no unit is in that language.
+
+A generated unit includes each header by its absolute path, so a group
+matters only through its flags, its macros and where a header's own
+`#include`s are found; the include path of every group is there so a header
+only another group can compile still finds its neighbours. A row that does
+not compile under it is skipped with the compiler's message, as in a single
+library's build.
+"""
+function unit_group(byid::AbstractDict, id::AbstractString, tus::AbstractVector{TUCompile},
+                    bucket::Symbol)::Union{Nothing,CompileGroup}
+    language = bucket == :c ? "C" : "CXX"
+    counts = Dict{Tuple{String,Int},Int}()
+    order = Tuple{String,Int}[]
+    for tu in tus
+        tu.language == language || continue
+        k = (tu.owner, tu.group)
+        haskey(counts, k) || push!(order, k)
+        counts[k] = get(counts, k, 0) + 1
+    end
+    isempty(order) && return nothing
+    own = [k for k in order if k[1] == id]
+    pool = isempty(own) ? order : own
+    best = pool[1]
+    for k in pool
+        counts[k] > counts[best] && (best = k)
+    end
+    grp = byid[best[1]].compile_groups[best[2]]
+    includes = IncludeDir[IncludeDir(_posix(i.path), i.is_system) for i in grp.includes]
+    seen = Set{String}(i.path for i in includes)
+    for tu in tus
+        for i in byid[tu.owner].compile_groups[tu.group].includes
+            p = _posix(i.path)
+            p in seen && continue
+            push!(seen, p)
+            push!(includes, IncludeDir(p, i.is_system))
+        end
+    end
+    return CompileGroup(grp.language, copy(grp.flags), copy(grp.defines), includes)
+end
+
+"""
+What a generated unit is compiled with on top of its group's flags. Colour
+off, so the compiler's `file:line:col: error:` lines are what
+`Compiler._unit_bad_lines` reads (CMake projects ask for colour with
+`-fdiagnostics-color=always`); warnings off and never errors, since a
+warning in a unit RepliBuild wrote is nobody's to fix, and a note printed
+for a warning would name a row as if it failed.
+"""
+const UNIT_FLAGS = ["-fno-diagnostics-color", "-w", "-Wno-error"]
+
+"""
+    unit_compile_flags(grp) -> Vector{String}
+
+Everything but the `-I` path a generated unit is compiled with under `grp`
+(`unit_group`), as `Compiler` hands a library's `[compile] flags` to a
+compile and to its probes: the group's flags, `UNIT_FLAGS`, its system
+include directories as `-isystem`, and its defines as `-D`. A library's
+config carries it (`_library_config`), so `Compiler._unit_probe` asks the
+compiler what the unit's real compile will see.
+"""
+function unit_compile_flags(grp::CompileGroup)::Vector{String}
+    flags = vcat(grp.flags, UNIT_FLAGS)
+    for i in grp.includes
+        i.is_system && push!(flags, "-isystem", i.path)
+    end
+    append!(flags, String["-D" * d for d in grp.defines])
+    return flags
+end
+
+"""
     plan_graph(g, out_dir; only = nothing, windows = Sys.iswindows()) -> GraphPlan
 
 Decide everything `build_graph` does without running a tool: which targets
@@ -592,7 +677,8 @@ function plan_graph(g::TargetGraph, out_dir::AbstractString; only = nothing,
             [string(out, "/", n, "/lib") for n in dep_names],
             [_library_file(out, n; windows) for n in dep_names], link_libraries,
             _link_args(out, t.name, dep_names, link_libraries; windows),
-            include_dirs, system_include_dirs, defines, skipped))
+            include_dirs, system_include_dirs, defines, skipped,
+            unit_group(byid, t.id, tus, bucket)))
     end
 
     folded_into = Dict{String,Vector{String}}()
@@ -753,9 +839,12 @@ LTO bitcode and static promotion are off: they serve Tier 1, which graph builds
 do not wire.
 
 Graph mode builds every step of one library from this one config, linking,
-metadata extraction and wrapping, so it also carries what wrapping needs:
-`module_name` (`[wrap] module_name`; empty derives it from the target name) and
-`graph`, the `[graph]` section the library belongs to.
+metadata extraction, its generated units and wrapping, so it also carries
+what wrapping needs: `module_name` (`[wrap] module_name`; empty derives it
+from the target name) and `graph`, the `[graph]` section the library belongs
+to. Its `[compile]` section is the library's unit group (`unit_group`): the
+flags and `-I` path a generated unit is compiled and probed with
+(`unit_compile_flags`), and every source the library links.
 """
 function _library_config(lib::LibraryPlan; optimization_level::AbstractString = "2",
                          fallback::Bool = false, module_name::AbstractString = "",
@@ -767,8 +856,9 @@ function _library_config(lib::LibraryPlan; optimization_level::AbstractString = 
                                       "uuid" => "00000000-0000-0000-0000-000000000000"),
         "paths" => Dict{String,Any}("output" => "lib", "build" => "build", "cache" => "cache"),
         "compile" => Dict{String,Any}("source_files" => [tu.source for tu in lib.tus],
-                                      "include_dirs" => copy(lib.include_dirs),
-                                      "flags" => String[]),
+                                      "include_dirs" => _unit_include_dirs(lib),
+                                      "flags" => lib.unit_group === nothing ? String[] :
+                                                 unit_compile_flags(lib.unit_group)),
         "link" => Dict{String,Any}("optimization_level" => String(optimization_level),
                                    "enable_lto" => false, "promote_statics" => false,
                                    "fallback" => fallback,
@@ -801,6 +891,20 @@ function _library_config(lib::LibraryPlan; optimization_level::AbstractString = 
 end
 
 """
+The `-I` path of `lib`'s config: its unit group's include directories that are
+not system ones, then the rest of the library's, in the order its units name
+them. Every directory any of its translation units is compiled with.
+"""
+function _unit_include_dirs(lib::LibraryPlan)::Vector{String}
+    lib.unit_group === nothing && return copy(lib.include_dirs)
+    out = String[i.path for i in lib.unit_group.includes if !i.is_system]
+    for d in lib.include_dirs
+        d in out || push!(out, d)
+    end
+    return out
+end
+
+"""
     _link_levels(libraries) -> Vector{Vector{LibraryPlan}}
 
 The libraries in waves: each after every library it links against. One wave
@@ -828,26 +932,90 @@ function _link_one(lib::LibraryPlan; optimization_level::AbstractString, fallbac
                    module_name::AbstractString = "",
                    graph::Union{Nothing,ConfigurationManager.GraphConfig} = nothing)
     config = _library_config(lib; optimization_level, fallback, module_name, graph)
+    # What the last build's generated units left for their own relinks: the
+    # forced definitions' symbols and the thread-local and ownership units,
+    # which `create_library` asks about. This link is the project's own.
+    for p in (Compiler._forced_symbols_path(config), Compiler._tls_unit_path(config),
+              Compiler._own_unit_path(config))
+        rm(p; force = true)
+    end
+    (linked_ir, path) = relink(lib, config, [tu.ir_file for tu in lib.tus])
+    return (path, linked_ir)
+end
+
+"""
+    relink(lib, config, ir_files) -> (linked_ir, library)
+
+Link `lib` from `ir_files` under `config` (`_library_config`): `link_optimize_ir`
+over them, then `create_library` with them as its per-unit fallback and the
+library's own link arguments. The first link of a library is this over its
+translation units (`_link_one`); its generated units relink it with theirs
+added (`Compiler.run_generated_units!`).
+"""
+function relink(lib::LibraryPlan, config::RepliBuildConfig, ir_files::Vector{String})
     # link_optimize_ir writes here and does not create it (compile_to_ir does,
     # in a single-library build); llvm-link with nowhere to write falls back.
     mkpath(ConfigurationManager.get_build_path(config))
-    ir_files = [tu.ir_file for tu in lib.tus]
     linked = Compiler.link_optimize_ir(config, ir_files, lib.name)
     linked_ir = _posix.(linked isa String ? [linked] : linked)
     path = Compiler.create_library(config, linked, basename(lib.library);
                                    per_tu_ir = ir_files, extra_link_args = lib.link_args)
-    return (_posix(path), linked_ir)
+    return (linked_ir, _posix(path))
 end
 
 """
-    _write_manifest(lib, library, linked_ir)
+    unit_compile(lib, source, build_dir; windows) -> TUCompile
+
+The compile of a generated unit `source` of `lib`: under its unit group
+(`unit_group`) with `UNIT_FLAGS` and, for the units that need it, the
+`-fno-inline` a single library's build gives them
+(`Compiler._template_tu_compile_flags`), into `build_dir` where a single
+library's build puts the same unit's IR (`Compiler._ir_output_path`), which
+is where `Compiler.run_generated_units!` reads it.
+"""
+function unit_compile(lib::LibraryPlan, source::AbstractString, build_dir::AbstractString;
+                      windows::Bool = Sys.iswindows())::TUCompile
+    grp = lib.unit_group
+    grp === nothing && error("GraphBuild: $(lib.name) has no compile group a generated unit can be compiled under")
+    src = _posix(source)
+    ir = _posix(Compiler._ir_output_path(build_dir, src))
+    flags = vcat(grp.flags, UNIT_FLAGS, Compiler._template_tu_compile_flags(src))
+    g = CompileGroup(grp.language, flags, grp.defines, grp.includes)
+    return TUCompile(src, lib.id, 0, grp.language, lib.bucket, _COMPILERS[grp.language],
+                     _compile_args(g, src, ir; windows), ir, [i.path for i in grp.includes])
+end
+
+"""
+    units_ir(lib, sources, build_dir) -> Vector{String}
+
+The IR of `sources`, which are `lib`'s translation units in order and then
+generated units (`Compiler.GeneratedUnits`'s `compile`): each translation
+unit's IR as the graph compiled it, and each generated unit compiled when its
+IR is missing, older than it or from other arguments (`_compile_all`, which
+reports every failure as an error).
+"""
+function units_ir(lib::LibraryPlan, sources::AbstractVector{<:AbstractString},
+                  build_dir::AbstractString)::Vector{String}
+    n = length(lib.tus)
+    (length(sources) >= n && all(i -> _posix(sources[i]) == lib.tus[i].source, 1:n)) ||
+        error("GraphBuild: the sources to compile for $(lib.name) do not start with its translation units")
+    mkpath(build_dir)
+    units = TUCompile[unit_compile(lib, s, build_dir) for s in sources[n+1:end]]
+    _compile_all(units)
+    return vcat(String[tu.ir_file for tu in lib.tus], String[u.ir_file for u in units])
+end
+
+"""
+    _write_manifest(lib, library, linked_ir; generated = String[])
 
 `<dir>/graph_target.toml`: what metadata extraction and wrapping need to take
 this library on alone (its sources, include path, defines, bucket and linked
-IR) and what it was linked against. Keys sorted, so the file is a function of
-the build.
+IR) and what it was linked against, with the units RepliBuild compiled into it
+after its first link (`generated_units`, written again once they are). Keys
+sorted, so the file is a function of the build.
 """
-function _write_manifest(lib::LibraryPlan, library::String, linked_ir::Vector{String})
+function _write_manifest(lib::LibraryPlan, library::String, linked_ir::Vector{String};
+                         generated::Vector{String} = String[])
     data = Dict{String,Any}(
         "id" => lib.id, "name" => lib.name, "kind" => string(lib.kind),
         "bucket" => string(lib.bucket), "library" => library, "linked_ir" => linked_ir,
@@ -859,6 +1027,7 @@ function _write_manifest(lib::LibraryPlan, library::String, linked_ir::Vector{St
         "link_dependency_libraries" => lib.link_files,
         "link_libraries" => lib.link_libraries, "skipped_sources" => lib.skipped_sources,
     )
+    isempty(generated) || (data["generated_units"] = generated)
     open(lib.dir * "/graph_target.toml", "w") do io
         TOML.print(io, data; sorted = true)
     end

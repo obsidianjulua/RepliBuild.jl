@@ -638,9 +638,11 @@ If you are asked to work on it:
   keys). (`test_graph_build.jl`, devtests `test_graph_build_live.jl`.)
 - `Builder/GraphMode.jl` — a `[graph]` project end to end. `build`: configure
   (`cmake_graph`), `run_generators` over the selection's scope
-  (`GraphBuild.scope_ids`), `build_graph`, then per library what
-  `compile_project` does after a link (nounwind/byval, metadata,
-  `verify_wrap_surface`). `wrap`: one wrapper per library in topological order,
+  (`GraphBuild.scope_ids`), `build_graph`, then per library, in load order,
+  what `compile_project` does after a link (nounwind/byval, metadata, the
+  generated units of `Compiler.run_generated_units!`, `verify_wrap_surface`;
+  the rule on graph libraries' units is under DWARF extraction). `wrap`: one
+  wrapper per library in topological order,
   then `<output>/<Graph>.jl` including them in that order (PE load order). **One
   config per library** for link, metadata and wrap: `GraphBuild._library_config`
   with `module_name` and `graph`. **Library module names come from
@@ -855,8 +857,8 @@ the test named when you touch the area.
   and a C++ use goes through the variable's wrapper, which runs a dynamic
   initializer. The unit's IR must name each symbol (`_tls_rows_checked`).
   The wrapper calls the accessor on every use (`_thread_local_global_chunk`,
-  both generators); a static data member (`record_member`), a variable the
-  library does not export, and graph mode get refusals naming the reason
+  both generators); a static data member (`record_member`) and a variable
+  the library does not export get refusals naming the reason
   (`tls_refused`). Metadata without `thread_local` keeps `cglobal`. The
   accessors, `_ZTH` and `_ZTW` are not API (`extract_symbols_from_binary`);
   on PE the accessors are `dllexport` and count as shims in
@@ -1067,7 +1069,18 @@ the test named when you touch the area.
   for on the shims' terms). The pass sees only a definition some CU's DWARF
   carries: under constructor homing a class whose constructors are all
   inline and unused is declaration-only everywhere, and `-fstandalone-debug`
-  (Bullet, box2d) is what makes it appear. Graph mode does not run it.
+  (Bullet, box2d) is what makes it appear. A constructor the unit's IR only
+  `declare`s AND the library's own linked IR does not define
+  (`library_defines`) is skipped: placement new calls it, the library would
+  not load, and the whole unit was refused for one row (ROOT's
+  `TProtoClass(TProtoClass*)`, declared and defined nowhere, cost Core all
+  2,295 rows, 2026-12-10). **Never the unit's IR alone**: a library built
+  with hidden visibility defines its constructors out of line and keeps
+  them out of the dynamic table, the plan forces them, and the unit's link
+  makes them exportable (llama.cpp binds 105 that way; a first version of
+  the rule dropped them).
+  Graph mode runs it for each library (the rule on graph libraries' units,
+  below).
   (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`.)
 - **An inline member function the library declares and defines nowhere is
   defined by the same unit** (2026-11-15, `_inline_method_plan`,
@@ -1227,6 +1240,46 @@ the test named when you touch the area.
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
   (`test_instantiate.jl`, devtests `test_instantiate_live.jl`.)
+- **A graph library gets the units a single library gets, from the same
+  function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
+  forced unit), 4d (ownership) and 4c (thread-local accessors), each planned
+  from the last extraction, compiled, relinked and extracted again. Each
+  caller passes how it compiles and relinks (`GeneratedUnits`):
+  `compile_project` its own, graph mode `GraphBuild.units_ir` and
+  `GraphBuild.relink`. A change to a step, or a new step, is made there
+  once; moving the steps out of `compile_project` left its libraries and
+  metadata byte for byte as they were.
+  - **One unit group per library** (`GraphBuild.unit_group`): the library's
+    own group in its bucket's language that compiles the most of its units
+    (a folded target's only when it has none), its include path first, then
+    every other directory of the library. The library's config carries it
+    as `[compile] flags` (`unit_compile_flags`), which is what the units'
+    probes read (`_unit_probe`). A row that does not compile under it is
+    skipped with the compiler's message.
+  - **A probe that reads compiler diagnostics compiles with colour off**
+    (`GraphBuild.UNIT_FLAGS`, with `-w -Wno-error`). CMake projects ask for
+    `-fdiagnostics-color=always` (ROOT does), `_unit_bad_lines` then read no
+    row, and one header that did not compile alone failed the whole forced
+    unit: every row of the fixture's `shapes` was lost.
+  - **What a linked library exports is left to it** (`_left_to_linked`,
+    `GraphMode.provided_symbols`, the plans' `linked`): a dependent's debug
+    info describes its dependencies' classes too, and their rows forced
+    again were a second copy the wrapper's cross-library rule drops. And
+    **the ownership unit plans with the linked libraries' records** for a
+    class this library only declares (`_with_linked_records`): constructor
+    homing puts a class's definition in the library that compiles its
+    constructors, so a dependent returning one by value had no facts.
+  - **Libraries go in load order**, so a dependency's units ran before its
+    dependents read its exports. `metadata.key` is `metadata_key(link key)`
+    (with `METADATA_STEPS`); a library whose key does not match is linked
+    again from its own units first (`_forget_unfinished_links`): its
+    library on disk may be a relink, and the steps start from the first
+    link. A graph built before this relinks each library once.
+  - Not in a graph: the first pass's units (`[types]`, `[compile]
+    header_sources`), which a `[graph]` recipe cannot state.
+
+  (`test_graph_units.jl`, devtests `test_graph_units_live.jl` on
+  `test/graph_units_test`.)
 - Anonymous structs/unions get synthesized names (`Parent_u`, `Parent_anonN`), which
   must be pre-sanitized. They are deduplicated across CUs and emitted as aligned
   opaque regions; C11 anonymous members are injected as fields. One named after a
@@ -2597,8 +2650,7 @@ the test named when you touch the area.
   wrapper builds through it (`StdStrings.Builder`), ending the object with
   the DWARF's `D1` as before. A constructor that is found is never replaced:
   libstdc++ exports its own, so Linux calls it by symbol and its wrappers do
-  not move. Graph mode has no step 4d and says so beside the call.
-  (`test_std_strings.jl`, devtests `test_sret_in_caller_buffer.jl`.)
+  not move. (`test_std_strings.jl`, devtests `test_sret_in_caller_buffer.jl`.)
 - **A `std::string` member is read from the object in place, never from a
   copied struct** (2026-12-04, `CxxObjects.text_members`, `member`). The
   struct keeps the member as a field of bytes. GeneratorCpp finds the reader
@@ -4416,8 +4468,7 @@ DWARF-resolved destructors — **is** built.)
   member's short call (static-ness is not known when the unit is written), a
   free function's (no class DIE declares it), an operator's, and a class
   template specialization's members.
-- The forced unit (inline constructors and member functions) does not run in
-  graph mode, like the templates TU. Outside it too (2026-11-15): a free
+- The forced unit's reach (2026-11-15): a free
   inline function or operator, which no class DIE declares; an inline
   destructor nothing emitted (a destructor has no address to take); a
   volatile or ref-qualified member; and a second pass for the records the
@@ -4437,8 +4488,8 @@ DWARF-resolved destructors — **is** built.)
 - A value for a `constexpr` or in-class `static const` member with no symbol
   (2026-11-18): the metadata lists it in `global_constants`; decoding
   `DW_AT_const_value` is not built.
-- C++ ownership, what is left (2026-11-27). A graph-mode library and an
-  ingested one have no step 4d and keep the old by-value behaviour. So does
+- C++ ownership, what is left (2026-11-27). An ingested library has no step
+  4d and keeps the old by-value behaviour. So does
   a class defined in a source file and anything naming one
   (`std::shared_ptr<Node>` with `Node` in a `.cpp`): the library's own
   destructor and copy-constructor symbols could stand in for the unit's
@@ -4472,8 +4523,8 @@ DWARF-resolved destructors — **is** built.)
   limits above): lifting them means every `nounwind` function's wrapper, in
   a library with such types, making its call collection-safe and inside a
   frame the C function can see. A Julia error comes back as the error it
-  was, without the backtrace of where the Julia function threw. A graph
-  library and an ingested one have no step 4d. The same caller's-buffer
+  was, without the backtrace of where the Julia function threw. An
+  ingested library has no step 4d. The same caller's-buffer
   return would carry every other record C++ returns through a hidden
   pointer (`std::variant`): held by `returned_std_function_bytes` to
   `std::function` on purpose. Not run: Windows (the guard path is not
@@ -4486,9 +4537,9 @@ DWARF-resolved destructors — **is** built.)
   never for every such record at once.
 - Thread-local globals without an accessor (2026-11-23): a static
   `thread_local` data member (the unit would need its class's definition,
-  as the forced unit includes record headers), a graph-mode library (no
-  step 4c), and an ingested library (no IR to read, nothing can be added to
-  it: its thread-local globals keep `cglobal`). The accessors' PE path
+  as the forced unit includes record headers) and an ingested library (no
+  IR to read, nothing can be added to it: its thread-local globals keep
+  `cglobal`). The accessors' PE path
   (`dllexport`, the export gate) has not run on a Windows host.
 - `[wrap.rename]` does not reach a global's accessor, and a scoped accessor
   name that equals another top-level binding (`cfg_depth()` beside
@@ -4537,6 +4588,25 @@ DWARF-resolved destructors — **is** built.)
   `[wrap]`/`[compile]`/`[types]` keys per library, a project-level fast path
   (every build configures and runs every generator step), and parallel
   metadata extraction.
+- **The owner's ownership kind for an imported type** (2026-12-10, found by
+  `test_graph_units_live.jl`; the coordinator made it a follow-up, to be
+  designed against the scoped type keys). A later library of a graph that
+  returns or takes by value a type an earlier library owns compiles its own
+  ownership row for it (`_with_linked_records`) and its wrapper holds a
+  `Kind` constant of its own, whose functions are found in its library and
+  call the owner's destructor and constructors through its own handle,
+  which is ELF only (a PE handle sees its own exports). It works: one Julia
+  type, each object ended by the library that built it, and `byvalue` /
+  `lend` take an object of the other library's kind when the C++ names are
+  equal; a name spelled two ways is a refusal naming both types and both
+  libraries (`CxxObjects._refuse_kind`), never a wrong call. To build:
+  (1) the owner's type manifest records its `Kind` constant for the type
+  (`TypeImports.jl`); (2) the importer's wrapper binds `const _RB_OWN_k =
+  <owner>._RB_OWN_j` and passes the owner's `LIBRARY_PATH` to `slot`,
+  `byvalue` and `lend` for it (GeneratorCpp); (3) the importer's build skips
+  the ownership row for such a type and keeps only the facts its generator
+  reads. An owner that never returns or takes the type by value has no
+  `Kind`, and the importer keeps its own.
 - Cross-library types in graph mode, what Option 1 left out (2026-11-10;
   `docs/updates/CROSS_LIBRARY_TYPES.md` 6.9): hoisting a header-only type two
   siblings use but no common dependency does (each keeps its own, reported);
@@ -4561,10 +4631,13 @@ DWARF-resolved destructors — **is** built.)
     ROOT**. The recon's other route, replaying each dictionary command with
     its `-s` and `.pcm` directory pointed at RepliBuild's output, is
     ROOT-specific surgery on a command line and was not taken.
+  - Built 2026-12-10: the generated units in graph mode (the rule on graph
+    libraries' units under DWARF extraction). On Core, Thread and RIO no row
+    was skipped for a header or an include directory, so one unit group per
+    library holds there; the relinks are where the units' time goes.
   - Not built, in the order ROOT will meet them (a reading of the recon and of
-    this file, to be replaced by what the first ROOT wrapper shows): the
-    generated units in graph mode (default arguments, inline constructors and
-    methods, the ownership unit), same-named nested types and enums, a
+    this file, to be replaced by what the first ROOT wrapper shows):
+    same-named nested types and enums, a
     registry that vendors ROOT's whole tree (`lib/*.pcm`, rootmaps,
     `include/`, `etc/`), the size of the DWARF parse, and libCling running
     inside Julia.
@@ -4644,7 +4717,7 @@ DWARF-resolved destructors — **is** built.)
   - At a position an overload set tells apart by the vector's element type,
     a held object or a pointer matches both methods and is an ambiguity
     error, where before one of the two C++ functions was unreachable.
-  - A graph library and an ingested one have no step 4d. Not run: Windows
+  - An ingested library has no step 4d. Not run: Windows
     (the two functions' PE export), libc++ (the unit reads no layout, but
     only libstdc++ is measured), AArch64 beyond CI.
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
