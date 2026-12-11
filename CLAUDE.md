@@ -2234,8 +2234,9 @@ the test named when you touch the area.
   and needs none. (`test_nested_type_aliases.jl`, devtests
   `test_nested_type_aliases_live.jl`.)
 - **A bare name split by scope stays bound to what it named** (2026-12-10,
-  `_shared_name_aliases`, GeneratorCpp only; John was asked whether to keep
-  these and had not answered when this was built). Up to 4.6.x the types that
+  `_shared_name_aliases`, GeneratorCpp only; John's terms, 2026-12-10: a name
+  that worked keeps working, never a silent pick between two C++ things, the
+  scoped name always, the bare one only where unambiguous). Up to 4.6.x the types that
   shared a bare name were one type under it. The entry the old rule kept
   carries `legacy_name` (also where the bare name stays an entry of its own,
   and then no alias is made), and the wrapper binds and exports `const <bare>

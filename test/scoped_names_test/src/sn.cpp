@@ -7,6 +7,8 @@ Directory::Status Directory::status() const { return id > 0 ? kOpen : kClosed; }
 Pad::Context::Context(bool i) : fInteractive(i), saved(nullptr) {}
 bool Pad::Context::interactive() const { return fInteractive; }
 Pad::Pad() : n(0) {}
+Combo::Combo(int kk) : Pad(), Pad::Context(true), k(kk) {}
+Combo* combo_new(int k) { return new Combo(k); }
 Pad::Status Pad::status() const { return kHidden; }
 Directory::Context dir_context(Directory* d) { return Directory::Context(d); }
 Pad::Context pad_context(bool i) { return Pad::Context(i); }

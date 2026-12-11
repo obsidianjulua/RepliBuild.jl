@@ -5097,6 +5097,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     #     runtime. The same helper is correct for every dynamic type.
     # Transitive virtual bases (Diamond -> Left -> virtual VBase) compose:
     # static-adjust to the intermediate base, dynamic from there.
+    # Each upcast helper as (name, class key, base spelling), for the names the
+    # old rule gave them (`_legacy_derived_aliases`).
+    upcast_pairs = Tuple{String,String,String}[]
     let upcast_seen = Set{String}(), upcast_chunks = String[]
         # Walk a class's base DAG collecting every reachable upcast target:
         # (base_type, :static, accumulated_offset, 0) for non-virtual chains,
@@ -5166,6 +5169,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 fn = "$(d_name)_as_$(b_name)"
                 fn in upcast_seen && continue
                 push!(upcast_seen, fn)
+                push!(upcast_pairs, (fn, String(s_name), String(base_type)))
 
                 if kind == :static
                     push!(upcast_chunks, """
@@ -8025,13 +8029,17 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # where the old rule gave it to this one (`_shared_name_aliases`).
     _shared_aliases = _shared_name_aliases(dwarf_structs, _layout_names, _sanitize_cpp_type_name,
                                            union(_alias_taken, Set{String}(first.(_nested_aliases))))
+    # ...and what is named after such a type: its `Managed` type, its upcasts.
+    _derived_aliases = _legacy_derived_aliases(dwarf_structs, _sanitize_cpp_type_name, upcast_pairs,
+                                               union(_alias_taken, Set{String}(first.(_nested_aliases)),
+                                                     Set{String}(first.(_shared_aliases))))
     introspection = _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
                                   aliases = vcat(_nested_aliases, _shared_aliases),
                                   field_name = make_cpp_identifier,
                                   fields = _emitted_struct_fields(_structs)) *
                     _nested_type_alias_chunk(_nested_aliases) *
-                    _shared_name_alias_chunk(_shared_aliases)
+                    _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases))
 
     # Also derived from the FINAL text: the thunk-address slots the emitted call
     # sites read. Must stay below the dedup for the same reason the tier table
@@ -8156,7 +8164,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         append!(enum_exports, get(enum_member_names, enum_name, get(imported_enum_names, enum_name, String[])))
     end
     # ...and the names that types and their values had before a split by scope.
-    append!(enum_exports, first.(_shared_aliases), first.(legacy_enumerator_aliases))
+    append!(enum_exports, first.(_shared_aliases), first.(_derived_aliases), first.(legacy_enumerator_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

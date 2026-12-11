@@ -3808,7 +3808,9 @@ function _nested_type_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
         scopes = get(info, "scopes", nothing)
         scope = scopes isa AbstractVector ? (length(scopes) == 1 ? scopes[1] : nothing) : get(info, "scope", nothing)
         (scope isa AbstractString && !isempty(scope)) || continue
-        outer = get(dwarf_structs, _innermost_scope_component(scope), nothing)
+        # The enclosing record by its whole scope first: one the build split by
+        # scope is keyed so (`llama_model::impl` for `layer_dev`).
+        outer = get(dwarf_structs, scope, get(dwarf_structs, _innermost_scope_component(scope), nothing))
         (outer isa AbstractDict && get(outer, "kind", "struct") in ("struct", "class", "union")) || continue
         name = String(sanitize(key))
         name in emitted_names || continue
@@ -3877,6 +3879,60 @@ function _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
             continue
         end
         out[alias] = target
+    end
+    return [a => out[a] for a in sort!(collect(keys(out)))]
+end
+
+"""
+    _legacy_derived_aliases(dwarf_structs, sanitize, upcasts, bound) -> Vector{Pair{String,String}}
+
+`old name => name as bound` for what the generator names after a type, where
+the type is split by scope and so has a scoped Julia name now: the `Managed`
+type of the old pick (`ManagedWalker` is `Managedsn_Pad_Walker`), and each
+upcast helper whose class or base was spelled by the bare name
+(`ConeConstraint_as_Constraint` is `ConeConstraint_as_JPH_Constraint`; Jolt).
+An upcast's base was always spelled bare by the old rule, whichever definition
+it kept, and its offset is the inheritance edge's own, so the old helper did
+what the new one does. `upcasts` is `(name, class key, base spelling)` per
+helper emitted. Only names that are free (`bound`); a name two would claim is
+bound to neither.
+"""
+function _legacy_derived_aliases(dwarf_structs, sanitize, upcasts, bound)::Vector{Pair{String,String}}
+    jl(k) = replace(String(sanitize(String(k))), r"[^a-zA-Z0-9_]" => "_")
+    # The old name of a key: itself unless split; a split one's bare name if
+    # it was the old pick and the bare name is not an entry of its own.
+    function old_key(k; as_base::Bool = false)
+        info = get(dwarf_structs, k, nothing)
+        info isa AbstractDict || return String(k)
+        b = get(info, "bare_name", nothing)
+        b isa AbstractString || return String(k)
+        as_base && return String(b)
+        (haskey(info, "legacy_name") && !haskey(dwarf_structs, b)) ? String(b) : nothing
+    end
+    out = Dict{String,String}()
+    dropped = Set{String}()
+    taken = Set{String}(String.(bound))
+    function claim!(old, new)
+        (old == new || old in dropped || !_free_alias_name(old, taken)) && return
+        if haskey(out, old)
+            out[old] == new && return
+            delete!(out, old)
+            push!(dropped, old)
+            return
+        end
+        out[old] = new
+    end
+    for k in sort!(collect(String, keys(dwarf_structs)))
+        startswith(k, "__enum__") && continue
+        o = old_key(k)
+        (o === nothing || o == k) && continue
+        new = "Managed" * jl(k)
+        new in taken && claim!("Managed" * jl(o), new)
+    end
+    for (fn, d, b) in upcasts
+        od = old_key(d)
+        od === nothing && continue
+        claim!(jl(od) * "_as_" * jl(old_key(b; as_base = true)), String(fn))
     end
     return [a => out[a] for a in sort!(collect(keys(out)))]
 end

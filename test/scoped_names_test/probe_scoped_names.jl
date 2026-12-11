@@ -162,5 +162,10 @@ probe("old_names_name_what_they_named") do p
     check(p, "real_row(Row(Cell(…)))", M.sn_real_row(M.Row(M.Cell(1.5f0), Int32(2))), 5.0f0)
     check(p, "pad_context isa Context", M.sn_pad_context(false) isa M.Context, true)
     check(p, "struct_size", M.struct_size(:Context), 16)
+    # Named after a split type: the old pick's `Managed` type and an upcast.
+    check(p, "ManagedWalker", M.ManagedWalker === M.Managedsn_Pad_Walker, true)
+    check(p, "Combo_as_Context", M.Combo_as_Context === M.Combo_as_sn_Pad_Context, true)
+    c = M.sn_combo_new(3)
+    check(p, "through the upcast", M.sn_Pad_Context_interactive(M.Combo_as_Context(c)), true)
 end
 println("PROBE_DONE")

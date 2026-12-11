@@ -228,7 +228,16 @@ parse_units(units...; file_tables = Vector{Dict{Int,String}}()) =
         u4 = Any[base(:int2, "int", 4), ns("b", rec(:lb, "Local", 12, mem("q", :int2, 0)))]
         _, sd2, _, _, _ = parse_units(u3, u4)
         @test haskey(sd2, "a::Local") && haskey(sd2, "b::Local")
-        @test haskey(sd2, "Local") && !haskey(sd2["Local"], "bare_name")
+        # The local one takes no part in the split and does not take the bare
+        # name: it is `(local)::Local`, and `Local` stays the old pick's.
+        @test haskey(sd2, "(local)::Local") && sd2["(local)::Local"]["bare_name"] == "Local"
+        @test !haskey(sd2, "Local")
+        @test count(k -> get(sd2[k], "legacy_name", nothing) == "Local", ("a::Local", "b::Local", "(local)::Local")) == 1
+        # Not split, a local type keeps its name.
+        _, sd2b, _, _, _ = parse_units(Any[base(:int, "int", 4),
+                                           N("subprogram", :name => "g", :low_pc => "0x3000", :high_pc => "0x10";
+                                             kids = Any[rec(:lone, "Lone", 4, mem("v", :int, 0))])])
+        @test haskey(sd2b, "Lone")
 
         # The toolchain's types are not the library's to split.
         sys = Dict(1 => "/usr/include/c++/15/bits/stl_vector.h")
@@ -290,6 +299,31 @@ end
     @test ft["sn_Pad_Mode"] == ["kEdit", "sn_Pad_Mode_kNone"]
     @test _SN_W._legacy_enumerator_aliases([("sn_Pad_Mode", "Mode", ["kEdit", "kNone"], ft["sn_Pad_Mode"])],
                                            Set(["kNone", "kEdit", "sn_Pad_Mode_kNone"])) == ["Mode_kNone" => "sn_Pad_Mode_kNone"]
+    # What the generator names after a split type keeps its old name: the old
+    # pick's `Managed` type, and an upcast whose class or base was spelled bare.
+    sd3 = Dict{String,Any}(
+        "sn::Pad::Walker" => Dict{String,Any}("bare_name" => "Walker", "legacy_name" => "Walker"),
+        "sn::Directory::Walker" => Dict{String,Any}("bare_name" => "Walker"),
+        "JPH::Constraint" => Dict{String,Any}("bare_name" => "Constraint", "legacy_name" => "Constraint"),
+        "JPH::CharacterVirtual::Constraint" => Dict{String,Any}("bare_name" => "Constraint"),
+        "sn::Pad::Context" => Dict{String,Any}("bare_name" => "Context", "legacy_name" => "Context"),
+        "ConeConstraint" => Dict{String,Any}(), "Combo" => Dict{String,Any}())
+    ups = [("ConeConstraint_as_JPH_Constraint", "ConeConstraint", "JPH::Constraint"),
+           ("JPH_Constraint_as_NonCopyable", "JPH::Constraint", "NonCopyable"),           # the old pick's own
+           ("JPH_CharacterVirtual_Constraint_as_X", "JPH::CharacterVirtual::Constraint", "X"),   # not the old pick: none
+           ("Combo_as_sn_Pad_Context", "Combo", "sn::Pad::Context")]
+    da = _SN_W._legacy_derived_aliases(sd3, _SN_W._sanitize_cpp_type_name, ups,
+                                       Set(["Managedsn_Pad_Walker", "Managedsn_Directory_Walker", "ManagedJPH_Constraint"]))
+    @test da == ["Combo_as_Context" => "Combo_as_sn_Pad_Context",
+                 "ConeConstraint_as_Constraint" => "ConeConstraint_as_JPH_Constraint",
+                 "Constraint_as_NonCopyable" => "JPH_Constraint_as_NonCopyable",
+                 "ManagedConstraint" => "ManagedJPH_Constraint", "ManagedWalker" => "Managedsn_Pad_Walker"]
+    # A class nested in a split one keeps the name its functions carry.
+    sd4 = Dict{String,Any}("llama_model::impl" => Dict{String,Any}("kind" => "struct", "bare_name" => "impl"),
+                           "layer_dev" => Dict{String,Any}("kind" => "struct", "scopes" => ["llama_model::impl"]))
+    @test _SN_W._nested_type_aliases(sd4, Set(["layer_dev", "llama_model_impl"]), _SN_W._sanitize_cpp_type_name,
+                                     Set{String}()) == ["llama_model_impl_layer_dev" => "layer_dev"]
+
     # The old pick marked where the bare name stays its own entry gets no type alias.
     @test isempty(_SN_W._shared_name_aliases(sd2, Set(["ROOT_ELogLevel", "ELogLevel"]), _SN_W._sanitize_cpp_type_name,
                                              Set{String}()))

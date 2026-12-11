@@ -13211,10 +13211,15 @@ a fixed point: two `Outer`s that hold `a::Inner` and `b::Inner` are one shape
 until `Inner` is split, and then two. Otherwise the holder would be one entry
 whose kept member type is right for one of them only, and no trap would say so.
 
+A type whose scope chain the dump does not settle (a class local to a
+function) does not take part in deciding a split; where the name is split it
+is named `(local)::<name>`, since it has no name at global scope to keep, and
+the bare name stays the old pick's. Where the name is not split it keeps it.
+
 Left as they were, and still one entry marked `conflict` where the layouts
 disagree: two shapes in ONE scope (two `.c` files each with a `struct state`;
-two units' anonymous namespaces, both `(anonymous namespace)`), a type whose
-scope chain the dump does not settle (a class local to a function), and a type
+two units' anonymous namespaces, both `(anonymous namespace)`; local types of
+one split name, all `(local)`), and a type
 declared in a toolchain header (`toolchain`, the provenance gate's question):
 the toolchain's own nested helpers (`_Vector_impl`, `_Alloc_hider`) are set
 aside from the library's types, and the readers of a standard type's layout
@@ -13272,10 +13277,14 @@ function _scope_shared_names!(type_refs::AbstractDict; toolchain = _ -> false)::
             progressed = true
             names = Set{String}()
             for (off, sc) in groups[k]
-                (sc === nothing || isempty(sc)) && continue
+                sc == "" && continue
                 d = type_refs[off]
                 d["bare_name"] = k[2]
-                d["name"] = sc * "::" * k[2]
+                # A type of unknown scope is one local to a function: it has no
+                # name at global scope to keep, and the bare name stays the old
+                # pick's (Jolt's `Edge` in `MeshShape.cpp` beside
+                # `JPH::ConvexHullBuilder::Edge`).
+                d["name"] = (sc === nothing ? "(local)" : sc) * "::" * k[2]
                 push!(names, d["name"])
             end
             out[k] = sort!(collect(names))
@@ -13399,7 +13408,9 @@ function _legacy_picks(candidates::AbstractDict, shared::AbstractDict, fam::Abst
                         delete!(plain, "scope")
                         if key != bare
                             old = copy(def)
-                            old["scope"] = String(chop(key; tail = length(bare) + 2))
+                            sc = String(chop(key; tail = length(bare) + 2))
+                            # A local type had no scope to state.
+                            sc == "(local)" ? delete!(old, "scope") : (old["scope"] = sc)
                         end
                     end
                     t = _canonical_text(plain)

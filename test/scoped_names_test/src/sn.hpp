@@ -77,6 +77,14 @@ public:
     int n;
 };
 
+// Two bases, the second a split type: its upcast helper was `Combo_as_Context`.
+class Combo : public Pad, public Pad::Context {
+public:
+    explicit Combo(int k);
+    int k;
+};
+Combo* combo_new(int k);
+
 Directory::Context dir_context(Directory* d);      // each returned by value
 Pad::Context pad_context(bool interactive);
 int depth_of(const Directory::Context& c);          // and taken by reference
