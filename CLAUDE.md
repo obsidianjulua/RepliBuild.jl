@@ -30,8 +30,8 @@ instantiate` names, through plain `ccall`s and generated thunks
 (`String`, `Vec`, `Box`, records that hold them, `Result`), with trait
 objects, callbacks and statics; `wrap` compiles the thunks ahead of time,
 `discover` writes the project file for a folder with a `Cargo.toml`, and the
-doctor reports cargo and rustc. Measured on Linux x86-64, and on Linux
-AArch64 in CI only; Windows is not run. It wraps plain Rust, never `extern "C"`; design
+doctor reports cargo and rustc. Measured on Linux x86-64; Linux AArch64
+ran in CI only, until 2026-12-11, and is not run since; Windows is not run. It wraps plain Rust, never `extern "C"`; design
 and measurements are `docs/updates/RUST_FRONT_END.md`, the rules are under
 "Rust front end" below.
 
@@ -247,8 +247,7 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
   does not start is reported as `BuildBridge.SPAWN_FAILED`, never replaced.
 - **C++ / Tier 2 uses system LLVM+MLIR 22+** (23.1.3 under MSYS2 CLANG64 on the
   reference host, which is Windows; on Linux, CI's `tier2-linux.yml` runs devtests
-  against apt.llvm.org's LLVM/MLIR 22 and 23 on x86-64, and 23 on an
-  `ubuntu-24.04-arm` runner) for the dialect and the external
+  against apt.llvm.org's LLVM/MLIR 22 and 23 on x86-64) for the dialect and the external
   pipeline. The floor is one constant, `LLVMEnvironment.MIN_LLVM_VERSION`,
   which `build.sh` and the doctor read. It was 21 until 2026-12-04 (John:
   "Yes, raise to 22"): clang 21 writes no linkage name on a constructor's or
@@ -3210,8 +3209,13 @@ the test named when you touch the area.
   generator states a pass-by-reference record's slot (`sret:<bytes>`) and
   `buildCallShape` stamps the attribute on it and on its own sret slots,
   under AAPCS64 alone (x86-64 IR unchanged; `Ticket` came back as garbage). (`test_aapcs64_record_abi.jl`, devtests
-  `test_aapcs64_abi_spec.jl` against clang's aarch64 IR; live only on
-  tier2-linux's arm64 cell.)
+  `test_aapcs64_abi_spec.jl` against clang's aarch64 IR.) **Nothing runs on
+  AArch64 since 2026-12-11**: John took the three AArch64 cells out of CI
+  (`test.yml`'s two, `tier2-linux.yml`'s one) as compute not worth spending.
+  The two test files above still run on x86-64, through the `abi` argument
+  and the dialect's probe seam; the lowering on a real AArch64 machine, the
+  JIT fixes and the Rust front end there are unverified from that date. To
+  run them again, add `ubuntu-24.04-arm` back to both workflows' matrices.
 - **A 16-byte vector is (SSE, SSEUP) and merges like any class** (2026-11-16,
   the `:vec16` leaf). The classifier refused any record holding one as "one
   SSE register no call statement states", which is true of a vector alone.
@@ -4613,10 +4617,10 @@ DWARF-resolved destructors — **is** built.)
   wrapper; the same holds for C++ AOT thunks). Not checked, and not checkable from Julia: that a value
   borrowing from another does not outlive it, and that a value is dropped
   on the thread that made it (a finalizer runs where the collector does).
-  Linux x86-64 is measured on the dev box. Linux AArch64 runs only in CI
-  (tier2-linux's arm cell: the three live tests pass there, compiled and
-  JIT'd, since 2026-11-20), so an AArch64 failure is first seen on a pushed
-  branch. Windows is not run: CI's Windows cells run the pkg and unit suites
+  Linux x86-64 is measured on the dev box. Linux AArch64 ran only in CI
+  (tier2-linux's arm cell: the three live tests passed there, compiled and
+  JIT'd, from 2026-11-20 until the cell was removed on 2026-12-11) and is
+  not run now. Windows is not run: CI's Windows cells run the pkg and unit suites
   only.
 - **Handing the calling-convention rules to LLVM** (measured 2026-11-20
   against the LLVM 23.1.5 sources and `main`). LLVM's ABI library
@@ -4636,7 +4640,7 @@ DWARF-resolved destructors — **is** built.)
   has no such library; Tier 3 classifies in Julia with no libJLCS, so C
   would gain a dependency; Win64 has no upstream rules. Until then the oracle
   is the value. Add an AArch64 oracle when the dialect can build against an
-  LLVM with `createAArch64TargetInfo`: AArch64 is verified only in CI. To
+  LLVM with `createAArch64TargetInfo`: AArch64 was verified only in CI, and is not run since 2026-12-11. To
   re-measure: `llvm/lib/ABI/Targets/` and the header of
   `clang/lib/CIR/Dialect/Transforms/CallConvLoweringPass.cpp`.
 - Toolchain records by value that still trap (narrowed 2026-11-13; `tuple`,
@@ -4923,7 +4927,7 @@ DWARF-resolved destructors — **is** built.)
     error, where before one of the two C++ functions was unreachable.
   - An ingested library has no step 4d. Not run: Windows
     (the two functions' PE export), libc++ (the unit reads no layout, but
-    only libstdc++ is measured), AArch64 beyond CI.
+    only libstdc++ is measured), AArch64.
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
   callback's own call, then members, then "Finish text": views, a string
   with its own allocator, a `const std::string&` return, all built). A

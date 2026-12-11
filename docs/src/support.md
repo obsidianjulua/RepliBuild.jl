@@ -43,7 +43,7 @@ together.
 | Platform | Status |
 |:---------|:-------|
 | Linux, x86-64 | Supported. Every test runs on each pull request, with LLVM 22 and 23. |
-| Linux, AArch64 | Supported. Every test runs on each pull request, with LLVM 23. |
+| Linux, AArch64 | Supported, but no longer run in the tests (since December 2026). Its rules for passing structs are still checked on x86-64 against the compiler's AArch64 output. |
 | Windows, x86-64 with MSYS2 | Supported for C and C++. The tests that need no compiler run on each pull request. [Rust crates](rust.md) are not run on Windows yet. |
 | macOS | Not supported. `using RepliBuild` refuses to load. |
 | Windows on ARM, other architectures | Not supported. |

@@ -25,11 +25,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-24.04-arm is the AArch64 host: runtests there runs the
-        # Julia-side classifiers with `host_record_abi() == :aapcs64` and the
-        # load gate that admits Linux AArch64 (nothing else in this suite
-        # reads the architecture).
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        # No AArch64 host since 2026-12-11 (John's call: the compute was not
+        # worth it). The Julia-side AAPCS64 classifier is still exercised here
+        # through its `abi` argument; what no longer runs is
+        # `host_record_abi() == :aapcs64` and the load gate on a real AArch64
+        # machine. To bring it back, add `ubuntu-24.04-arm` to this list.
+        os: [ubuntu-latest, windows-latest]
         # Exact versions: the C bucket runs on each Julia's own libLLVM
         # (1.13 has LLVM 20, 1.14 has LLVM 23). 1.14 is its beta until it is
         # released; move this to the release then. Julia 1.12 (LLVM 18) ended
