@@ -3093,13 +3093,147 @@ template <class... A> struct instance {
 #define RB_INSTANCE __attribute__((used)) static const auto
 """
 
-"One entry's line in the unit: the function's address, held by a `used` constant."
-function _instance_line(k::Integer, entry::AbstractString, p)::String
-    target = if p.params === nothing
-        "&$(p.name)"
-    else
-        "replibuild_force::instance<$(p.params)>::$(p.isconst ? "mc" : "m")(&$(p.name))"
+"""
+The C++ a generated unit writes once one of its rows names its function
+through a call (`_pick_definition`): a row of the instantiate unit or of the
+forced unit whose overload set also holds a function template.
+"""
+const _OVERLOAD_PICK_PREAMBLE = raw"""
+// ── A plain overload beside a function template (see _pick_definition) ──────
+// `args<A...>::m(&f)` deduces the return type from the address of `f`'s
+// overload set, and C++ deduces nothing from a set that holds a function
+// template ([temp.deduct.call]): the row's own helper tries that first, then
+// `pick_exact`, whose parameter is the whole function type. Its return type
+// is the type of a call with arguments of exactly the parameter types, which
+// reaches the plain overload (a template instance can only tie with it, and a
+// tie goes to the function that is no template), and converting the address
+// to that type picks the function out of the set ([over.over]). A call drops
+// the `const` of a returned scalar, which the function's type keeps: the
+// second overload of each puts it back. Never called.
+namespace replibuild_force {
+template <class T> T&& pick_val();
+struct pick_never;
+struct pick_none {};
+template <class R> struct pick_cret { typedef const R type; };
+template <class R> struct pick_cret<const R> { typedef pick_never type; };
+template <class R> struct pick_cret<R&> { typedef pick_never type; };
+template <class R> struct pick_cret<R&&> { typedef pick_never type; };
+template <> struct pick_cret<void> { typedef pick_never type; };
+template <class R, class C, class... A> struct pick_exact {
+    typedef typename pick_cret<R>::type K;
+    static constexpr auto m(R (C::*f)(A...)) -> R (C::*)(A...) { return f; }
+    static constexpr auto m(K (C::*f)(A...)) -> K (C::*)(A...) { return f; }
+    static constexpr auto m(R (*f)(A...)) -> R (*)(A...) { return f; }
+    static constexpr auto m(K (*f)(A...)) -> K (*)(A...) { return f; }
+    static constexpr auto mc(R (C::*f)(A...) const) -> R (C::*)(A...) const { return f; }
+    static constexpr auto mc(K (C::*f)(A...) const) -> K (C::*)(A...) const { return f; }
+};
+}  // namespace replibuild_force
+#define RB_PICK_RETURNS(...) -> decltype(__VA_ARGS__) { return __VA_ARGS__; }
+"""
+
+"A name written inside `namespace replibuild_force`, qualified from the global namespace so no helper there hides it."
+_global_name(name::AbstractString) = startswith(name, "::") ? String(name) : "::" * String(name)
+
+"""
+    _split_qualified(name) -> (scope, last)
+
+A qualified function name cut where its last component starts: at
+`::operator` (whose token may hold `<` or `::`-free punctuation), else at the
+last `::` outside template arguments and parentheses. `scope` is `nothing`
+for a name with none.
+"""
+function _split_qualified(name::AbstractString)
+    s = String(name)
+    depth = 0
+    cut = 0                      # index of the first ':' of the last depth-0 `::`
+    i = firstindex(s)
+    while i <= lastindex(s)
+        c = s[i]
+        if depth == 0 && (i == firstindex(s) || s[prevind(s, i)] == ':') &&
+           occursin(r"^operator\b", SubString(s, i))
+            break
+        elseif c in ('<', '(', '[')
+            depth += 1
+        elseif c in ('>', ')', ']')
+            depth = max(depth - 1, 0)
+        elseif c == ':' && depth == 0 && i < lastindex(s) && s[nextind(s, i)] == ':'
+            cut = i
+            i = nextind(s, i)
+        end
+        i = nextind(s, i)
     end
+    cut == 0 && return (nothing, s)
+    return (String(s[1:prevind(s, cut)]), String(s[nextind(s, cut, 2):end]))
+end
+
+"""
+    _pick_definition(fn, helper, sel, name; scope, kind) -> String
+
+The function template `replibuild_force::<fn>` a row's constant calls with
+the row's parameter types (`fn<A...>(0)`) when the address of `name`'s
+overload set deduces no return type, because the set holds a function
+template (`_OVERLOAD_PICK_PREAMBLE`). Its first overload is the row as it
+was (`helper<A...>::sel(&name)`), and wins wherever that compiles: a row
+that compiles without this names the same function with it. Its second names
+the function through a call with arguments of exactly `A...`: on an object of
+`scope` (`kind = :member`; `const` for `sel == "mc"`; a static member is
+called the same way), or on no object (`kind = :free`). One line.
+"""
+function _pick_definition(fn::AbstractString, helper::AbstractString, sel::AbstractString,
+                          name::AbstractString; scope::Union{Nothing,AbstractString}, kind::Symbol)::String
+    q = _global_name(name)
+    a = "$helper<Z...>::$sel(&$q)"
+    b = if kind === :member
+        (cls, last) = (_global_name(scope), _split_qualified(name)[2])
+        obj = (sel == "mc" ? "const " : "") * cls * "&"
+        "pick_exact<decltype(pick_val< $obj>().$last(pick_val<Z>()...)), $cls, Z...>::$sel(&$q)"
+    else
+        "pick_exact<decltype($q(pick_val<Z>()...)), pick_none, Z...>::m(&$q)"
+    end
+    return "namespace replibuild_force { template <class... Z> constexpr auto $fn(int) RB_PICK_RETURNS($a) " *
+           "template <class... Z> constexpr auto $fn(long) RB_PICK_RETURNS($b) }"
+end
+
+"Did taking a row's address fail because no return type could be deduced (the overload set holds a function template)?"
+_address_deduction_failed(why::AbstractString) = occursin(r"no matching function for call to '(m|mc)'", why)
+
+"""
+    _pick_notes(output, path) -> Dict{Int,String}
+
+For each row of the unit at `path` written by `_pick_definition`, why its
+function could not be named through a call, from the reason the compiler
+gave for setting aside the helper's second overload (`substitution failure
+[with …]: <reason>`; the rightmost candidate on the line). Said for a
+reader: a conversion that found no function of the stated type means the
+call reached a function of another type (a `const` member where the entry
+has none, a template instance taking other parameters).
+"""
+function _pick_notes(output::AbstractString, path::AbstractString)::Dict{Int,String}
+    best = Dict{Int,Tuple{Int,String}}()
+    unit = basename(path)
+    for line in split(output, '\n')
+        m = match(r"^(.*?):(\d+):(\d+): note: candidate template ignored: substitution failure(?: \[with [^\]]*\])?: (.*)$", line)
+        m === nothing && continue
+        basename(String(m.captures[1])) == unit || continue
+        (ln, col) = (parse(Int, m.captures[2]), parse(Int, m.captures[3]))
+        (haskey(best, ln) && best[ln][1] >= col) && continue
+        best[ln] = (col, String(strip(m.captures[4])))
+    end
+    return Dict{Int,String}(ln => (_address_deduction_failed(why) ?
+                                   "it reaches a function of another type" : why)
+                            for (ln, (_, why)) in best)
+end
+
+"One entry's line in the unit: the function's address, held by a `used` constant. `pick` (`:member` or `:free`) names it through a call (`_pick_definition`)."
+function _instance_line(k::Integer, entry::AbstractString, p; pick::Union{Nothing,Symbol} = nothing)::String
+    sel = p.isconst ? "mc" : "m"
+    if p.params !== nothing && pick !== nothing
+        fn = "pick_instance_$(k)"
+        def = _pick_definition(fn, "instance", sel, p.name; scope = _split_qualified(p.name)[1], kind = pick)
+        return "$def RB_INSTANCE replibuild_instance_$(k) = replibuild_force::$fn<$(p.params)>(0);   // $(entry)"
+    end
+    target = p.params === nothing ? "&$(p.name)" : "replibuild_force::instance<$(p.params)>::$sel(&$(p.name))"
     return "RB_INSTANCE replibuild_instance_$(k) = $(target);   // $(entry)"
 end
 
@@ -3110,8 +3244,11 @@ The unit: one `#include` per header (a name in `<…>` or quotes as is,
 anything else quoted), the preamble, and one line per `(entry, parsed)` pair,
 numbered from 0 in order. Every row is exactly one line, which is how a
 compiler diagnostic is traced back to its entry (`_instance_row_of_line`).
+`picks` maps a row (0-based) to how its function is named through a call
+(`_instance_line`); with one, the preamble of those rows follows the unit's.
 """
-function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector)::String
+function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector;
+                                picks::AbstractDict = Dict{Int,Symbol}())::String
     io = IOBuffer()
     println(io, "// Auto-generated by RepliBuild: the functions [types] instantiate names, each emitted with its definition")
     for h in headers
@@ -3121,8 +3258,12 @@ function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector
     println(io)
     print(io, _INSTANTIATE_PREAMBLE)
     println(io)
+    if !isempty(picks)
+        print(io, _OVERLOAD_PICK_PREAMBLE)
+        println(io)
+    end
     for (k, (entry, p)) in enumerate(entries)
-        println(io, _instance_line(k - 1, entry, p))
+        println(io, _instance_line(k - 1, entry, p; pick = get(picks, k - 1, nothing)))
     end
     return String(take!(io))
 end
@@ -3131,10 +3272,57 @@ end
 function _instance_row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_INSTANCE replibuild_instance_(\d+) = ", line)
+        # A row named through a call starts with its helper's definition.
+        m = match(r"^(?:namespace replibuild_force \{ .*? \} )?RB_INSTANCE replibuild_instance_(\d+) = ", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
+end
+
+"""
+    _instance_kinds(config, cache_dir, headers, rows) -> Dict{Int,Symbol}
+
+For each row (0-based => parsed entry) to be named through a call
+(`_pick_definition`), whether its function is called on an object
+(`:member`: the scope of its name is a type, a class or a typedef of one) or
+on none (`:free`: a namespace, or no scope). Asked of the compiler, one line
+per row (`typedef <scope> …;`), since `ns::f` and `C::f` are spelled alike.
+A `const` entry is a member.
+"""
+function _instance_kinds(config::RepliBuildConfig, cache_dir::AbstractString, headers::AbstractVector,
+                         rows::AbstractDict)::Dict{Int,Symbol}
+    kinds = Dict{Int,Symbol}()
+    asked = Dict{Int,String}()
+    for (r, p) in rows
+        scope = _split_qualified(p.name)[1]
+        if p.isconst
+            kinds[r] = :member
+        elseif scope === nothing
+            kinds[r] = :free
+        else
+            asked[r] = scope
+        end
+    end
+    isempty(asked) && return kinds
+    io = IOBuffer()
+    for h in headers
+        hs = String(h)
+        println(io, (startswith(hs, "<") || startswith(hs, "\"")) ? "#include $hs" : "#include \"$hs\"")
+    end
+    line_of = Dict{Int,Int}()
+    n = length(headers)
+    for (k, r) in enumerate(sort!(collect(keys(asked))))
+        println(io, "typedef $(asked[r]) replibuild_kind_$(r);")
+        line_of[r] = n + k
+    end
+    path = joinpath(cache_dir, "replibuild_instantiate_kinds.cpp")
+    (ok, out) = _unit_probe(config, path, String(take!(io)))
+    rm(path; force = true)
+    bad = ok ? Dict{Int,String}() : _unit_bad_lines(out, path)
+    for (r, line) in line_of
+        kinds[r] = haskey(bad, line) ? :free : :member
+    end
+    return kinds
 end
 
 """
@@ -3163,22 +3351,29 @@ function _instance_symbols(ir_path::AbstractString)::Dict{Int,Vector{String}}
 end
 
 """
-    _instance_row_error(entry, p, err) -> String
+    _instance_row_error(entry, p, err; note = nothing) -> String
 
 What to tell the recipe's author about an entry the compiler refused, from
 its error (`err`): what is wrong and, where it is the usual case, what to
-add.
+add. For a row named through a call (`_pick_definition`), `note` is why that
+call did not compile (`_pick_notes`).
 """
-function _instance_row_error(entry::AbstractString, p, err::AbstractString)::String
+function _instance_row_error(entry::AbstractString, p, err::AbstractString;
+                             note::Union{Nothing,AbstractString} = nothing)::String
     e = String(err)
-    if occursin("<overloaded function type>", e) || occursin("is ambiguous", e) ||
-       occursin("address of overloaded function", e)
+    picked = occursin(r"no matching function for call to 'pick_instance_\d+'", e)
+    if !picked && (occursin("<overloaded function type>", e) || occursin("is ambiguous", e) ||
+                   occursin("address of overloaded function", e))
         return p.params === nothing ?
             "names more than one overload: add the parameter list of the one meant, as C++ declares it " *
             "(`$(p.name)(…)`, with `const` after it for a const member function)" :
             "more than one overload takes exactly ($(p.params))$(p.isconst ? " const" : ""): spell the template arguments out"
-    elseif p.params !== nothing && occursin(r"no matching function for call to '(m|mc)'", e)
+    elseif p.params !== nothing && (picked || occursin(r"no matching function for call to '(m|mc)'", e))
+        # A named function of the set takes exactly these parameters when a
+        # call with arguments of exactly their types reaches it: the note
+        # says why that call did not compile.
         return "no overload of `$(p.name)` takes exactly ($(p.params))$(p.isconst ? " const" : "")" *
+               (picked && note !== nothing ? " (a call with arguments of exactly those types: $(note))" : "") *
                (p.isconst ? "" : "; a const member function is written with `const` after its parameter list") *
                ", and the parameter types are spelled as declared (`const double&`, not `double`)"
     elseif occursin("constructor name", e) || occursin("address of a constructor", e)
@@ -3258,18 +3453,43 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
               (isempty(hbad) ? " together: $(first_error(inc_out))" : ":\n" * join(hbad, "\n")))
     end
 
-    text = _instantiate_unit_text(headers, parsed)
-    (ok, out) = _unit_probe(config, probe, text)
-    if !ok
+    function traced(out, text)
         rows = _instance_row_of_line(text)
         named = Dict{Int,String}()
+        notes = Dict{Int,String}()
         for (line, why) in _unit_bad_lines(out, probe)
             r = get(rows, line, nothing)
             r === nothing || get!(named, r, why)
         end
+        for (line, why) in _pick_notes(out, probe)
+            r = get(rows, line, nothing)
+            r === nothing || (notes[r] = why)
+        end
+        return (named, notes)
+    end
+    # A row whose address deduces no return type, because its overload set
+    # also holds a function template, is named again through a call
+    # (`_pick_definition`): on an object where the name's scope is a type,
+    # else as a free function (`_instance_kinds`). A row that compiled as
+    # first written is written the same way.
+    picks = Dict{Int,Symbol}()
+    text = _instantiate_unit_text(headers, parsed)
+    (ok, out) = _unit_probe(config, probe, text)
+    if !ok
+        (named, _) = traced(out, text)
+        retry = Int[r for (r, why) in named if parsed[r + 1][2].params !== nothing && _address_deduction_failed(why)]
+        if !isempty(retry)
+            merge!(picks, _instance_kinds(config, cache_dir, headers, Dict(r => parsed[r + 1][2] for r in retry)))
+            text = _instantiate_unit_text(headers, parsed; picks = picks)
+            (ok, out) = _unit_probe(config, probe, text)
+        end
+    end
+    if !ok
+        (named, notes) = traced(out, text)
         cleanup()
         isempty(named) && error("[types] instantiate: the generated unit does not compile: $(first_error(out))")
-        fail(String["  $(parsed[r + 1][1]): $(_instance_row_error(parsed[r + 1][1], parsed[r + 1][2], named[r]))"
+        fail(String["  $(parsed[r + 1][1]): $(_instance_row_error(parsed[r + 1][1], parsed[r + 1][2], named[r];
+                                                                  note = get(notes, r, nothing)))"
                     for r in sort!(collect(keys(named)))])
     end
 
@@ -4607,12 +4827,39 @@ template <class... A> struct args {
 #define RB_FORCE_MEMBER __attribute__((used)) static const auto
 """
 
-"One forced member function's line in the unit: its address, held by a `used` constant."
+"""
+One forced member function's line in the unit: its address, held by a `used`
+constant. A row marked `by_call` (its overload set holds a function
+template, so the address deduces no return type) names the member through a
+call (`_pick_definition`).
+"""
 function _inline_method_line(i::Integer, f::AbstractDict)::String
     params = join(String[String(p) for p in f["parameters"]], ", ")
     sel = get(f, "const", false) == true ? "mc" : "m"
+    if get(f, "by_call", false) == true
+        fn = "pick_member_$(i)"
+        def = _pick_definition(fn, "args", sel, "$(f["type"])::$(f["name"])"; scope = String(f["type"]), kind = :member)
+        return "$def RB_FORCE_MEMBER replibuild_member_$(i) = replibuild_force::$fn<$params>(0);   // $(f["symbol"])"
+    end
     return "RB_FORCE_MEMBER replibuild_member_$(i) = replibuild_force::args<$params>::$sel(" *
            "&$(f["type"])::$(f["name"]));   // $(f["symbol"])"
+end
+
+"""
+    _method_skip_reason(f, why, note) -> String
+
+Why a forced member's row did not compile, for `inline_methods.skipped`. A
+row named through a call that still did not compile (`by_call`) is a member
+no address of the stated type names: `note` is why the call did not compile
+(`_pick_notes`).
+"""
+function _method_skip_reason(f::AbstractDict, why::AbstractString, note::Union{Nothing,AbstractString})::String
+    (get(f, "by_call", false) == true && occursin(r"no matching function for call to 'pick_member_\d+'", why)) ||
+        return "does not compile: $why"
+    params = join(String[String(p) for p in f["parameters"]], ", ")
+    return "no overload of `$(f["type"])::$(f["name"])` that takes exactly ($params)" *
+           (get(f, "const", false) == true ? " const" : "") * " can be named by its address" *
+           (note === nothing ? "" : " (a call with arguments of exactly those types: $note)")
 end
 
 "The C++ preamble of the inline-constructor unit: the guarded placement-new helper."
@@ -4680,6 +4927,10 @@ function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
         println(io)
         print(io, _INLINE_METHOD_PREAMBLE)
         println(io)
+        if any(f -> get(f, "by_call", false) == true, methods)
+            print(io, _OVERLOAD_PICK_PREAMBLE)
+            println(io)
+        end
         for (i, f) in enumerate(methods)
             println(io, _inline_method_line(i - 1, f))
         end
@@ -4838,7 +5089,9 @@ function _unit_row_of_line(text::AbstractString)
     for (i, line) in enumerate(split(text, '\n'))
         if startswith(line, "template void replibuild_force::ctor<")
             rows[i] = (:ctor, nc += 1)
-        elseif startswith(line, "RB_FORCE_MEMBER replibuild_member_")
+        elseif startswith(line, "RB_FORCE_MEMBER replibuild_member_") ||
+               (startswith(line, "namespace replibuild_force { ") && occursin(" RB_FORCE_MEMBER replibuild_member_", line))
+            # The second form: a member named through a call, its helper first.
             rows[i] = (:method, nm += 1)
         elseif startswith(line, "namespace replibuild_default { ")
             rows[i] = (:default, nd += 1)
@@ -5495,8 +5748,23 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             foreach(k -> push!(dels_bad, dl[k]), bad_del)
         end
         if !(isempty(bad_ctor) && isempty(bad_method))
+            # A member whose address deduces no return type, because its
+            # overload set also holds a function template, is named through
+            # a call next round (`_inline_method_line`), not skipped.
+            for (k, why) in collect(bad_method)
+                f = mforced[k]
+                (get(f, "by_call", false) != true && _address_deduction_failed(why)) || continue
+                f["by_call"] = true
+                delete!(bad_method, k)
+            end
+            mnotes = Dict{Int,String}()
+            for (line, note) in _pick_notes(out, probe)
+                r = get(rows, line, nothing)
+                (r !== nothing && r[1] === :method) && (mnotes[r[2]] = note)
+            end
             forced = drop!(forced, skipped, (k, _) -> haskey(bad_ctor, k) ? "does not compile: $(bad_ctor[k])" : nothing)
-            mforced = drop!(mforced, mskipped, (k, _) -> haskey(bad_method, k) ? "does not compile: $(bad_method[k])" : nothing)
+            mforced = drop!(mforced, mskipped, (k, f) -> haskey(bad_method, k) ?
+                                                         _method_skip_reason(f, bad_method[k], get(mnotes, k, nothing)) : nothing)
         elseif !(isempty(bad_default) && isempty(bad_heap) && isempty(bad_del))
             # Only default-argument, heap or delete rows were named this round.
         elseif stage == 0
@@ -5515,7 +5783,12 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         elseif stage == 1
             stage = 2
             bm = alone(mforced, false)
-            mforced = drop!(mforced, mskipped, (k, _) -> bm[k] === nothing ? nothing : "does not compile: $(bm[k])")
+            for (k, v) in enumerate(bm)
+                (v !== nothing && get(mforced[k], "by_call", false) != true && _address_deduction_failed(v)) || continue
+                mforced[k]["by_call"] = true            # named through a call next round, as above
+                bm[k] = nothing
+            end
+            mforced = drop!(mforced, mskipped, (k, f) -> bm[k] === nothing ? nothing : _method_skip_reason(f, bm[k], nothing))
         else
             lines = split(out, '\n')
             k = findfirst(l -> occursin("error", l), lines)

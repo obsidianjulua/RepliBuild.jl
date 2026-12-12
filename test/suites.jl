@@ -338,6 +338,8 @@ const TESTS = TestFile[
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_arg_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["instantiate_test"]),
+    # A plain overload beside a function template, in the forced unit and in [types] instantiate.
+    T("test_overload_template_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["overload_template_test"]),
     T("test_header_sources_live.jl", :dev, [:build, :c, :cpp], locks = ["header_sources_test"]),
     T("test_sret_in_caller_buffer.jl", :dev, [:dialect, :cpp], locks = ["sret_inplace_test"]),
     T("test_single_load_live.jl", :dev, [:build, :cpp], locks = ["single_load_test"]),

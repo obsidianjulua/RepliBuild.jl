@@ -1216,8 +1216,25 @@ the test named when you touch the area.
     silently; the rest are named in `inline_methods` and the wrap report.
   - Metadata without `methods` rows plans nothing: a package gets its inline
     methods on a rebuild, not a re-wrap.
+  - **A member beside a function template of its name is named through a
+    call** (2026-12-12, `_pick_definition`). C++ deduces nothing from the
+    address of an overload set that holds a function template, so
+    `args<A...>::m(&C::f)` fails for the plain member too ("no matching
+    function for call to 'm'"; eight of the Hub's C++ libraries). Such a
+    row is marked `by_call` and written again: a helper whose first overload
+    is the row as it was and whose second converts the address to `R
+    (C::*)(A...)`, `R` the type of a call with arguments of exactly `A...`
+    (a template instance can only tie with the plain member, and a tie goes
+    to the plain one; a call where it would reach another function finds no
+    function of that type and the row fails). Only rows that failed so are
+    rewritten, and the helpers go only into a unit with such a row, so
+    every other unit is byte for byte as before. The default-argument rows'
+    `nonstatic`/`plainfn` deduce the same way and are not changed.
+  - A skipped row's reason says what is true (`_method_skip_reason`): never
+    a helper's name the reader cannot know.
 
-  (`test_inline_methods.jl`, devtests `test_inline_methods_live.jl`.)
+  (`test_inline_methods.jl`, devtests `test_inline_methods_live.jl`,
+  `test_overload_template_live.jl`.)
 - **The forced unit includes headers, and a header can define things**
   (2026-11-21). An implementation header defines functions or variables with
   external linkage and is meant for ONE translation unit: fmt's
@@ -1408,7 +1425,15 @@ the test named when you touch the area.
   them the same way. Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
-  (`test_instantiate.jl`, devtests `test_instantiate_live.jl`.)
+  An entry whose overload set also holds a function template is named
+  through a call, as a forced member is (the rule on inline member
+  functions): the unit is compiled as written, the rows that failed to
+  deduce a return type are written again, and whether each is called on an
+  object is the compiler's answer (`_instance_kinds`: `ns::f` and `C::f`
+  are spelled alike). This also takes a function template's arguments that
+  C++ deduces from the parameter list (`ns::twice(double)`).
+  (`test_instantiate.jl`, devtests `test_instantiate_live.jl`,
+  `test_overload_template_live.jl`.)
 - **A graph library gets the units a single library gets, from the same
   function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
   forced unit), 4d (ownership) and 4c (thread-local accessors), each planned

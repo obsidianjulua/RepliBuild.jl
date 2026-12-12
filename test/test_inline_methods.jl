@@ -228,6 +228,55 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test isempty(_IM._unit_bad_lines("/src/lib/include/lib.h:12:20: error: x\n", "/p/unit.cpp"))
     end
 
+    # A member whose overload set also holds a member function template: the
+    # address of the set deduces no return type ("no matching function for
+    # call to 'm'"), so the build marks the row `by_call` and writes it again
+    # through a call with arguments of exactly its parameter types.
+    @testset "a member beside a member template: named through a call, still one row per line" begin
+        rows = Dict{String,Any}[Dict{String,Any}(f) for f in plan["forced"]]
+        rows[1]["by_call"] = true
+        rows[2]["by_call"] = true
+        t2 = _IM._inline_ctor_unit_text(hdr, [ctor], rows)
+        @test occursin("template <class R, class C, class... A> struct pick_exact {", t2)
+        # The pick helpers follow the member preamble, before any row.
+        @test findfirst("struct args {", t2).start < findfirst("struct pick_exact {", t2).start <
+              findfirst("replibuild_member_0", t2).start
+        r1 = rows[1]
+        sel = get(r1, "const", false) == true ? "mc" : "m"
+        params = join(String.(r1["parameters"]), ", ")
+        obj = (sel == "mc" ? "const " : "") * "::$(r1["type"])&"
+        @test occursin("\nnamespace replibuild_force { template <class... Z> constexpr auto pick_member_0(int) " *
+                       "RB_PICK_RETURNS(args<Z...>::$sel(&::$(r1["type"])::$(r1["name"]))) template <class... Z> constexpr " *
+                       "auto pick_member_0(long) RB_PICK_RETURNS(pick_exact<decltype(pick_val< $obj>().$(r1["name"])(" *
+                       "pick_val<Z>()...)), ::$(r1["type"]), Z...>::$sel(&::$(r1["type"])::$(r1["name"]))) } " *
+                       "RB_FORCE_MEMBER replibuild_member_0 = replibuild_force::pick_member_0<$params>(0);   // $(r1["symbol"])\n", t2)
+        # The other rows are written as they were.
+        @test occursin("\nRB_FORCE_MEMBER replibuild_member_2 = replibuild_force::args<", t2)
+        @test count("RB_FORCE_MEMBER replibuild_member_", t2) == length(rows)
+        # Traced by line like any row, in the same order.
+        traced = _IM._unit_row_of_line(t2)
+        lines = split(t2, '\n')
+        @test sort([v[2] for v in values(traced) if v[1] === :method]) == collect(1:length(rows))
+        for (ln, (kind, k)) in traced
+            kind === :method && @test endswith(lines[ln], "// $(rows[k]["symbol"])")
+        end
+        # Without a row so marked, none of it: the unit as it was.
+        @test !occursin("pick_exact", text) && !occursin("RB_PICK_RETURNS", text)
+
+        # A row that still does not compile says what is true.
+        f = Dict{String,Any}("type" => "ft::Logger", "name" => "put", "parameters" => ["int"], "by_call" => true)
+        @test _IM._method_skip_reason(f, "no matching function for call to 'pick_member_3'", "it reaches a function of another type") ==
+              "no overload of `ft::Logger::put` that takes exactly (int) can be named by its address " *
+              "(a call with arguments of exactly those types: it reaches a function of another type)"
+        fc = merge(f, Dict{String,Any}("const" => true))
+        @test _IM._method_skip_reason(fc, "no matching function for call to 'pick_member_3'", nothing) ==
+              "no overload of `ft::Logger::put` that takes exactly (int) const can be named by its address"
+        # Any other error, and any row not named through a call, as before.
+        @test _IM._method_skip_reason(f, "no member named 'q'", nothing) == "does not compile: no member named 'q'"
+        @test _IM._method_skip_reason(Dict{String,Any}(), "no matching function for call to 'm'", nothing) ==
+              "does not compile: no matching function for call to 'm'"
+    end
+
     @testset "the unit's IR says which members have a body" begin
         mktempdir() do dir
             ll = joinpath(dir, "unit.ll")
@@ -292,7 +341,12 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         hplan = Dict{String,Any}("forced" => Any[], "skipped" => Any[
             Dict{String,Any}("class" => "Wrapper", "symbol" => "w",
                              "reason" => "its header does not compile on its own (wrap_begin.h: x.h:4:1: error: expected '}')"),
-            Dict{String,Any}("class" => "Odd", "symbol" => "o", "reason" => "does not compile: no member named 'q'")])
+            Dict{String,Any}("class" => "Odd", "symbol" => "o", "reason" => "does not compile: no member named 'q'"),
+            Dict{String,Any}("class" => "Log", "symbol" => "l1", "reason" =>
+                "no overload of `ft::Log::put` that takes exactly (int) can be named by its address"),
+            Dict{String,Any}("class" => "Log2", "symbol" => "l2", "reason" =>
+                "no overload of `ft::Log2::put` that takes exactly (long) const can be named by its address " *
+                "(a call with arguments of exactly those types: it reaches a function of another type)")])
         hout = mktemp() do path, io
             redirect_stdout(io) do
                 RepliBuild.Wrapper._report_inline_constructors(hplan)
@@ -303,5 +357,8 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test occursin("left undefined, its header does not compile on its own (a fragment", hout)
         @test occursin(r"its header does not compile on its own[^\n]*: Wrapper\n", hout)
         @test occursin(r"does not compile in the unit[^\n]*: Odd\n", hout)
+        # Members no address of their stated type names: one group.
+        @test occursin("wrap: 2 class(es) with an inline constructor left undefined, no overload of the stated " *
+                       "parameters can be named by its address (each member and why is in the metadata's inline_methods): Log, Log2\n", hout)
     end
 end
