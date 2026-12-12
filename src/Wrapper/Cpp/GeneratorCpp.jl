@@ -2670,7 +2670,22 @@ function _idiomatic_early_type(cls_nm::AbstractString, deleter_doc::AbstractStri
     """
 end
 
+# Every name the generator derives reads one plan of its functions'
+# (`with_function_names`, `_function_name_plan`).
 function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::String,
+                                      metadata, module_name::String,
+                                      registry::TypeRegistry, generate_docs::Bool,
+                                      thunks_lib_path::String="";
+                                      aot_stage::Union{Nothing,Function}=nothing,
+                                      emitted_facts::Union{Nothing,AbstractDict}=nothing)
+    return with_function_names(get(metadata, "functions", Any[])) do
+        _generate_introspective_module_cpp(config, lib_path, metadata, module_name, registry,
+                                           generate_docs, thunks_lib_path;
+                                           aot_stage = aot_stage, emitted_facts = emitted_facts)
+    end
+end
+
+function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
                                       thunks_lib_path::String="";
@@ -5592,7 +5607,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
                 # Proxy method name: just the method name part (multi-dispatch via
                 # Julia types). Not a binding of the symbol, so no rename applies.
-                proxy_nm = _julia_function_name(meth_name; rename = false)
+                # Its underscores are kept where the raw wrapper's are
+                # (`_function_name_plan`): `flush` and `flush_` stay two proxies.
+                proxy_nm = _julia_function_name(meth_name; rename = false,
+                                                keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
 
                 # Build parameter list, skipping the implicit 'this' pointer
                 meth_params = get(meth, "parameters", Any[])

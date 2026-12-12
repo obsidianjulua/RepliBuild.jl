@@ -2246,6 +2246,22 @@ the test named when you touch the area.
   with `rename = false`). `_check_renames` then refuses an unmatched key and
   a chosen name another function derives or the wrapper binds otherwise. The
   old name is bound nowhere. (`test_function_name_derivation.jl`.)
+- **Two C++ names never share a Julia name because the curated pass dropped
+  underscores** (2026-12-12, `_function_name_plan`). The pass collapses `__`
+  and strips a trailing `_`, so spdlog's `logger::flush()` and its helper
+  `flush_()` were one name and the dedup kept the helper. Each generator
+  entry point runs inside `with_function_names`: functions are grouped by
+  curated name, and where keeping each C++ spelling's own underscores
+  (`_kept_spelling`, class and member spelled apart) tells a group apart, the
+  one it spells exactly keeps the name and the others take the kept spelling
+  (`logger_flush_`, `os__thread_id`). A function with no such sibling is
+  named byte for byte as before. A `[wrap.rename]` key on the old shared
+  name still matches both. What still comes out as one name and one
+  signature from two C++ names (`ns::f` and a global `ns_f`) is bound by
+  neither (`_refuse_shared_names!`, a `wrap:` line), unless a rename chose
+  it. A new caller of the derivation passes the symbol, or the proxy's
+  `keep_underscores`, or it names the function the old way.
+  (`test_underscore_names.jl`, devtests `test_underscore_names_live.jl`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is

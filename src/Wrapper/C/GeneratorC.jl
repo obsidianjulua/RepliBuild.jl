@@ -1101,7 +1101,22 @@ function _struct_has_float_member(struct_name::String, dwarf_structs, seen::Set{
     return false
 end
 
+# Every name the generator derives reads one plan of its functions'
+# (`with_function_names`, `_function_name_plan`).
 function generate_introspective_module_c(config::RepliBuildConfig, lib_path::String,
+                                      metadata, module_name::String,
+                                      registry::TypeRegistry, generate_docs::Bool,
+                                      thunks_lib_path::String="";
+                                      abi::Symbol = _c_record_abi(),
+                                      emitted_facts::Union{Nothing,AbstractDict}=nothing)
+    return with_function_names(get(metadata, "functions", Any[])) do
+        _generate_introspective_module_c(config, lib_path, metadata, module_name, registry,
+                                         generate_docs, thunks_lib_path;
+                                         abi = abi, emitted_facts = emitted_facts)
+    end
+end
+
+function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
                                       thunks_lib_path::String="";
