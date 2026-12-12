@@ -4306,10 +4306,23 @@ end
 # row tracing drops; where it compiles, clang has filled the defaults in and
 # the function is the short call's entry point.
 #
-# The arguments have exactly F's parameter types, so overload resolution takes
-# F or is ambiguous (an error, the row is dropped): F is an identity match on
-# every argument and nothing can beat it. A prefix another member of the class
-# declares in full is not generated at all; that call is that member's.
+# That a row compiles does not say the call is F's. The arguments have exactly
+# F's parameter types, but F with fewer arguments than it has parameters
+# without defaults is not viable, and another overload the shorter call
+# reaches through an implicit conversion then takes it: Imath's
+# `half(FromBitsTag, unsigned short)` less one compiled as `half(float)` (an
+# enum converts to float), tinygltf's `Value(const unsigned char*, size_t)`
+# less one as `Value(bool)` (2026-12-11). So a row is kept only when the
+# compiler's own IR of the unit shows the call naming F
+# (`_row_selects_its_member`): a constructor row's body calls one of F's
+# constructor variants, a static row's calls F. A member row's call may be
+# virtual, which names no function, so the probe compile gives each member row
+# a twin on the same line that makes the same call qualified
+# (`self->Class::f(…)`: the same lookup and overload resolution, never
+# virtual), and the twin's body is read (`replibuild_check::c<id>`, in the
+# probe only). Several members of one name may share a prefix; each has its
+# row, and the IR keeps the one the call is. A prefix another member of the
+# class declares in full is not generated at all; that call is that member's.
 #
 # The second extraction gives each surviving function F's identity
 # (`_apply_default_argument_identity!`): its symbol's demangled name becomes
@@ -4332,7 +4345,9 @@ record declares (`record_abi[name]["methods"]`) and every proper prefix of
 its parameters, one row (`id`, `class`, `symbol`, `type`, `name`, `ctor`,
 `const`, `parameters`: the prefix, `omitted`, `headers`, `defined`,
 `demangled`: `Class::f(prefix)`). Whether the header has defaults for the
-omitted parameters is not known here; the unit's compile answers per row.
+omitted parameters, and whether the short call is this member's and not
+another overload's, is not known here; the unit's compile and its IR answer
+per row (`generate_inline_definitions`, `_row_selects_its_member`).
 A member function that is not `const` has a second row for the same call
 on no object (`static`): the call of a static member. Whether a member is
 static is not asked of the debug info (clang 22 does not say so for every
@@ -4342,8 +4357,9 @@ Left out: an implicit or deleted member, a private or protected one, a
 destructor, an operator, a member the unit cannot name, a class template's
 specialization, a toolchain or standard-library record, one with distinct
 definitions or no header, a symbol `[wrap] exclude_symbols` drops, a prefix
-another member of the record declares in full, and a prefix already listed.
-`defined` says the symbol table defines the member (a constructor: any of its
+another member of the record declares in full, and a prefix already listed
+for the same member. Two members of one name that share a prefix each have
+their row. `defined` says the symbol table defines the member (a constructor: any of its
 variants); the unit keeps an undefined member's rows only when it defines the
 member itself. Sorted by class, then symbol, then longest prefix first.
 """
@@ -4396,8 +4412,11 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
             for k in (length(sp.parameters)-1):-1:0
                 prefix = sp.parameters[1:k]
                 key = (sp.type, sp.name, sp.isconst, prefix)
-                (key in full || key in seen) && continue
-                push!(seen, key)
+                key in full && continue
+                # Per member: a sibling sharing the prefix has its own row,
+                # and the unit's IR says which of them the call is.
+                (sym, key) in seen && continue
+                push!(seen, (sym, key))
                 row = Dict{String,Any}(
                     "class" => name, "symbol" => sym, "type" => sp.type, "name" => sp.name, "ctor" => ctor,
                     "const" => sp.isconst, "parameters" => prefix, "full" => sp.parameters,
@@ -4427,7 +4446,8 @@ parameters) and every prefix of its parameters, one row of the forced unit
 that makes the object on the heap (`_heap_line`: `new T(args…)`, so the
 class's own `operator new` runs): `id`, `class`, `symbol` (the constructor's
 `C4` key), `type`, `parameters` (the prefix), `full`, `omitted`, `headers`.
-Whether the header has defaults for a shorter call is the unit's compile to
+Whether the header has defaults for a shorter call, and whether that call
+is this constructor's and not another's, is the unit's compile and its IR to
 answer, as for `_default_argument_plan`; so is whether the class is plain
 data (`replibuild_force::heap_object`), which a Julia value is, never a heap
 object. Left out: what `_default_argument_plan` leaves out of a record, a
@@ -4462,7 +4482,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
             push!(spelled, (sym, c, (String(sp[1]), String[String(p) for p in sp[2]])))
         end
         full = Set{Vector{String}}(sp[2] for (_, _, sp) in spelled)
-        seen = Set{Vector{String}}()
+        seen = Set{Tuple{String,Vector{String}}}()
         for (sym, c, (type, params)) in spelled
             (get(c, "deleted", false) == true || get(c, "accessibility", "public") != "public") && continue
             get(c, "artificial", false) == true && !isempty(params) && continue
@@ -4477,8 +4497,10 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
             for k in length(params):-1:0
                 prefix = params[1:k]
                 (k < length(params) && prefix in full) && continue   # that call is a sibling's own
-                prefix in seen && continue
-                push!(seen, prefix)
+                # Per constructor: two sharing a shorter prefix each have a
+                # row, and the unit's IR keeps the one the call is.
+                (sym, prefix) in seen && continue
+                push!(seen, (sym, prefix))
                 push!(rows, Dict{String,Any}("class" => name, "symbol" => sym, "type" => type,
                                              "parameters" => prefix, "full" => params,
                                              "omitted" => length(params) - k, "headers" => headers))
@@ -4559,8 +4581,18 @@ template <class... A> struct plainfn {
 }
 """
 
-"One default-argument row's line in the unit: the function making the short call."
-function _default_argument_line(f::AbstractDict)::String
+"""
+    _default_argument_line(f; probe = false) -> String
+
+One default-argument row's line in the unit: the function making the short
+call. With `probe` (the compile whose IR decides which rows stay), a member
+row also has, on the same line, a function the unit keeps only for that
+compile: `replibuild_check::c<id>`, making the same call qualified
+(`self->Class::f(…)`), so its IR names the member the call resolves to even
+when the row's own call is virtual (`_row_selects_its_member`). The line the
+library is built from is the one without it.
+"""
+function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
     id = Int(f["id"])
     params = String[String(p) for p in f["parameters"]]
     decl = join(["replibuild_force::id<$p> a$(i - 1)" for (i, p) in enumerate(params)], ", ")
@@ -4579,7 +4611,57 @@ function _default_argument_line(f::AbstractDict)::String
     end
     call = "self->$(f["name"])($args)"
     member = "replibuild_force::nonstatic<$full>::$(get(f, "const", false) == true ? "mc" : "m")(&$(f["type"])::$(f["name"]))"
-    return "namespace replibuild_default { auto d$(id)($sig) -> decltype((void)$member, $call) { return $call; } }" * tail
+    check = probe ? " namespace replibuild_check { __attribute__((used)) static void c$(id)($sig) " *
+                    "{ (void)self->$(f["type"])::$(f["name"])($args); } }" : ""
+    return "namespace replibuild_default { auto d$(id)($sig) -> decltype((void)$member, $call) { return $call; } }" * check * tail
+end
+
+"""
+    _row_bodies(defined) -> Dict{Tuple{Char,Int},Vector{String}}
+
+The forced unit's row functions in its IR's symbol graph (`_ir_symbol_graph`'s
+`defined`: each definition with the names its body mentions), keyed by kind
+and row id: `'d'` and `'s'` the default-argument functions
+(`replibuild_default::d<id>`, `s<id>`), `'n'` the heap rows
+(`replibuild_new::n<id>`), `'c'` a member row's probe-only twin
+(`replibuild_check::c<id>`, internal, so its name carries an `L`).
+"""
+function _row_bodies(defined::AbstractDict)::Dict{Tuple{Char,Int},Vector{String}}
+    out = Dict{Tuple{Char,Int},Vector{String}}()
+    for (n, refs) in defined
+        m = match(r"^_ZN18replibuild_default\d+([ds])(\d+)E", n)
+        m === nothing && (m = match(r"^_ZN14replibuild_new\d+(n)(\d+)E", n))
+        m === nothing && (m = match(r"^_ZN16replibuild_checkL?\d+(c)(\d+)E", n))
+        m === nothing && continue
+        out[(only(m.captures[1]), parse(Int, m.captures[2]))] = String[String(r) for r in refs]
+    end
+    return out
+end
+
+"""
+    _row_selects_its_member(bodies, f; heap = false) -> Bool
+
+Whether the call a forced-unit row makes is the member the row is for, as the
+compiler resolved it: the body `_row_bodies` read off the probe's IR names
+the row's member, any of its constructor variants for a constructor
+(`_constructor_variants` of its `C4` key). A constructor row (`d<id>`) and a
+heap row (`n<id>`, `heap`) are read directly, as is a static member's
+(`s<id>`); a member row on an object through its qualified twin (`c<id>`),
+since its own call may be virtual. A row with no body there is not kept.
+The overload a shorter call takes is the compiler's choice, never a reading
+of the header: with fewer arguments than the member has parameters without
+defaults, another overload reached by an implicit conversion compiles in its
+place (an enum to `float`, a pointer to `bool`).
+"""
+function _row_selects_its_member(bodies::AbstractDict, f::AbstractDict; heap::Bool = false)::Bool
+    id = Int(f["id"])
+    target = String(f["symbol"])
+    ctor = heap || get(f, "ctor", false) == true
+    key = heap ? ('n', id) : ctor ? ('d', id) : get(f, "static", false) == true ? ('s', id) : ('c', id)
+    body = get(bodies, key, nothing)
+    body === nothing && return false
+    names = ctor ? _constructor_variants(target) : [target]
+    return any(in(names), body)
 end
 
 "The C++ preamble of the forced unit's member functions: the overload-selecting address helper."
@@ -4660,7 +4742,8 @@ which is how a compiler diagnostic is traced back to its row
 """
 function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
                                 methods::AbstractVector = Any[], defaults::AbstractVector = Any[],
-                                heap::AbstractVector = Any[], dels::AbstractVector = Any[])::String
+                                heap::AbstractVector = Any[], dels::AbstractVector = Any[];
+                                probe::Bool = false)::String
     io = IOBuffer()
     println(io, "// Auto-generated by RepliBuild: the library's inline constructors and member functions that no translation unit of it defined")
     for h in headers
@@ -4689,7 +4772,7 @@ function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
         print(io, _DEFAULT_ARGUMENT_PREAMBLE)
         println(io)
         for f in defaults
-            println(io, _default_argument_line(f))
+            println(io, _default_argument_line(f; probe = probe))
         end
     end
     if !isempty(heap) || !isempty(dels)
@@ -5291,8 +5374,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         end
         return keep
     end
-    unit_text() = _inline_ctor_unit_text(unit_headers(vcat(forced, mforced, dforced, hforced)),
-                                         forced, mforced, dforced, hforced, del_types())
+    # `probe`: the text the rows are judged by, whose member rows carry their
+    # qualified twins (`_default_argument_line`); same lines, same rows.
+    unit_text(; probe::Bool = false) = _inline_ctor_unit_text(unit_headers(vcat(forced, mforced, dforced, hforced)),
+                                         forced, mforced, dforced, hforced, del_types(); probe = probe)
     # Each row of `rows` compiled alone (`-fsyntax-only`): the compiler's first
     # error line per row, or `nothing`. The rows are tried in groups first
     # (`_alone_verdicts`); a row's verdict and its text are still its own
@@ -5452,10 +5537,11 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     for pass in 1:2
     for _ in 1:12
         (isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)) && break
-        (ok, out) = _unit_probe(config, probe, text; ir = probe_ir)
+        ptext = unit_text(probe = true)
+        (ok, out) = _unit_probe(config, probe, ptext; ir = probe_ir)
         ok && break
         bad = _unit_bad_lines(out, probe)
-        rows = _unit_row_of_line(text)
+        rows = _unit_row_of_line(ptext)
         bad_ctor = Dict{Int,String}()
         bad_method = Dict{Int,String}()
         bad_default = Set{Int}()
@@ -5607,21 +5693,37 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         # undefined. A member the library keeps hidden is not its API (the
         # rule on members above). Each kept row learns its function's symbol
         # from the unit's IR: `d<id>` for a call on an object, `s<id>` for a
-        # static member's.
+        # static member's. And first of all, the call has to be the member's:
+        # a shorter call the header has no defaults for can compile as
+        # another overload (`_row_selects_its_member`).
         (defined, _) = _ir_defined_declared(probe_ir)
         shim_of = Dict{String,String}()
         for d in defined
             m = match(r"^_ZN18replibuild_default\d+[ds](\d+)E", d)
             m === nothing || (shim_of[String(m.captures[1])] = d)
         end
+        bodies = graph === nothing ? Dict{Tuple{Char,Int},Vector{String}}() : _row_bodies(graph[1])
+        # What the unit defines whatever the probe's twins call: a member
+        # defined only because a twin calls it (an inline virtual member,
+        # whose row's own call is through the vtable) is no definition of
+        # the unit the library is built from.
+        is_check(n) = startswith(n, "_ZN16replibuild_check")
+        own_use = Set{String}()
+        if graph !== nothing
+            for (n, refs) in graph[1]
+                is_check(n) || union!(own_use, refs)
+            end
+        end
+        unit_defines(x) = x in defined && (graph === nothing || x in own_use)
         n = length(dforced)
         kept = Dict{String,Any}[]
         for f in dforced
+            _row_selects_its_member(bodies, f) || continue
             target = String(f["symbol"])
             names = get(f, "ctor", false) == true ? _constructor_variants(target) : [target]
             shim = get(shim_of, string(Int(f["id"])), nothing)
             shim === nothing && continue
-            (get(f, "defined", false) == true || any(in(defined), names)) || continue
+            (get(f, "defined", false) == true || any(unit_defines, names)) || continue
             (reach === nothing || reach([shim]) === nothing) || continue
             f["shim"] = shim
             push!(kept, f)
@@ -5646,9 +5748,16 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 mm === nothing || (del_of[String(mm.captures[1])] = d)
             end
         end
+        # A shorter call is kept only when it is this constructor's
+        # (`_row_selects_its_member`), as a default-argument row is. The full
+        # call takes the constructor's own parameter types and is the
+        # constructor's (a trivial one, which `new T()` makes with no call,
+        # included).
+        hbodies = graph === nothing ? Dict{Tuple{Char,Int},Vector{String}}() : _row_bodies(graph[1])
         n = length(hforced)
         kept = Dict{String,Any}[]
         for h in hforced
+            (Int(h["omitted"]) == 0 || _row_selects_its_member(hbodies, h; heap = true)) || continue
             shim = get(shim_of, string(Int(h["id"])), nothing)
             shim === nothing && continue
             if reach !== nothing

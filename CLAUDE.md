@@ -1270,12 +1270,28 @@ the test named when you touch the area.
   namespace `replibuild_default` makes that call on `Class* self`; a call
   the header has no defaults for is a compile error on its row and is
   dropped SILENTLY (most rows; Bullet tries 4,150).
-  - The arguments have exactly the member's parameter types, so C++ takes
-    that member or calls it ambiguous (dropped). A prefix a sibling declares
-    in full is never generated: that call is the sibling's.
+  - **That a row compiles does not make the call the member's** (2026-12-11,
+    `_row_selects_its_member`). With fewer arguments than the member has
+    parameters without defaults, the member is not viable, and another
+    overload the shorter call reaches by an implicit conversion takes it:
+    Imath's `half(FromBitsTag, unsigned short)` less one compiled as
+    `half(float)`, tinygltf's `Value(const unsigned char*, size_t)` less one
+    as `Value(bool)`. A row is kept only when the probe's IR (`-O0`) shows
+    its body calling the member: a constructor row (and a heap row that
+    leaves arguments out) one of its constructor variants, a static row the
+    member. A member row's own call may be virtual and name nothing, so the
+    probe text gives it a twin on the same line making the same call
+    qualified (`replibuild_check::c<id>`, `self->Class::f(…)`: the same
+    lookup and overload resolution, never virtual), and the twin is read;
+    the unit the library is built from has no twin. Two members sharing a
+    prefix each get the row, and the IR keeps the one the call is. A member
+    an always-inline attribute inlines even at `-O0` reads as not called,
+    and its short calls are dropped. A prefix a sibling declares in full is
+    never generated: that call is the sibling's. Needs a rebuild.
   - A row is kept only when the member it calls is defined, by the library
-    (`defined` in the plan) or by the unit (`_ir_defined_declared`): a call
-    to a member defined nowhere would not load.
+    (`defined` in the plan) or by the unit (`_ir_defined_declared`; not a
+    definition only a probe twin's call made): a call to a member defined
+    nowhere would not load.
   - **The function takes the member's identity in the metadata, not a
     clone's.** Its symbol's demangled name is rewritten to `Class::f(prefix)`
     before `parse_function_signatures`, and
@@ -1320,7 +1336,8 @@ the test named when you touch the area.
     Julia value (`heap_constructors.plain`). One class's rows go together:
     the assertion fires once per class.
   - Rows otherwise follow the forced unit's rules (one line, compile or
-    drop, a prefix with no defaults dropped silently, the reach rule), are
+    drop, a prefix with no defaults dropped silently, a shorter call kept
+    only when the IR shows it calling its own constructor, the reach rule), are
     API like `replibuild_default::`, and take the identity
     `_rb_new_<Class>(prefix)`: a free function, `heap_constructor`
     (`_apply_heap_identity!`).
