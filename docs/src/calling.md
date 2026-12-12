@@ -490,6 +490,7 @@ method is checked before the C++ function runs. Each accepts:
 | `Ref(x)` or `Ref(array, i)`, where `x` is a number, a struct, a union or a bitfield record | Every pointer except a function pointer |
 | A `Managed` object, an object made by a factory, a container such as `CppVector`, or your own type that defines `Base.unsafe_convert(::Type{Ptr{Cvoid}}, x)` | A pointer to an object, and `void*` |
 | A union or bitfield record itself: `M.Flags_get_level(f)` | A pointer to an object, and `void*` |
+| A smart pointer a function returned (`std::shared_ptr<Box>`) | A pointer or reference to the `Box` it points at, the object of a `Box` method, and a reference to the smart pointer itself |
 | An `Array`, or a contiguous view, of `T` | `T*` where `T` is data (`const int*`), and `void*` |
 | A string | `const char*`, and byte pointers such as `const unsigned char*` |
 | A byte buffer (`Vector{UInt8}`) | `char*`, `const char*`, and byte pointers |
@@ -993,9 +994,33 @@ M.own_sum(v)                 # 17
 
 It passes wherever the function takes a reference or a pointer to that type.
 `Ref(v)` passes the same object, so code written for earlier wrappers keeps
-working. It is no object of another type: a `std::shared_ptr<Box>` passed
-where the function takes a `Box` (a `Box*`, a `Box&`, or the object of a
-`Box` method) is an `ArgumentError` that names both types.
+working. It is no object of another type: passed where the function takes
+another class, it is an `ArgumentError` that names both types.
+
+A smart pointer (`std::shared_ptr<Box>`, `std::unique_ptr<Box>`) comes back
+the same way, and passes where the function takes the `Box` it points at, as
+`s->get()` does in C++: as the object of a `Box` method, at a `Box*` or a
+`Box&`, and at a pointer to a base `Box` begins with. `RepliBuild.pointee(x)`
+is the address of the object, typed as the wrapper's struct:
+
+```julia
+s = M.sp_make_shared_box(7)    # std::shared_ptr<sp::Box> make_shared_box(int)
+M.sp_Box_get(s)                # int sp::Box::get() const: 7
+M.sp_read_box(s)               # int read_box(const sp::Box*): 7
+M.sp_use_count(s)              # long use_count(const std::shared_ptr<sp::Box>&): 1
+
+p = RepliBuild.pointee(s)      # Ptr{Box}: what s.get() gives in C++
+GC.@preserve s M.sp_Second_second_value(M.Box_as_Second(p))   # a second base: 700
+```
+
+The address is valid while `s` holds the object: keep `s` reachable while
+you use it (`GC.@preserve s`). Pass `pointee(s)` where a parameter takes only
+the class itself (a `Box&` whose overloads take other types), and to reach a
+base that is not at the start of the object, as above. A smart pointer that
+holds no object is an `ArgumentError` wherever the object is wanted. A
+library's own handle class whose `operator->` or `get()` returns a pointer to
+an object works the same way: RepliBuild asks the compiler which types those
+are, so a package gets this when it is built again.
 
 Julia's collector does not see the memory a C++ object owns. Release a large
 one when you are finished with it, instead of waiting for collection:
