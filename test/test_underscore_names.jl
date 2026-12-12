@@ -14,8 +14,9 @@
 # function whose spelling with its underscores kept IS the curated name keeps
 # it, and every other takes that spelling. A function with no such sibling is
 # named as before, byte for byte. Two different C++ names that still come out
-# as one name and one signature are bound under it by neither, and the wrap
-# says so (`_refuse_shared_names!`). The name a function had before its own
+# as one name and one signature: the one whose own spelling the name is (the
+# fewest runs of punctuation in its qualified name) keeps it, a tie is bound
+# by neither, and the wrap says so (`_refuse_shared_names!`). The name a function had before its own
 # underscores were kept stays bound to it by a forwarder where nothing else
 # has that signature (`_underscore_legacy_aliases`).
 #
@@ -24,8 +25,9 @@
 #
 # Negative check: make `_keeps_own_underscores` answer `false` and every pair
 # below shares one name again ("pairs" and both generator testsets fail);
-# delete the `_refuse_shared_names!` call in `_dedup_method_chunks` and
-# "two C++ names one signature" fails; make `_underscore_legacy_aliases` return
+# delete the `_refuse_shared_names!` call in `_dedup_method_chunks`, or make
+# its keeper rule never find an owner, and "two C++ names one signature"
+# fails; make `_underscore_legacy_aliases` return
 # its input with no names and "earlier names" and the C generator's forwarder
 # check fail.
 
@@ -167,19 +169,40 @@ end
         @test (n["_ZN2us4Pump5flushEv"], n["_ZN2us4Pump6flush_Ev"]) == ("us_Pump_flush", "helper")
     end
 
-    @testset "two C++ names one signature: neither is bound" begin
+    @testset "two C++ names one signature: the one it spells keeps it" begin
         chunk(sym, name, sig) = "\"\"\"\n- Mangled symbol: `$sym`\n\"\"\"\nfunction $name($sig)\n    1\nend\n"
+        @test _US_W._punctuation_runs("ns_f") == 0 && _US_W._punctuation_runs("ns::f") == 1
+        @test _US_W._punctuation_runs("C::get_bool") == 1 && _US_W._punctuation_runs("C::get<bool>") == 3
+        @test _US_W._punctuation_runs("a<b, c *>") == 3
         # `ns::f()` and a global `ns_f()`: one name, the underscores tell nothing
         fs = Any[_us_func("f", "_ZN2ns1fEv"; class = "ns"), _us_func("ns_f", "_Z4ns_fv"),
                  _us_func("g", "_ZN2ns1gEi"; class = "ns", params = [("x", "int", "Cint")]),
-                 _us_func("g", "_ZN2ns1gEl"; class = "ns", params = [("x", "long", "Clong")])]
+                 _us_func("g", "_ZN2ns1gEl"; class = "ns", params = [("x", "long", "Clong")]),
+                 _us_func("get<bool>", "_ZN1C3getIbEEbv"; class = "C", params = [_us_this("C")]),
+                 _us_func("get_bool", "_ZN1C8get_boolEv"; class = "C", params = [_us_this("C")]),
+                 # a tie: `a::b_c` and `a_b::c`, one run of punctuation each
+                 _us_func("b_c", "_ZN1a3b_cEv"; class = "a"), _us_func("c", "_ZN3a_b1cEv"; class = "a_b")]
         _US_W.with_function_names(fs) do
             n = Dict(f["mangled"] => _US_F(_US_W._function_raw_spelling(f)[1], f["mangled"]) for f in fs)
             @test n["_ZN2ns1fEv"] == n["_Z4ns_fv"] == "ns_f"
+            @test n["_ZN1C3getIbEEbv"] == n["_ZN1C8get_boolEv"] == "C_get_bool"
+            @test n["_ZN1a3b_cEv"] == n["_ZN3a_b1cEv"] == "a_b_c"
+            other = chunk("_ZN2ns1hEv", "ns_h", "")
+            # the global `ns_f` is the name's own spelling: it keeps it, in either order
             a = chunk("_ZN2ns1fEv", "ns_f", "")
             b = chunk("_Z4ns_fv", "ns_f", "")
-            other = chunk("_ZN2ns1hEv", "ns_h", "")
-            kept = @test_logs (:info, r"wrap: 1 Julia signature\(s\) bound by none[\s\S]*ns_f  _Z4ns_fv[\s\S]*ns::f  _ZN2ns1fEv") match_mode = :any _US_W._dedup_method_chunks([a, other, b])
+            kept = @test_logs (:info, r"wrap: 1 Julia signature\(s\) kept by the C\+\+ function whose own spelling[\s\S]*ns_f\(\) is `ns_f`\n      left out: ns::f  _ZN2ns1fEv") match_mode = :any _US_W._dedup_method_chunks([a, other, b])
+            @test kept == [other, b]
+            @test _US_W._dedup_method_chunks([b, other, a]) == [b, other]
+            # the member `get_bool` beside the instance `get<bool>`: the member keeps it
+            gt = chunk("_ZN1C3getIbEEbv", "C_get_bool", "this::Any")
+            gb = chunk("_ZN1C8get_boolEv", "C_get_bool", "this::Any")
+            kept = @test_logs (:info, r"C_get_bool\(Any\) is `C::get_bool`\n      left out: C::get<bool>  _ZN1C3getIbEEbv") match_mode = :any _US_W._dedup_method_chunks([gb, gt])
+            @test kept == [gb]
+            # a tie: neither, and the refusal names both
+            t1 = chunk("_ZN1a3b_cEv", "a_b_c", "")
+            t2 = chunk("_ZN3a_b1cEv", "a_b_c", "")
+            kept = @test_logs (:info, r"wrap: 1 Julia signature\(s\) bound by none[\s\S]*a::b_c  _ZN1a3b_cEv[\s\S]*a_b::c  _ZN3a_b1cEv") match_mode = :any _US_W._dedup_method_chunks([t1, other, t2])
             @test kept == [other]
             # with different signatures they are overloads, and both stay
             c = chunk("_Z4ns_fv", "ns_f", "x::Integer")

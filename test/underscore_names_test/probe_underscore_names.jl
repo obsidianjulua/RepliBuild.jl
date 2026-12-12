@@ -100,4 +100,9 @@ probe("earlier_names") do p
     check(p, "us_g__()", M.us_g__(), Int32(6))
 end
 
+probe("spelled_name_keeps_it") do p
+    # `get<bool>()` and `get_bool()` are both `us_get_bool`: the member it spells
+    check(p, "us_get_bool()", M.us_get_bool(), Int32(12))
+end
+
 println("PROBE_DONE")

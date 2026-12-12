@@ -2256,18 +2256,23 @@ the test named when you touch the area.
   one it spells exactly keeps the name and the others take the kept spelling
   (`logger_flush_`, `os__thread_id`). A function with no such sibling is
   named byte for byte as before. A `[wrap.rename]` key on the old shared
-  name still matches both. **The old shared name keeps working where it was
-  unambiguous** (`_underscore_legacy_aliases`, run just before the dedup):
+  name still matches both. **What still comes out as one name and one
+  signature from two C++ names is the one whose own spelling the name is**
+  (`_refuse_shared_names!`, the same principle measured on the whole
+  qualified name): the fewest runs of punctuation (`_punctuation_runs`)
+  keeps it, the global `ns_f` beside `ns::f`, the member `get_bool` beside
+  `get<bool>` (simdjson's accessors); the others are left out and named in a
+  `wrap:` line. A tie (`a::b_c`, `a_b::c`; `end`, `end_`) is bound by
+  neither. Names only, never order; not a name `[wrap.rename]` chose; a
+  forwarder (below) is never a keeper. **The old shared name keeps working
+  where it was unambiguous** (`_underscore_legacy_aliases`, run just before the dedup):
   each renamed function gets a forwarder per Julia function its chunk defines
   (`inflateInit(strm, v, n) = inflateInit_(strm, v, n)`, `f_ptr` for
   `f__ptr`), left out where anything else defines that signature (the
   keeper's `flush()`), and where two functions' forwarders would share one
   (both left out, a `wrap:` line); not for `_rb_` names or a renamed one.
   `_dispatch_facts`' `forwards` gives the old name its target's tier and
-  kernel. What still comes out as one name and one
-  signature from two C++ names (`ns::f` and a global `ns_f`) is bound by
-  neither (`_refuse_shared_names!`, a `wrap:` line), unless a rename chose
-  it. A new caller of the derivation passes the symbol, or the proxy's
+  kernel. A new caller of the derivation passes the symbol, or the proxy's
   `keep_underscores`, or it names the function the old way.
   (`test_underscore_names.jl`, devtests `test_underscore_names_live.jl`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).

@@ -238,8 +238,9 @@ Not injective in general, on purpose. C++ overloads share one name, and Julia
 dispatches on argument types. The `_+` collapse, the trailing-`_` rstrip and
 `<`/`>` → `_` already merge distinct spellings in shipped wrappers, and changing
 them would rename working APIs. A collision on name and dispatch signature is
-reported by `_dedup_method_chunks`, and refused there when the two are
-different C++ names (`_NamePlan`). Anything keyed per symbol uses `mangled`
+reported by `_dedup_method_chunks`; when the two are different C++ names
+(`_NamePlan`) the one whose own spelling the name is keeps it, and a tie is
+refused (`_refuse_shared_names!`). Anything keyed per symbol uses `mangled`
 (`_slice_const_name!`, `_aot_fptr_const_name!`).
 
 `keep_underscores` overrides the plan's answer for `mangled` (the proxy's
@@ -4812,9 +4813,13 @@ neither.
 **Two different C++ names are never a pick** (2026-12-12). Where the chunks
 defining one signature come from functions the derivation itself named alike
 (no `[wrap.rename]` chose the name) and their C++ names differ (`_NamePlan`'s
-`identity`: `ns::thread_id` against a global `ns_thread_id`, or `end` against
-`end_`), every one of them is dropped and a `wrap:` line names them: a Julia
-caller of that name could mean either. Overloads of one C++ name, its `const`
+`identity`: `ns::f` against a global `ns_f`, `C::get<bool>` against
+`C::get_bool`, `end` against `end_`), the name is the function's whose own
+C++ spelling it is, the one with the fewest runs of punctuation in its
+qualified name (`_punctuation_runs`: the global `ns_f`, the member
+`get_bool`); the others are dropped and a `wrap:` line names them. Where the
+fewest is shared, every one is dropped: a Julia caller of that name could
+mean either. Overloads of one C++ name, its `const`
 twin, its destructor variants and its default-argument entry points share an
 identity and are deduplicated as before.
 """
@@ -4898,8 +4903,18 @@ function _dedup_method_chunks(chunks::Vector{String})
     return chunks[keep]
 end
 
-# `_dedup_method_chunks`' first step: marks in `keep` every chunk of a
-# signature two different C++ names were derived to, and says which.
+# How much punctuation a qualified C++ name (no parameter list) took to become
+# a Julia name: its maximal runs of characters that are not an identifier's
+# (`::`, `<`, `>`, `,`, a space, `*`, `&`). `ns_f` 0, `ns::f` 1, `C::get_bool`
+# 1, `C::get<bool>` 3. Depends on the name alone, so on no order.
+_punctuation_runs(id::AbstractString) = count(_ -> true, eachmatch(r"[^A-Za-z0-9_]+", id))
+
+# `_dedup_method_chunks`' first step, for a signature two different C++ names
+# were derived to: the function whose own C++ spelling the Julia name is keeps
+# it, and the others are marked out of `keep`; when no one function is that,
+# all are. The principle of `_function_name_plan`'s underscore rule (the
+# function the shared name spells keeps it), measured on the whole qualified
+# name: `ns_f` beside `ns::f`, `C::get_bool` beside `C::get<bool>`.
 function _refuse_shared_names!(keep::BitVector, chunks::Vector{String})
     plan = _NAME_PLAN[]
     plan === nothing && return keep
@@ -4910,6 +4925,7 @@ function _refuse_shared_names!(keep::BitVector, chunks::Vector{String})
         end
     end
     refused = Tuple{String,Vector{Tuple{String,String}}}[]   # (signature, [(symbol, C++ name)])
+    kept_by = Tuple{String,String,Vector{Tuple{String,String}}}[]   # (signature, owner, [left out])
     for k in sort!(collect(keys(by_key)))
         idx = by_key[k]
         length(idx) >= 2 || continue
@@ -4921,11 +4937,39 @@ function _refuse_shared_names!(keep::BitVector, chunks::Vector{String})
             (id === nothing || !(name in get(plan.bound, sym, ()))) && continue
             push!(members, (i, sym, id))
         end
-        length(unique(m[3] for m in members)) >= 2 || continue
+        ids = unique(m[3] for m in members)
+        length(ids) >= 2 || continue
+        # The name is the function's whose own C++ spelling it is: the one whose
+        # name took the least punctuation to become it (`_punctuation_runs`),
+        # where exactly one has the least. A tie is refused whole.
+        runs = Dict(id => _punctuation_runs(id) for id in ids)
+        least = minimum(values(runs))
+        owners = [id for id in ids if runs[id] == least]
+        if length(owners) == 1
+            owner = only(owners)
+            for (i, _, id) in members
+                id == owner || (keep[i] = false)
+            end
+            push!(kept_by, (k, owner, sort!(unique([(m[2], m[3]) for m in members if m[3] != owner]))))
+            continue
+        end
         for (i, _, _) in members
             keep[i] = false
         end
         push!(refused, (k, sort!(unique([(m[2], m[3]) for m in members]))))
+    end
+    if !isempty(kept_by)
+        io = IOBuffer()
+        print(io, "wrap: $(length(kept_by)) Julia signature(s) kept by the C++ function whose own spelling ",
+                  "the name is; the other functions named to them are left out ([wrap.rename] on a ",
+                  "mangled symbol gives one a name of its own):")
+        for (sig, owner, ms) in kept_by
+            print(io, "\n    ", sig, " is `", owner, "`")
+            for (sym, id) in ms
+                print(io, "\n      left out: ", id, "  ", sym)
+            end
+        end
+        @info String(take!(io))
     end
     if !isempty(refused)
         io = IOBuffer()

@@ -42,6 +42,12 @@ int g__();                  // 6
 const char* label();        // "plain"
 const char* label_(int n);  // "helper"
 
+// A template's instance beside a function whose name its spelling makes:
+// both are `us_get_bool`, and the name is `get_bool`'s, its own spelling.
+template <typename T> int get();
+template <> int get<bool>();    // 11
+int get_bool();                 // 12
+
 } // namespace us
 
 // A class made by a factory, so its methods also get proxies of their short

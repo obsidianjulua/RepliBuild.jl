@@ -13,6 +13,8 @@
 # factory makes has the pair as method proxies, `c_tick()`/`c_tick_(int)` are a
 # C linkage pair of different signatures, `label()`/`label_(int)` return C
 # strings (so each has a `_ptr` sibling), `g_`/`g__` have no plain sibling,
+# `get<bool>()` and `get_bool()` are both `us_get_bool` (the name is the one
+# its spelling makes: `get_bool`'s),
 # and `drain_`/`lone_` have none at all. Every function returns a value that
 # says which one ran; the probe calls them in a child.
 #
@@ -25,7 +27,9 @@
 # each pair is one name, the `bound` testset fails and every probe case of a
 # pair fails (the public name runs the helper, or the helper has no name).
 # Make `_underscore_legacy_aliases` return its input with no names: the
-# "earlier names" testset and the probe's `earlier_names` case fail.
+# "earlier names" testset and the probe's `earlier_names` case fail. Make the
+# keeper rule in `_refuse_shared_names!` find no owner: `us_get_bool` is bound
+# by neither and the `get_bool` cases fail.
 
 using Test
 using RepliBuild
@@ -88,6 +92,7 @@ if requires("names that differ only in underscores, live", :libJLCS, :clangxx)
                   "_ZN2us9thread_idEv", "_ZN2us10_thread_idEv", "_ZN2us11__thread_idEv",
                   "_ZN2us4Pump6drain_Ev", "_ZN2us5lone_Ev", "_ZN5Valve4ventEv", "_ZN5Valve5vent_Ev",
                   "_ZN2us2g_Ev", "_ZN2us3g__Ev", "_ZN2us5labelEv", "_ZN2us6label_Ei",
+                  "_ZN2us3getIbEEiv", "_ZN2us8get_boolEv",
                   "c_tick", "c_tick_")
             @test (s, s in symbols) == (s, true)
         end
@@ -103,6 +108,8 @@ if requires("names that differ only in underscores, live", :libJLCS, :clangxx)
         @test bound("c_tick_") == ["c_tick_"]
         @test bound("Valve_vent") == ["_ZN5Valve4ventEv"]
         @test bound("Valve_vent_") == ["_ZN5Valve5vent_Ev"]
+        # one name, one signature, two C++ names: the one it spells keeps it
+        @test bound("us_get_bool") == ["_ZN2us8get_boolEv"]
         # and the factory class's method proxies, by their short names
         @test occursin(r"^vent\(obj::Valve\) = .*Valve_vent\(obj\.handle\)"m, code)
         @test occursin(r"^vent_\(obj::Valve\) = .*Valve_vent_\(obj\.handle\)"m, code)
@@ -140,7 +147,8 @@ if requires("names that differ only in underscores, live", :libJLCS, :clangxx)
         v = probe_verdicts(r.output)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["member_and_helper", "member_and_helper_overloads", "leading_underscores",
-                 "c_linkage_pair", "method_proxies", "no_sibling_keeps_its_name", "earlier_names"]
+                 "c_linkage_pair", "method_proxies", "no_sibling_keeps_its_name", "earlier_names",
+                 "spelled_name_keeps_it"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
         end

@@ -18,6 +18,8 @@ int g_() { return 5; }
 int g__() { return 6; }
 const char* label() { return "plain"; }
 const char* label_(int n) { return n > 0 ? "helper" : "helper0"; }
+template <> int get<bool>() { return 11; }
+int get_bool() { return 12; }
 
 } // namespace us
 
