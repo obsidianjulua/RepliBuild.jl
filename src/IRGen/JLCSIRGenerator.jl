@@ -500,6 +500,45 @@ function vtable_only_refusal(func, structs, record_abi;
 end
 
 """
+    static_virtual_call(func, structs, record_abi; class_raii, abi) -> Bool
+
+Whether the thunk generator, given a vtable slot for the virtual member
+function `func`, still writes a call by symbol: `p->Class::f()`, which runs
+`Class::f` whatever the dynamic type of the object `this` points at. That is
+the case for a signature a `jlcs.vcall` does not carry (a record by value in
+either direction, a class with a destructor by value); a pure virtual row
+(`Compiler._is_vtable_only`) is asked as if it had a symbol. `false` where
+the call is a `jlcs.vcall`, and where no thunk is written at all (a refusal:
+nothing is called).
+
+The answer is the generator's own, as for `vtable_only_refusal`: the one
+function is run through `generate_function_thunks` with a slot. The build
+asks it to choose the virtual members that get a function of the forced unit
+making the call through the vtable (`Compiler._virtual_dispatch_plan`), and
+GeneratorCpp asks it of the ones still called by symbol, which the wrap names.
+"""
+function static_virtual_call(func, structs, record_abi;
+                             class_raii::Dict{String,Dict{Symbol,String}} = Dict{String,Dict{Symbol,String}}(),
+                             abi::Symbol = host_record_abi())::Bool
+    m = String(get(func, "mangled", ""))
+    isempty(m) && return false
+    get(func, "is_vararg", false) == true && return false
+    cls = String(get(func, "class", ""))
+    isempty(cls) && return false
+    row = Compiler._is_vtable_only(func) ? merge(Dict{String,Any}(func), Dict{String,Any}("vtable_only" => false)) : func
+    vc = (class = _sanitize_mlir_symbol(String(last(_scope_suffixes(cls)))),
+          slot = Int(something(get(func, "vtable_slot", nothing), 0)), vtable_offset = 0)
+    refused = Dict{String,String}()
+    ir = generate_function_thunks(Any[row], structs; may_throw = true, class_raii = class_raii,
+                                  vcall_info = Dict{String,Any}(m => vc), record_abi = record_abi,
+                                  abi = abi, refused = refused)
+    haskey(refused, m) && return false
+    occursin("func.func @$(FunctionGen.thunk_symbol(m, false))(", ir) ||
+        occursin("func.func @$(FunctionGen.thunk_symbol(m, true))(", ir) || return false
+    return !occursin("\"jlcs.vcall\"", ir)
+end
+
+"""
     generate_type_info_ir(class_name::String, info::ClassInfo, vtable_addr::UInt64;
                           destructor::String="") -> String
 

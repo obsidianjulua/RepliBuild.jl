@@ -232,6 +232,10 @@ reported by `_dedup_method_chunks`. Anything keyed per symbol uses `mangled`
 """
 function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
                               rename::Bool = true)::String
+    # A function that stands for a member under the member's name (the
+    # build's virtual-call function, `virtual_dispatch`) is named as the
+    # member is: by the member's symbol (`_NAME_SYMBOL_OF`).
+    mangled = get(_NAME_SYMBOL_OF, String(mangled), mangled)
     # An operator whose curated spelling is not a function of the operator
     # alone gets its word (`_OPERATOR_WORDS`); every other name, operators
     # included, goes through the curated pass unchanged.
@@ -516,6 +520,13 @@ end
 # `with_renames`; nothing else may set it. Julia 1.10 has no ScopedValue.
 const _RENAMES = Ref{Union{Nothing,_RenameTable}}(nothing)
 
+# The symbols a function is named by when it is not its own: a function the
+# build compiled to make a virtual member's call through the vtable
+# (`virtual_dispatch`) stands for the member, so `_julia_function_name` derives
+# its name, its operator word and its `[wrap.rename]` match from the member's
+# symbol. GeneratorCpp fills it at the start of a run; one generator run's.
+const _NAME_SYMBOL_OF = Dict{String,String}()
+
 """
     with_renames(f, table) -> (f(), rt)
 
@@ -525,6 +536,7 @@ table installs nothing and returns `nothing` for it.
 """
 function with_renames(f, table::AbstractDict)
     empty!(_OPERATOR_LEGACY)      # one generator run's (`_operator_legacy_aliases`)
+    empty!(_NAME_SYMBOL_OF)       # and this (GeneratorCpp fills it)
     isempty(table) && return (f(), nothing)
     rt = _RenameTable(table)
     _RENAMES[] !== nothing && error("RepliBuild: with_renames nested; a wrap runs one generator at a time")

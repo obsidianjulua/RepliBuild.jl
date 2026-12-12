@@ -4656,6 +4656,115 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
     return Dict{String,Any}("candidates" => rows)
 end
 
+# =============================================================================
+# VIRTUAL CALLS THE VTABLE OP DOES NOT CARRY
+# -----------------------------------------------------------------------------
+# A virtual member function is called through the object's vtable
+# (`jlcs.vcall`) only where its signature is scalars and pointers: the op's
+# lowering does no hidden return pointer and no record coercion. Any other
+# virtual member's thunk called its symbol, `p->Class::f()`, which runs
+# `Class::f` whatever the object is: simdjson's
+# `get_active_implementation()->name()` (a `std::string` by value) gave the
+# base class's answer, with no error (2026-12-12). And a PURE virtual of such
+# a signature had nothing to call at all.
+#
+# The compiler makes that call: for each such member, one function of the
+# forced unit in namespace `replibuild_virtual` takes the object and the
+# member's whole parameter list and returns `self->f(args…)`, a virtual call.
+# It is a plain function, so its thunk is an ordinary one (a class returned by
+# value is built in the caller's buffer). The rows ride with the
+# default-argument rows (`_default_argument_line`, the same checks: one line,
+# compile or drop, the qualified twin that shows the call is the member's, the
+# reach rule) and take the member's identity on the second extraction
+# (`_apply_default_argument_identity!`, `virtual_dispatch`); the wrapper binds
+# the member's name to the function and leaves the member's own row out.
+# =============================================================================
+
+"The mangled-name prefix of virtual-call function `id`: `_ZN18replibuild_virtual2v7E`."
+_virtual_shim_prefix(id::Integer) = (n = "v" * string(id); "_ZN18replibuild_virtual$(length(n))$(n)E")
+
+# A demangled name without its ABI tags (`name[abi:cxx11]`): source spells
+# the member `name`, and the tag is part of its mangled name only.
+_without_abi_tags(dm::AbstractString) = replace(String(dm), r"\[abi:[^\]]*\]" => "")
+
+"""
+    _virtual_dispatch_plan(struct_defs, record_abi, functions, exclude_patterns;
+                           static_call, first_id = 0, demangle = _demangle) -> Dict
+
+`candidates`: one row of the forced unit per public virtual member function a
+library record declares (`record_abi[name]["methods"]` rows with `virtual`)
+that has a function row in `functions` (its symbol's, or a pure virtual's
+`vtable_only` row) and whose call through the vtable the thunk generator
+does not make (`static_call(row)`: `JLCSIRGenerator.static_virtual_call`).
+A row is a default-argument row that leaves nothing out (`omitted = 0`) with
+`virtual`: `_default_argument_line` writes it as a function of namespace
+`replibuild_virtual` making the call on the object, so it goes through the
+vtable. Ids start at `first_id`, after the default-argument rows'.
+
+Left out, and then still called by symbol (the wrap names them): a
+destructor, an implicit, deleted, private or protected member, a variadic
+one, a member the unit cannot name, a member of a class template's
+specialization, a toolchain or standard-library record, one with distinct
+definitions or no header, and a symbol `[wrap] exclude_symbols` drops. Sorted
+by class, then symbol.
+"""
+function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractDict, functions::AbstractVector,
+                                exclude_patterns::Vector{String}; static_call, first_id::Integer = 0,
+                                demangle = _demangle)
+    by_symbol = Dict{String,Any}()
+    for f in functions
+        f isa AbstractDict || continue
+        get!(by_symbol, String(get(f, "mangled", "")), f)
+    end
+    rows = Dict{String,Any}[]
+    seen = Set{String}()
+    for name in sort!(collect(String, keys(struct_defs)))
+        startswith(name, "__enum__") && continue
+        def = struct_defs[name]
+        def isa AbstractDict || continue
+        entry = get(record_abi, name, nothing)
+        entry isa AbstractDict || continue
+        methods = get(entry, "methods", nothing)
+        (methods isa AbstractVector && !isempty(methods)) || continue
+        (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
+        _is_stdlib_scope(get(def, "scope", "")) && continue
+        headers = _inline_ctor_headers_of(get(def, "decl_files", String[]))
+        isempty(headers) && continue
+        for m in methods
+            m isa AbstractDict || continue
+            get(m, "virtual", false) == true || continue
+            (get(m, "artificial", false) == true || get(m, "deleted", false) == true ||
+             get(m, "accessibility", "public") != "public") && continue
+            sym = String(get(m, "symbol", ""))
+            (isempty(sym) || sym in seen) && continue
+            f = get(by_symbol, sym, nothing)
+            f isa AbstractDict || continue
+            get(f, "is_vararg", false) == true && continue
+            dm = demangle(sym)
+            dm === nothing && continue
+            sp = _method_spelling(_without_abi_tags(dm))
+            (sp === nothing || sp.structor || occursin('<', sp.type)) && continue
+            if !isempty(exclude_patterns)
+                kept = _without_excluded_symbols(Set{String}([sym]),
+                                                 [Dict{String,Any}("mangled" => sym, "demangled" => String(dm))],
+                                                 exclude_patterns)
+                isempty(kept) && continue
+            end
+            static_call(f) == true || continue
+            push!(seen, sym)
+            push!(rows, Dict{String,Any}(
+                "class" => name, "symbol" => sym, "type" => sp.type, "name" => sp.name, "ctor" => false,
+                "const" => sp.isconst, "parameters" => sp.parameters, "full" => sp.parameters,
+                "omitted" => 0, "headers" => headers, "virtual" => true,
+                "demangled" => String(dm)))
+        end
+    end
+    for (i, r) in enumerate(rows)
+        r["id"] = Int(first_id) + i - 1
+    end
+    return Dict{String,Any}("candidates" => rows)
+end
+
 """
     _heap_constructor_plan(struct_defs, record_abi, symbols, exclude_patterns;
                            demangle = _demangle) -> Dict
@@ -4810,7 +4919,9 @@ row also has, on the same line, a function the unit keeps only for that
 compile: `replibuild_check::c<id>`, making the same call qualified
 (`self->Class::f(…)`), so its IR names the member the call resolves to even
 when the row's own call is virtual (`_row_selects_its_member`). The line the
-library is built from is the one without it.
+library is built from is the one without it. A `virtual` row
+(`_virtual_dispatch_plan`) is the member's whole call on the object, in
+namespace `replibuild_virtual` (`v<id>`).
 """
 function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
     id = Int(f["id"])
@@ -4833,6 +4944,12 @@ function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
     member = "replibuild_force::nonstatic<$full>::$(get(f, "const", false) == true ? "mc" : "m")(&$(f["type"])::$(f["name"]))"
     check = probe ? " namespace replibuild_check { __attribute__((used)) static void c$(id)($sig) " *
                     "{ (void)self->$(f["type"])::$(f["name"])($args); } }" : ""
+    if get(f, "virtual", false) == true
+        # The member's whole call on the object, through its vtable
+        # (`_virtual_dispatch_plan`).
+        return "namespace replibuild_virtual { auto v$(id)($sig) -> decltype((void)$member, $call) { return $call; } }" * check *
+               "   // $(f["symbol"]) through the vtable"
+    end
     return "namespace replibuild_default { auto d$(id)($sig) -> decltype((void)$member, $call) { return $call; } }" * check * tail
 end
 
@@ -5176,7 +5293,9 @@ function _unit_row_of_line(text::AbstractString)
                (startswith(line, "namespace replibuild_force { ") && occursin(" RB_FORCE_MEMBER replibuild_member_", line))
             # The second form: a member named through a call, its helper first.
             rows[i] = (:method, nm += 1)
-        elseif startswith(line, "namespace replibuild_default { ")
+        elseif startswith(line, "namespace replibuild_default { ") || startswith(line, "namespace replibuild_virtual { ")
+            # A virtual-call row is one of the default-argument list's
+            # (`_virtual_dispatch_plan`), written in its place.
             rows[i] = (:default, nd += 1)
         elseif startswith(line, "namespace replibuild_new { ")
             rows[i] = (:heap, nh += 1)
@@ -5514,11 +5633,13 @@ function _strong_definitions(ir_path::AbstractString)::Vector{String}
 end
 
 # The forced unit's own definitions with external linkage: the default-argument
-# entry points (`namespace replibuild_default`) and the functions that make an
-# object with `new` (`namespace replibuild_new`). Everything else it writes is
+# entry points (`namespace replibuild_default`), the virtual calls the vtable
+# op does not carry (`namespace replibuild_virtual`) and the functions that
+# make an object with `new` (`namespace replibuild_new`). Everything else it writes is
 # a template instantiation or a `static`.
 _is_forced_unit_own(symbol::AbstractString) =
-    startswith(symbol, "_ZN18replibuild_default") || startswith(symbol, "_ZN14replibuild_new")
+    startswith(symbol, "_ZN18replibuild_default") || startswith(symbol, "_ZN14replibuild_new") ||
+    startswith(symbol, "_ZN18replibuild_virtual")
 
 """
     _foreign_strong_definitions(ir_path) -> Vector{String}
@@ -5972,7 +6093,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         (defined, _) = _ir_defined_declared(probe_ir)
         shim_of = Dict{String,String}()
         for d in defined
-            m = match(r"^_ZN18replibuild_default\d+[ds](\d+)E", d)
+            # A function returning a type with an ABI tag carries the tag
+            # after its name (`v0B5cxx11E`: a virtual member returning
+            # `std::string`).
+            m = match(r"^_ZN18replibuild_(?:default\d+[ds]|virtual\d+v)(\d+)[BE]", d)
             m === nothing || (shim_of[String(m.captures[1])] = d)
         end
         bodies = graph === nothing ? Dict{Tuple{Char,Int},Vector{String}}() : _row_bodies(graph[1])
@@ -5996,7 +6120,9 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             names = get(f, "ctor", false) == true ? _constructor_variants(target) : [target]
             shim = get(shim_of, string(Int(f["id"])), nothing)
             shim === nothing && continue
-            (get(f, "defined", false) == true || any(unit_defines, names)) || continue
+            # A virtual-call row's member is reached through the object's
+            # vtable: no symbol of it is needed, and a pure one has none.
+            (get(f, "virtual", false) == true || get(f, "defined", false) == true || any(unit_defines, names)) || continue
             (reach === nothing || reach([shim]) === nothing) || continue
             f["shim"] = shim
             push!(kept, f)
@@ -8303,6 +8429,9 @@ _own_unit_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "rep
 # `OwnershipUnit` is loaded after IRGen (which types need its facts is
 # `FunctionGen.owned_key`'s answer), so it is looked up when a build runs.
 _ownership_unit() = getfield(parentmodule(@__MODULE__), :OwnershipUnit)
+# The thunk generator, loaded after the Builder: the build asks it which
+# virtual calls it cannot make through the vtable (`_virtual_dispatch_plan`).
+_jlcs_ir_generator() = getfield(parentmodule(@__MODULE__), :JLCSIRGenerator)
 
 "The generated unit holding the thread-local accessors of this build, if it writes one."
 _tls_unit_path(config::RepliBuildConfig) =
@@ -13028,6 +13157,9 @@ row does not compile in the unit (`nonstatic`), on any toolchain; a function
 whose member's definition says it is static is removed here as well. The
 DWARF fact alone was not enough: clang 22 does not record it for every
 static member, and the short call of one reached the wrapper (CI, 2026-11-15).
+A virtual-call row (`virtual`, `_virtual_dispatch_plan`) is the member's
+whole call made through the vtable: its function is marked
+`virtual_dispatch` (`of`: the member) instead of `default_arguments`.
 """
 function _apply_default_argument_identity!(functions::AbstractVector, bound::AbstractDict)
     isempty(bound) && return functions
@@ -13088,7 +13220,14 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
         end
         f["parameters"] = params
         f["has_object_pointer"] = true
-        f["default_arguments"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]))
+        if get(row, "virtual", false) == true
+            # The member's whole call, made through the object's vtable
+            # (`_virtual_dispatch_plan`): the wrapper binds the member's name
+            # to this function and leaves the member's own row out.
+            f["virtual_dispatch"] = Dict{String,Any}("of" => target_sym)
+        else
+            f["default_arguments"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]))
+        end
     end
     isempty(drop) || filter!(f -> !(String(get(f, "mangled", "")) in drop), functions)
     return functions
@@ -14720,12 +14859,32 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # candidates the unit will try, on the second the ones it compiled, each
     # with whether its function is in the symbol table and bound.
     dargs = if default_arguments !== nothing
-        bound_now = Set{String}(String(f["mangled"]) for f in functions if haskey(f, "default_arguments"))
+        bound_now = Set{String}(String(f["mangled"]) for f in functions
+                                if haskey(f, "default_arguments") || haskey(f, "virtual_dispatch"))
         Dict{String,Any}("candidates" => Any[],
                          "bound" => Any[(r = Dict{String,Any}(f); r["emitted"] = String(get(r, "shim", "")) in bound_now; r)
                                         for f in get(default_arguments, "bound", Any[])])
     elseif config.wrap.language == :cpp
-        _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+        p = _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+        # ...and, after them, the virtual members whose call through the
+        # vtable the thunk generator cannot make (`_virtual_dispatch_plan`).
+        # Asked of the generator itself, with the by-value temporaries it
+        # would read (`_collect_class_raii`).
+        any_virtual = any(e -> e isa AbstractDict && any(m -> m isa AbstractDict && get(m, "virtual", false) == true,
+                                                          get(e, "methods", Any[])), values(record_abi))
+        vplan_calls = !any_virtual ? Dict{String,Any}("candidates" => Any[]) : let G = _jlcs_ir_generator()
+            raii = G._collect_class_raii(Dict{String,Any}("functions" => functions, "struct_definitions" => struct_defs,
+                                                          "record_abi" => record_abi))
+            _virtual_dispatch_plan(struct_defs, record_abi, functions, config.wrap.exclude_symbols;
+                                   first_id = length(p["candidates"]),
+                                   static_call = f -> try
+                                       G.static_virtual_call(f, struct_defs, record_abi; class_raii = raii)
+                                   catch
+                                       false
+                                   end)
+        end
+        append!(p["candidates"], vplan_calls["candidates"])
+        p
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
     end
