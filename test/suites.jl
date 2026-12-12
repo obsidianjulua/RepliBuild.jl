@@ -131,6 +131,7 @@ const TESTS = TestFile[
     T("test_integer_width_overloads.jl", :unit, [:cpp]),
     T("test_tier2_typed_dispatch.jl", :unit, [:cpp]),
     T("test_const_twins.jl", :unit, [:cpp]),
+    T("test_const_twin_shapes.jl", :unit, [:cpp]),
     T("test_cpp_return_resolution.jl", :unit, [:cpp]),
     T("test_iterator_returns.jl", :unit, [:c, :cpp]),
     T("test_typed_pointer_returns.jl", :unit, [:c, :cpp]),

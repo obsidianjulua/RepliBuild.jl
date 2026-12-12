@@ -5,7 +5,7 @@ namespace tw {
 static Cell g_empty = {0};
 const Cell& shared_empty() { return g_empty; }
 
-Table::Table() : title_("untitled") { cells_.reserve(64); keys_.reserve(64); }
+Table::Table() : title_("untitled") { cells_.reserve(64); keys_.reserve(64); named_.reserve(64); }
 Table::~Table() {}
 
 Cell& Table::at(int key) {
@@ -33,6 +33,21 @@ const std::string& Table::title() const { return title_; }
 std::string& Table::title() { return title_; }
 const std::vector<int>& Table::keys() const { return keys_; }
 std::vector<int>& Table::keys() { return keys_; }
+
+Cell& Table::named(std::string name) {
+    for (std::size_t i = 0; i < names_.size(); ++i) if (names_[i] == name) return named_[i];
+    names_.push_back(name);
+    named_.push_back(Cell{0});
+    return named_.back();
+}
+const Cell& Table::named(const std::string& name) const {
+    for (std::size_t i = 0; i < names_.size(); ++i) if (names_[i] == name) return named_[i];
+    return g_empty;
+}
+int Table::named_count() const { return (int)names_.size(); }
+
+Iter Table::begin() { return Iter{cells_.empty() ? nullptr : &cells_[0], 1}; }
+ConstIter Table::begin() const { return ConstIter{cells_.empty() ? nullptr : &cells_[0], 2}; }
 
 int Table::count() const { return (int)keys_.size(); }
 void Table::clear() { keys_.clear(); cells_.clear(); }
