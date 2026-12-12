@@ -1108,22 +1108,24 @@ missing key aborted the process); and a pair returning two different records
 (toml++'s `iterator begin()` beside `const_iterator begin() const`), which the
 old rule kept on purpose and should not have.
 
-The `const` twin is kept where it gives Julia a value Julia has natively and
-the twin does not (`native`). Native: a scalar or an enum by value, and what
-`reads_value(c_type)` says the wrapper reads into a Julia value (text from a
-`std::string` by value or by `const&`, a vector from a `std::vector<T>` by
-value or by `const&`, a fixed array as a tuple). Not native: a record by value
-(an object either way), a pointer, a reference the wrapper does not read,
-`void`. A record is what `FunctionGen.by_value_crossing` of the return says
-against `structs` and `record_abi` (anything but `:direct` and `:enum`, a
-standard container included), never the spelling alone. So:
-  * a scalar beside a reference (`float operator[](int) const` beside
-    `float& operator[](int)`), or beside a record (a proxy: `bool
-    operator[](size_t) const` beside `reference operator[](size_t)`): the
-    `const` one, which gives Julia the value;
-  * a record beside a record (`const_iterator` / `iterator`, `const Node` /
-    `Node`), or beside a pointer or a reference, and two addresses: the twin,
-    as C++ calls it.
+The `const` twin is kept where it hands Julia a value and the twin does not
+hand one of the same kind (`kind`, ranked native > record > address):
+  * native: a scalar or an enum by value, and what `reads_value(c_type)` says
+    the wrapper reads into a Julia value (text from a `std::string` by value or
+    by `const&`, a vector from a `std::vector<T>` by value or by `const&`, a
+    fixed array as a tuple);
+  * record: a record by value, as `FunctionGen.by_value_crossing` of the
+    return says against `structs` and `record_abi` (anything but `:direct`
+    and `:enum`; a standard container the wrapper does not read), never the
+    spelling alone;
+  * address: a pointer, a reference the wrapper does not read, `void`.
+So a native value beside an address (`float operator[](int) const` beside
+`float& operator[](int)`) or beside a record (a proxy: `bool
+operator[](size_t) const` beside `reference operator[](size_t)`), and a
+record beside an address (bullet3's `const btAlignedObjectArray<T*>
+getOverlappingPairs() const` beside its `&` twin), keep the `const` one. Two
+of one kind (`const_iterator` / `iterator`, `const Node` / `Node`, two
+addresses) are a pair, and the twin is called, as C++ calls it.
 It is also kept where the twin is not emitted (`emitted(mangled)`), where the
 wrapper refuses the twin and not it (`callable(func)`: a record by value with
 no layout), and where the two have different Julia names, which is how a
@@ -1156,16 +1158,16 @@ function _const_shadowed(functions, reads_value; emitted = _ -> true, callable =
         r = get(f, "return_type", nothing)
         String(something(r isa AbstractDict ? get(r, "c_type", nothing) : nothing, "void"))
     end
-    # A value Julia has natively: one the wrapper reads (text, a vector, a
-    # tuple), or a scalar or an enum by value. A record by value is an object,
-    # as the crossing verdict says (a container too, unless it is read);
-    # `void`, a pointer or a reference is an address.
-    native(c) = begin
-        reads_value(c) && return true
+    # What a return hands Julia: 2, a value Julia has natively (one the
+    # wrapper reads: text, a vector, a tuple; or a scalar or an enum by
+    # value); 1, a record by value, as the crossing verdict says (a container
+    # too, unless it is read); 0, an address (`void`, a pointer, a reference).
+    kind(c) = begin
+        reads_value(c) && return 2
         t = String(strip(FG._strip_top_cv(String(c))))
-        (isempty(t) || t == "void" || occursin(r"[*&]", FG._outside_template_args(t))) && return false
-        get_stl_container_size(t) > 0 && return false
-        FG.by_value_crossing(t, structs, record_abi; ret = true)[1] in (:direct, :enum)
+        (isempty(t) || t == "void" || occursin(r"[*&]", FG._outside_template_args(t))) && return 0
+        get_stl_container_size(t) > 0 && return 1
+        FG.by_value_crossing(t, structs, record_abi; ret = true)[1] in (:direct, :enum) ? 2 : 1
     end
     # A parameter one row takes by value and the other by `const&` is one
     # parameter only for a class (`_twin_param`); the demangling cannot tell
@@ -1210,8 +1212,8 @@ function _const_shadowed(functions, reads_value; emitted = _ -> true, callable =
             emitted(String(get(g, "mangled", ""))) || continue
             jname(f) == jname(g) || continue
             alike_by_value(f, g) || continue
-            # The `const` one gives Julia a value it has natively, the twin does not.
-            (native(ret(f)) && !native(ret(g))) && continue
+            # The `const` one hands Julia a value the twin does not hand of that kind.
+            kind(ret(f)) > kind(ret(g)) && continue
             # The wrapper can call the `const` one and refuses the twin.
             (callable(f) && !callable(g)) && continue
             push!(out, String(get(f, "mangled", "")))
@@ -6177,9 +6179,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # A `const` member beside its twin that is not `const`: one Julia
     # signature, and the twin is the one C++ calls on an object that is not
     # `const`, which is every object a Julia caller holds (`_const_shadowed`).
-    # The `const` one stays where only it gives Julia a value Julia has
-    # natively (a scalar or enum by value; text, a vector or a tuple the
-    # wrapper reads) and where the wrapper refuses the twin and not it.
+    # The `const` one stays where it hands Julia a value and the twin does
+    # not hand one of that kind (a scalar, an enum, text, a vector or a tuple
+    # beside a record or an address; a record beside an address), and where
+    # the wrapper refuses the twin and not it.
     _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing ||
         (JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
          _string_return_plan(String(c), record_abi; own_types) isa Tuple) ||

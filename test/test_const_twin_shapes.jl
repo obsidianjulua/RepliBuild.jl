@@ -142,10 +142,21 @@ const _CS_CTHIS = ("this", "const Table*", "Ptr{Table}")
         enum_structs = Dict{String,Any}("__enum__Mode" => Dict{String,Any}("julia_type" => "Cint"))
         @test isempty(S(Any[ex, exc]; structs = enum_structs))
         @test S(Any[ex, exc]) == Set(["_ZNK2ns5Table4modeEv"])   # unknown to the tables: an object, a pair
-        # ...a record beside a pointer: two objects, the twin
+        # ...a record by value beside a pointer or a reference: the record, as before
         o  = _cs_func("probe", "_ZN2ns5Table5probeEv", [_CS_THIS]; ret = ("Cell*", "Ptr{Cell}"))
         oc = _cs_func("probe", "_ZNK2ns5Table5probeEv", [_CS_CTHIS]; ret = ("Cell", "Cell"))
-        @test S(Any[o, oc]) == Set(["_ZNK2ns5Table5probeEv"])
+        @test isempty(S(Any[o, oc]))
+        q  = _cs_func("pairs", "_ZN2ns5Table5pairsEv", [_CS_THIS]; ret = ("Cells&", "Ptr{Cells}"))
+        qc = _cs_func("pairs", "_ZNK2ns5Table5pairsEv", [_CS_CTHIS]; ret = ("const Cells", "Cells"))
+        @test isempty(S(Any[q, qc]))
+        # ...two native values (a scalar beside a scalar): the twin
+        w  = _cs_func("width", "_ZN2ns5Table5widthEv", [_CS_THIS]; ret = ("long", "Clong"))
+        wc = _cs_func("width", "_ZNK2ns5Table5widthEv", [_CS_CTHIS]; ret = ("int", "Cint"))
+        @test S(Any[w, wc]) == Set(["_ZNK2ns5Table5widthEv"])
+        # ...an address on the const side: the twin, whatever it returns
+        a  = _cs_func("head", "_ZN2ns5Table4headEv", [_CS_THIS]; ret = ("Cell", "Cell"))
+        ac = _cs_func("head", "_ZNK2ns5Table4headEv", [_CS_CTHIS]; ret = ("const Cell*", "Ptr{Cell}"))
+        @test S(Any[a, ac]) == Set(["_ZNK2ns5Table4headEv"])
         # ...and where the wrapper refuses the twin and not the const one, the const one stays
         @test isempty(S(Any[b, bc]; callable = f -> f !== b))
         @test S(Any[b, bc]; callable = _ -> false) == Set(["_ZNK2ns5Table5beginEv"])

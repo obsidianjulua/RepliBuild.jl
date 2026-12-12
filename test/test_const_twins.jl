@@ -76,10 +76,10 @@ const _CT_CREF = ("const Cell&", "Ref{Cell}")
         v  = _ct_func("peek", "_ZN2ns5Table4peekEi", [_CT_THIS, _CT_KEY]; ret = ("long&", "Ref{Clong}"))
         vc = _ct_func("peek", "_ZNK2ns5Table4peekEi", [_CT_CTHIS, _CT_KEY]; ret = ("long", "Clong"))
         @test isempty(S(Any[v, vc]))
-        # a record by value beside a reference: an object either way, so the twin C++ calls
+        # a value beside its address, the value being a record
         r  = _ct_func("cell", "_ZN2ns5Table4cellEi", [_CT_THIS, _CT_KEY]; ret = _CT_REF)
         rc = _ct_func("cell", "_ZNK2ns5Table4cellEi", [_CT_CTHIS, _CT_KEY]; ret = ("Cell", "Cell"))
-        @test S(Any[r, rc]) == Set(["_ZNK2ns5Table4cellEi"])
+        @test isempty(S(Any[r, rc]))
         # text the wrapper reads from a `const&`, where the twin's reference is an address
         t  = _ct_func("title", "_ZN2ns5Table5titleEv", [_CT_THIS]; ret = ("Str&", "Ref{Str}"))
         tc = _ct_func("title", "_ZNK2ns5Table5titleEv", [_CT_CTHIS]; ret = ("const Str&", "Ref{Str}"))

@@ -1910,22 +1910,23 @@ the test named when you touch the area.
     (`is_enum` of the row's Julia type) by `const&` stay another Julia
     method and are no twin. A default-argument entry point follows the
     member it calls (`default_arguments`: `of`, `omitted`).
-  - **The `const` one stays where it gives Julia a value Julia has natively
-    and the twin does not** (`native` in `_const_shadowed`). Native: a
-    scalar or an enum by value, and what the wrapper reads
-    (`_reads_value`: text from a `std::string` by value or `const&`, a
-    vector from a `std::vector<T>` by value or `const&`, a fixed array as a
-    tuple). Not native: a record by value (an object either way, decided by
-    `FunctionGen.by_value_crossing` of the return against `dwarf_structs`
-    and `record_abi`, never the spelling), a pointer, a reference the wrapper
-    does not read, `void`. So a scalar beside a reference (`float
-    operator[](int) const` / `float&`) or beside a proxy record (`bool
-    operator[](size_t) const` / `reference operator[](size_t)`) keeps the
-    `const` one; a record beside a record (`const_iterator` / `iterator`,
-    toml++, jsoncpp), or beside a pointer or a reference, and two addresses
-    are a pair, and the twin is called. Until 2026-12-12 any two return
-    types kept the `const` one; those functions' Julia return type moved
-    (`ConstIter` to `Iter`).
+  - **The `const` one stays where it hands Julia a value and the twin does
+    not hand one of the same kind** (`kind` in `_const_shadowed`, ranked
+    native > record > address). Native: a scalar or an enum by value, and
+    what the wrapper reads (`_reads_value`: text from a `std::string` by
+    value or `const&`, a vector from a `std::vector<T>` by value or
+    `const&`, a fixed array as a tuple). Record: a record by value, decided
+    by `FunctionGen.by_value_crossing` of the return against
+    `dwarf_structs` and `record_abi`, never the spelling. Address: a
+    pointer, a reference the wrapper does not read, `void`. So a native
+    value beside an address (`float operator[](int) const` / `float&`) or
+    beside a record (the proxy: `bool operator[](size_t) const` /
+    `reference operator[](size_t)`), and a record beside an address
+    (bullet3's `getOverlappingPairs`), keep the `const` one; two of one kind
+    (`const_iterator` / `iterator` in toml++ and jsoncpp, `const Node` /
+    `Node`, two scalars, two addresses) are a pair, and the twin is called.
+    Until 2026-12-12 any two return types kept the `const` one; the record
+    pairs' Julia return type moved (`ConstIter` to `Iter`).
   - It also stays where the twin is not emitted (`_rvalue_shadowed`,
     `_array_const_shadowed`), where the wrapper refuses the twin and not it
     (`callable`: `thunk_crossings`' trap, a record with no layout), and
