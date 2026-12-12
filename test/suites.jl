@@ -121,6 +121,7 @@ const TESTS = TestFile[
     T("test_inline_methods.jl", :unit, [:build, :dwarf, :cpp]),
     T("test_forced_unit_definitions.jl", :unit, [:build, :cpp]),
     T("test_default_args.jl", :unit, [:build, :cpp]),
+    T("test_default_arg_overloads.jl", :unit, [:build, :cpp]),
     T("test_visible_records.jl", :unit, [:build, :cpp]),
     T("test_instantiate.jl", :unit, [:build, :cpp]),
     T("test_header_sources.jl", :unit, [:build, :c, :cpp]),
@@ -336,6 +337,8 @@ const TESTS = TestFile[
     T("test_defining_headers_live.jl", :dev, [:build, :cpp], locks = ["defining_header_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp], locks = ["fragment_header_test"]),
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_arg_test"]),
+    # A shorter call that compiles only as another overload (Imath's half, tinygltf's Value).
+    T("test_default_arg_overloads_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_overload_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["instantiate_test"]),
     # A plain overload beside a function template, in the forced unit and in [types] instantiate.
