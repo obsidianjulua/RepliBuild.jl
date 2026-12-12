@@ -1581,6 +1581,17 @@ the test named when you touch the area.
   `_stl_table_gaps`, never silence, and a vector factory whose element has no
   Julia layout in the wrapper is a `@warn`, never `CppVector{Any}`.
   (`test_stl_table_matching.jl`, `stl_test/verify.jl`'s `Pt64` testset.)
+  **That holds for an entry as written too** (2026-12-11,
+  `_is_stl_table_entry`): a library class template listed there
+  (concurrencpp's `lazy_result<bool>`) got a table, the STL pass thunked its
+  destructor and `count()` beside the function-thunk pass, and the
+  redefinition failed the library's whole thunk module. The STL pass also
+  leaves out any symbol another pass of the module wrote (`generate_stl_thunks`'
+  `declared`, for metadata built before), and the JIT and the AOT stage
+  refuse a module that defines one function symbol twice, by name
+  (`duplicate_symbols`). A new pass that writes `func.func`s asks
+  `module_symbols` of what is written before it. (`test_template_dtor_thunks.jl`,
+  devtests `test_template_dtor_thunks_live.jl`.)
 - **Integer parameters are `::Integer` unless an overload set disagrees on their
   width.** `_integer_width_overloads` predicts each wrapper's name and dispatch
   signature the way the function loop builds them and marks the positions a set
