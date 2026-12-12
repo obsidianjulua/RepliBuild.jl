@@ -459,6 +459,64 @@ gm_target(root, id, kind; deps = String[], sources = String[], generated = Strin
         end
     end
 
+    @testset "a library with nothing to call: built and linked, no wrapper" begin
+        C = RepliBuild.Compiler
+        # Abseil's source_location.cc under C++17: a dump of <cstdint>'s
+        # declarations, over the 4 KiB threshold, and no subprogram.
+        types_only = " <1><2d>: Abbrev Number: 3 (DW_TAG_imported_declaration)\n" ^ 100
+        @test sizeof(types_only) > 4096
+        with_fn = types_only * " <1><9a>: Abbrev Number: 7 (DW_TAG_subprogram)\n"
+        @test C._empty_parse_verdict(types_only, sizeof(types_only); no_functions_ok = true) === :ok
+        @test C._empty_parse_verdict(types_only, sizeof(types_only); no_functions_ok = false) === :no_functions
+        # a dump that names a subprogram the parser did not read is still a mismatch
+        @test C._empty_parse_verdict(with_fn, sizeof(with_fn); no_functions_ok = true) === :mismatch
+        @test C._empty_parse_verdict(with_fn, sizeof(with_fn); no_functions_ok = false) === :mismatch
+        @test C._empty_parse_verdict("x", 1; no_functions_ok = false) === :ok
+        # the dump as lines, as LibDW.DumpLines gives it
+        @test C._dump_names_subprogram(split(with_fn, '\n'))
+        @test !C._dump_names_subprogram(split(types_only, '\n'))
+        msg = C._no_functions_error("/x/libnothing.so", 18432)
+        @test occursin("libnothing.so", msg) && occursin("describes no", msg) && !occursin("mismatch", msg)
+
+        @test GM.no_surface(Dict{String,Any}("functions" => [], "globals" => Dict(), "stl_methods" => Dict()))
+        @test GM.no_surface(Dict{String,Any}())
+        @test !GM.no_surface(Dict{String,Any}("functions" => [Dict("name" => "f")]))
+        @test !GM.no_surface(Dict{String,Any}("functions" => [], "globals" => Dict("g" => Dict())))
+        @test !GM.no_surface(Dict{String,Any}("functions" => [], "stl_methods" => Dict("v" => [Dict()])))
+
+        mktempdir() do dir
+            cfg = GMC.load_config(gm_project(dir, "[graph]\n"))
+            o = cfg.graph.out_dir
+            r = _gm_posix(abspath(joinpath(dir, "src")))
+            eplan = GMB.plan_graph(GMG.TargetGraph(r * "/src", r * "/build",
+                                                   [gm_target(r, "blank", :shared; sources = ["blank.cc"], lang = "CXX"),
+                                                    gm_target(r, "user", :shared; sources = ["user.c"], deps = ["blank"])]),
+                                   o; windows = false)
+            enames = GM.module_names(eplan, "GmUnit")
+            (blank, user) = eplan.libraries
+            for (lib, fns) in ((blank, "[]"), (user, "[{\"name\": \"user_answer\"}]"))
+                mkpath(dirname(lib.library))
+                write(lib.library, "")
+                write(GM._metadata_path(lib), "{\"functions\": $fns, \"globals\": {}}")
+            end
+            @test GM.no_surface(blank) && !GM.no_surface(user)
+            GM.write_manifest(cfg, eplan, enames, "GmUnit")
+            m = Dict(l["name"] => l for l in TOML.parsefile(joinpath(o, GM.MANIFEST))["libraries"])
+            @test !haskey(m["blank"], "wrapper") && m["user"]["wrapper"] == "user/lib/User.jl"
+            @test m["blank"]["library"] == "blank/lib/libblank.so"     # still built, still vendored
+            @test m["user"]["link_dependencies"] == ["blank"]
+            @test "blank/lib" in GM.vendored_paths(cfg)
+            write(joinpath(o, "user", "lib", "User.jl"), "")
+            write(joinpath(o, "GmUnit.jl"), "")
+            @test GM.vendored_complete(o)                              # no wrapper is asked of blank
+            rm(joinpath(o, "user", "lib", "User.jl"))
+            @test !GM.vendored_complete(o)
+            io = IOBuffer()
+            GM.describe(io, cfg)
+            @test occursin(r"library: blank .*\(nothing to call: no wrapper\)", String(take!(io)))
+        end
+    end
+
     @testset "Windows preload of a graph library's dependencies" begin
         # zeta's DLL where beta's config says it is, so `_link_dir_dlls` finds it.
         lz = only(filter(l -> l.name == "zeta", plan.libraries))

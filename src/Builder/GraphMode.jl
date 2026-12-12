@@ -463,6 +463,29 @@ end
 _metadata_path(lib::LibraryPlan) = dirname(lib.library) * "/compilation_metadata.json"
 
 """
+    no_surface(metadata) -> Bool
+
+Whether a graph library has nothing to call: no function, no global and no
+STL method table in its metadata. Its sources compile to no function in this
+configuration (Abseil's `source_location.cc` under C++17 is `#include`s only),
+yet the project's other libraries link it, so graph mode builds it, lays it
+out and opens it like any other, and gives it no wrapper: `write_manifest`
+writes no `wrapper` for it and `wrap` passes it over with a line saying so.
+Only a graph library gets here; for a single library an empty surface is an
+error (`Compiler.extract_dwarf_return_types`, `verify_wrap_surface`).
+"""
+function no_surface(metadata::AbstractDict)::Bool
+    isempty(get(metadata, "functions", ())) || return false
+    isempty(get(metadata, "globals", ())) || return false
+    stl = get(metadata, "stl_methods", nothing)
+    return !(stl isa AbstractDict && any(v -> v isa AbstractVector && !isempty(v), values(stl)))
+end
+
+no_surface(lib::LibraryPlan) = isfile(_metadata_path(lib)) && no_surface(_read_json(_metadata_path(lib)))
+
+const _NO_SURFACE_NOTE = "no function or global to call: no wrapper; the libraries that link it still load it"
+
+"""
     finish_libraries(config, plan, names, results; force = false) -> Int
 
 What every library of `plan` gets after `GraphBuild.build_graph` linked it,
@@ -508,6 +531,7 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
         GraphBuild._write_manifest(lib, library, GraphBuild._posix.(Compiler._ir_list(units.linked_ir));
                                    generated = generated)
         Compiler.verify_wrap_surface(cfg, library, metadata)
+        no_surface(lib) && println("  metadata: $(lib.name) has $_NO_SURFACE_NOTE")
         write(mkey, key)
         extracted += 1
     end
@@ -581,7 +605,8 @@ _wrapper_path(lib::LibraryPlan, names::AbstractDict) = dirname(lib.library) * "/
 
 `<output>/graph.toml`: the graph module, and every library in load order with
 its module, kind, bucket, directory, library, metadata and wrapper (paths
-relative to the output directory), its place in the run tree (`run`, from
+relative to the output directory; no wrapper for a library with nothing to
+call, `no_surface`), its place in the run tree (`run`, from
 `runs`, Linux only) and the libraries it links. The registry
 vendors the graph by it and `info` reads it. Keys sorted, libraries in
 topological order, so the file is a function of the build.
@@ -598,8 +623,9 @@ function write_manifest(config::RepliBuildConfig, plan::GraphPlan, names::Abstra
             "kind" => string(lib.kind), "bucket" => string(lib.bucket),
             "dir" => _rel(gc, lib.dir), "library" => _rel(gc, lib.library),
             "metadata" => _rel(gc, _metadata_path(lib)),
-            "wrapper" => _rel(gc, _wrapper_path(lib, names)),
             "link_dependencies" => [byid[d].name for d in lib.link_dependencies]))
+        # A library with nothing to call gets no wrapper (`no_surface`).
+        no_surface(lib) || (libs[end]["wrapper"] = _rel(gc, _wrapper_path(lib, names)))
         haskey(run_of, libs[end]["library"]) && (libs[end]["run"] = run_of[libs[end]["library"]])
     end
     data = Dict{String,Any}("module" => String(graph_module), "source" => source_dir(config),
@@ -655,7 +681,9 @@ end
 `RepliBuild.wrap` for a `[graph]` project: wrap every library the last build
 built, in topological order, each under its own config (`library_config`) into
 `<output>/<target>/lib/<Module>.jl`, then write the graph module
-`<output>/<Graph>.jl` that includes them in that order. Returns its path.
+`<output>/<Graph>.jl` that includes them in that order. Returns its path. A
+library with nothing to call (`no_surface`) is passed over: no wrapper, no
+module of the graph module, while the run tree still opens it first.
 """
 function wrap_graph_project(config::RepliBuildConfig)::String
     gc = config.graph
@@ -678,6 +706,10 @@ function wrap_graph_project(config::RepliBuildConfig)::String
     metadatas = Dict{String,Any}(lib.id => _read_json(_metadata_path(lib)) for lib in plan.libraries)
     earlier = Any[]
     for lib in plan.libraries
+        if no_surface(metadatas[lib.id])
+            println("  wrap: $(lib.name): $_NO_SURFACE_NOTE")
+            continue
+        end
         cfg = library_config(config, lib, names)
         subclassed = W._graph_subclassed([metadatas[o.id] for o in plan.libraries if o.id != lib.id])
         path = W.wrap_library(cfg, lib.library; generate_docs = true,
@@ -774,14 +806,17 @@ end
     vendored_complete(dir) -> Bool
 
 Whether `dir` holds a whole vendored graph: its manifest, its graph module, and
-each library with its metadata and wrapper. `false` for anything else, a
+each library with its metadata and wrapper (where the manifest names one).
+`false` for anything else, a
 single library's vendored build included.
 """
 function vendored_complete(dir::AbstractString)::Bool
     m = _manifest(dir)
     m === nothing && return false
     isfile(joinpath(dir, m["module"] * ".jl")) || return false
-    return all(lib -> all(k -> isfile(joinpath(dir, lib[k])), ("library", "metadata", "wrapper")),
+    # A library with nothing to call has no wrapper (`no_surface`).
+    return all(lib -> all(k -> isfile(joinpath(dir, lib[k])),
+                          haskey(lib, "wrapper") ? ("library", "metadata", "wrapper") : ("library", "metadata")),
                m["libraries"])
 end
 
@@ -814,7 +849,8 @@ function describe(io::IO, config::RepliBuildConfig)
         return
     end
     for lib in m["libraries"]
-        wrapped = isfile(joinpath(gc.out_dir, lib["wrapper"])) ? "" : " (not wrapped)"
+        wrapped = !haskey(lib, "wrapper") ? " (nothing to call: no wrapper)" :
+                  isfile(joinpath(gc.out_dir, lib["wrapper"])) ? "" : " (not wrapped)"
         println(io, "  library: $(lib["name"]) as $(m["module"]).$(lib["module"]) " *
                     "[$(lib["bucket"])] $(lib["library"])$wrapped")
     end
