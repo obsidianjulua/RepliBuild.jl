@@ -225,7 +225,7 @@ const TESTS = TestFile[
     T("test_graph_generators.jl", :unit, [:graph]),
     T("test_graph_run_tree.jl", :unit, [:graph]),
     T("test_graph_project_targets.jl", :unit, [:graph]),
-    T("test_graph_mode.jl", :unit, [:graph]),
+    T("test_graph_mode.jl", :unit, [:graph, :dwarf]),
     T("test_graph_units.jl", :unit, [:graph, :build]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp]),
     T("test_heap_objects.jl", :unit, [:build, :cpp]),
@@ -366,7 +366,8 @@ const TESTS = TestFile[
     # A graph library's generated units: forced, ownership, thread-local.
     T("test_graph_units_live.jl", :dev, [:graph, :build, :cpp, :dialect], locks = ["graph_units_test"]),
     T("test_graph_run_tree_live.jl", :dev, [:graph], locks = ["runtree_test"]),
-    # Libraries the project's build does not call lib<target>.so (OUTPUT_NAME, VERSION).
+    # Libraries the project's build does not call lib<target>.so (OUTPUT_NAME,
+    # VERSION), and one with nothing to call.
     T("test_graph_names_live.jl", :dev, [:graph], locks = ["graph_names_test"]),
     T("test_graph_project_targets_live.jl", :dev, [:graph], locks = ["project_targets_test"]),
     T("test_cross_library_types_live.jl", :dev, [:graph, :cpp], locks = ["xlib_test"]),

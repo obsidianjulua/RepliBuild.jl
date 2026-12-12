@@ -9373,6 +9373,53 @@ function _dwarf_format_mismatch_error(dumper, binary_path::AbstractString, nbyte
 end
 
 """
+    _dump_names_subprogram(output) -> Bool
+
+Whether a DWARF dump (the dumper's text, or `LibDW.DumpLines`) has any
+subprogram DIE. Every dumper, GNU or LLVM, spells the tag
+`DW_TAG_subprogram`, so a dump of the wrong dialect still names one when the
+library has a function.
+"""
+function _dump_names_subprogram(output)::Bool
+    output isa AbstractString && return occursin("DW_TAG_subprogram", output)
+    for line in output
+        occursin("DW_TAG_subprogram", line) && return true
+    end
+    return false
+end
+
+"""
+    _empty_parse_verdict(output, dump_bytes; no_functions_ok) -> Symbol
+
+What a parse that found no function means, from the dump it read: `:ok` for a
+dump of 4 KiB or less (a library with little or no debug info: the wrap
+surface guard judges it), `:mismatch` for a larger dump that names a
+subprogram the parser did not read (a dumper of another dialect), and for a
+larger dump with no subprogram, a library whose debug info describes no
+function: `:ok` where that is allowed (`no_functions_ok`: a graph library),
+else `:no_functions`.
+"""
+function _empty_parse_verdict(output, dump_bytes::Integer; no_functions_ok::Bool)::Symbol
+    dump_bytes > 4096 || return :ok
+    _dump_names_subprogram(output) && return :mismatch
+    return no_functions_ok ? :ok : :no_functions
+end
+
+"""
+    _no_functions_error(binary_path, nbytes) -> String
+
+The empty-parse guard for a dump that has no subprogram DIE: the library's
+debug info describes types and no function, so there is nothing to wrap.
+"""
+function _no_functions_error(binary_path::AbstractString, nbytes::Integer)::String
+    """
+    $(basename(binary_path)) has debug info ($(round(nbytes / 1024)) KB) that describes no
+    function: no DW_TAG_subprogram in it. Its sources compile to no function in
+    this configuration (a unit of `#include`s only, or code behind a macro that
+    is off), so there is nothing to wrap."""
+end
+
+"""
 Extract return types and struct definitions from DWARF debug info.
 Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi)
   - return_types: Dict{mangled_name => {c_type, julia_type, size}}
@@ -9380,7 +9427,8 @@ Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi)
   - record_abi: Dict{record_name => {byte_size, pass, empty}} for by-value records
 """
 function extract_dwarf_return_types(binary_path::String;
-                                    exported::Union{Nothing,AbstractSet{String}} = nothing)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
+                                    exported::Union{Nothing,AbstractSet{String}} = nothing,
+                                    no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
     # GNU binutils format only — `_dwarf_dumper()` picks readelf (ELF) or
     # objdump (PE). Both print from binutils' dwarf.c; llvm-dwarfdump is a
     # different dialect and is rejected there. A fallback that returns empty
@@ -9424,8 +9472,19 @@ function extract_dwarf_return_types(binary_path::String;
     # a library without debug info — and it is indistinguishable downstream from
     # "this library has no functions", which is how the dead fallback above went
     # unnoticed. Fail here instead of emitting a wrapper of guesses.
+    #
+    # Except where the dump describes no function at all: no subprogram DIE,
+    # which every dumper spells `DW_TAG_subprogram`, so a misread dump still
+    # names some. A unit of `#include`s only (Abseil's source_location.cc under
+    # C++17) gives such a library, and a C++ one crosses the size threshold on
+    # `<cstdint>`'s declarations alone. In a graph (`no_functions_ok`) that is a
+    # library of the project with nothing to call, which its dependents still
+    # link (GraphMode gives it no wrapper); a single library with nothing to
+    # wrap stays an error, worded for what it is.
     dump_bytes = output isa LibDW.DumpLines ? output.bytes : length(output)
-    if isempty(return_types) && dump_bytes > 4096
+    verdict = isempty(return_types) ? _empty_parse_verdict(output, dump_bytes; no_functions_ok) : :ok
+    verdict === :no_functions && error(_no_functions_error(binary_path, dump_bytes))
+    if verdict === :mismatch
         dumper === nothing &&
             error("libdw read $dump_bytes bytes of DWARF from $binary_path and the parser " *
                   "found no function in it. Set REPLIBUILD_DWARF=readelf to read it with the " *
@@ -14051,7 +14110,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     exported === nothing ||
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
     (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi) =
-        extract_dwarf_return_types(binary_path; exported = exported)
+        extract_dwarf_return_types(binary_path; exported = exported,
+                                   # a graph library may have nothing to call (GraphMode.no_surface)
+                                   no_functions_ok = config.graph !== nothing)
     # Whether the wrapper can find the constructor a `std::string` parameter
     # is built with (`constructor_bound`), asked of this binary the way the
     # wrapper asks at run time; where it cannot, step 4d compiles one.

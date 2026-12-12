@@ -668,7 +668,16 @@ If you are asked to work on it:
   `config.graph`). `wrap` hands each library the type manifests of the ones
   wrapped before it, so a type an earlier library owns is imported, never
   emitted again (`Wrapper/TypeImports.jl`; the invariant under Generators).
-  (`test_graph_mode.jl`, devtests `test_graph_mode_live.jl`.)
+  **A graph library with nothing to call is built, laid out and loaded, and
+  gets no wrapper** (2026-12-11, `no_surface`: Abseil's `source_location`,
+  `#include`s only under C++17, which its other libraries link). Extraction
+  accepts a dump with no subprogram DIE for a graph library only
+  (`no_functions_ok`); for a single library it stays an error, and a dump
+  that names a subprogram the parser did not read stays a format mismatch
+  (`Compiler._empty_parse_verdict`). Such a library's `graph.toml` entry has
+  no `wrapper`, so a reader of the manifest asks `haskey`.
+  (`test_graph_mode.jl`, devtests `test_graph_mode_live.jl`,
+  `test_graph_names_live.jl`.)
 - `Builder/GraphRunTree.jl` — **a graph library is loaded from where the
   project's own build puts it** (2026-12-10, Linux only, silent elsewhere). A
   library may find files by its own location (dladdr, realpath): CERN ROOT

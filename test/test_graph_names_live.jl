@@ -6,13 +6,15 @@
 # test/graph_names_test/ (copied to a temp dir first; see its CMakeLists.txt):
 # `world` is libhelloworld.so (OUTPUT_NAME), `ver` is libabsl_ver.so.1.2 with
 # its links (OUTPUT_NAME, VERSION, SOVERSION) and is made by the project's own
-# build too (`[graph] project_targets`), and `user` links both.
+# build too (`[graph] project_targets`), `blank` compiles to no function, and
+# `user` links the three.
 #
 # Checks: the build lays each library out at the project's file for it, the
 # same file as RepliBuild's own; in a child, the graph module loads, `user`
 # (which records RepliBuild's sonames, libworld.so and libver.so) calls both,
 # and a dlopen of the project's versioned name (libabsl_ver.so.1) in the run
 # tree is the copy the wrapper calls: one counter, one loaded copy of each.
+# `blank` builds, is laid out and loaded, and has no wrapper and no module.
 #
 # Needs cmake, ninja, clang and llvm-link. The layout half is
 # test_graph_run_tree.jl.
@@ -43,7 +45,9 @@ gnl_probe(module_file, verlink) = """
     ccall(:dl_iterate_phdr, Cint, (Ptr{Cvoid}, Ptr{Cvoid}), @cfunction(_cb, Cint, (Ptr{Cvoid}, Csize_t, Ptr{Cvoid})), C_NULL)
     world = count(n -> endswith(n, "/libhelloworld.so") || endswith(n, "/libworld.so"), _loaded)
     ver = count(n -> occursin("/libabsl_ver.so", n) || endswith(n, "/libver.so"), _loaded)
-    println("PROBE copies: ", (world, ver))
+    blank = count(endswith("/libblank.so"), _loaded)
+    println("PROBE copies: ", (world, ver, blank))
+    println("PROBE modules: ", Base.names(M))
     println("PROBE_DONE")
     """
 
@@ -79,7 +83,7 @@ else
     module_file = joinpath(out, "GraphNamesFixture.jl")
 
     @testset "each library is laid out at the project's file for it" begin
-        @test sort(collect(keys(libs))) == ["user", "ver", "world"]
+        @test sort(collect(keys(libs))) == ["blank", "user", "ver", "world"]
         # RepliBuild's own files keep RepliBuild's names
         @test libs["world"]["library"] == "world/lib/libworld.so"
         @test libs["ver"]["library"] == "ver/lib/libver.so"
@@ -105,7 +109,19 @@ else
         @test get(v, "world", "") == "40"
         @test get(v, "sum", "") == "41"
         @test get(v, "counter", "") == "(2, 3, 3)"
-        @test get(v, "copies", "") == "(1, 1)"
+        @test get(v, "copies", "") == "(1, 1, 1)"
+        @test get(v, "modules", "") == "[:GraphNamesFixture, :User, :Ver, :World]"
+    end
+
+    @testset "a library with nothing to call: built, laid out, no wrapper" begin
+        b = libs["blank"]
+        @test b["library"] == "blank/lib/libblank.so" && isfile(joinpath(out, b["library"]))
+        @test get(b, "run", "") == "run/lib/libblank.so"
+        @test !haskey(b, "wrapper") && !isfile(joinpath(out, "blank", "lib", "Blank.jl"))
+        md = RepliBuild.Compiler._read_json(joinpath(out, b["metadata"]))
+        @test isempty(md["functions"]) && RepliBuild.GraphMode.no_surface(md)
+        @test "blank" in libs["user"]["link_dependencies"]
+        @test !occursin("Blank", read(module_file, String))
     end
 
     end # withenv
