@@ -3144,12 +3144,17 @@ What each row's constant holds, read off the unit's IR: row => the symbols
 its initializer names. A function pointer names its function; a member
 pointer to a non-virtual member names it inside a `ptrtoint`; a member
 pointer to a virtual one is a vtable offset and names nothing.
+
+The constant's own name carries the ABI tags of its type after the row
+number: a function whose type names `std::string` is held in
+`_ZL21replibuild_instance_0B5cxx11` under libstdc++. Read without the tag,
+such a row had no symbols and was refused as a virtual member.
 """
 function _instance_symbols(ir_path::AbstractString)::Dict{Int,Vector{String}}
     out = Dict{Int,Vector{String}}()
     sym = r"@((?:[\w\.\$]|\\[0-9a-fA-F]{2})+|\"[^\"]*\")"
     for line in eachline(ir_path)
-        m = match(r"^@_ZL\d+replibuild_instance_(\d+) = [^=]*?(?:constant|global) (.*)$", line)
+        m = match(r"^@_ZL\d+replibuild_instance_(\d+)(?:B\d+\w+)* = [^=]*?(?:constant|global) (.*)$", line)
         m === nothing && continue
         names = String[String(strip(x.captures[1], '"')) for x in eachmatch(sym, m.captures[2])]
         out[parse(Int, m.captures[1])] = unique!(names)

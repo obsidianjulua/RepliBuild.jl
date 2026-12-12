@@ -1370,7 +1370,12 @@ the test named when you touch the area.
   The symbol each row names is read off the unit's IR (`_instance_symbols`)
   and written beside it, and `create_library` makes those definitions
   exportable with the forced unit's (`_instantiated_symbols`): they are
-  inline and hidden under `-fvisibility=hidden`. A new link site unions
+  inline and hidden under `-fvisibility=hidden`. The constant's name carries
+  the ABI tags of its type after the row number
+  (`replibuild_instance_0B5cxx11` for any function naming `std::string`
+  under libstdc++); a reader of the unit's names allows for them
+  (2026-12-11: read without, every such entry was refused as a virtual
+  member). A new link site unions
   them the same way. Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
