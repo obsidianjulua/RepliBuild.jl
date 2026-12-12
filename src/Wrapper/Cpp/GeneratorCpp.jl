@@ -2752,7 +2752,22 @@ function _idiomatic_early_type(cls_nm::AbstractString, deleter_doc::AbstractStri
     """
 end
 
+# Every name the generator derives reads one plan of its functions'
+# (`with_function_names`, `_function_name_plan`).
 function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::String,
+                                      metadata, module_name::String,
+                                      registry::TypeRegistry, generate_docs::Bool,
+                                      thunks_lib_path::String="";
+                                      aot_stage::Union{Nothing,Function}=nothing,
+                                      emitted_facts::Union{Nothing,AbstractDict}=nothing)
+    return with_function_names(get(metadata, "functions", Any[])) do
+        _generate_introspective_module_cpp(config, lib_path, metadata, module_name, registry,
+                                           generate_docs, thunks_lib_path;
+                                           aot_stage = aot_stage, emitted_facts = emitted_facts)
+    end
+end
+
+function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
                                       thunks_lib_path::String="";
@@ -5674,7 +5689,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
 
                 # Proxy method name: just the method name part (multi-dispatch via
                 # Julia types). Not a binding of the symbol, so no rename applies.
-                proxy_nm = _julia_function_name(meth_name; rename = false)
+                # Its underscores are kept where the raw wrapper's are
+                # (`_function_name_plan`): `flush` and `flush_` stay two proxies.
+                proxy_nm = _julia_function_name(meth_name; rename = false,
+                                                keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
 
                 # Build parameter list, skipping the implicit 'this' pointer
                 meth_params = get(meth, "parameters", Any[])
@@ -8162,6 +8180,10 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     (func_chunks, _legacy_operator_names) = _operator_legacy_aliases(func_chunks)
     # Only ever appended to from the enum position on, so it stays valid.
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_operator_names))
+    # A function whose own underscores were kept still answers to the name it
+    # shared, where that is not ambiguous (`_underscore_legacy_aliases`).
+    (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
+    append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
     func_chunks = _dedup_method_chunks(func_chunks)
 
     # Each section is joined ONCE and reused for both the export filter and the
@@ -8184,7 +8206,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # this is a lookup table with no kernels), and the layout facts consumers
     # were re-parsing out of compilation_metadata.json. The enum section is
     # not text yet; its type names are known.
-    (_tiers, _kernels) = _dispatch_facts(func_chunks)
+    (_tiers, _kernels) = _dispatch_facts(func_chunks; forwards = _legacy_pairs)
     _layout_names = setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
                             imported_jl_names)
     # A class-nested type also answers to the name its functions carry
