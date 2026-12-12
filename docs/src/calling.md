@@ -993,7 +993,9 @@ M.own_sum(v)                 # 17
 
 It passes wherever the function takes a reference or a pointer to that type.
 `Ref(v)` passes the same object, so code written for earlier wrappers keeps
-working.
+working. It is no object of another type: a `std::shared_ptr<Box>` passed
+where the function takes a `Box` (a `Box*`, a `Box&`, or the object of a
+`Box` method) is an `ArgumentError` that names both types.
 
 Julia's collector does not see the memory a C++ object owns. Release a large
 one when you are finished with it, instead of waiting for collection:

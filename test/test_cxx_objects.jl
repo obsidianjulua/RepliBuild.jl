@@ -44,6 +44,17 @@ _cxo_throwing_copy(d::Ptr{Cvoid}, s::Ptr{Cvoid}) = Cint(1)
 
 const _CXO_T = NTuple{16, UInt8}
 
+# Wrapper types a pointer position may name: two laid-out classes (the second
+# beginning with the first) and a placeholder with no layout.
+struct _CxoBox
+    v::UInt64
+end
+struct _CxoBoxDerived
+    base::_CxoBox
+    w::UInt64
+end
+struct _CxoPlaceholder end
+
 # A kind whose functions are this file's, marked found for this process.
 function _cxo_kind(name; ends = true, copies = true, moves = true, copier = _cxo_copy)
     k = _CXO.Kind(name, 16, 8, ends, copies, moves, "end_x", "copy_x", "move_x")
@@ -315,6 +326,37 @@ _cxo_value(p::Ptr) = unsafe_load(Ptr{UInt64}(p))
         _CXO.release!(o)
         @test_throws ArgumentError _CXO_J.pointer_arg(Ptr{Cvoid}, o)
         @test_throws ArgumentError _CXO_J.pointer_arg(Ptr{Cvoid}, Ref(o))
+    end
+
+    # A held `std::shared_ptr<Box>` given to `Box::get()` as `this` was read as
+    # a `Box` (the Hub's concurrencpp and spdlog, 2026-12-11).
+    @testset "an object held as bytes is no object of a type the wrapper lays out" begin
+        k = _cxo_kind("shared_ptr<sp::Box>")
+        o = _cxo_make(k, 0x1234)
+        p = pointer_from_objref(o)
+        for P in (Ptr{_CxoBox}, Ptr{_CxoBoxDerived})
+            e = try _CXO_J.pointer_arg(P, o); nothing catch err; err end
+            @test e isa ArgumentError
+            e isa ArgumentError && @test occursin("`shared_ptr<sp::Box>`", e.msg) &&
+                                         occursin("`$(nameof(eltype(P)))`", e.msg)
+            @test_throws ArgumentError _CXO_J.pointer_arg(P, Ref(o))
+        end
+        # Where nothing says what the position points at, its address as before:
+        # `void*`, a type with no layout, the smart pointer's own placeholder.
+        for P in (Ptr{Cvoid}, Ptr{_CXO_J.Opaque}, Ptr{_CxoPlaceholder}, Ptr{_CXO_T})
+            @test _CXO_J.pointer_arg(P, o).ptr == p
+        end
+        # A plain call's `Ptr{Box}` has no conversion for it either.
+        @test_throws MethodError Base.unsafe_convert(Ptr{_CxoBox}, o)
+        # An object held as its own struct passes at its type, and at a laid-out
+        # type it may begin with (a base class), as before.
+        kb = _CXO.Kind("BoxDerived", sizeof(_CxoBoxDerived), 8, true, true, true, "e", "c", "m")
+        kb.ender = @cfunction(_cxo_end, Cvoid, (Ptr{Cvoid},)); kb.process = _CXO._PROCESS[]
+        b = _cxo_make(kb, 5; T = _CxoBoxDerived)
+        for P in (Ptr{_CxoBoxDerived}, Ptr{_CxoBox}, Ptr{Cvoid})
+            @test _CXO_J.pointer_arg(P, b).ptr == pointer_from_objref(b)
+        end
+        _CXO.release!(o); _CXO.release!(b)
     end
 
     @testset "a record's fields are read where the object is" begin

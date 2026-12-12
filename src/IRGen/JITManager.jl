@@ -682,6 +682,10 @@ Accepted:
     string is an `ArgumentError` (`char_buffer_arg`); bytes pass as for
     `Cstring`;
   * for `ByValue{V}`, a `V`;
+  * a C++ object a wrapper holds (`CxxObjects.Owned`), by its address where
+    it can be the declared pointee; one held as bytes (a smart pointer, a
+    container) at a type the wrapper lays out is an `ArgumentError`
+    (`CxxObjects._position_address`);
   * anything else that converts with `Base.unsafe_convert(Ptr{Cvoid}, x)`: the
     wrapper's owning types (`Managed*`, a factory struct), the STL wrappers,
     a `@cfunction` closure. Never for a `char*`: an object is not a C string.

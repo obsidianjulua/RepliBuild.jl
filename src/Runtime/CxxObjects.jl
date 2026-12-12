@@ -308,21 +308,73 @@ function _member(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where 
     return _member(F, q, rest...)
 end
 
-# Where C++ takes a pointer or reference, the object's own address passes: at
-# a `ccall` position typed `Ptr{Cvoid}`, `Ptr{T}` or `Ref{T}`, and at a thunk's
-# pointer position (`JITManager.pointer_arg`, whose last method asks
-# `unsafe_convert(Ptr{Cvoid}, x)`).
+# Where C++ takes a pointer or reference to the type, the object's own address
+# passes: at a `ccall` position typed `Ptr{Cvoid}`, `Ptr{T}` or `Ref{T}`, and at
+# a thunk's pointer position (`JITManager.pointer_arg`, below).
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, o::Owned) = address(o)
 Base.unsafe_convert(::Type{Ptr{T}}, o::Owned{T}) where {T} = Ptr{T}(address(o))
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, o::Owned{Cvoid}) = address(o)   # the two above meet here
 Base.cconvert(::Type{Ref{T}}, o::Owned{T}) where {T} = o
 Base.cconvert(::Type{Ref{T}}, r::Base.RefValue{Owned{T}}) where {T} = r[]
 Base.unsafe_convert(::Type{Ref{T}}, o::Owned{T}) where {T} = Ptr{T}(address(o))
-# `Ref(x)` was how a returned container was passed by reference while it was
-# its bytes. A `Ref` of an owned object still passes the object, never the
-# address of the `Ref`.
-JITManager._pointer_arg(::Type{P}, r::Base.RefValue{<:Owned}) where {P} =
-    JITManager.PointerArg(address(r[]), r)
+
+# ── A held object at a pointer position of another type ─────────────────────
+#
+# A thunk's pointer position, `this` included, is told the type it points at
+# (`pointer_arg(Ptr{X}, x)`). An object passes there as its own address only
+# where it can be that object: a held `std::shared_ptr<Box>` is 16 bytes of
+# smart pointer, and given to `Box::get()` as `this` the method read those
+# bytes as a `Box` (a wrong value, or a hang or a crash where the method locks
+# a mutex in them). So:
+#
+#   * a position of the object's own Julia type takes its address;
+#   * a position of a type the wrapper lays out (a struct with fields) refuses
+#     an object held as bytes (`NTuple{N, UInt8}`: a container, a smart
+#     pointer, a class with no layout): the object is not that type, and an
+#     `ArgumentError` names both;
+#   * every other position takes the object's address as it always did: a
+#     `void*`, a type the wrapper has no layout for (`Opaque`, a placeholder
+#     such as a reference to the smart pointer itself), and a laid-out type
+#     given an object of another laid-out type (a base class it begins with).
+
+# A struct of the wrapper's with fields: the C++ type has a layout here.
+_laid_out(::Type{X}) where {X} = isconcretetype(X) && isstructtype(X) && !(X <: Tuple) && fieldcount(X) > 0
+
+# A wrapper type as its own name says it (`Box`, not `Main.M.Box`).
+_shown(@nospecialize(X)) = X isa DataType ? String(nameof(X)) : string(X)
+
+@noinline function _refuse_position(::Type{X}, o::Owned) where {X}
+    k = _kind(o)
+    x = _shown(X)
+    throw(ArgumentError("a C++ `$(k.name)` was passed where C++ takes a `$x` (a pointer or a reference to one, " *
+                        "or the object of a method): it is not a `$x`, and its own bytes would be read as one."))
+end
+
+"""
+    _position_address(X, x) -> Ptr{Cvoid}
+
+The address a held object passes at a pointer position whose pointee is `X`,
+or an `ArgumentError` when it is no `X` (the rules above).
+"""
+function _position_address(::Type{X}, o::Owned{T}) where {X, T}
+    _alive(o)
+    X === T && return pointer_from_objref(o)
+    (_laid_out(X) && !_laid_out(T)) && _refuse_position(X, o)
+    return pointer_from_objref(o)
+end
+
+# A thunk's pointer position. `Ref(x)` was how a returned container was
+# passed by reference while it was its bytes: a `Ref` of an owned object
+# passes the object, never the address of the `Ref`. Neither is a C string or
+# a function's code.
+function JITManager._pointer_arg(::Type{P}, o::Owned) where {P}
+    P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, o)
+    return JITManager.PointerArg(_position_address(eltype(P), o), o)
+end
+function JITManager._pointer_arg(::Type{P}, r::Base.RefValue{<:Owned}) where {P}
+    P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, r)
+    return JITManager.PointerArg(_position_address(eltype(P), r[]), r)
+end
 
 function Base.show(io::IO, o::Owned{T}) where {T}
     s = _state(o)
