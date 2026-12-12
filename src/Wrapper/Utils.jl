@@ -4662,6 +4662,25 @@ function _dedup_method_chunks(chunks::Vector{String})
 end
 
 """
+    _aggregate_return_spelling(c_type) -> Bool
+
+Whether a return's C spelling, once the type map has left its Julia type
+`Any`, is a value of a record rather than a pointer or `void`: the declarator
+test of the plain-call paths (`is_struct_return` in both generators, the
+varargs path's trap), read outside the template arguments
+(`_outside_template_args`). A `*` or `void` inside them is not the type's:
+`std::vector<T>::iterator` is libstdc++'s `__normal_iterator<T *, …>`, an
+8-byte record, and read over the whole spelling it was taken for a pointer, so
+neither the struct return nor the trap fired and the call declared `Any` as
+its return, which refused the whole wrapper (toml++'s `path::begin()`,
+2026-12-11). Empty and `unknown` are the caller's business.
+"""
+function _aggregate_return_spelling(c_type::AbstractString)::Bool
+    outer = _outside_template_args(c_type)
+    return !occursin('*', outer) && !occursin("void", outer)
+end
+
+"""
     _x87_crossings(func) -> Vector{String}
 
 What `func` passes or returns BY VALUE as `long double` (x86-64: the 80-bit x87

@@ -3430,6 +3430,13 @@ the test named when you touch the area.
   Needs a rebuild.
   (`test_template_arg_records.jl`, devtests
   `test_template_arg_records_live.jl`.)
+  **So does the plain-call path's return** (2026-12-11,
+  `_aggregate_return_spelling`, both generators and the varargs trap): it
+  asked `contains(c_type, "*")`, so a `noexcept` member returning
+  `std::vector<T>::iterator` (`__normal_iterator<T *, …>`, laid out) was
+  neither a struct return nor a trap, the `ccall` declared `Any`, and the
+  wrap refused the module (toml++). Reaches a package on a re-wrap.
+  (`test_iterator_returns.jl`, devtests `test_iterator_returns_live.jl`.)
 - **A record C++ takes by value through the caller's object's address, with
   no layout here, is a pointer position** (2026-11-23,
   `FunctionGen.takes_object_address`: `:indirect` and no table entry, a

@@ -2132,7 +2132,7 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
     # and this one function explains itself to anyone who calls it.
     if julia_return_type == "Any" && !isempty(c_return_type) &&
        c_return_type != "unknown" &&
-       !occursin("*", c_return_type) && !occursin("void", c_return_type)
+       _aggregate_return_spelling(c_return_type)
         trap = """
         \"\"\"
             $julia_name(args...)
