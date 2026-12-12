@@ -102,6 +102,7 @@ const TESTS = TestFile[
     T("test_structor_variants.jl", :unit, [:dwarf, :cpp]),
     T("test_virtual_dispatch.jl", :unit, [:cpp, :dialect]),
     T("test_pure_virtual_methods.jl", :unit, [:build, :dwarf, :cpp, :dialect]),
+    T("test_virtual_record_dispatch.jl", :unit, [:build, :cpp, :dialect]),
     T("test_dwarf_member_sizes.jl", :unit, [:dwarf]),
     T("test_shim_header_guard.jl", :unit, [:build, :c]),
     T("test_shim_defines.jl", :unit, [:build, :c]),
@@ -361,6 +362,8 @@ const TESTS = TestFile[
     T("test_factory_ctor_collisions_live.jl", :dev, [:cpp, :dialect], locks = ["factory_ctor_test"]),
     T("test_virtual_classes_live.jl", :dev, [:dwarf, :cpp, :dialect], locks = ["virtual_class_test"]),
     T("test_pure_virtual_live.jl", :dev, [:build, :dwarf, :cpp, :dialect], locks = ["pure_virtual_test"]),
+    # A virtual member taking or returning a record by value, called through the base.
+    T("test_virtual_record_dispatch_live.jl", :dev, [:build, :dwarf, :cpp, :dialect], locks = ["virtual_record_test"]),
     T("test_toolchain_byvalue_live.jl", :dev, [:dwarf, :cpp], locks = ["toolchain_byvalue_test"]),
     # Records whose members are const-qualified, by value (llama.cpp's LLM_TN_IMPL).
     T("test_const_members_live.jl", :dev, [:build, :cpp, :dialect], locks = ["const_member_test"]),
