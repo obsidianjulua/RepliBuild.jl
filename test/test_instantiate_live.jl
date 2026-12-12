@@ -48,7 +48,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
     symbols = last.(INSTANTIATE_ENTRIES)
 
     # Regenerated per build: it holds absolute, machine-local paths.
-    function write_toml(entries::Vector{String})
+    function write_toml(entries::Vector{String}; headers::Vector{String} = ["inst/inst.hpp"])
         write(toml_path, """
         [project]
         name = "instantiate"
@@ -72,7 +72,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
         language = "cpp"
 
         [types]
-        template_headers = ["inst/inst.hpp"]
+        template_headers = [$(join(repr.(headers), ", "))]
         instantiate = [$(join(repr.(entries), ", "))]
 
         [cache]
@@ -138,6 +138,33 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
         names = ["library_function", "overloaded_template_by_parameters", "template_one_overload",
                  "inline_free_functions", "static_member_template", "const_member_by_parameters",
                  "member_function_template", "member_template_of_class_template"]
+        for n in names
+            @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
+        end
+        @test count(n -> haskey(v, n), names) == length(names)
+    end
+
+    # Under libstdc++ `std::string` is `std::__cxx11::basic_string`, and the
+    # constant the unit holds such a function in is named with that tag
+    # (`replibuild_instance_0B5cxx11`). Read without it, each of these entries
+    # was refused as "a virtual member function" and the build stopped: every
+    # entry of a library whose API is text. Stated by name, not by symbol: the
+    # mangled names are the C++ runtime's.
+    @testset "a function whose type names std::string is emitted, wrapped and callable" begin
+        text_entries = ["inst::text_length", "inst::label<int>", "inst::Tag::text"]
+        write_toml(vcat(first.(INSTANTIATE_ENTRIES), text_entries); headers = ["inst/inst.hpp", "inst/text.hpp"])
+        log = build_logged()
+        @test occursin("instantiate: $(length(symbols) + length(text_entries)) function(s) [types] instantiate names", log)
+        md = RepliBuild._read_json(md_path)
+        for n in ("inst::text_length(", "inst::label<int>(", "inst::Tag::text")
+            @test (n, any(f -> occursin(n, String(get(f, "demangled", ""))), md["functions"])) == (n, true)
+        end
+        RepliBuild.wrap(toml_path)
+        r = run_isolated(`$(joinpath(INSTANTIATE_DIR, "probe_text.jl")) $wrapper`)
+        v = probe_verdicts(r.output)
+        @test r.ok
+        @test haskey(v, "PROBE_DONE")
+        names = ["string_parameter", "string_return_of_a_template", "string_return_of_a_member"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

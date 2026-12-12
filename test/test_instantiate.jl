@@ -143,6 +143,9 @@ const _INC = RepliBuild.ConfigurationManager
             @_ZL21replibuild_instance_1 = internal constant { i64, i64 } { i64 ptrtoint (ptr @_ZNK4inst3Acc5applyIPFddEEEdT_d to i64), i64 0 }, align 8
             @_ZL21replibuild_instance_2 = internal constant { i64, i64 } { i64 1, i64 0 }, align 8
             @_ZL22replibuild_instance_10 = internal constant ptr @"_ZN4inst9outoflineEi", align 8
+            @_ZL21replibuild_instance_3B5cxx11 = internal constant ptr @_ZN4inst5greetERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE, align 8
+            @_ZL22replibuild_instance_11B5cxx11B3two = internal constant { i64, i64 } { i64 ptrtoint (ptr @_ZNK4inst3Box4nameB5cxx11Ev to i64), i64 0 }, align 8
+            @_ZL21replibuild_instance_4B5cxx11 = internal constant { i64, i64 } { i64 17, i64 0 }, align 8
             @llvm.compiler.used = appending global [2 x ptr] [ptr @_ZL21replibuild_instance_0, ptr @_ZL21replibuild_instance_1], section "llvm.metadata"
             define linkonce_odr hidden noundef double @_ZN4inst5twiceIdEET_S1_(double noundef %0) #0 comdat {
             """)
@@ -151,7 +154,12 @@ const _INC = RepliBuild.ConfigurationManager
             @test held[1] == ["_ZNK4inst3Acc5applyIPFddEEEdT_d"]
             @test held[2] == String[]                       # a virtual member: a vtable offset
             @test held[10] == ["_ZN4inst9outoflineEi"]
-            @test length(held) == 4
+            # A constant whose type carries ABI tags (`std::string` under
+            # libstdc++: `B5cxx11`) has them after its row number.
+            @test held[3] == ["_ZN4inst5greetERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
+            @test held[11] == ["_ZNK4inst3Box4nameB5cxx11Ev"]
+            @test held[4] == String[]                       # tagged and virtual: still nothing
+            @test length(held) == 7
         end
     end
 
