@@ -1216,8 +1216,25 @@ the test named when you touch the area.
     silently; the rest are named in `inline_methods` and the wrap report.
   - Metadata without `methods` rows plans nothing: a package gets its inline
     methods on a rebuild, not a re-wrap.
+  - **A member beside a function template of its name is named through a
+    call** (2026-12-12, `_pick_definition`). C++ deduces nothing from the
+    address of an overload set that holds a function template, so
+    `args<A...>::m(&C::f)` fails for the plain member too ("no matching
+    function for call to 'm'"; eight of the Hub's C++ libraries). Such a
+    row is marked `by_call` and written again: a helper whose first overload
+    is the row as it was and whose second converts the address to `R
+    (C::*)(A...)`, `R` the type of a call with arguments of exactly `A...`
+    (a template instance can only tie with the plain member, and a tie goes
+    to the plain one; a call where it would reach another function finds no
+    function of that type and the row fails). Only rows that failed so are
+    rewritten, and the helpers go only into a unit with such a row, so
+    every other unit is byte for byte as before. The default-argument rows'
+    `nonstatic`/`plainfn` deduce the same way and are not changed.
+  - A skipped row's reason says what is true (`_method_skip_reason`): never
+    a helper's name the reader cannot know.
 
-  (`test_inline_methods.jl`, devtests `test_inline_methods_live.jl`.)
+  (`test_inline_methods.jl`, devtests `test_inline_methods_live.jl`,
+  `test_overload_template_live.jl`.)
 - **The forced unit includes headers, and a header can define things**
   (2026-11-21). An implementation header defines functions or variables with
   external linkage and is meant for ONE translation unit: fmt's
@@ -1270,12 +1287,28 @@ the test named when you touch the area.
   namespace `replibuild_default` makes that call on `Class* self`; a call
   the header has no defaults for is a compile error on its row and is
   dropped SILENTLY (most rows; Bullet tries 4,150).
-  - The arguments have exactly the member's parameter types, so C++ takes
-    that member or calls it ambiguous (dropped). A prefix a sibling declares
-    in full is never generated: that call is the sibling's.
+  - **That a row compiles does not make the call the member's** (2026-12-11,
+    `_row_selects_its_member`). With fewer arguments than the member has
+    parameters without defaults, the member is not viable, and another
+    overload the shorter call reaches by an implicit conversion takes it:
+    Imath's `half(FromBitsTag, unsigned short)` less one compiled as
+    `half(float)`, tinygltf's `Value(const unsigned char*, size_t)` less one
+    as `Value(bool)`. A row is kept only when the probe's IR (`-O0`) shows
+    its body calling the member: a constructor row (and a heap row that
+    leaves arguments out) one of its constructor variants, a static row the
+    member. A member row's own call may be virtual and name nothing, so the
+    probe text gives it a twin on the same line making the same call
+    qualified (`replibuild_check::c<id>`, `self->Class::f(…)`: the same
+    lookup and overload resolution, never virtual), and the twin is read;
+    the unit the library is built from has no twin. Two members sharing a
+    prefix each get the row, and the IR keeps the one the call is. A member
+    an always-inline attribute inlines even at `-O0` reads as not called,
+    and its short calls are dropped. A prefix a sibling declares in full is
+    never generated: that call is the sibling's. Needs a rebuild.
   - A row is kept only when the member it calls is defined, by the library
-    (`defined` in the plan) or by the unit (`_ir_defined_declared`): a call
-    to a member defined nowhere would not load.
+    (`defined` in the plan) or by the unit (`_ir_defined_declared`; not a
+    definition only a probe twin's call made): a call to a member defined
+    nowhere would not load.
   - **The function takes the member's identity in the metadata, not a
     clone's.** Its symbol's demangled name is rewritten to `Class::f(prefix)`
     before `parse_function_signatures`, and
@@ -1320,7 +1353,8 @@ the test named when you touch the area.
     Julia value (`heap_constructors.plain`). One class's rows go together:
     the assertion fires once per class.
   - Rows otherwise follow the forced unit's rules (one line, compile or
-    drop, a prefix with no defaults dropped silently, the reach rule), are
+    drop, a prefix with no defaults dropped silently, a shorter call kept
+    only when the IR shows it calling its own constructor, the reach rule), are
     API like `replibuild_default::`, and take the identity
     `_rb_new_<Class>(prefix)`: a free function, `heap_constructor`
     (`_apply_heap_identity!`).
@@ -1408,7 +1442,15 @@ the test named when you touch the area.
   them the same way. Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
-  (`test_instantiate.jl`, devtests `test_instantiate_live.jl`.)
+  An entry whose overload set also holds a function template is named
+  through a call, as a forced member is (the rule on inline member
+  functions): the unit is compiled as written, the rows that failed to
+  deduce a return type are written again, and whether each is called on an
+  object is the compiler's answer (`_instance_kinds`: `ns::f` and `C::f`
+  are spelled alike). This also takes a function template's arguments that
+  C++ deduces from the parameter list (`ns::twice(double)`).
+  (`test_instantiate.jl`, devtests `test_instantiate_live.jl`,
+  `test_overload_template_live.jl`.)
 - **A graph library gets the units a single library gets, from the same
   function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
   forced unit), 4d (ownership) and 4c (thread-local accessors), each planned
@@ -1533,6 +1575,15 @@ the test named when you touch the area.
   (`std::byte`), a toolchain one only where the exported surface names it, and
   such enums skip the member-set dedup. (`test_type_mapping.jl`, devtests
   `test_type_mapping_live.jl`.)
+- **A reference to a pointer is the address of a pointer** (2026-12-12):
+  `X*&`, `X* const&` (DWARF: `const X*&`) and `const X* const&` are
+  `Ref{Ptr{X}}`, on both call paths. The mapper strips the reference before
+  counting stars; GeneratorCpp's `_ccall_param_type` re-types older metadata's
+  `Ref{X}` from the C spelling (`_reference_to_pointer_type`) and spells each
+  level of a nested `Ref{Ptr{…}}` on its own, never sanitizing the inner
+  `Ptr{ns::X}` whole (`Ptr_ns_X` is bound nowhere, and the module did not
+  load). (`test_pointer_references.jl`, devtests
+  `test_pointer_references_live.jl`.)
 - **A constructor's marker can carry ABI tags** (2026-12-01):
   `C4B9nqe230104E…` is a libc++ constructor (`_LIBCPP_HIDE_FROM_ABI` tags
   every member libc++ keeps out of its ABI with its release). Find a marker
@@ -2796,6 +2847,43 @@ the test named when you touch the area.
 
   (`test_ownership_unit.jl`, `test_cxx_objects.jl`, devtests
   `test_ownership_unit_live.jl`, `test_cxx_objects_live.jl`.)
+- **A held object passes at a pointer position only as what it is, and a
+  smart pointer as the object it points at** (2026-12-12,
+  `CxxObjects._position_address`). A held `std::shared_ptr<Box>` went to
+  `Box::get()` as `this` through `pointer_arg`'s last method, which asks only
+  whether `unsafe_convert(Ptr{Cvoid}, x)` applies, and the method read the
+  smart pointer's bytes as a `Box` (the Hub's concurrencpp hung or crashed,
+  every spdlog logger was the wrong object).
+  - **`pointer_arg(Ptr{X}, x)` for an `Owned{T}`**: `X === T`, its address;
+    `X` the class its kind points at or a base that class begins with, the
+    object it points at (null is an `ArgumentError`); `X` a struct with
+    fields and `T` bytes, an `ArgumentError` naming both; anything else
+    (`void*`, `Opaque`, a placeholder, a laid-out `T` at another laid-out
+    `X`, which may be its base) its address as before. A plain call's
+    `Ptr{X}` takes only the pointee case. A new way of converting a held
+    object at a pointer position goes through `_position_address`.
+  - **What a smart pointer points at is the compiler's answer**: a key that
+    is `shared_ptr<…>`/`unique_ptr<…>` by name, or a record whose public
+    declarations have `get()` or `operator->()` (`OwnershipUnit.may_point`),
+    is a `pointer` row (`PTR_PREAMBLE`), which states in instantiations'
+    names whether either gives a pointer to an object of a class and which
+    (`ptr_facts`, `ptr_types`) and compiles `replibuild_own_ptr_<n>`, the
+    stored pointer. The metadata's `ownership.types[key]["pointee"]`; the
+    wrapper writes one `CxxObjects.points_at!` line per such kind after its
+    structs (`_pointee_chunk`: the struct, and the bases at offset 0 from
+    `_primary_bases`), since the `Kind` constants sit ahead of them. The
+    wrapper never reads a smart pointer's layout.
+  - `RepliBuild.pointee(x)` is the user's way to the address (`Ptr{X}`).
+    A strictly typed reference position (an overload set's `Union`) does not
+    take the smart pointer itself: `pointee(x)` passes there.
+  - A smart pointer whose class has no struct here, or one the name screen
+    renamed (the compiler's name does not find the key), gets `points_at!`
+    with no type: `pointee(x)` is a `Ptr{Cvoid}`, and a laid-out position
+    refuses the smart pointer. Needs a rebuild; a wrapper without the lines
+    refuses as above.
+
+  (`test_cxx_objects.jl`, `test_ownership_unit.jl`, devtests
+  `test_smart_pointee_live.jl` on `test/smart_pointee_test`.)
 - **A `std::function` is made, called and described by the build's compiler**
   (2026-12-02, `CxxFunctions`, `OwnershipUnit.FN_PREAMBLE`). A wrapped
   function that takes one by value, `const&` or `&&` takes a Julia function;
@@ -3499,6 +3587,13 @@ the test named when you touch the area.
   Needs a rebuild.
   (`test_template_arg_records.jl`, devtests
   `test_template_arg_records_live.jl`.)
+  **So does the plain-call path's return** (2026-12-11,
+  `_aggregate_return_spelling`, both generators and the varargs trap): it
+  asked `contains(c_type, "*")`, so a `noexcept` member returning
+  `std::vector<T>::iterator` (`__normal_iterator<T *, …>`, laid out) was
+  neither a struct return nor a trap, the `ccall` declared `Any`, and the
+  wrap refused the module (toml++). Reaches a package on a re-wrap.
+  (`test_iterator_returns.jl`, devtests `test_iterator_returns_live.jl`.)
 - **A record C++ takes by value through the caller's object's address, with
   no layout here, is a pointer position** (2026-11-23,
   `FunctionGen.takes_object_address`: `:indirect` and no table entry, a

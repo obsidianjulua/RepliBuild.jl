@@ -64,8 +64,11 @@ const _DA = RepliBuild.Compiler
             ("_ZN2da5Hinge8setLimitEfffff", "setLimit", fill("float", 2), 3),
             ("_ZN2da5Hinge8setLimitEfffff", "setLimit", fill("float", 1), 4),
             ("_ZN2da5Hinge8setLimitEfffff", "setLimit", String[], 5),
-            # count(int) is a member of its own: only the empty call is a candidate.
+            # count(int) is a member of its own: only the empty call is a
+            # candidate of count(int, int). count(int) has that call too, as
+            # its own row: which member a call is, the unit's IR says.
             ("_ZNK2da5Hinge5countEii", "count", String[], 2),
+            ("_ZNK2da5Hinge5countEi", "count", String[], 1),
         ]
         @test [r["id"] for r in rows] == collect(0:length(rows)-1)
         # The static twins: every setLimit row (not const, no constructor), right after its own.
@@ -90,7 +93,8 @@ const _DA = RepliBuild.Compiler
         # class template's specialization, a conflicted or headerless record,
         # a toolchain record.
         named = Set(r["symbol"] for r in rows)
-        @test named == Set(["_ZN2da5HingeC4ERKNS_3VecES3_", "_ZN2da5Hinge8setLimitEfffff", "_ZNK2da5Hinge5countEii"])
+        @test named == Set(["_ZN2da5HingeC4ERKNS_3VecES3_", "_ZN2da5Hinge8setLimitEfffff", "_ZNK2da5Hinge5countEii",
+                            "_ZNK2da5Hinge5countEi"])
         # Metadata without `methods` rows (an older build), and no demangler: nothing.
         @test isempty(_DA._default_argument_plan(sd, Dict{String,Any}("Hinge" => Dict{String,Any}()), symbols, String[])["candidates"])
         @test isempty(_DA._default_argument_plan(sd, ra, symbols, String[]; demangle = _ -> nothing)["candidates"])

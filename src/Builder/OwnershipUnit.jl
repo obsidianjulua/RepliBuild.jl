@@ -81,6 +81,17 @@
 # `fixed_leaf`, `FIXED_PREAMBLE`), and a wrapper then takes a Julia `NTuple`
 # there, whose bytes those are.
 #
+# A type a function returns or takes by value that may be a SMART POINTER
+# (`may_point`: a `shared_ptr<…>` or `unique_ptr<…>` by name, or a record whose
+# declarations have `get()` or `operator->`) gets one more function on its row
+# (`PTR_PREAMBLE`):
+#
+#     replibuild_own_ptr_<n>(o)                 the pointer the object at o stores
+#
+# and the compiler states whether `operator->` or `get()` gives a pointer to an
+# object of a class, and which class (`ptr_facts`, `ptr_types`). A wrapper then
+# passes a held one where C++ takes that object (`CxxObjects.points_at!`).
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -115,19 +126,21 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, and the two an `array` row adds."
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, the two an `array` row adds, and the pointer reader a `pointer` row adds."
 row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
                  get(r, "view", false) == true ? ("end", "copy", "move", "view") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
+                 row_kind(r) === :pointer ? ("end", "copy", "move", "ptr") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed`, `pointer` it is marked, else plain."
 row_kind(r) = get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
               get(r, "array", false) == true ? :array :
-              get(r, "fixed", false) == true ? :fixed : :plain
+              get(r, "fixed", false) == true ? :fixed :
+              get(r, "pointer", false) == true ? :pointer : :plain
 
 "Whether a row states what the compiler says about a fixed array (`FIXED_PREAMBLE`): its own type's (a `fixed` row), or its leaf's (an `array` row whose elements may be one, `leaf_fixed`)."
 states_fixed(r) = row_kind(r) === :fixed || (row_kind(r) === :array && get(r, "leaf_fixed", false) == true)
@@ -158,6 +171,35 @@ GeneratorCpp reads only the numbers it knows (`_fixed_described`). Change
 either and this number changes with it.
 """
 const FIXED_VERSION = 1
+
+# A smart pointer by name: what the standard library calls one.
+const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
+
+"""
+    may_point(key, record_abi; demangle) -> Bool
+
+Whether the type filed under `key` may be a smart pointer, so that its row
+asks the compiler (`PTR_PREAMBLE`): a `shared_ptr<…>` or `unique_ptr<…>` by
+name, or a record whose public declarations (`record_abi[key]["methods"]`)
+include `get()` or `operator->()`. The name, or the declaration, only
+nominates: the compiler says whether either gives a pointer to an object of a
+class.
+"""
+function may_point(key::AbstractString, record_abi; demangle = Compiler._demangle)
+    occursin(SMART_POINTER_NAME, key) && return true
+    entry = get(record_abi, key, nothing)
+    entry isa AbstractDict || return false
+    for row in get(entry, "methods", Any[])
+        row isa AbstractDict || continue
+        String(get(row, "accessibility", "public")) == "public" || continue
+        sym = String(get(row, "symbol", ""))
+        isempty(sym) && continue
+        dm = demangle(sym)
+        dm === nothing && continue
+        occursin(r"::(?:get|operator->)\(\)(?:\s*const)?(?:\s*&&?)?$", String(dm)) && return true
+    end
+    return false
+end
 
 """
     string_keys(functions, record_abi) -> Vector{String}
@@ -424,6 +466,12 @@ in the same positions) has a key there the same way, marked `fixed`, with
 nothing crosses it by value in the sense above (a `std::array` of plain data
 never does): the row exists for its facts alone. An `array<…>` no declaration
 names is written `std::` and its DWARF name.
+
+A type that may be a smart pointer (`may_point`) and is none of the above is
+marked `pointer`: its row also states what `operator->` or `get()` points at
+(`PTR_PREAMBLE`). It has a row only where something else gives it one (a
+function returns or takes it by value): a smart pointer nothing hands out is
+never held.
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
     # A declared member's symbol => the record that declares it.
@@ -699,6 +747,8 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # row exists for its facts alone (`checked!`).
                 key in by_value || (w["fixed_only"] = true)
             end
+            # A smart pointer (`may_point`): its row also asks what it points at.
+            row_kind(w) === :plain && may_point(key, record_abi; demangle) && (w["pointer"] = true)
             push!(candidates, w)
         end
     end
@@ -886,6 +936,89 @@ template <unsigned long long N, unsigned long long Flags> void view_facts() {}
     extern "C" { \
     RB_OWN_EXPORT int replibuild_own_view_##n(void* d, const char* p, std::size_t len) { \
         return replibuild_force::own_view<__VA_ARGS__>::from(d, p, len); } }
+"""
+
+"""
+The C++ a unit with a `pointer` row (`may_point`) adds after the preamble, and
+only such a unit: the question whether a type is a smart pointer and to what,
+the function that reads the pointer one stores, and the row that compiles it
+beside the other three. Written apart, like `STRING_PREAMBLE`, so that every
+other unit's text is what it was.
+
+A smart pointer is known by what it has, never by its name: `operator->()`
+(asked first) or `get()` on an object of the type gives a pointer to an
+object of a class or union (`std::shared_ptr<Box>`, `std::unique_ptr<Box>`,
+a library's own handle). A `get()` that gives an `int*`, a reference or a
+fancy pointer is no smart pointer here. `ptr_facts<n, flags>` states the
+answer in its name (1: it is one; 2: found by `get()`, not `operator->`; 4:
+the class is `const`), and `ptr_type<n, E>` the class (`void` for none). The
+class may be incomplete: nothing asks its size. The unit includes no header
+for it.
+"""
+const PTR_PREAMBLE = raw"""
+// ── What a smart pointer points at (see OwnershipUnit.PTR_PREAMBLE) ─────────
+// `own_ptr<T>::flags`: 1 when `operator->()` or `get()` on a T gives a pointer
+// to an object of a class or union, 2 when it was `get()`, 4 when that class
+// is const; `own_ptr<T>::pointee` is the class, `void` for none.
+// `ptr_facts<n, flags>` and `ptr_type<n, pointee>` are instantiated so that
+// their NAMES state it. `own_ptr<T>::at(o)` is the pointer the object at o
+// stores (null for none, or where reading it threw).
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+#  define RB_OWN_PTR_GUARD(e) try { return e; } catch (...) { return nullptr; }
+#else
+#  define RB_OWN_PTR_GUARD(e) return e;
+#endif
+
+namespace replibuild_force {
+
+template <class...> struct ptr_void { typedef void type; };
+template <class T> T&& ptr_val();
+template <class P> struct ptr_target {
+    typedef typename std::remove_pointer<P>::type E;
+    enum : bool { value = std::is_pointer<P>::value && (std::is_class<E>::value || std::is_union<E>::value) };
+};
+template <class T, class = void> struct ptr_arrow { enum : bool { value = false }; typedef void E; };
+template <class T> struct ptr_arrow<T, typename ptr_void<decltype(ptr_val<T&>().operator->())>::type> {
+    typedef decltype(ptr_val<T&>().operator->()) P;
+    typedef typename ptr_target<P>::E E;
+    enum : bool { value = ptr_target<P>::value };
+    static P at(T& o) { return o.operator->(); }
+};
+template <class T, class = void> struct ptr_get { enum : bool { value = false }; typedef void E; };
+template <class T> struct ptr_get<T, typename ptr_void<decltype(ptr_val<T&>().get())>::type> {
+    typedef decltype(ptr_val<T&>().get()) P;
+    typedef typename ptr_target<P>::E E;
+    enum : bool { value = ptr_target<P>::value };
+    static P at(T& o) { return o.get(); }
+};
+template <class T> struct own_ptr {
+    typedef typename own<T>::V V;
+    typedef std::integral_constant<int, ptr_arrow<V>::value ? 1 : ptr_get<V>::value ? 2 : 0> how;
+    typedef typename std::conditional<how::value == 1, typename ptr_arrow<V>::E,
+            typename std::conditional<how::value == 2, typename ptr_get<V>::E, void>::type>::type E;
+    typedef typename std::remove_cv<E>::type pointee;
+    template <class P> static void* bare(P p) { return const_cast<void*>(static_cast<const volatile void*>(p)); }
+    static void* at_(std::integral_constant<int, 1>, V& o) { RB_OWN_PTR_GUARD(bare(ptr_arrow<V>::at(o))) }
+    static void* at_(std::integral_constant<int, 2>, V& o) { RB_OWN_PTR_GUARD(bare(ptr_get<V>::at(o))) }
+    static void* at_(std::integral_constant<int, 0>, V&) { return nullptr; }
+    static void* at(void* o) { return at_(how(), *static_cast<V*>(o)); }
+    enum : unsigned long long {
+        flags = (how::value != 0 ? 1ull : 0ull) | (how::value == 2 ? 2ull : 0ull) |
+                (std::is_const<E>::value ? 4ull : 0ull)
+    };
+};
+
+template <unsigned long long N, unsigned long long Flags> void ptr_facts() {}
+template <unsigned long long N, class E> void ptr_type() {}
+
+}  // namespace replibuild_force
+
+#define RB_OWN_PTR_ROW(n, ...) \
+    RB_OWN_ROW(n, __VA_ARGS__) \
+    template void replibuild_force::ptr_facts<n, replibuild_force::own_ptr<__VA_ARGS__>::flags>(); \
+    template void replibuild_force::ptr_type<n, replibuild_force::own_ptr<__VA_ARGS__>::pointee>(); \
+    extern "C" { \
+    RB_OWN_EXPORT void* replibuild_own_ptr_##n(void* o) { return replibuild_force::own_ptr<__VA_ARGS__>::at(o); } }
 """
 
 """
@@ -1653,7 +1786,8 @@ which only a unit with one has), `RB_OWN_FN_ROW` for a `function` row (after
 `VIEW_PREAMBLE`, likewise) and `RB_OWN_ARRAY_ROW` for an `array` row (after
 `ARRAY_PREAMBLE`, likewise; `row_kind`), and `RB_OWN_FIXED_ROW` for a `fixed`
 row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
-array (after `FIXED_PREAMBLE`, likewise; `states_fixed`). Every row is exactly one line, which
+array (after `FIXED_PREAMBLE`, likewise; `states_fixed`), and `RB_OWN_PTR_ROW`
+for a `pointer` row (after `PTR_PREAMBLE`, likewise). Every row is exactly one line, which
 is how a compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
@@ -1688,13 +1822,17 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, FIXED_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :pointer, rows)
+        print(io, PTR_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
-              kind === :fixed ? "RB_OWN_FIXED_ROW" : "RB_OWN_ROW"
+              kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
     return String(take!(io))
@@ -1704,7 +1842,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|PTR_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -1726,6 +1864,59 @@ function facts(ir_path::AbstractString)
         m === nothing && continue
         out[parse(Int, m.captures[1])] = (size = parse(Int, m.captures[2]), align = parse(Int, m.captures[3]),
                                          flags = parse(Int, m.captures[4]))
+    end
+    return out
+end
+
+"""
+    ptr_facts(ir_path) -> Dict{Int,Int}
+
+What the compiled unit states per `pointer` row id: the flags in the mangled
+name of the `replibuild_force::ptr_facts<n, flags>` instantiation it defines
+(`PTR_IS`, `PTR_GET`, `PTR_CONST`; `PTR_PREAMBLE`).
+"""
+function ptr_facts(ir_path::AbstractString)
+    out = Dict{Int,Int}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force9ptr_factsIL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
+        m === nothing && continue
+        out[parse(Int, m.captures[1])] = parse(Int, m.captures[2])
+    end
+    return out
+end
+
+# What a `pointer` row's flags say (`own_ptr<T>::flags` in `PTR_PREAMBLE`).
+const PTR_IS    = 0x01   # `operator->` or `get()` gives a pointer to an object of a class
+const PTR_GET   = 0x02   # ...found by `get()`, not `operator->`
+const PTR_CONST = 0x04   # ...and that class is `const`
+
+"""
+    ptr_types(ir_path; demangle) -> Dict{Int,String}
+
+The class each `pointer` row id says its type points at, as C++ writes it
+(`sp::Box`): the second argument of the `replibuild_force::ptr_type<n, E>`
+instantiation the compiled unit defines, read from the symbol's demangled
+name, as `arr_leaves` reads an array's leaf. A row whose symbol the demangler
+cannot read has no entry, and neither has one that points at nothing (`void`).
+"""
+function ptr_types(ir_path::AbstractString; demangle = Compiler._demangle)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force8ptr_typeIL[a-z](\d+)E[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        dm = demangle(String(s.captures[1]))
+        dm === nothing && continue
+        m = match(r"ptr_type<(.*)>\(\)\s*$"s, String(dm))
+        m === nothing && continue
+        parts = Compiler._split_depth0_commas(String(m.captures[1]))
+        length(parts) >= 2 || continue
+        t = String(strip(join(parts[2:end], ", ")))
+        (isempty(t) || t == "void") && continue
+        out[parse(Int, s.captures[2])] = t
     end
     return out
 end
@@ -2216,7 +2407,10 @@ states what a fixed array is (`states_fixed`) takes the compiler's answer as
 `fixed_desc` (`fixed_described`); a `fixed` row the compiler says is no fixed
 array is named in the plan's `not_fixed_arrays`, and skipped when it was
 written for its facts alone. An array row whose leaf is no fixed array is
-kept as it is: the leaf is then whatever else it is.
+kept as it is: the leaf is then whatever else it is. A `pointer` row takes
+what the compiler says it points at as `ptr` (`ptr_facts`, `ptr_types`: the
+class's C++ name, whether `get()` found it, whether it is `const`); one that
+is no smart pointer is kept as a plain row.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compiler._demangle)
     stated = facts(ir_path)
@@ -2228,6 +2422,8 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     fix_stated = fixed_facts(ir_path)
     fix_leaf = isempty(fix_stated) ? Dict{Int,String}() : fixed_leaves(ir_path; demangle)
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
+    ptr_stated = ptr_facts(ir_path)
+    ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
@@ -2284,6 +2480,17 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                 get(r, "fixed_only", false) == true && return NOT_FIXED
             end
         end
+        # A `pointer` row: the compiler says whether the type is a smart
+        # pointer (the name or a declaration only nominated it), and to what.
+        # One that is none keeps its three functions: something crosses it by
+        # value.
+        if row_kind(r) === :pointer
+            pf = get(ptr_stated, id, 0)
+            t = get(ptr_class, id, nothing)
+            ((pf & PTR_IS) != 0 && t !== nothing) &&
+                (r["ptr"] = Dict{String,Any}("type" => t, "via" => (pf & PTR_GET) != 0 ? "get" : "operator->",
+                                             "const" => (pf & PTR_CONST) != 0))
+        end
         want = get(r, "bytes", nothing)
         (want !== nothing && Int(want) != f.size) &&
             return "the compiler's type is $(f.size) bytes where the library's is $(Int(want)) ($(r["from"]))"
@@ -2320,7 +2527,9 @@ The metadata's `ownership`: `types`, the compiler's answer per key (`size`,
 `string_symbol`, which GeneratorCpp's `_string_param_plan` reads; a `function`
 row's `function`: the convention's `version`, whether a made function can
 throw (`throws`), the call's `ret` and `args` as `[code, target]` pairs
-(`FN_PREAMBLE`), and `make_symbol` and `call_symbol`), and `skipped`, sorted by
+(`FN_PREAMBLE`), and `make_symbol` and `call_symbol`; a smart pointer's `pointee`: the class's C++
+name as `type`, `symbol`, the function that reads the stored pointer, `via`,
+`operator->` or `get`, and `const`), and `skipped`, sorted by
 key. A key the plan's `same` says is another key's type has that key's entry
 and `same_as`, its name: one type has one row, under every spelling a
 signature gives it.
@@ -2421,6 +2630,10 @@ function metadata(plan::AbstractDict, structs, record_abi)
             "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
             "move_symbol" => helper("move", id), "from" => String(r["from"]))
         get(r, "string", false) == true && (types[key]["string_symbol"] = helper("string", id))
+        ptr = get(r, "ptr", nothing)
+        ptr isa AbstractDict &&
+            (types[key]["pointee"] = Dict{String,Any}("type" => String(ptr["type"]), "symbol" => helper("ptr", id),
+                                                      "via" => String(ptr["via"]), "const" => ptr["const"] == true))
         fnf = get(r, "fn", nothing)
         if fnf isa AbstractDict
             codes = Int[Int(c) for c in fnf["codes"]]

@@ -133,6 +133,88 @@ const _INC = RepliBuild.ConfigurationManager
         end
         # Nothing listed: the include block alone, which is what is compiled first.
         @test isempty(_IN._instance_row_of_line(_IN._instantiate_unit_text(["lib.hpp"], Any[])))
+        # No row named through a call: no helper for one, the unit as it was.
+        @test !occursin("pick_exact", text) && !occursin("RB_PICK_RETURNS", text)
+    end
+
+    # A plain overload whose overload set also holds a function template: the
+    # address of such a set deduces no return type, so the row is written
+    # again with a helper that names the function through a call.
+    @testset "a row named through a call: the helper first, the row's own way tried first, one line" begin
+        @test _IN._split_qualified("ov::Box::set") == ("ov::Box", "set")
+        @test _IN._split_qualified("twice") == (nothing, "twice")
+        @test _IN._split_qualified("YAML::operator<<") == ("YAML", "operator<<")
+        @test _IN._split_qualified("ns::C<a::b, 3>::operator()") == ("ns::C<a::b, 3>", "operator()")
+        @test _IN._split_qualified("ns::Grid<float, 4>::sum_as<double>") == ("ns::Grid<float, 4>", "sum_as<double>")
+        @test _IN._split_qualified("ns::f<std::map<int, int>>") == ("ns", "f<std::map<int, int>>")
+        @test _IN._split_qualified("ns::operator_x") == ("ns", "operator_x")
+        @test _IN._split_qualified("::g") == ("", "g")
+
+        entries = Any[(e, _IN._parse_instance_entry(e)) for e in
+                      ["ov::Box::set(double)", "ov::twice(double)", "ov::Box::get() const", "ov::f<int>", "ov::h(int)"]]
+        text = _IN._instantiate_unit_text(["box.hpp"], entries; picks = Dict(0 => :member, 1 => :free, 2 => :member))
+        @test occursin("template <class R, class C, class... A> struct pick_exact {", text)
+        @test occursin("#define RB_PICK_RETURNS(...) -> decltype(__VA_ARGS__) { return __VA_ARGS__; }\n", text)
+        # The row's own helper first, then the call: on an object of the
+        # scope for a member (const for a const entry), on none for a free
+        # function; every name qualified from the global namespace.
+        @test occursin("\nnamespace replibuild_force { template <class... Z> constexpr auto pick_instance_0(int) " *
+                       "RB_PICK_RETURNS(instance<Z...>::m(&::ov::Box::set)) template <class... Z> constexpr auto " *
+                       "pick_instance_0(long) RB_PICK_RETURNS(pick_exact<decltype(pick_val< ::ov::Box&>().set(" *
+                       "pick_val<Z>()...)), ::ov::Box, Z...>::m(&::ov::Box::set)) } RB_INSTANCE replibuild_instance_0 = " *
+                       "replibuild_force::pick_instance_0<double>(0);   // ov::Box::set(double)\n", text)
+        @test occursin("RB_PICK_RETURNS(pick_exact<decltype(::ov::twice(pick_val<Z>()...)), pick_none, Z...>::m(&::ov::twice)) } " *
+                       "RB_INSTANCE replibuild_instance_1 = replibuild_force::pick_instance_1<double>(0);", text)
+        @test occursin("RB_PICK_RETURNS(instance<Z...>::mc(&::ov::Box::get))", text)
+        @test occursin("pick_val< const ::ov::Box&>().get(pick_val<Z>()...)), ::ov::Box, Z...>::mc(&::ov::Box::get)) } " *
+                       "RB_INSTANCE replibuild_instance_2 = replibuild_force::pick_instance_2<>(0);", text)
+        # Rows not picked are written as they were.
+        @test occursin("\nRB_INSTANCE replibuild_instance_3 = &ov::f<int>;   // ov::f<int>\n", text)
+        @test occursin("\nRB_INSTANCE replibuild_instance_4 = replibuild_force::instance<int>::m(&ov::h);   // ov::h(int)\n", text)
+        # A picked row is still one line, traced like the others.
+        rows = _IN._instance_row_of_line(text)
+        @test sort!(collect(values(rows))) == [0, 1, 2, 3, 4]
+        lines = split(text, '\n')
+        for (line, r) in rows
+            @test occursin("RB_INSTANCE replibuild_instance_$(r) = ", lines[line])
+        end
+        # An entry with no parameter list is never picked: `&name` is all it is.
+        e = ("ov::f<int>", _IN._parse_instance_entry("ov::f<int>"))
+        @test _IN._instance_line(3, e...; pick = :free) == "RB_INSTANCE replibuild_instance_3 = &ov::f<int>;   // ov::f<int>"
+
+        # Which rows are tried that way: those whose address deduced no return type.
+        @test _IN._address_deduction_failed("no matching function for call to 'm'")
+        @test _IN._address_deduction_failed("/p/u.cpp:9:3: error: no matching function for call to 'mc'")
+        @test !_IN._address_deduction_failed("no matching function for call to 'pick_instance_0'")
+        @test !_IN._address_deduction_failed("no member named 'nosuch' in namespace 'ns'")
+    end
+
+    @testset "why a row named through a call did not compile, from the helper's second candidate" begin
+        out = """
+        /p/c/replibuild_instantiate_probe.cpp:40:300: error: no matching function for call to 'pick_instance_0'
+        /p/c/replibuild_instantiate_probe.cpp:40:67: note: candidate template ignored: substitution failure [with Z = <int>]: no matching function for call to 'm'
+        /p/c/replibuild_instantiate_probe.cpp:40:160: note: candidate template ignored: substitution failure [with Z = <int>]: no matching function for call to 'm'
+        /p/c/replibuild_instantiate_probe.cpp:41:300: error: no matching function for call to 'pick_instance_1'
+        /p/c/replibuild_instantiate_probe.cpp:41:160: note: candidate template ignored: substitution failure [with Z = <int, int>]: call to member function 'f' is ambiguous
+        /p/c/replibuild_instantiate_probe.cpp:41:67: note: candidate template ignored: substitution failure [with Z = <int, int>]: no matching function for call to 'm'
+        /p/lib.hpp:3:1: note: candidate template ignored: substitution failure: elsewhere
+        """
+        notes = _IN._pick_notes(out, "/p/c/replibuild_instantiate_probe.cpp")
+        # The rightmost candidate is the call's; a conversion that found no
+        # function of the stated type is said for a reader.
+        @test notes == Dict(40 => "it reaches a function of another type",
+                            41 => "call to member function 'f' is ambiguous")
+        p = _IN._parse_instance_entry("ns::C::f(int)")
+        m = _IN._instance_row_error("ns::C::f(int)", p, "no matching function for call to 'pick_instance_0'";
+                                    note = notes[40])
+        @test occursin("no overload of `ns::C::f` takes exactly (int) (a call with arguments of exactly those types: " *
+                       "it reaches a function of another type)", m)
+        @test occursin("`const` after its parameter list", m)
+        # An ambiguity named in the call's note is not "more than one overload".
+        m = _IN._instance_row_error("ns::C::f(int)", p, "no matching function for call to 'pick_instance_1'";
+                                    note = notes[41])
+        @test occursin("no overload of `ns::C::f` takes exactly (int) (a call with arguments of exactly those types: " *
+                       "call to member function 'f' is ambiguous)", m)
     end
 
     @testset "what each row's constant holds, read off the IR" begin

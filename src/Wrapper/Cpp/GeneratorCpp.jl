@@ -247,12 +247,18 @@ function _kind_from_facts(key::AbstractString, facts::AbstractDict)
     m = match(r"_(\d+)$", String(get(facts, "end_symbol", "")))
     m === nothing && return nothing
     key = String(get(facts, "same_as", key))
+    # A smart pointer: the class the build's compiler said it points at, and
+    # the function that reads the stored pointer (`OwnershipUnit.PTR_PREAMBLE`).
+    p = get(facts, "pointee", nothing)
+    pointee = (p isa AbstractDict && get(p, "type", nothing) isa AbstractString &&
+               get(p, "symbol", nothing) isa AbstractString) ?
+              (type = String(p["type"]), symbol = String(p["symbol"])) : nothing
     return (id = parse(Int, m.captures[1]), key = String(key),
             size = Int(get(facts, "size", 0)), align = Int(get(facts, "align", 0)),
             ends = get(facts, "ends", false) == true, copies = get(facts, "copy", false) == true,
             moves = get(facts, "move", false) == true,
             end_symbol = String(get(facts, "end_symbol", "")), copy_symbol = String(get(facts, "copy_symbol", "")),
-            move_symbol = String(get(facts, "move_symbol", "")))
+            move_symbol = String(get(facts, "move_symbol", "")), pointee = pointee)
 end
 
 """
@@ -482,6 +488,36 @@ function _ownership_kind_chunk(text::AbstractString, kinds::AbstractDict)
     end
     println(io)
     return String(take!(io))
+end
+
+"""
+    _pointee_chunk(text, kinds, struct_of) -> String
+
+One `RepliBuild.CxxObjects.points_at!(_RB_OWN_<id>, …)` line per smart pointer
+kind the text names (`kinds[id].pointee`, what the build's compiler said it
+points at), in id order: the class's C++ name, the function that reads the
+stored pointer, and, where `struct_of(name)` finds this module's struct for
+the class, that struct and the structs of the bases it begins with. Written
+after the structs, which it names; a held smart pointer then passes where
+C++ takes that class (`CxxObjects._position_address`).
+"""
+function _pointee_chunk(text::AbstractString, kinds::AbstractDict, struct_of)
+    ids = sort!(unique(Int[parse(Int, m.captures[1]) for m in eachmatch(r"\b_RB_OWN_(\d+)\b", text)]))
+    io = IOBuffer()
+    for id in ids
+        k = get(kinds, id, nothing)
+        (k === nothing || !hasproperty(k, :pointee) || k.pointee === nothing) && continue
+        found = struct_of(k.pointee.type)
+        print(io, "RepliBuild.CxxObjects.points_at!(_RB_OWN_$id, $(repr(k.pointee.type)), $(repr(k.pointee.symbol))")
+        found === nothing ||
+            print(io, ", ", found[1], ", (", join(found[2], ", "), length(found[2]) == 1 ? "," : "", ")")
+        println(io, ")")
+    end
+    body = String(take!(io))
+    isempty(body) && return ""
+    return "# What each smart pointer this wrapper holds points at, as the build's compiler said: a held one\n" *
+           "# passes where C++ takes that class, and `RepliBuild.pointee(x)` is the object's address.\n" *
+           body * "\n"
 end
 
 """
@@ -928,6 +964,10 @@ function _report_inline_constructors(plan; what::String = "constructor")
             startswith(reason, "its header does not compile on its own") ?
                 (reason = "its header does not compile on its own (a fragment, or one that needs another included first; " *
                           "each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
+            # A member no address of its stated type names (`Compiler._method_skip_reason`).
+            (startswith(reason, "no overload of ") && occursin(" can be named by its address", reason)) ?
+                (reason = "no overload of the stated parameters can be named by its address " *
+                          "(each member and why is in the metadata's inline_methods)") :
             occursin("does not compile", reason) &&
                 (reason = "does not compile in the unit (each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))")
             push!(get!(() -> String[], by_reason, reason), String(get(s, "class", "?")))
@@ -2705,6 +2745,48 @@ function _record_name_as_emitted(julia_type::AbstractString, records)::String
     return julia_type in records ? _sanitize_cpp_type_name(String(julia_type)) : String(julia_type)
 end
 
+"The type inside every `Ref{…}` and `Ptr{…}` around `julia_type` (`Ref{Ptr{X}}` → `X`)."
+function _innermost_pointee(julia_type::AbstractString)::String
+    t = String(julia_type)
+    while (m = match(r"^(?:Ref|Ptr)\{(.*)\}$", t)) !== nothing
+        t = String(m.captures[1])
+    end
+    return t
+end
+
+"""
+    _reference_to_pointer_type(julia_type, c_type) -> String
+
+A parameter's Julia type with every pointer level its C spelling puts in front
+of a reference: `X*&`, `X* const&` (which DWARF spells `const X*&`) and
+`const X* const&` are the address of an `X*`, `Ref{Ptr{X}}`, which a caller
+passes as `Ref(p)` for a `p::Ptr{X}`, or as a `Ptr{Ptr{X}}`. A build before
+2026-12-12 typed a reference to a pointer to a record `Ref{X}`, one level
+short: the position took the object, and C++ read its bytes as a pointer (or
+wrote one into them). Anything else is returned as it is.
+"""
+function _reference_to_pointer_type(julia_type::AbstractString, c_type::AbstractString)::String
+    m = match(r"^Ref\{(.+)\}$", String(julia_type))
+    m === nothing && return String(julia_type)
+    r = match(r"(\*+)\s*(?:const\s*)?&&?$", String(strip(c_type)))
+    r === nothing && return String(julia_type)
+    want = length(r.captures[1])
+    inner = String(m.captures[1])
+    have, t = 0, inner
+    while (p = match(r"^Ptr\{(.+)\}$", t)) !== nothing
+        have += 1
+        t = String(p.captures[1])
+    end
+    have >= want && return String(julia_type)
+    for _ in 1:(want - have)
+        inner = "Ptr{$inner}"
+    end
+    return "Ref{$inner}"
+end
+
+"Whether a parameter is a reference to a pointer (`X*&`, `X* const&`), by its C spelling."
+_is_pointer_reference(c_type::AbstractString) = occursin(r"\*\s*(?:const\s*)?&&?$", String(strip(c_type)))
+
 """
     _managed_safe_wrapper(julia_name, param_sig, param_names, julia_return_type, deleters, idiomatic_classes)
         -> Union{Nothing,Tuple{String,String}}
@@ -2795,7 +2877,7 @@ function _factory_ctor_plan(factories, julia_name::Function)
                                   avoid = (fac_jl, "finalizer"))
             while p_nm in used_names; p_nm = "$(p_nm)_$(i)"; end
             push!(used_names, p_nm)
-            p_jt = String(get(p, "julia_type", "Any"))
+            p_jt = _reference_to_pointer_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")))
             push!(sig_parts, "$p_nm::$p_jt")
             push!(call_args, p_nm)
             push!(types, _concrete_sig_type(p_jt))
@@ -5811,8 +5893,11 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     while p_nm in used_names; p_nm = "$(p_nm)_$(i)"; end
                     push!(used_names, p_nm)
                     p_jt = get(p, "julia_type", "Any")
-                    # Accept Any for pointer params so idiomatic wrappers pass transparently
-                    dispatch_t = startswith(p_jt, "Ptr{") ? "Any" : p_jt
+                    # Accept Any for pointer params so idiomatic wrappers pass transparently.
+                    # A reference to a pointer too: the raw wrapper's own type
+                    # (`Ref{Ptr{X}}`) is what refuses anything else.
+                    dispatch_t = (startswith(p_jt, "Ptr{") || _is_pointer_reference(String(get(p, "c_type", "")))) ?
+                                 "Any" : p_jt
                     push!(sig_parts, "$p_nm::$dispatch_t")
                     push!(call_args, p_nm)
                 end
@@ -5914,8 +5999,25 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         # address of a caller's buffer (`_pointee_safe_type`; Boost.Charconv's
         # `long double` from_chars, 33 signatures in that wrapper, 2026-11-01).
         julia_type = _pointee_safe_type(julia_type)
+        # A reference to a pointer is the address of a pointer, also where the
+        # metadata (built before the build typed it so) says `Ref{X}`.
+        julia_type = _reference_to_pointer_type(julia_type, c_type_name)
         # A `char` by value is the host's `char` (`_char_param_ctype`).
         julia_type = _char_param_ctype(julia_type, c_type_name)
+        # A reference or pointer to a pointer: the pointer inside is spelled as
+        # a pointer parameter is, and the outer level kept. Sanitized whole,
+        # `Ref{Ptr{ns::Outer::X}}` named `Ptr_ns_Outer_X`, which nothing
+        # defines, and the module did not load.
+        let nm = match(r"^(Ref|Ptr)\{((?:Ref|Ptr)\{.*\})\}$", julia_type)
+            if nm !== nothing
+                inner = String(nm.captures[2])
+                leaf = _innermost_pointee(inner)
+                if occursin(r"::|[^A-Za-z0-9_{},\[\] ]", inner) ||
+                   _record_name_as_emitted(leaf, emitted_record_names) != leaf
+                    return "$(nm.captures[1]){$(_ccall_param_type(inner, ""))}"
+                end
+            end
+        end
         # Replace blocklisted internal types (e.g. _IO_FILE) with Cvoid
         let bm = match(r"^(Ref|Ptr)\{(.*)\}$", julia_type)
             if bm !== nothing && String(bm.captures[2]) in _INTERNAL_TYPE_BLOCKLIST
@@ -7523,7 +7625,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         c_return_type = return_type["c_type"]
 
         # Check if return type is a struct (not primitive, not pointer)
-        is_struct_return = julia_return_type == "Any" && !contains(c_return_type, "*") && !contains(c_return_type, "void") && c_return_type != "unknown"
+        # A `*` inside template arguments is not the return's declarator
+        # (`__normal_iterator<T *, …>` is a record): `_aggregate_return_spelling`.
+        is_struct_return = julia_return_type == "Any" && _aggregate_return_spelling(c_return_type) && c_return_type != "unknown"
         
         # Also detect resolved struct returns: julia_return_type was mapped to a
         # known struct name (e.g. Matrix_double_minus_1...) but is_struct_return
@@ -8350,6 +8454,34 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
     array_section = _array_shape_chunk(_funcs, array_plans)
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    # ...and what each smart pointer kind points at (`_pointee_chunk`), after
+    # the structs: this module's struct for the class the build's compiler
+    # named (`sp::Box`: a record of the debug information's, in that scope),
+    # and the structs of the bases it begins with.
+    _pointee_struct(name) = begin
+        FG = JLCSIRGenerator.FunctionGen
+        full = String(name)
+        for cand in FG._scope_suffixes(full)
+            key = haskey(dwarf_structs, cand) ? String(cand) : nothing
+            if key === nothing
+                want = _same_type_spelling(cand)
+                hits = sort!(String[String(k) for k in keys(dwarf_structs) if _same_type_spelling(k) == want])
+                isempty(hits) || (key = first(hits))
+            end
+            key === nothing && continue
+            def = dwarf_structs[key]
+            (def isa AbstractDict && get(def, "conflict", false) != true) || return nothing
+            # A bare key is the class only where its scope is the one named.
+            sc = get(def, "scope", nothing)
+            (cand != full && sc isa AbstractString && !isempty(sc) &&
+             sc != first(full, length(full) - length(cand) - 2)) && return nothing
+            jn = _sanitize_cpp_type_name(key)
+            jn in defined_struct_names || return nothing
+            return (jn, String[b for b in _primary_bases(key) if b in defined_struct_names])
+        end
+        return nothing
+    end
+    function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     # What the wrapper could not hold, said once at wrap as well as beside

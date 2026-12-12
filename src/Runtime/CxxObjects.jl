@@ -32,7 +32,7 @@ import Libdl
 import ..JITManager
 import ..StdStrings
 
-export Owned, Kind, Moved, move, release!, isalive, member
+export Owned, Kind, Moved, move, release!, isalive, member, pointee
 
 # An object's states. UNBORN is storage C++ has not built into yet.
 const UNBORN = 0x00
@@ -83,10 +83,19 @@ mutable struct Kind
     # For a `std::function` type, how one is called (`CxxFunctions.Signature`,
     # which sets it); `nothing` for every other type.
     call::Any
+    # For a smart pointer, what it points at (`points_at!`, which sets them):
+    # the wrapper's struct for the class (`Cvoid` where it has none; `nothing`
+    # for every type that is no smart pointer), its C++ name, the structs of
+    # the bases it begins with, and the function that reads the stored pointer.
+    pointee::Any
+    pointee_name::String
+    pointee_bases::Tuple
+    pointee_symbol::String
+    getter::Ptr{Cvoid}
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
             String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
-            nothing)
+            nothing, nothing, "", (), "", C_NULL)
 end
 
 """
@@ -112,6 +121,7 @@ function resolve!(kind::Kind, library::AbstractString)
         kind.ender = find(kind.end_symbol)
         kind.copier = find(kind.copy_symbol)
         kind.mover = find(kind.move_symbol)
+        kind.getter = isempty(kind.pointee_symbol) ? C_NULL : find(kind.pointee_symbol)
         kind.library = String(library)
         kind.process = _PROCESS[]
     end
@@ -308,21 +318,161 @@ function _member(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where 
     return _member(F, q, rest...)
 end
 
-# Where C++ takes a pointer or reference, the object's own address passes: at
-# a `ccall` position typed `Ptr{Cvoid}`, `Ptr{T}` or `Ref{T}`, and at a thunk's
-# pointer position (`JITManager.pointer_arg`, whose last method asks
-# `unsafe_convert(Ptr{Cvoid}, x)`).
+# Where C++ takes a pointer or reference to the type, the object's own address
+# passes: at a `ccall` position typed `Ptr{Cvoid}`, `Ptr{T}` or `Ref{T}`, and at
+# a thunk's pointer position (`JITManager.pointer_arg`, below).
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, o::Owned) = address(o)
 Base.unsafe_convert(::Type{Ptr{T}}, o::Owned{T}) where {T} = Ptr{T}(address(o))
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, o::Owned{Cvoid}) = address(o)   # the two above meet here
 Base.cconvert(::Type{Ref{T}}, o::Owned{T}) where {T} = o
 Base.cconvert(::Type{Ref{T}}, r::Base.RefValue{Owned{T}}) where {T} = r[]
 Base.unsafe_convert(::Type{Ref{T}}, o::Owned{T}) where {T} = Ptr{T}(address(o))
-# `Ref(x)` was how a returned container was passed by reference while it was
-# its bytes. A `Ref` of an owned object still passes the object, never the
-# address of the `Ref`.
-JITManager._pointer_arg(::Type{P}, r::Base.RefValue{<:Owned}) where {P} =
-    JITManager.PointerArg(address(r[]), r)
+
+# ── A held object at a pointer position of another type ─────────────────────
+#
+# A thunk's pointer position, `this` included, is told the type it points at
+# (`pointer_arg(Ptr{X}, x)`). An object passes there as its own address only
+# where it can be that object: a held `std::shared_ptr<Box>` is 16 bytes of
+# smart pointer, and given to `Box::get()` as `this` the method read those
+# bytes as a `Box` (a wrong value, or a hang or a crash where the method locks
+# a mutex in them). So:
+#
+#   * a position of the object's own Julia type takes its address;
+#   * a position of the type a smart pointer points at, or of a base that type
+#     begins with, takes the object it points at, as `sp->f()` does in C++
+#     (`points_at!`: the build's compiler said what the type points at, and
+#     compiled the function that returns the stored pointer). One that points
+#     at nothing is an `ArgumentError`;
+#   * a position of a type the wrapper lays out (a struct with fields) refuses
+#     an object held as bytes (`NTuple{N, UInt8}`: a container, a smart
+#     pointer, a class with no layout): the object is not that type, and an
+#     `ArgumentError` names both;
+#   * every other position takes the object's address as it always did: a
+#     `void*`, a type the wrapper has no layout for (`Opaque`, a placeholder
+#     such as a reference to the smart pointer itself), and a laid-out type
+#     given an object of another laid-out type (a base class it begins with).
+
+# A struct of the wrapper's with fields: the C++ type has a layout here.
+_laid_out(::Type{X}) where {X} = isconcretetype(X) && isstructtype(X) && !(X <: Tuple) && fieldcount(X) > 0
+
+# A wrapper type as its own name says it (`Box`, not `Main.M.Box`).
+_shown(@nospecialize(X)) = X isa DataType ? String(nameof(X)) : string(X)
+
+@noinline function _refuse_position(::Type{X}, o::Owned) where {X}
+    k = _kind(o)
+    x = _shown(X)
+    points = k.pointee === nothing ? "" :
+        k.pointee === Cvoid ?
+        " It points at a C++ `$(k.pointee_name)`, which this wrapper has no struct for; " *
+        "`RepliBuild.pointee(x)` is its address." :
+        " It points at a C++ `$(k.pointee_name)`, which passes where C++ takes " *
+        ("a `$(_shown(k.pointee))`" * (isempty(k.pointee_bases) ? "" :
+                                        " or a base it begins with (" * join(("`$(_shown(b))`" for b in k.pointee_bases), ", ") * ")") *
+         "; `RepliBuild.pointee(x)` is its address.")
+    throw(ArgumentError("a C++ `$(k.name)` was passed where C++ takes a `$x` (a pointer or a reference to one, " *
+                        "or the object of a method): it is not a `$x`, and its own bytes would be read as one." * points))
+end
+
+# Whether a position whose pointee is `X` wants the object `k` points at.
+_wants_pointee(k::Kind, ::Type{X}) where {X} =
+    k.pointee !== nothing && X !== Cvoid && (X === k.pointee || any(b -> b === X, k.pointee_bases))
+
+@noinline _refuse_no_pointee(o::Owned) =
+    throw(ArgumentError("a C++ `$(_kind(o).name)` is no smart pointer the build knows: its compiler found no " *
+                        "`operator->` or `get()` that returns a pointer to an object of a class."))
+@noinline _refuse_null_pointee(o::Owned) =
+    throw(ArgumentError("this C++ `$(_kind(o).name)` points at no object (it is empty): there is nothing to pass."))
+
+# The address of the object a held smart pointer points at, read by the
+# function the build compiled for its type (`replibuild_own_ptr_<n>`). Never
+# null: a smart pointer that points at nothing is refused.
+function _pointee_address(o::Owned)
+    k = _kind(_alive(o))
+    k.getter == C_NULL && _refuse_no_pointee(o)
+    p = GC.@preserve o ccall(k.getter, Ptr{Cvoid}, (Ptr{Cvoid},), pointer_from_objref(o))
+    p == C_NULL && _refuse_null_pointee(o)
+    return p
+end
+
+"""
+    pointee(x) -> Ptr
+
+The address of the object the C++ smart pointer `x` points at, typed as the
+wrapper's struct for that class (`Ptr{Box}` for a `std::shared_ptr<Box>`),
+or `Ptr{Cvoid}` where the wrapper has none: what `x.get()` gives in C++. It
+passes wherever a `Ptr` does.
+
+`x` is a smart pointer a wrapper returned (`std::shared_ptr`,
+`std::unique_ptr`, or any class whose `operator->` or `get()` returns a
+pointer to an object; the build's compiler says which). One that points at
+nothing is an `ArgumentError`, and so is an object that is no smart pointer.
+
+The address is valid while `x` holds the object: keep `x` reachable for as
+long as you use it (`GC.@preserve x`). A held smart pointer also passes
+directly where C++ takes the object it points at, which needs no address.
+"""
+function pointee(o::Owned)
+    p = _pointee_address(o)
+    P = _kind(o).pointee
+    return P isa Type ? Ptr{P}(p) : p
+end
+pointee(r::Base.RefValue{<:Owned}) = pointee(r[])
+
+"""
+    points_at!(kind, name, symbol, [P, bases]) -> kind
+
+What the build's compiler said a smart pointer type points at: the class
+`name` (C++'s spelling), the function `symbol` the build compiled to read the
+stored pointer, `P` the wrapper's struct for the class (`Cvoid` where it has
+none) and `bases`, the structs of the bases it begins with (at offset 0,
+whose pointer is the object's own). A wrapper writes one line per such kind,
+after its structs.
+"""
+function points_at!(k::Kind, name::AbstractString, symbol::AbstractString, ::Type{P} = Cvoid,
+                    bases::Tuple = ()) where {P}
+    k.pointee = P
+    k.pointee_name = String(name)
+    k.pointee_symbol = String(symbol)
+    k.pointee_bases = bases
+    k.getter = C_NULL
+    k.process = UInt(0)                 # `resolve!` finds the function too
+    return k
+end
+
+"""
+    _position_address(X, x) -> Ptr{Cvoid}
+
+The address a held object passes at a pointer position whose pointee is `X`,
+or an `ArgumentError` when it is no `X` (the rules above).
+"""
+function _position_address(::Type{X}, o::Owned{T}) where {X, T}
+    _alive(o)
+    X === T && return pointer_from_objref(o)
+    _wants_pointee(_kind(o), X) && return _pointee_address(o)
+    (_laid_out(X) && !_laid_out(T)) && _refuse_position(X, o)
+    return pointer_from_objref(o)
+end
+
+# A thunk's pointer position. `Ref(x)` was how a returned container was
+# passed by reference while it was its bytes: a `Ref` of an owned object
+# passes the object, never the address of the `Ref`. Neither is a C string or
+# a function's code.
+function JITManager._pointer_arg(::Type{P}, o::Owned) where {P}
+    P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, o)
+    return JITManager.PointerArg(_position_address(eltype(P), o), o)
+end
+function JITManager._pointer_arg(::Type{P}, r::Base.RefValue{<:Owned}) where {P}
+    P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, r)
+    return JITManager.PointerArg(_position_address(eltype(P), r[]), r)
+end
+
+# A plain call's `Ptr{X}` (a `noexcept` method's `this`): the object a smart
+# pointer points at, where `X` is that type or a base it begins with. Any
+# other held object of another type is refused, as it was (no method).
+function Base.unsafe_convert(::Type{Ptr{X}}, o::Owned) where {X}
+    _wants_pointee(_kind(_alive(o)), X) || _refuse_position(X, o)
+    return Ptr{X}(_pointee_address(o))
+end
 
 function Base.show(io::IO, o::Owned{T}) where {T}
     s = _state(o)
