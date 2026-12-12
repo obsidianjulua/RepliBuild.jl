@@ -287,6 +287,9 @@ function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
     src = isempty(mangled) ? raw : mangled
     n = _screened_function_name(n, src)
     rename && _note_derived_name!(mangled, n)
+    # The name it shared before its own underscores were kept stays bound
+    # wherever nothing else has that signature (`_underscore_legacy_aliases`).
+    rename && shared !== nothing && _note_legacy_name!(mangled, n, _screened_function_name(shared, src))
     rename && rt !== nothing &&
         push!(get!(() -> Set{String}(), rt.derived, n), isempty(mangled) ? n : String(mangled))
     if rename && legacy !== nothing
@@ -634,6 +637,7 @@ struct _NamePlan
     identity::Dict{String,String}
     parts::Dict{String,Tuple{String,String}}
     bound::Dict{String,Set{String}}
+    legacy::Dict{String,Tuple{String,String}}
 end
 
 # The plan of the generator run in progress (`with_function_names`).
@@ -641,6 +645,16 @@ const _NAME_PLAN = Ref{Union{Nothing,_NamePlan}}(nothing)
 
 _keeps_own_underscores(mangled::AbstractString) =
     (p = _NAME_PLAN[]; p !== nothing && !isempty(mangled) && String(mangled) in p.keep)
+
+# Symbol => (its name, the name it shared before its own underscores were
+# kept), filled by the derivation. Not for the build's internal `_rb_` names,
+# which no consumer calls.
+function _note_legacy_name!(mangled::AbstractString, name::String, old::String)
+    p = _NAME_PLAN[]
+    (p === nothing || isempty(mangled) || old == name || startswith(old, "_rb_")) && return nothing
+    p.legacy[String(mangled)] = (name, old)
+    return nothing
+end
 
 # A member's class and own name, when `raw` is the generator's
 # `"<class>_<member>"` spelling of the symbol's function.
@@ -715,7 +729,8 @@ function _function_name_plan(functions)::_NamePlan
             kept == cur || push!(keep, m)
         end
     end
-    return _NamePlan(keep, identity, parts, Dict{String,Set{String}}())
+    return _NamePlan(keep, identity, parts, Dict{String,Set{String}}(),
+                     Dict{String,Tuple{String,String}}())
 end
 
 """
@@ -3624,7 +3639,11 @@ generator's own bookkeeping — the same discipline as `_tier1_emit_slices!` and
 `_assert_cstring_policy`, and for the same reason: a table built from intent
 agrees with the bug when intent and emission disagree.
 """
-function _dispatch_facts(func_chunks)
+function _dispatch_facts(func_chunks; forwards = Pair{String,String}[])
+    # An earlier name `_underscore_legacy_aliases` bound forwards to the new
+    # name, whose chunk comes just before: it takes that tier and kernel, at
+    # the place the method it replaced had.
+    forwards_to = Dict{String,String}(forwards)
     tier = Dict{String,Symbol}()
     kernels = Dict{String,String}()
     unclassified = String[]
@@ -3636,8 +3655,15 @@ function _dispatch_facts(func_chunks)
         b = String(take!(body))
         # A Tier-1 wrapper delegates to its kernel; the kernel itself carries
         # the llvmcall. Either shape means Tier 1 for the function in hand.
-        k = match(r"\b(_TIER1_\w+)\(", b)
-        t = if k !== nothing || occursin("Base.llvmcall(", b)
+        km = match(r"\b(_TIER1_\w+)\(", b)
+        k = km === nothing ? nothing : String(km.captures[1])
+        fwd = get(forwards_to, current, nothing)
+        if fwd !== nothing && occursin("return $(fwd)(", b) && haskey(tier, fwd)
+            k = get(kernels, fwd, nothing)
+        end
+        t = if fwd !== nothing && occursin("return $(fwd)(", b) && haskey(tier, fwd)
+            tier[fwd]
+        elseif k !== nothing || occursin("Base.llvmcall(", b)
             :tier1
         # THREE Tier-2 spellings, because AOT has TWO emission shapes and they
         # are not variants of each other:
@@ -3696,12 +3722,12 @@ function _dispatch_facts(func_chunks)
             prior = get(tier, current, nothing)
             if prior === nothing
                 tier[current] = t
-                t === :tier1 && k !== nothing && (kernels[current] = String(k.captures[1]))
+                t === :tier1 && k !== nothing && (kernels[current] = k)
             elseif prior !== t
                 tier[current] = :mixed
                 delete!(kernels, current)   # no single kernel can answer for it
             elseif t === :tier1 && k !== nothing && !haskey(kernels, current)
-                kernels[current] = String(k.captures[1])
+                kernels[current] = k
             end
         end
         current = ""
@@ -4916,6 +4942,151 @@ function _refuse_shared_names!(keep::BitVector, chunks::Vector{String})
     end
     return keep
 end
+
+"""
+    _underscore_legacy_aliases(chunks) -> (chunks, names, pairs)
+
+`chunks` with, after each chunk of a function `_function_name_plan` gave its
+own underscores (`flush_`), one forwarding method per Julia function the chunk
+defines under the name the function had before (`flush(this) = flush_(this)`,
+and `f_ptr` for `f__ptr`), so code written against the old name keeps working
+where it was not ambiguous. A forwarder calls the function by its new name, so
+it needs no thunk, kernel or slice of its own. It is left out where:
+
+- anything in `chunks` already defines its dispatch signature: a function whose
+  own spelling is the old name (spdlog's `flush()`: the old name is its), or
+  any other binding;
+- a forwarder of a different C++ function defines that signature too: both are
+  left out and a `wrap:` line names them, never a pick between the two.
+
+A chunk is forwarded whole or not at all, as the dedup keeps or drops a chunk
+whole. `names` are the old names bound, to export; `pairs` are `old => new`,
+for the dispatch table (`_dispatch_facts`' `forwards`). Not for an internal `_rb_`
+name or one `[wrap.rename]` chose: `_note_legacy_name!` records neither.
+"""
+function _underscore_legacy_aliases(chunks::Vector{String})
+    plan = _NAME_PLAN[]
+    (plan === nothing || isempty(plan.legacy)) && return (chunks, String[], Pair{String,String}[])
+    taken = Set{String}(k for c in chunks for k in _method_sig_keys(c))
+    # chunk index => (forwarder text, its keys, C++ name, old => new)
+    cands = Dict{Int,Tuple{String,Vector{String},String,Pair{String,String}}}()
+    for (i, c) in enumerate(chunks)
+        sym = _chunk_mangled_symbol(c)
+        haskey(plan.legacy, sym) || continue
+        (new, old) = plan.legacy[sym]
+        fw = _legacy_forwarders(c, new, old)
+        fw === nothing && continue
+        ks = _method_sig_keys(fw)
+        (isempty(ks) || any(k -> k in taken, ks)) && continue
+        cands[i] = (fw, ks, get(plan.identity, sym, sym), old => new)
+    end
+    isempty(cands) && return (chunks, String[], Pair{String,String}[])
+    # A signature two different C++ functions' forwarders define is neither's.
+    ids = Dict{String,Set{String}}()
+    for (_, (_, ks, id, _)) in cands, k in ks
+        push!(get!(() -> Set{String}(), ids, k), id)
+    end
+    shared = sort!([k for (k, s) in ids if length(s) > 1])
+    if !isempty(shared)
+        io = IOBuffer()
+        print(io, "wrap: $(length(shared)) earlier name(s) bound by none of the functions that had them — ",
+                  "two C++ functions would take the same old name and signature; call them by their own names:")
+        for k in shared
+            print(io, "\n    ", k, " — ", join(sort!(collect(ids[k])), ", "))
+        end
+        @info String(take!(io))
+        filter!(((_, v),) -> !any(k -> k in shared, v[2]), cands)
+    end
+    out = String[]
+    names = String[]
+    pairs = Pair{String,String}[]
+    seen = Set{String}()
+    for (i, c) in enumerate(chunks)
+        push!(out, c)
+        haskey(cands, i) || continue
+        (fw, ks, _, pair) = cands[i]
+        # Overloads of one C++ function the dedup merges: one forwarder does
+        # for them all, since it calls the new name, which dispatches.
+        any(k -> k in seen, ks) && continue
+        union!(seen, ks)
+        push!(out, fw)
+        for (d, _, _) in _defined_bindings(fw)
+            d in names || push!(names, d)
+        end
+        pair in pairs || push!(pairs, pair)
+    end
+    return (out, names, pairs)
+end
+
+# The forwarding methods for one chunk, or `nothing` when a definition of it
+# cannot be read well enough to forward (then none is written).
+function _legacy_forwarders(chunk::AbstractString, new::String, old::String)::Union{Nothing,String}
+    io = IOBuffer()
+    documented = occursin("\"\"\"", chunk)
+    done = Set{String}()
+    for line in eachsplit(String(chunk), '\n')
+        m = match(r"^function\s+([A-Za-z_][A-Za-z0-9_!]*)\(", line)
+        m === nothing && continue
+        d = String(m.captures[1])
+        o = d == new ? old :
+            startswith(d, new * "_") ? old * d[ncodeunits(new)+1:end] : nothing
+        o === nothing && continue
+        args = _paren_contents(line, ncodeunits(m.match))
+        args === nothing && return nothing
+        (pos, kw) = let parts = split(args, ';'; limit = 2)
+            (strip(parts[1]), length(parts) == 2 ? strip(parts[2]) : "")
+        end
+        call = String[]
+        if !isempty(pos)
+            for a in _split_toplevel_commas(pos)
+                nm = strip(first(split(first(split(a, '='; limit = 2)), "::"; limit = 2)))
+                splat = endswith(nm, "...")
+                nm = splat ? nm[1:end-3] : nm
+                Base.isidentifier(nm) || return nothing
+                push!(call, splat ? "$(nm)..." : nm)
+            end
+        end
+        kwcall = String[]
+        if !isempty(kw)
+            for a in _split_toplevel_commas(kw)
+                nm = strip(first(split(first(split(a, '='; limit = 2)), "::"; limit = 2)))
+                Base.isidentifier(nm) || return nothing
+                push!(kwcall, "$(nm) = $(nm)")
+            end
+        end
+        sig = "$o($args)"
+        sig in done && continue
+        push!(done, sig)
+        if documented
+            print(io, "\"\"\"\n    ", sig, "\n\nThe earlier name of `", d,
+                  "`, kept so that code written against it still runs.\n\"\"\"\n")
+        end
+        print(io, "function ", sig, "\n    return ", d, "(", join(call, ", "),
+              isempty(kwcall) ? "" : "; " * join(kwcall, ", "), ")\nend\n\n")
+    end
+    s = String(take!(io))
+    return isempty(s) ? nothing : s
+end
+
+# The text between the `(` that ends at byte `start` of `line` and its
+# matching `)`, or `nothing`.
+function _paren_contents(line::AbstractString, start::Int)::Union{Nothing,String}
+    depth = 1
+    i = nextind(line, start)
+    first_i = i
+    while i <= ncodeunits(line)
+        c = line[i]
+        if c in ('(', '{', '[')
+            depth += 1
+        elseif c in (')', '}', ']')
+            depth -= 1
+            depth == 0 && return String(SubString(line, first_i, prevind(line, i)))
+        end
+        i = nextind(line, i)
+    end
+    return nothing
+end
+
 
 """
     _x87_crossings(func) -> Vector{String}

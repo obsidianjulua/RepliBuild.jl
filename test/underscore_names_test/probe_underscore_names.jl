@@ -59,7 +59,7 @@ end
 
 probe("c_linkage_pair") do p
     check(p, "c_tick()", M.c_tick(), Int32(100))
-    check(p, "c_tick_()", M.c_tick_(), Int32(200))
+    check(p, "c_tick_(5)", M.c_tick_(5), Int32(205))
 end
 
 probe("method_proxies") do p
@@ -78,6 +78,26 @@ probe("no_sibling_keeps_its_name") do p
     end
     check(p, "lone_() as us_lone", M.us_lone(), Int32(42))
     check(p, "no us_lone_", isdefined(M, :us_lone_), false)
+end
+
+probe("earlier_names") do p
+    # The old shared name with the helper's signature is the helper.
+    check(p, "c_tick(5)", M.c_tick(5), Int32(205))
+    check(p, "us_label()", M.us_label(), "plain")
+    check(p, "us_label(1)", M.us_label(1), "helper")
+    check(p, "us_label_(1)", M.us_label_(1), "helper")
+    check(p, "us_label_ptr(1)", unsafe_string(M.us_label_ptr(1)), "helper")
+    check(p, "us_label__ptr(0)", unsafe_string(M.us_label__ptr(0)), "helper0")
+    # With the keeper's signature it is the keeper.
+    with_pump() do x
+        check(p, "us_Pump_flush(x)", M.us_Pump_flush(x), Int32(1001))
+        check(p, "us_Pump_flush(x, 3)", M.us_Pump_flush(x, 3), Int32(2004))
+    end
+    check(p, "us_thread_id()", M.us_thread_id(), Int32(1))
+    # Two helpers would take one old name and signature: neither does.
+    check(p, "us_g bound", isdefined(M, :us_g), false)
+    check(p, "us_g_()", M.us_g_(), Int32(5))
+    check(p, "us_g__()", M.us_g__(), Int32(6))
 end
 
 println("PROBE_DONE")

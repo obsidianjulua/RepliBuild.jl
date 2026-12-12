@@ -10,13 +10,22 @@
 #
 # The fixture's `us::Pump` has the member pair with an overload each,
 # `us::thread_id` has two siblings told apart by leading underscores, a class a
-# factory makes has the pair as method proxies, `c_tick`/`c_tick_` are a C
-# linkage pair, and `drain_`/`lone_` have no sibling. Every function returns a
-# value that says which one ran; the probe calls them in a child.
+# factory makes has the pair as method proxies, `c_tick()`/`c_tick_(int)` are a
+# C linkage pair of different signatures, `label()`/`label_(int)` return C
+# strings (so each has a `_ptr` sibling), `g_`/`g__` have no plain sibling,
+# and `drain_`/`lone_` have none at all. Every function returns a value that
+# says which one ran; the probe calls them in a child.
 #
-# Negative check: make `_keeps_own_underscores` answer `false` and wrap again:
-# each pair is one name, the `heads` testset fails and every probe case of a
+# The name a helper shared before keeps working where it is not ambiguous: a
+# forwarder under the old name (`_underscore_legacy_aliases`), left out where
+# the keeper has the signature (`flush`) or another helper's forwarder does
+# (`g_`/`g__`).
+#
+# Negative checks: make `_keeps_own_underscores` answer `false` and wrap again:
+# each pair is one name, the `bound` testset fails and every probe case of a
 # pair fails (the public name runs the helper, or the helper has no name).
+# Make `_underscore_legacy_aliases` return its input with no names: the
+# "earlier names" testset and the probe's `earlier_names` case fail.
 
 using Test
 using RepliBuild
@@ -78,6 +87,7 @@ if requires("names that differ only in underscores, live", :libJLCS, :clangxx)
         for s in ("_ZN2us4Pump5flushEv", "_ZN2us4Pump5flushEi", "_ZN2us4Pump6flush_Ev", "_ZN2us4Pump6flush_Ei",
                   "_ZN2us9thread_idEv", "_ZN2us10_thread_idEv", "_ZN2us11__thread_idEv",
                   "_ZN2us4Pump6drain_Ev", "_ZN2us5lone_Ev", "_ZN5Valve4ventEv", "_ZN5Valve5vent_Ev",
+                  "_ZN2us2g_Ev", "_ZN2us3g__Ev", "_ZN2us5labelEv", "_ZN2us6label_Ei",
                   "c_tick", "c_tick_")
             @test (s, s in symbols) == (s, true)
         end
@@ -104,6 +114,23 @@ if requires("names that differ only in underscores, live", :libJLCS, :clangxx)
         @test isempty(bound("us_Pump_drain_")) && isempty(bound("us_lone_"))
     end
 
+    @testset "earlier names, where they are not ambiguous" begin
+        heads(name) = sort!([String(m.captures[1]) for m in
+                             eachmatch(Regex("^function " * name * "\\(([^\\n]*?)\\)(?:::[^\\n]*)?\$", "m"), code)])
+        # another signature: the old name forwards to the helper
+        @test occursin(r"^function c_tick\(by::[^)]*\)\n    return c_tick_\(by\)\nend"m, code)
+        @test occursin("The earlier name of `c_tick_`", code)
+        @test occursin(r"^function us_label\(n::[^)]*\)\n    return us_label_\(n\)"m, code)
+        @test occursin(r"^function us_label_ptr\(n::[^)]*\)\n    return us_label__ptr\(n\)"m, code)
+        # the keeper has the signature: no forwarder
+        @test !occursin(r"return us_Pump_flush_\("m, code)
+        @test !occursin(r"return us__thread_id\("m, code)
+        @test !occursin(r"return Valve_vent_\("m, code)
+        # two helpers' forwarders on one signature: neither
+        @test isempty(heads("us_g"))
+        @test occursin(r"^export .*\bc_tick\b"m, code)
+    end
+
     @testset "nothing is defined twice" begin
         @test allunique(RepliBuild.Wrapper._method_sig_keys(code))
     end
@@ -113,7 +140,7 @@ if requires("names that differ only in underscores, live", :libJLCS, :clangxx)
         v = probe_verdicts(r.output)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["member_and_helper", "member_and_helper_overloads", "leading_underscores",
-                 "c_linkage_pair", "method_proxies", "no_sibling_keeps_its_name"]
+                 "c_linkage_pair", "method_proxies", "no_sibling_keeps_its_name", "earlier_names"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
         end

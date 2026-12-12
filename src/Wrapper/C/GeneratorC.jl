@@ -4667,6 +4667,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # trace of it.
     needs_byval16[] && pushfirst!(func_chunks, _C_BYVAL16_HELPER)
 
+    # A function whose own underscores were kept still answers to the name it
+    # shared, where that is not ambiguous (`_underscore_legacy_aliases`).
+    (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
+    append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
     func_chunks = _dedup_method_chunks(func_chunks)
 
     # Slices are written from the FINAL chunks, after dedup — see the docstring.
@@ -4694,7 +4698,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # what dispatches how, and the layout facts consumers were re-parsing out of
     # compilation_metadata.json. The enum section is not text yet; its type
     # names are known.
-    (_tiers, _kernels) = _dispatch_facts(func_chunks)
+    (_tiers, _kernels) = _dispatch_facts(func_chunks; forwards = _legacy_pairs)
     # First, right after the structs: the records whose alignment Julia's placement
     # does not give, which the wrapper's own text (`T()`'s `Ref{T}()`) and every
     # caller then place through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).

@@ -32,6 +32,16 @@ int __thread_id();          // 3
 
 int lone_();                // no sibling: 42
 
+// Two functions with a trailing underscore and no plain sibling: their old
+// shared name `us_g` was one of them, picked by sort order. Now neither.
+int g_();                   // 5
+int g__();                  // 6
+
+// A C string and its helper of another signature: the helper also answers to
+// the old shared name, and so does its `_ptr` sibling.
+const char* label();        // "plain"
+const char* label_(int n);  // "helper"
+
 } // namespace us
 
 // A class made by a factory, so its methods also get proxies of their short
@@ -47,5 +57,5 @@ void destroy_valve(Valve* v);
 
 extern "C" {
 int c_tick(void);           // 100
-int c_tick_(void);          // 200
+int c_tick_(int by);        // 200 + by: another signature, so the old name keeps it too
 }

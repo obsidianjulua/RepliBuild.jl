@@ -8076,6 +8076,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     (func_chunks, _legacy_operator_names) = _operator_legacy_aliases(func_chunks)
     # Only ever appended to from the enum position on, so it stays valid.
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_operator_names))
+    # A function whose own underscores were kept still answers to the name it
+    # shared, where that is not ambiguous (`_underscore_legacy_aliases`).
+    (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
+    append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
     func_chunks = _dedup_method_chunks(func_chunks)
 
     # Each section is joined ONCE and reused for both the export filter and the
@@ -8098,7 +8102,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # this is a lookup table with no kernels), and the layout facts consumers
     # were re-parsing out of compilation_metadata.json. The enum section is
     # not text yet; its type names are known.
-    (_tiers, _kernels) = _dispatch_facts(func_chunks)
+    (_tiers, _kernels) = _dispatch_facts(func_chunks; forwards = _legacy_pairs)
     _layout_names = setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
                             imported_jl_names)
     # A class-nested type also answers to the name its functions carry

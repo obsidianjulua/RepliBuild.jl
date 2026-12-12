@@ -15,7 +15,9 @@
 # it, and every other takes that spelling. A function with no such sibling is
 # named as before, byte for byte. Two different C++ names that still come out
 # as one name and one signature are bound under it by neither, and the wrap
-# says so (`_refuse_shared_names!`).
+# says so (`_refuse_shared_names!`). The name a function had before its own
+# underscores were kept stays bound to it by a forwarder where nothing else
+# has that signature (`_underscore_legacy_aliases`).
 #
 # No toolchain: the derivation and the plan on synthetic rows, the dedup on
 # synthetic chunks, then both generators on synthetic metadata.
@@ -23,7 +25,9 @@
 # Negative check: make `_keeps_own_underscores` answer `false` and every pair
 # below shares one name again ("pairs" and both generator testsets fail);
 # delete the `_refuse_shared_names!` call in `_dedup_method_chunks` and
-# "two C++ names one signature" fails.
+# "two C++ names one signature" fails; make `_underscore_legacy_aliases` return
+# its input with no names and "earlier names" and the C generator's forwarder
+# check fail.
 
 using Test
 using Libdl
@@ -197,6 +201,57 @@ end
         @test length(kept) == 1
     end
 
+    @testset "earlier names" begin
+        doc(sym, name, sig, body) = "\"\"\"\n    $name($sig)\n\n- Mangled symbol: `$sym`\n\"\"\"\n" *
+                                    "function $name($sig)::Cint\n    $body\nend\n"
+        fs = Any[_us_func("f", "f"), _us_func("f_", "f_"),                         # one signature
+                 _us_func("t", "t"), _us_func("t_", "t_"),                         # two signatures
+                 _us_func("g_", "g_"), _us_func("g__", "g__"),                     # two helpers, no keeper
+                 _us_func("_rb_new_X", "_rb_new_X_1"), _us_func("_rb_new_X_", "_rb_new_X_2"),
+                 _us_func("s_", "s_"), _us_func("s", "s")]
+        (out, renames) = _US_W.with_renames(Dict("s_" => "chosen")) do
+            _US_W.with_function_names(fs) do
+                n = Dict(f["mangled"] => _US_F(_US_W._function_raw_spelling(f)[1], f["mangled"]) for f in fs)
+                plan = _US_W._NAME_PLAN[]
+                @test plan.legacy == Dict("f_" => ("f_", "f"), "t_" => ("t_", "t"),
+                                          "g_" => ("g_", "g"), "g__" => ("g__", "g"))   # not `_rb_`, not renamed
+                chunks = [doc("f", n["f"], "", "1"), doc("f_", n["f_"], "", "2"),
+                          doc("t", n["t"], "", "3"), doc("t_", n["t_"], "x::Integer", "4"),
+                          doc("t_", n["t_"] * "_ptr", "x::Integer", "5") ,
+                          doc("g_", n["g_"], "", "6"), doc("g__", n["g__"], "", "7")]
+                # `t_`'s chunk defines `t_` and `t__ptr`: one chunk
+                chunks = [chunks[1], chunks[2], chunks[3], chunks[4] * chunks[5], chunks[6], chunks[7]]
+                @test_logs (:info, r"earlier name\(s\) bound by none[\s\S]*g\(\) — g_, g__") match_mode = :any begin
+                    (out, names, pairs) = _US_W._underscore_legacy_aliases(chunks)
+                    @test names == ["t", "t_ptr"] && pairs == ["t" => "t_"]
+                    out
+                end
+            end
+        end
+        code = join(out)
+        @test occursin("function t(x::Integer)\n    return t_(x)\nend", code)
+        @test occursin("function t_ptr(x::Integer)\n    return t__ptr(x)\nend", code)
+        @test occursin("The earlier name of `t_`", code)
+        @test !occursin("return f_(", code)           # `f` is the keeper's signature
+        @test !occursin("function g(", code)          # two helpers: neither
+        @test allunique(_US_W._method_sig_keys(code))
+        # the dispatch table: the earlier name takes the new name's tier and
+        # kernel, at the place of the forwarder
+        fwd(o, n) = "function $o(x::Integer)\n    return $n(x)\nend\n"
+        (t, k) = _US_W._dispatch_facts(["function t_(x::Integer)::Cint\n    return _TIER1_t_(x)\nend\n" * fwd("t", "t_"),
+                                         "function t()::Cint\n    ccall((:t, LIBRARY_PATH), Cint, ())\nend\n"];
+                                        forwards = ["t" => "t_"])
+        @test t["t_"] === :tier1 && t["t"] === :mixed && !haskey(k, "t")
+        (t, k) = _US_W._dispatch_facts(["function t_(x::Integer)::Cint\n    return _TIER1_t_(x)\nend\n" * fwd("t", "t_")];
+                                        forwards = ["t" => "t_"])
+        @test t["t"] === :tier1 && k["t"] == "_TIER1_t_"
+        # without `forwards`, a forwarder is a helper, as before
+        (t, _) = _US_W._dispatch_facts([fwd("t", "t_")])
+        @test !haskey(t, "t")
+        # with no plan, nothing
+        @test _US_W._underscore_legacy_aliases(["x"]) == (["x"], String[], Pair{String,String}[])
+    end
+
     @testset "the C++ generator binds each to its own" begin
         dir = mktempdir()
         write(joinpath(dir, "replibuild.toml"), """
@@ -240,6 +295,7 @@ end
         @test occursin("_ZN2us10_thread_idEv", body("us__thread_id"))
         @test occursin("_ZN2us4Pump6drain_Ev", body("us_Pump_drain"))     # its name as before
         @test !occursin(r"^function us_Pump_drain_\("m, code)
+        @test !occursin("return us_Pump_flush_(", code)        # the keeper's signature
         @test allunique(_US_W._method_sig_keys(code))
         ex = Meta.parseall(code)
         @test !any(a -> a isa Expr && a.head in (:incomplete, :error), ex.args)
@@ -265,7 +321,8 @@ end
         cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
         libref = abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
         meta = Dict{String,Any}(
-            "functions" => Any[_us_func("tick", "tick"), _us_func("tick_", "tick_"), _us_func("lone_", "lone_")],
+            "functions" => Any[_us_func("tick", "tick"), _us_func("tick_", "tick_"), _us_func("lone_", "lone_"),
+                               _us_func("tock", "tock"), _us_func("tock_", "tock_"; params = [("by", "int", "Cint")])],
             "globals" => Dict{String,Any}(), "struct_definitions" => Dict{String,Any}())
         code = redirect_stdout(devnull) do
             _US_W.generate_introspective_module_c(cfg, libref, meta, "UsnamesC", _US_W.create_type_registry(cfg), true)
@@ -277,6 +334,13 @@ end
         @test calls("tick_") == ["tick_"]
         @test calls("lone") == ["lone_"]
         @test !occursin(r"^function lone_\("m, code)
+        # another signature: the earlier name forwards, and is exported
+        @test occursin(r"^function tock\(by::[^)]*\)\n    return tock_\(by\)\nend"m, code)
+        @test occursin(r"^export .*\btock_?\b"m, code)
+        @test occursin(r"^export .*\btock\b"m, code)
+        @test !occursin("return tick_(", code)
         @test allunique(_US_W._method_sig_keys(code))
+        ex = Meta.parseall(code)
+        @test !any(a -> a isa Expr && a.head in (:incomplete, :error), ex.args)
     end
 end

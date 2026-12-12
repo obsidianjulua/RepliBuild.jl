@@ -2256,7 +2256,15 @@ the test named when you touch the area.
   one it spells exactly keeps the name and the others take the kept spelling
   (`logger_flush_`, `os__thread_id`). A function with no such sibling is
   named byte for byte as before. A `[wrap.rename]` key on the old shared
-  name still matches both. What still comes out as one name and one
+  name still matches both. **The old shared name keeps working where it was
+  unambiguous** (`_underscore_legacy_aliases`, run just before the dedup):
+  each renamed function gets a forwarder per Julia function its chunk defines
+  (`inflateInit(strm, v, n) = inflateInit_(strm, v, n)`, `f_ptr` for
+  `f__ptr`), left out where anything else defines that signature (the
+  keeper's `flush()`), and where two functions' forwarders would share one
+  (both left out, a `wrap:` line); not for `_rb_` names or a renamed one.
+  `_dispatch_facts`' `forwards` gives the old name its target's tier and
+  kernel. What still comes out as one name and one
   signature from two C++ names (`ns::f` and a global `ns_f`) is bound by
   neither (`_refuse_shared_names!`, a `wrap:` line), unless a rename chose
   it. A new caller of the derivation passes the symbol, or the proxy's

@@ -14,6 +14,10 @@ int thread_id() { return 1; }
 int _thread_id() { return 2; }
 int __thread_id() { return 3; }
 int lone_() { return 42; }
+int g_() { return 5; }
+int g__() { return 6; }
+const char* label() { return "plain"; }
+const char* label_(int n) { return n > 0 ? "helper" : "helper0"; }
 
 } // namespace us
 
@@ -24,5 +28,5 @@ void destroy_valve(Valve* v) { delete v; }
 
 extern "C" {
 int c_tick(void) { return 100; }
-int c_tick_(void) { return 200; }
+int c_tick_(int by) { return 200 + by; }
 }
