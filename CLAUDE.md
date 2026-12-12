@@ -30,8 +30,8 @@ instantiate` names, through plain `ccall`s and generated thunks
 (`String`, `Vec`, `Box`, records that hold them, `Result`), with trait
 objects, callbacks and statics; `wrap` compiles the thunks ahead of time,
 `discover` writes the project file for a folder with a `Cargo.toml`, and the
-doctor reports cargo and rustc. Measured on Linux x86-64, and on Linux
-AArch64 in CI only; Windows is not run. It wraps plain Rust, never `extern "C"`; design
+doctor reports cargo and rustc. Measured on Linux x86-64; Linux AArch64
+ran in CI only, until 2026-12-11, and is not run since; Windows is not run. It wraps plain Rust, never `extern "C"`; design
 and measurements are `docs/updates/RUST_FRONT_END.md`, the rules are under
 "Rust front end" below.
 
@@ -247,8 +247,7 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
   does not start is reported as `BuildBridge.SPAWN_FAILED`, never replaced.
 - **C++ / Tier 2 uses system LLVM+MLIR 22+** (23.1.3 under MSYS2 CLANG64 on the
   reference host, which is Windows; on Linux, CI's `tier2-linux.yml` runs devtests
-  against apt.llvm.org's LLVM/MLIR 22 and 23 on x86-64, and 23 on an
-  `ubuntu-24.04-arm` runner) for the dialect and the external
+  against apt.llvm.org's LLVM/MLIR 22 and 23 on x86-64) for the dialect and the external
   pipeline. The floor is one constant, `LLVMEnvironment.MIN_LLVM_VERSION`,
   which `build.sh` and the doctor read. It was 21 until 2026-12-04 (John:
   "Yes, raise to 22"): clang 21 writes no linkage name on a constructor's or
@@ -558,7 +557,15 @@ If you are asked to work on it:
   every AOT package is wrapped again (`hub_sweep.jl --rewrap`), and until
   then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
   `test_jlcs_soname_live.jl`.)
-- `Builder/OwnershipUnit.jl`, `CxxObjects.jl` — C++ ownership. The first is
+- `Runtime/` — what a generated wrapper calls at run time, one module per
+  file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
+  `CxxFunctions`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
+  where its dependencies are loaded (`AlignedRecords` before `JITManager`,
+  which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
+  the order there matters. A new runtime module goes in this folder; the change map
+  (`areas_of_path`) already has its rule. `JITManager` and `STLWrappers` are
+  called at run time too and stay in their folders.
+- `Builder/OwnershipUnit.jl`, `Runtime/CxxObjects.jl` — C++ ownership. The first is
   the build's step 4d: text in, tables out (`plan`, `unit_text`, `facts`,
   `metadata`), plus `generate`, which compiles. The second is what a
   generated wrapper calls at run time (`Owned`, `Kind`, `slot`, `born!`,
@@ -627,6 +634,14 @@ If you are asked to work on it:
 
   (`test_graph_generators.jl`, devtests `test_graph_generators_live.jl`,
   which also builds, wraps and calls the fixture as a `[graph]` project.)
+  **`[graph] project_targets` names targets of the project's own build that
+  `build` makes beside the libraries** (2026-12-10, `make_project_targets`):
+  what a library reads at run time and no generator step needs (ROOT's
+  `move_artifacts` copies `etc/plugins` into the build tree). `ninja <targets>`
+  in the build tree, announced first, right after the configure; a name that
+  is no target of the configured graph is refused before anything runs. The
+  build cannot say what a library reads, so the recipe does.
+  (`test_graph_project_targets.jl`, devtests `test_graph_project_targets_live.jl`.)
 - `Builder/GraphBuild.jl` — the build-graph executor. `build_graph` compiles each
   translation unit under its own compile group and links one library per
   `:shared`/`:module` target (and per static target nothing folds) into
@@ -688,7 +703,7 @@ If you are asked to work on it:
   of their own (`aot_library`, which `wrap` runs) and calls one (`call_raw`).
   `RustBuild.discover_project` is `discover` for a Cargo folder.
   `Wrapper/Rust/GeneratorRust.jl` is `wrap`: the Julia module, from the
-  metadata alone. `RustRuntime.jl` is what that module calls: `Library`,
+  metadata alone. `Runtime/RustRuntime.jl` is what that module calls: `Library`,
   `invoke`, `RustPanic`.
   (`test_rust_abi.jl`, `test_rust_dwarf.jl`, `test_rust_config.jl`,
   `test_rust_thunks.jl`, `test_rust_wrap.jl`, `test_rust_glue.jl`,
@@ -740,6 +755,17 @@ If you are asked to work on it:
   engine per wrapped binary** behind a shared thunk cache; a per-library init failure
   degrades only that library. `Builder/ThunkBuilder.jl` — AOT thunks, compiled
   as wrap's last stage.
+  **Julia's signal handlers are kept across a library's open** (2026-12-10,
+  Linux): a library's initializers may replace them (CERN ROOT's libCore takes
+  SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGUSR2, SIGSYS), and Julia's
+  collector stops threads through SIGSEGV, so the first collection on more
+  than one thread ended the process. JITManager saves the handlers Julia set
+  when RepliBuild loads (`_rb_save_julia_signals!`, its `__init__`), and
+  `initialize_global_jit` opens the library first and puts any replaced one
+  back, warning once per library (`_rb_open_keeping_signals`). **Anything in
+  RepliBuild's runtime that opens a wrapper's library calls it.** A wrapper
+  that opens its library in its own text (AOT, plain C) is not covered.
+  (`test_signal_guard.jl`, devtests `test_signal_guard_live.jl`.)
 - `Debug/Debug.jl` — static inspection of emitted thunks.
 - `src/mlir/` — the JLCS dialect (TableGen `JLCSOps.td`/`Types.td`, lowering in
   `impl/JLCSPasses.cpp`, C API and JIT in `impl/JLCSCAPIWrappers.cpp`, `JlcsJIT.cpp`).
@@ -1395,23 +1421,50 @@ the test named when you touch the area.
   parent the provenance gate drops is dropped with it (`drops_type`): that is a
   lambda's closure, declared in the project but named after libc++'s
   `__func<(lambda at <path>:<line>:<col>)>`.
-- **Types are keyed by bare name, and one name can have several definitions**: the
-  same type spelled differently by C and C++ units (`_Bool`/`bool`, `_anon1`/`data`),
-  or distinct types sharing a name (a pimpl `impl` per class). `_canonical_definition`
-  keeps one by content and marks `conflict` when layouts differ, with every
-  definition's size in `conflict_sizes`. A pass that lets one
-  DIE win iterates `_die_order`, never `type_refs`, whose hash order moves with the
-  Julia release and every offset shift. Everything downstream keys on the bare name
-  (`resolve_type`, member and signature `c_type`s, `_cpp_innermost_scope`), so
-  qualified keys would be a cross-cutting change. (`test_emission_determinism.jl`,
-  devtests `test_determinism_fixture.jl`.)
+- **A type is keyed by its name, with its scope where one bare name is defined
+  differently in two scopes** (2026-12-10, `_scope_shared_names!`). DWARF names a
+  type by its bare name. Before any name is read, every record and enum whose bare
+  name has two or more shapes over two or more known scopes is renamed
+  `<scope>::<name>` in `type_refs`, declarations included, keeping `bare_name`. A
+  shape is what one Julia type standing for them would have to be (`_die_shape`:
+  size, alignment, call convention, each member's name, place and TYPE, each
+  base; an enum's integer type and enumerators), and the pass runs to a fixed
+  point, since a record holding a split type differs only once that type is
+  split: compared at bare names, two `Row`s holding `ints::Cell` and
+  `reals::Cell` were one entry that crossed by value with the wrong member type
+  and no trap. A split entry's `scope` is `""` (`_stated_scope`: scope and name,
+  joined, spell the type); one at global scope keeps the bare name.
+  - Left as before: two shapes in ONE scope (C's two `struct state`s; two units'
+    anonymous namespaces), a type of unknown scope (local to a function), and the
+    toolchain's types (`_dropped_by_provenance`: the string reader and the STL
+    paths find their parts by DWARF name). In C++ two units' GLOBAL types of one
+    name are merged into one DWARF type by the link (LLVM uniques C++ types by
+    mangled name), so the DWARF is wrong for one unit and nothing can tell.
+  - What one name still covers keeps the old rule: `_canonical_definition` keeps
+    one by content and marks `conflict` when layouts differ, with every
+    definition's size in `conflict_sizes`; the same type spelled differently by C
+    and C++ units (`_Bool`/`bool`, `_anon1`/`data`) is one entry.
+  - A pass that lets one DIE win iterates `_die_order`, never `type_refs`, whose
+    hash order moves with the Julia release and every offset shift.
+  - A split name contains `::` with no `<>`: a reader that takes a spelling for
+    an identifier must accept `ns::T` (`_library_field_type`,
+    `_record_name_as_emitted`), or the type falls to bytes.
+  - The entry the old rule kept carries `legacy_name` (`_legacy_picks`, which
+    also keeps the old `Row` with the old `Cell`): the wrapper binds the bare
+    name to it (Generators). A bare name that keeps a global definition of its
+    own spells that one now; `_mark_shared_names!` prints each such name.
+
+  Needs a rebuild. (`test_scoped_names.jl`, `test_emission_determinism.jl`,
+  devtests `test_scoped_names_live.jl`, `test_determinism_fixture.jl`.)
 - **No call passes a conflicted name by value**, nor a record holding one by value
   at any depth. An enum crosses as an integer of its width, so it traps only when
   its `conflict_sizes` differ. `FunctionGen.conflicted_within` is the one walk:
   `by_value_crossing` returns `:conflict`, `is_ccall_safe` sends a C++ function to
   BRANCH 1's trap, and GeneratorC and the shared varargs path trap with
-  `_conflict_trap_body`. (`test_conflicted_names.jl`, devtests
-  `test_conflict_trap_fixture.jl`.)
+  `_conflict_trap_body`. Since scoped names, what is conflicted shares its scope
+  too, or has none known, and `_CONFLICT_TRAP_NOTE` says so. (`test_conflicted_names.jl`, devtests
+  `test_conflict_trap_fixture.jl`, whose C++ same-scope types are in anonymous
+  namespaces.)
 - **A constant GNU readelf prints from four or eight bytes is hex**
   (`DW_AT_count : 0x10000`; one or two bytes print in decimal). Read it with
   `_dwarf_count`, never `(\d+)`, which takes the `0`: an array of 65536
@@ -1661,7 +1714,16 @@ the test named when you touch the area.
   metadata keys `scopes` and `decl_files` are collected BESIDE the definitions
   (`_record_provenance!`), never inside them, or a header path would decide
   which definition `_canonical_definition` keeps. A single-library wrap has
-  no earlier manifests and stays byte-identical. (`test_cross_library_types.jl`,
+  no earlier manifests and stays byte-identical. **A name one library split by
+  scope and the other did not is one type** (2026-12-10): Core has
+  `TDirectory::TContext` (split, `bare_name`), RIO only `TContext` of scope
+  `TDirectory`. With no owner on the key, `_scope_alternates` gives the other
+  spelling (a bare key needs exactly one known scope), `_is_scoped_twin` checks
+  the owner's entry is that type, the scope check compares scopes as the keys
+  spell them (`_effective_scopes`: a split entry lists `""`), and every other
+  check is the same; the importer binds its own name and the owner's
+  (`TContext` and `TDirectory_TContext`), `type_imports.json` names
+  `owner_key`, and the owner's `legacy_name` is not copied. (`test_cross_library_types.jl`,
   devtests `test_cross_library_types_live.jl` on `test/xlib_test/`.)
 - **Receiver (`this`) gates**: `FunctionGen._has_receiver` and GeneratorCpp's
   `_cpp_this_param` must agree (corpus test in `test_symbol_hygiene.jl` over the
@@ -2225,7 +2287,12 @@ the test named when you touch the area.
   `_toplevel_names` of the rest of the wrapper's text: an enumerator whose name
   is also a record, function, global, constant, enum type or another enum's
   enumerator is bound as `<enum>_<name>` (both enums move when two share a
-  member), the rest keep their names byte for byte. `_enumerator_julia_name` is
+  member), the rest keep their names byte for byte. One exception: an enum
+  emitted only because a bare name was split by scope (`_split_new_enum_names`,
+  the `fresh` keyword) gives way, so an enumerator it shares with exactly one
+  enum that is not fresh stays that enum's, bare. ROOT's Core lost
+  `kCanDelete` and six more of `ROOT::EObjBits` to the newly emitted
+  `TObject::EStatusBits` until this (2026-12-10). `_enumerator_julia_name` is
   the one derivation, and the export list carries the names the enum's `const`s
   bind. Never push enum text into `enum_chunks` directly, and never bind a
   top-level name twice from any emitter: `_assert_no_duplicate_toplevel_names`
@@ -2240,9 +2307,36 @@ the test named when you touch the area.
   name never changes, since consumers use it. An alias needs exactly one
   scope, no `conflict`, and a scope whose innermost component is a record of
   the metadata (a namespace alone gives none), and is dropped when the
-  module binds the name already (a free function `World_Mark`). It does not
-  disambiguate two same-named types; that is still the open problem below.
-  (`test_nested_type_aliases.jl`, devtests `test_nested_type_aliases_live.jl`.)
+  module binds the name already (a free function `World_Mark`). A type the
+  build split by scope (`_scope_shared_names!`) is keyed by its scoped name
+  and needs none. (`test_nested_type_aliases.jl`, devtests
+  `test_nested_type_aliases_live.jl`.)
+- **A bare name split by scope stays bound to what it named** (2026-12-10,
+  `_shared_name_aliases`, GeneratorCpp only; John's terms, 2026-12-10: a name
+  that worked keeps working, never a silent pick between two C++ things, the
+  scoped name always, the bare one only where unambiguous). Up to 4.6.x the types that
+  shared a bare name were one type under it. The entry the old rule kept
+  carries `legacy_name` (also where the bare name stays an entry of its own,
+  and then no alias is made), and the wrapper binds and exports `const <bare>
+  = <scoped>` (`const Context = sn_Pad_Context`). `STRUCT_SIZES` is keyed by
+  the old name as well. The old name is the sanitizer's reading of the bare
+  name, as it was then (`c_Tuple`). An enumerator name the old wrapper bound
+  stays bound by the enum that bound it: the enums the split newly emits give
+  way in the collision rule (`_split_new_enum_names`, derived from
+  `legacy_name`; the enumerator invariant above). A member of a kept enum that
+  the rule still prefixes also answers to the old prefix
+  (`_legacy_enumerator_aliases`: ROOT's `ELogLevel_kUnset` is
+  `ROOT_ELogLevel_kUnset`, the bare `ELogLevel` being the global enum's now).
+  In a graph the same holds for imports: an import that exists only because of
+  a split (a split entry here, `split_here`, or one matched through the other
+  spelling) gives way in the import section to the imports and own enums that
+  are not (`_type_imports_chunk`'s `reserved`; RIO's `kSTLstring`), and
+  `_apply_type_imports!` keeps this library's own `legacy_name` on the import.
+  What no alias can keep, ROOT's `EEditMode` family in RIO, follows the bare
+  name's meaning (the open problem). The header enum walk names
+  an enum by its bare name, so `Generator.jl` drops a header enum whose bare
+  name a split DWARF enum has: emitted, it was a third `Mode`. Taking the
+  type aliases out is `_shared_name_aliases` and its call sites.
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be
@@ -2298,7 +2392,17 @@ the test named when you touch the area.
   a name the screen refuses is left out the same way. A typedef'd anonymous
   enum is spelled by its typedef and stays a named one; an enum nested in a
   struct is not walked, as for named ones. Not exported, like every header
-  enum. (`test_anon_enum_constants.jl`, devtests `test_header_enums_live.jl`.)
+  enum. **An unnamed enum declared inside a class gives constants too**
+  (2026-12-10, C++ only: ROOT's `TObject`'s `kIsOnHeap`): the build reads them
+  from the DWARF onto the class's entry (`_collect_class_anon_enum!`,
+  `anon_enum_constants`, value as decimal text, the type by the same rule), and
+  GeneratorCpp binds them after the header's (`_class_anon_enum_constants`):
+  each ALWAYS as `<Class>_<name>` (C++'s `Class::name`), and as `<name>` too
+  only where every class constant of that name has one value. Two classes
+  that give one name different values give it to neither: no silent pick
+  between two C++ constants (John's terms, 2026-12-10). A taken name, bare or
+  qualified, is left out and reported. Needs a rebuild. (`test_anon_enum_constants.jl`,
+  devtests `test_header_enums_live.jl`, `test_scoped_names_live.jl`.)
 - **The wrapper file is `julia/<module name>.jl`, and the module name has one
   derivation**, `ConfigurationManager.module_name_for` (`[wrap] module_name`, else
   CamelCase of `[project] name`), behind `get_module_name` and
@@ -3169,8 +3273,13 @@ the test named when you touch the area.
   generator states a pass-by-reference record's slot (`sret:<bytes>`) and
   `buildCallShape` stamps the attribute on it and on its own sret slots,
   under AAPCS64 alone (x86-64 IR unchanged; `Ticket` came back as garbage). (`test_aapcs64_record_abi.jl`, devtests
-  `test_aapcs64_abi_spec.jl` against clang's aarch64 IR; live only on
-  tier2-linux's arm64 cell.)
+  `test_aapcs64_abi_spec.jl` against clang's aarch64 IR.) **Nothing runs on
+  AArch64 since 2026-12-11**: John took the three AArch64 cells out of CI
+  (`test.yml`'s two, `tier2-linux.yml`'s one) as compute not worth spending.
+  The two test files above still run on x86-64, through the `abi` argument
+  and the dialect's probe seam; the lowering on a real AArch64 machine, the
+  JIT fixes and the Rust front end there are unverified from that date. To
+  run them again, add `ubuntu-24.04-arm` back to both workflows' matrices.
 - **A 16-byte vector is (SSE, SSEUP) and merges like any class** (2026-11-16,
   the `:vec16` leaf). The classifier refused any record holding one as "one
   SSE register no call statement states", which is true of a vector alone.
@@ -3966,6 +4075,10 @@ Start here for any ABI question: register state is observable.
   runs only some of its neighbours.
   `areas_of_path` is the change map; a source file no rule knows selects
   everything, so a new `src/` directory needs a rule there.
+  CI's `pull_request` path filters take all of `src/` (`src/**`), never a
+  list of its folders: `src/Runtime/` was in no list and started no dev
+  suite (2026-12-11). The pkg suite matches every source file, every listed
+  test file and `Project.toml` against both workflows' filters.
 - **No test may read the Hub or a home-directory path.** Grep for the shape
   (`homedir()`, `expanduser`, `"/home/`), not the string. Vendor fixtures instead,
   with a generator script that refuses to write a vacuous fixture. Hand-run tools live
@@ -4371,15 +4484,20 @@ Where the time goes was measured on Jolt, the largest Hub package
   `byval` and is right. GeneratorC's parameters, its `[wrap.varargs]` path and
   Tier 2 are covered (the invariants above; `test_c_sret_abi.jl`,
   `test_varargs_emission.jl`, `test_sysv_live.jl`).
-- **Distinct types sharing a bare name keep one definition between them**
-  (2026-10-23). It is marked `conflict` in the metadata, and the build names them
-  (llama.cpp: pimpl `impl`s, `input_decision`, `llm_graph_input_kpool`). A by-value
-  crossing of one is an ABI trap, but every other reference by that name gets the
-  kept layout: a `Ptr{T}`/`Ref{T}` parameter, a method's receiver, a global, a
-  field of another record. No wrapped Hub function reached one by value or those
-  ways when measured. Disambiguating needs scoped names through `resolve_type`, the
-  generators and the thunks, and C's case (two `.c` files, two `struct state`s) has
-  no scope to qualify by.
+- **Types of one name that the scope cannot tell apart keep one definition
+  between them** (narrowed 2026-12-10 by `_scope_shared_names!`): two C files'
+  `struct state`, two units' anonymous namespaces, a class local to a function,
+  the toolchain's own types. It is marked `conflict`; a by-value crossing of one
+  is an ABI trap, and every other reference by that name gets the kept layout.
+  C has no scope to qualify by. Still keyed by the bare name, too: typedef
+  names (two `ns::T` typedefs of different types), the header enum walk
+  (`ClangJLBridge` names `alpha::Mode` `Mode`; one the DWARF split is dropped in
+  `Generator.jl`), and `DWARFParser` (the llvm-dwarfdump reader behind
+  `jlcs.type_info`), which merges two virtual classes of one name into one type
+  info. A virtual call is right regardless (its slot is the method's own and the
+  vptr is at 0 under Itanium; the `virtual_calls` probe of
+  `test_scoped_names_live.jl`), but nothing else may read that type info's
+  layout for a split class.
 - **A public member can read as `private` in `record_abi`** (found
   2026-12-07 on the Hub's jsoncpp, built at `-O2`; not fixed). 31 of the 175
   member declarations of `Json::Value` have no `DW_AT_accessibility`,
@@ -4450,9 +4568,6 @@ operator names, a record's pointer to a factory class, factories that share
 a constructor signature, and a global or no-argument function named like its
 struct. Still open:
 
-- **Same-named enums in two scopes collapse** (`Mode`, `ns::Mode`): one's
-  enumerators are bound nowhere and its functions return the other type. The
-  bare-name problem above, with constants lost.
 - **Two library names that collide after a move are refused, not resolved**:
   a library that defines both a struct-named global `conf` and its own
   `conf_`, or a global `conf` beside a function `conf_ptr(void)`. The
@@ -4571,10 +4686,10 @@ DWARF-resolved destructors — **is** built.)
   wrapper; the same holds for C++ AOT thunks). Not checked, and not checkable from Julia: that a value
   borrowing from another does not outlive it, and that a value is dropped
   on the thread that made it (a finalizer runs where the collector does).
-  Linux x86-64 is measured on the dev box. Linux AArch64 runs only in CI
-  (tier2-linux's arm cell: the three live tests pass there, compiled and
-  JIT'd, since 2026-11-20), so an AArch64 failure is first seen on a pushed
-  branch. Windows is not run: CI's Windows cells run the pkg and unit suites
+  Linux x86-64 is measured on the dev box. Linux AArch64 ran only in CI
+  (tier2-linux's arm cell: the three live tests passed there, compiled and
+  JIT'd, from 2026-11-20 until the cell was removed on 2026-12-11) and is
+  not run now. Windows is not run: CI's Windows cells run the pkg and unit suites
   only.
 - **Handing the calling-convention rules to LLVM** (measured 2026-11-20
   against the LLVM 23.1.5 sources and `main`). LLVM's ABI library
@@ -4594,7 +4709,7 @@ DWARF-resolved destructors — **is** built.)
   has no such library; Tier 3 classifies in Julia with no libJLCS, so C
   would gain a dependency; Win64 has no upstream rules. Until then the oracle
   is the value. Add an AArch64 oracle when the dialect can build against an
-  LLVM with `createAArch64TargetInfo`: AArch64 is verified only in CI. To
+  LLVM with `createAArch64TargetInfo`: AArch64 was verified only in CI, and is not run since 2026-12-11. To
   re-measure: `llvm/lib/ABI/Targets/` and the header of
   `clang/lib/CIR/Dialect/Transforms/CallConvLoweringPass.cpp`.
 - Toolchain records by value that still trap (narrowed 2026-11-13; `tuple`,
@@ -4881,7 +4996,7 @@ DWARF-resolved destructors — **is** built.)
     error, where before one of the two C++ functions was unreachable.
   - An ingested library has no step 4d. Not run: Windows
     (the two functions' PE export), libc++ (the unit reads no layout, but
-    only libstdc++ is measured), AArch64 beyond CI.
+    only libstdc++ is measured), AArch64.
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
   callback's own call, then members, then "Finish text": views, a string
   with its own allocator, a `const std::string&` return, all built). A

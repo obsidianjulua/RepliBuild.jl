@@ -1312,6 +1312,61 @@ A type declared inside a C++ class has two names in the wrapper, its own and
 one with the class in front: `ClosestRayResultCallback` and
 `btCollisionWorld_ClosestRayResultCallback`. They are the same type.
 
+The values of an unnamed `enum { … }` declared inside a class are constants
+with the class in front, as C++ writes `Directory::kMaxDepth`:
+`class Directory { enum { kMaxDepth = 64 }; … }` gives `Directory_kMaxDepth`,
+which is `64`, and `kMaxDepth` as well. When two classes give one name
+different values, only the names with the class in front are there
+(`Directory_kLimit`, `Pad_kLimit`).
+
+## Two types with one name
+
+Two classes can each declare a type of the same name:
+
+```cpp
+namespace sn {
+class Directory {
+public:
+    class Context { /* ... */ };
+    enum Status { kOpen = 1, kClosed = 2 };
+};
+class Pad {
+public:
+    class Context { /* ... */ };
+    enum Status { kDrawn = 16, kHidden = 32, kFrozen = 64 };
+};
+Directory::Context dir_context(Directory* d);
+int depth_of(const Directory::Context& c);
+int status_code(Directory::Status s);
+}
+```
+
+Each is a type of its own, named like a function, with its namespace and class
+in front: `sn_Directory_Context` and `sn_Pad_Context`, `sn_Directory_Status`
+and `sn_Pad_Status`. Each is returned and passed like any other, and each enum
+has all its values:
+
+```julia
+d = sn_directory_new(7)
+c = sn_dir_context(d)          # an sn_Directory_Context
+sn_depth_of(Ref(c))            # 70
+sn_status_code(kClosed)        # 102
+```
+
+`Context` alone still works: it names the type wrappers made before this
+change gave that name (here `sn_Pad_Context`; `Context === sn_Pad_Context`).
+Write the full names in new code. A value's short name stays with the enum
+that had it before (`kNone` is `Pad::Mode`'s), and the same name in the other
+enum is written with its enum in front (`sn_Directory_Mode_kNone`).
+
+Two types of one name that nothing else tells apart cannot be passed by
+value: two C files that each define a `struct state`, or two C++ files that
+each define one in an unnamed namespace. A function that takes or returns one
+says so when called; keep it out with `[wrap] exclude_symbols`.
+
+A wrapper gets this when its library is built again
+([After you update RepliBuild](support.md#After-you-update-RepliBuild)).
+
 ---
 
 # A CMake project's module

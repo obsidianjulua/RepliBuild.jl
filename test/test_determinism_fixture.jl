@@ -16,7 +16,7 @@
 #
 # The extracted tables must be the same at every DIE offset and in every unit
 # order of the same DWARF. The closure must be gone and dt_hooks' union kept,
-# the shared `impl` marked, the IR files named by SHA-256. The wrapper's Managed
+# the two `impl`s apart under their scoped names, the IR files named by SHA-256. The wrapper's Managed
 # blocks must be sorted, its callback example must be the typedef's, and its text
 # must not change when the metadata file lists its keys in another order.
 #
@@ -235,8 +235,13 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
         @test !haskey(sd["dt_traits"], "conflict")
         @test !haskey(sd["dt_block"], "conflict")
         @test haskey(sd, "dt_block_anon1") && haskey(sd, "dt_block_data")
-        # dt_model::impl and dt_vocab::impl.
-        @test get(sd["impl"], "conflict", false) == true
+        # dt_model::impl and dt_vocab::impl: one name in two scopes, two
+        # entries under their scoped names (`_scope_shared_names!`), each
+        # in every order and at every offset above.
+        @test !haskey(sd, "impl")
+        @test haskey(sd, "dt_model::impl") && haskey(sd, "dt_vocab::impl")
+        @test count(k -> get(get(sd, k, Dict()), "legacy_name", nothing) == "impl",
+                    ("dt_model::impl", "dt_vocab::impl")) == 1
     end
 
     @testset "metadata: the closure is gone, the project's anonymous union is not" begin

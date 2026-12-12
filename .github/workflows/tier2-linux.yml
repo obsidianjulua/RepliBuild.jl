@@ -6,9 +6,9 @@ name: Tier 2 (Linux)
 # what exercises Tier 2 on Linux between runs on a Linux box.
 #
 # Every cell of the support window: system LLVM/MLIR 22 and 23 from apt.llvm.org,
-# times Julia 1.13 and 1.14 at test.yml's exact versions, on x86-64; plus one
-# AArch64 cell (LLVM 23, Julia 1.13 on GitHub's `ubuntu-24.04-arm` runner), the
-# only place the AAPCS64 struct ABI classifier runs live: on x86-64 it is
+# times Julia 1.13 and 1.14 at test.yml's exact versions, on x86-64. There is
+# no AArch64 cell since 2026-12-11 (John's call: the compute was not worth
+# it), so the AAPCS64 struct ABI classifier runs live nowhere: on x86-64 it is
 # reached through the dialect's probe seam alone (test_aapcs64_abi_spec.jl).
 # The job is heavy (the toolchain, the dialect build, every fixture), so it runs
 # on demand and on pull requests that touch what devtests covers, not on every
@@ -34,15 +34,12 @@ on:
         type: string
         default: ''
   pull_request:
-    # What devtests exercises: every source directory, the module roots, the
-    # dependencies, the tests, and this file.
+    # What devtests exercises: all of src/, the dependencies, the tests, and
+    # this file. All of src/ and never a list of its folders: a folder the
+    # list did not name (src/Runtime/, 2026-12-11) started no run. The pkg
+    # suite checks every source file against these patterns (runtests.jl).
     paths:
-      - 'src/mlir/**'
-      - 'src/IRGen/**'
-      - 'src/Builder/**'
-      - 'src/Wrapper/**'
-      - 'src/Debug/**'
-      - 'src/*.jl'
+      - 'src/**'
       - 'test/**'
       - 'Project.toml'
       - '.github/workflows/tier2-linux.yml'
@@ -75,15 +72,13 @@ jobs:
         # runs on each Julia's own libLLVM.
         llvm: ${{ fromJSON(inputs.llvm && format('["{0}"]', inputs.llvm) || '["22", "23"]') }}
         julia: ${{ fromJSON(inputs.julia && format('["{0}"]', inputs.julia) || '["1.13.2", "1.14.0-beta1"]') }}
+        # x86-64 only. To bring the AArch64 cell back (apt.llvm.org publishes
+        # arm64 for every branch it carries), add under this matrix:
+        #   include:
+        #     - llvm: "23"
+        #       julia: "1.13.2"
+        #       runner: ubuntu-24.04-arm
         runner: [ubuntu-latest]
-        # One AArch64 cell at the newest of each (apt.llvm.org publishes arm64
-        # for every branch it carries). A manual run with an `llvm` or `julia`
-        # input still adds it, so the arm64 answer is never more than one run
-        # away.
-        include:
-          - llvm: "23"
-            julia: "1.13.2"
-            runner: ubuntu-24.04-arm
     env:
       LLVM_MAJOR: ${{ matrix.llvm }}
     steps:

@@ -632,4 +632,133 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
             @test row["strong_members"] == _XT_W._strong_members(_XT_CORE, key)
         end
     end
+
+    @testset "a name one library split by scope and the other did not" begin
+        # ROOT: Core has `TDirectory::TContext` and `TVirtualPad::TContext`, so
+        # it names each with its scope (`Compiler._scope_shared_names!`, with
+        # `bare_name`); RIO knows only the directory's, and keeps `TContext`,
+        # scope `TDirectory`. One C++ type: RIO imports Core's.
+        dctx = _xt_rec("class", 16, _xt_mem("fDirectory", "Ptr{Cvoid}", "void*", "0x0", 8),
+                       _xt_mem("fActive", "Bool", "bool", "0x8", 1); scopes = [""])
+        pctx = _xt_rec("class", 16, _xt_mem("fInteractive", "Bool", "bool", "0x0", 1),
+                       _xt_mem("fSaved", "Ptr{Cvoid}", "void*", "0x8", 8); scopes = [""])
+        dctx["bare_name"] = "TContext"
+        pctx["bare_name"] = "TContext"
+        pctx["legacy_name"] = "TContext"            # the one 4.6 kept for the name
+        bits(names...) = (e = _xt_enum(names...; scopes = [""]); e["bare_name"] = "EStatusBits"; e)
+        core_structs = Dict{String,Any}(
+            "TDirectory::TContext" => dctx, "TVirtualPad::TContext" => pctx,
+            "__enum__TObject::EStatusBits" => bits("kCanDelete" => 1, "kMustCleanup" => 8),
+            "__enum__TH1::EStatusBits" => bits("kNoStats" => 512))
+        core_fns = Any[
+            _xt_row("_Z5dcopyN10TDirectory8TContextE", "dcopy(TDirectory::TContext)";
+                    params = (_xt_p("c", "TDirectory::TContext", "TDirectory::TContext"),), ret = _XT_INT),
+            _xt_row("_Z5pcopyN11TVirtualPad8TContextE", "pcopy(TVirtualPad::TContext)";
+                    params = (_xt_p("c", "TVirtualPad::TContext", "TVirtualPad::TContext"),), ret = _XT_INT),
+            _xt_row("_Z4bitsN7TObject11EStatusBitsE", "bits(TObject::EStatusBits)";
+                    params = (_xt_p("b", "TObject::EStatusBits", "TObject::EStatusBits"),), ret = _XT_INT)]
+        core_md = _xt_meta(core_fns, core_structs)
+        (ctext, cmanifest, _, _, _) = _xt_wrap("XScoped", core_md, Any[])
+        cearly = _xt_earlier("XScoped", cmanifest, core_md)
+        @test haskey(cmanifest["types"], "TDirectory::TContext") && cmanifest["types"]["TDirectory::TContext"]["julia_name"] == "TDirectory_TContext"
+        @test occursin("\nconst TContext = TVirtualPad_TContext\n", ctext)
+
+        rctx = _xt_rec("class", 16, _xt_mem("fDirectory", "Ptr{Cvoid}", "void*", "0x0", 8),
+                       _xt_mem("fActive", "Bool", "bool", "0x8", 1); scopes = ["TDirectory"])
+        rio_fns = Any[_xt_row("_Z3useN10TDirectory8TContextE", "use(TDirectory::TContext)";
+                              params = (_xt_p("c", "TContext", "TContext"),), ret = _XT_INT),
+                      _xt_row("_Z4flagN7TObject11EStatusBitsE", "flag(TObject::EStatusBits)";
+                              params = (_xt_p("b", "EStatusBits", "EStatusBits"),), ret = _XT_INT)]
+        rio_md = _xt_meta(rio_fns, Dict{String,Any}(
+            "TContext" => rctx,
+            "__enum__EStatusBits" => _xt_enum("kCanDelete" => 1, "kMustCleanup" => 8; scopes = ["TObject"])))
+        (rtext, _, rimports, rreports, _) = _xt_wrap("XRio", rio_md, Any[cearly])
+        @test haskey(rimports, "TContext") && rimports["TContext"]["julia_name"] == "TDirectory_TContext"
+        @test rimports["TContext"]["owner_key"] == "TDirectory::TContext"
+        @test !haskey(rimports["TContext"]["owner_entry"], "legacy_name")
+        @test any(r -> startswith(r, "TContext: XScoped emits it as `TDirectory::TContext`"), rreports)
+        @test occursin("\nconst TContext = Base.parentmodule(@__MODULE__).XScoped.TDirectory_TContext\n", rtext)
+        @test occursin("\nconst TDirectory_TContext = Base.parentmodule(@__MODULE__).XScoped.TDirectory_TContext\n", rtext)
+        @test !occursin("\nstruct TContext\n", rtext)
+        @test haskey(rimports, "__enum__EStatusBits") && rimports["__enum__EStatusBits"]["julia_name"] == "TObject_EStatusBits"
+
+        # The pad's scope finds the pad's; a scope Core does not have finds nothing.
+        pad_md = deepcopy(rio_md)
+        pad_md["struct_definitions"]["TContext"] = merge(deepcopy(pctx), Dict{String,Any}("scopes" => ["TVirtualPad"]))
+        delete!(pad_md["struct_definitions"]["TContext"], "bare_name")
+        delete!(pad_md["struct_definitions"]["TContext"], "legacy_name")
+        (pimports, _) = _XT_W._resolve_type_imports(pad_md, Any[cearly]; pe = false)
+        @test pimports["TContext"]["owner_key"] == "TVirtualPad::TContext"
+        other_md = deepcopy(rio_md)
+        other_md["struct_definitions"]["TContext"]["scopes"] = ["TCanvas"]
+        (oimports, _) = _XT_W._resolve_type_imports(other_md, Any[cearly]; pe = false)
+        @test !haskey(oimports, "TContext")
+        # A member whose type this library only declares has size 0 here
+        # (#198, `_layouts_agree`): compared with the owner's entry under the
+        # owner's key (`oentry`), it is the same type, not two layouts.
+        zero_md = deepcopy(rio_md)
+        zero_md["struct_definitions"]["TContext"]["members"][1]["size"] = 0
+        (zimports, _) = _XT_W._resolve_type_imports(zero_md, Any[cearly]; pe = false)
+        @test haskey(zimports, "TContext") && zimports["TContext"]["owner_key"] == "TDirectory::TContext"
+        # One scope, two layouts is the ODR error it always was.
+        bad_md = deepcopy(rio_md)
+        bad_md["struct_definitions"]["TContext"]["byte_size"] = "0x18"
+        err = try
+            _XT_W._resolve_type_imports(bad_md, Any[cearly]; pe = false)
+            ""
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("TContext", err) && occursin("two layouts", err)
+
+        # The other way round: the earlier library kept the bare name, the
+        # later one split it. Its directory context is the earlier one's; its
+        # pad context is its own.
+        (_, amanifest, _, _, _) = _xt_wrap("XEarly", rio_md, Any[])
+        aearly = _xt_earlier("XEarly", amanifest, rio_md)
+        (btext, _, bimports, _, _) = _xt_wrap("XLater", core_md, Any[aearly])
+        @test haskey(bimports, "TDirectory::TContext") && bimports["TDirectory::TContext"]["julia_name"] == "TContext"
+        @test !haskey(bimports, "TVirtualPad::TContext")
+        @test occursin("\nconst TDirectory_TContext = Base.parentmodule(@__MODULE__).XEarly.TContext\n", btext)
+        @test occursin("\nstruct TVirtualPad_TContext\n", btext)
+        @test haskey(bimports, "__enum__TObject::EStatusBits") && !haskey(bimports, "__enum__TH1::EStatusBits")
+    end
+
+    @testset "an import that exists only because of a split takes no bare enumerator name" begin
+        # ROOT: RIO imported `EReadWrite` from Core, and `kSTLstring` was bound
+        # bare through it. RIO's `ROOT::ESTLType` was its own enum (conflicted,
+        # never imported); split by scope, it is imported from Core's `ESTLType`
+        # too, and has `kSTLstring`. The new import gives way, and the name
+        # 4.6 gave its member stays bound.
+        owner_md = _xt_meta(Any[], Dict{String,Any}(
+            "__enum__EReadWrite" => _xt_enum("kSTLstring" => 365, "kRead" => 1),
+            "__enum__ESTLType" => _xt_enum("kSTLstring" => 365, "kSTLvector" => 1; scopes = ["ROOT"])))
+        (_, omanifest, _, _, _) = _xt_wrap("XOwn", owner_md, Any[])
+        oearly = _xt_earlier("XOwn", omanifest, owner_md)
+        split(e, b; legacy = false) = (e = deepcopy(e); e["bare_name"] = b; e["scopes"] = [""];
+                                       legacy && (e["legacy_name"] = b); e)
+        imp_md = _xt_meta(Any[], Dict{String,Any}(
+            "__enum__EReadWrite" => _xt_enum("kSTLstring" => 365, "kRead" => 1),
+            "__enum__ROOT::ESTLType" => split(_xt_enum("kSTLstring" => 365, "kSTLvector" => 1), "ESTLType"; legacy = true),
+            "__enum__TClassEdit::ESTLType" => split(_xt_enum("kVector" => 1, "kList" => 2), "ESTLType")))
+        (itext, _, iimports, _, _) = _xt_wrap("XImp", imp_md, Any[oearly])
+        @test haskey(iimports, "__enum__EReadWrite") && iimports["__enum__ROOT::ESTLType"]["owner_key"] == "__enum__ESTLType"
+        @test occursin("\nconst kSTLstring = Base.parentmodule(@__MODULE__).XOwn.EReadWrite_kSTLstring\n", itext)
+        @test occursin("\nconst ROOT_ESTLType_kSTLstring = Base.parentmodule(@__MODULE__).XOwn.ESTLType_kSTLstring\n", itext)
+        @test occursin("\nconst ESTLType_kSTLstring = ROOT_ESTLType_kSTLstring\n", itext)
+        # The rule's own question: which imports exist only because of a split.
+        (fi, _) = _XT_W._resolve_type_imports(deepcopy(imp_md), Any[oearly]; pe = false)
+        fmd = deepcopy(imp_md)
+        _XT_W._apply_type_imports!(fmd, fi)
+        @test _XT_W._fresh_imports(fmd["struct_definitions"], _XT_W._sanitize_cpp_type_name) == Set(["ROOT_ESTLType"])
+        # Negative: the same import read as old takes the name from EReadWrite.
+        (neg_imports, _) = _XT_W._resolve_type_imports(deepcopy(imp_md), Any[oearly]; pe = false)
+        neg_md = deepcopy(imp_md)
+        _XT_W._apply_type_imports!(neg_md, neg_imports)
+        delete!(neg_md["struct_definitions"]["__enum__ROOT::ESTLType"]["imported"], "split_here")
+        delete!(neg_md["struct_definitions"]["__enum__ROOT::ESTLType"]["imported"], "owner_key")
+        (neg_text, _) = _XT_W._type_imports_chunk(neg_md["struct_definitions"], _XT_W._sanitize_cpp_type_name,
+                                                  neg_md, mktempdir())
+        @test !occursin("\nconst kSTLstring =", neg_text) && occursin("\nconst EReadWrite_kSTLstring =", neg_text)
+    end
 end

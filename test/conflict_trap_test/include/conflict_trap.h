@@ -2,12 +2,20 @@
 #define CONFLICT_TRAP_H
 
 /* Library-free fixture for a bare type name several types share, as
-   llama.cpp's pimpl `impl`s do. RepliBuild keys types by their bare DWARF
-   name and keeps one definition per name, so a function that takes or returns
-   one of them by value, or a record holding one, has no Julia layout it can
-   trust: each of those is a trap. An enum crosses as an integer of its width,
-   so `Mode` (4 bytes in both namespaces) is still called; `Kind` (1 byte and
-   4 bytes) is not. */
+   llama.cpp's pimpl `impl`s do. DWARF names a type by its bare name.
+
+   Across scopes (`alpha::impl`, `beta::impl` here) the scope tells them apart
+   (`Compiler._scope_shared_names!`): each is a type of its own, and every
+   function below that takes or returns one is called.
+
+   In ONE scope nothing tells them apart. alpha.cpp and beta.cpp each define
+   their own `ct_state`, `ct_level` and `ct_tone` in an anonymous namespace
+   (in the .cpp files, not here), which DWARF names alike, as C allows a
+   `struct state` in each of two files: the build keeps one definition per
+   name, so a function passing `ct_state` by value, or a record holding one,
+   is a trap. An enum crosses as an integer of
+   its width, so `ct_tone` (4 bytes in both) is still called; `ct_level`
+   (1 byte and 4 bytes) is not. */
 
 namespace alpha {
 struct impl { int n_layer; int n_head; };                   /* 8 B */
@@ -25,19 +33,19 @@ struct Duo { int a; int b; };                               /* one type */
 struct Holder { alpha::impl i; int k; };                    /* holds alpha::impl */
 
 extern "C" {
-/* C linkage, so exception routing does not apply: these would be Tier 3. */
-int ct_impl_sum(alpha::impl v);                  /* trap */
-int ct_holder_sum(Holder h);                     /* trap: holds `impl` */
-int ct_alpha_kind(alpha::Kind k);                /* trap: `Kind` is 1 B and 4 B */
-int ct_duo_sum(Duo d);                           /* Tier 3 */
-int ct_mode_value(alpha::Mode m);                /* Tier 3: every `Mode` is 4 B */
-int ct_impl_ptr_sum(const alpha::impl *v);       /* Tier 3: by address */
+/* C linkage, so exception routing does not apply: these are plain calls. */
+int ct_impl_sum(alpha::impl v);
+int ct_holder_sum(Holder h);
+int ct_alpha_kind(alpha::Kind k);
+int ct_duo_sum(Duo d);
+int ct_mode_value(alpha::Mode m);
+int ct_impl_ptr_sum(const alpha::impl *v);
 }
 
-/* C++ linkage and may throw: Tier 2. */
-double ct_vocab_score(beta::impl v);             /* trap */
-beta::Kind ct_kind(int x);                       /* trap */
-int ct_duo_twice(Duo d);                         /* Tier 2 */
-int ct_beta_mode(beta::Mode m);                  /* Tier 2 */
+/* C++ linkage and may throw: thunks. */
+double ct_vocab_score(beta::impl v);
+beta::Kind ct_kind(int x);
+int ct_duo_twice(Duo d);
+int ct_beta_mode(beta::Mode m);
 
 #endif
