@@ -1468,6 +1468,22 @@ function _assert_callees_declared(ir_source::AbstractString, lib::AbstractString
           "handing the module to the JIT would end the process.")
 end
 
+"""
+    _assert_symbols_unique(ir_source, lib)
+
+Refuse a thunk module that defines or declares one function symbol twice
+(`JLCSIRGenerator.duplicate_symbols`), naming each. MLIR would refuse it at
+parse with "redefinition of symbol named …", and every thunk of the library
+with it; refused here, the error names the symbols and says whose bug it is.
+"""
+function _assert_symbols_unique(ir_source::AbstractString, lib::AbstractString)
+    twice = JLCSIRGenerator.duplicate_symbols(ir_source)
+    isempty(twice) && return nothing
+    error("the thunk module for $(lib) defines $(length(twice)) function symbol(s) more than once: " *
+          join(twice, ", ") * ". This is a bug in RepliBuild's thunk generator, not in the library; " *
+          "MLIR refuses such a module whole, so no thunk of the library would work.")
+end
+
 # Declarations the thunk module carries that no pre-flight owns: helpers
 # registered process-wide before the engine exists (`register_symbol_global`
 # in `initialize_global_jit`, the dialect's own runtime, the C++ EH entry
@@ -1661,6 +1677,8 @@ function initialize_global_jit(binary_path::String)
             # A callee the module never declares would end the process in
             # `create_jit`, not raise: refused here, it fails this library alone.
             _assert_callees_declared(ir_source, basename(rp))
+            # One function symbol written twice fails the whole module at parse.
+            _assert_symbols_unique(ir_source, basename(rp))
             # The declarations the module actually carries: every one must be
             # the library's, pre-flighted above, or a helper registered
             # globally, or the first call into it would block the process.

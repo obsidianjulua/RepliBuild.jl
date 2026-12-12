@@ -373,6 +373,42 @@ function undeclared_callees(ir::AbstractString)::Vector{String}
     return sort!(collect(setdiff!(called, declared)))
 end
 
+# A function definition or declaration at the start of a line, as every pass
+# of the module writes one: `func.func @s(`, `func.func private @s(`,
+# `llvm.func @s(`. Anchored, so a comment that names one is not counted.
+const _FUNC_SYMBOL_LINE = r"^[ \t]*(?:func\.func(?: private)?|llvm\.func) @([^\s(]+)\("m
+
+"""
+    module_symbols(ir) -> Set{String}
+
+The function symbols the thunk module text `ir` defines or declares
+(`_FUNC_SYMBOL_LINE`). A later pass asks it before it writes a function
+another pass may have written already (`generate_stl_thunks`' `declared`).
+"""
+function module_symbols(ir::AbstractString)::Set{String}
+    return Set{String}(String(m.captures[1]) for m in eachmatch(_FUNC_SYMBOL_LINE, ir))
+end
+
+"""
+    duplicate_symbols(ir) -> Vector{String}
+
+The function symbols the thunk module `ir` defines or declares more than once,
+sorted. MLIR refuses such a module whole ("redefinition of symbol named …"),
+so every thunk of the library is lost to one of them; the JIT and the AOT
+stage ask first and refuse the module naming the symbols
+(`JITManager._assert_symbols_unique`, `ThunkBuilder.build_aot_thunks`). Empty
+for every module the generator writes: a non-empty answer is a generator bug.
+"""
+function duplicate_symbols(ir::AbstractString)::Vector{String}
+    seen = Set{String}()
+    twice = Set{String}()
+    for m in eachmatch(_FUNC_SYMBOL_LINE, ir)
+        s = String(m.captures[1])
+        s in seen ? push!(twice, s) : push!(seen, s)
+    end
+    return sort!(collect(twice))
+end
+
 """
     _sorted_classes(vtinfo) -> Vector{Pair{String,ClassInfo}}
 
@@ -891,9 +927,15 @@ function generate_jlcs_ir(vtinfo::DWARFParser.VtableInfo, metadata::Any=Dict();
                                              abi=abi, predeclared=predeclared))
     end
 
-    # 5. Generate STL Container Accessor Thunks
+    # 5. Generate STL Container Accessor Thunks. A method another pass wrote
+    # already (a `[types] templates` class's destructor that is also a library
+    # function with a thunk) is left to that pass: a second `func.func` of one
+    # symbol fails the whole module.
     if haskey(metadata, "stl_methods") && !isempty(metadata["stl_methods"])
-        println(io, generate_stl_thunks(metadata["stl_methods"], metadata))
+        so_far = String(take!(io))
+        print(io, so_far)
+        written = module_symbols(so_far)
+        println(io, generate_stl_thunks(metadata["stl_methods"], metadata; declared = written))
     end
 
     # 6. Generate strided array-view accessor thunks for fixed-size array members

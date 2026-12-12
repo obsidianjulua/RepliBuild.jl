@@ -6674,6 +6674,10 @@ end
 "The STL containers the method table and the wrapper's factories know."
 const _STL_TABLE_CONTAINERS = ("std::vector<", "std::basic_string<", "std::map<", "std::unordered_map<")
 
+"Whether a `[types] templates` entry, as written, names a container of `_STL_TABLE_CONTAINERS`."
+_is_stl_table_entry(t::AbstractString) =
+    t == "std::string" || any(p -> startswith(t, p), _STL_TABLE_CONTAINERS)
+
 """
     _stl_table_gaps(templates, stl_methods) -> Vector{Tuple{String,String}}
 
@@ -6854,9 +6858,16 @@ function _stl_methods_from_nm(mangled_output::AbstractString, demangled_output::
     positional = length(m_syms) == length(d_syms) &&
                  all(i -> m_syms[i][1] == d_syms[i][1], eachindex(m_syms))
 
-    # Build normalized template set for matching
+    # Build normalized template set for matching. Only a container the table
+    # knows (`_STL_TABLE_CONTAINERS`) gets a table: any other entry is
+    # instantiated for its DWARF alone. A library class template listed here
+    # (concurrencpp's `lazy_result<bool>`) got one, whose destructor or
+    # `count()` the STL thunk pass then thunked a second time beside the
+    # function-thunk pass, and the redefinition failed the library's whole
+    # thunk module (2026-12-11). As the tagged path below already did.
     template_set = Set{String}()
     for t in templates
+        _is_stl_table_entry(t) || continue
         push!(template_set, t)
         # Also add common aliases
         if t == "std::string"

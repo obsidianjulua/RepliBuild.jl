@@ -97,6 +97,11 @@ function build_aot_thunks(config, library_path;
         isempty(undeclared) ||
             error("the thunk module for $(lib_name) calls $(length(undeclared)) symbol(s) it never declares: " *
                   join(undeclared, ", "))
+        # One function symbol written twice: MLIR refuses the whole module.
+        twice = JLCSIRGenerator.duplicate_symbols(ir_source)
+        isempty(twice) ||
+            error("the thunk module for $(lib_name) defines $(length(twice)) function symbol(s) more than once: " *
+                  join(twice, ", "))
 
         # debug_base puts the generated MLIR beside the wrapper it describes, so
         # gdb can open it when you break in a thunk — the same reason the JIT path
