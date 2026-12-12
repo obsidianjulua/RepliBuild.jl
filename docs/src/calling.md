@@ -591,7 +591,64 @@ earlier RepliBuild gets this on a rebuild, not on a re-wrap.
 
 Wide strings (`std::wstring` and the like) are not converted. A non-`const`
 `std::string&`, which the function writes into, is not converted either: pass
-a pointer to a string object the library gave you.
+a string made with `std_string` (below), or a pointer to a string object the
+library gave you.
+
+A Julia `String` passed to a `std::string` parameter becomes a C++ string for
+the length of the call, and is freed when the call returns. That is right for
+a function that reads the string during the call, which is most of them.
+
+### A string the function keeps
+
+Some functions keep a reference to the string they are given: a view, a
+parser, a tokenizer that remembers where the text is. C++ libraries mark these
+by declaring a second overload, for a temporary, as deleted:
+
+```cpp
+void hold(const std::string& s) noexcept { p_ = s.data(); n_ = s.size(); }
+void hold(const std::string&& s) = delete;   // a temporary would dangle
+```
+
+Where a class declares such a deleted overload, the wrapper does not take a
+Julia `String` there. It throws an `ArgumentError` that says so, because the
+C++ string it would build is freed when the call returns, and what the
+function kept would then point at freed memory. Make a string that lasts with
+the module's `std_string`, keep it for as long as the object uses it, and pass
+that:
+
+```julia
+k = Ref(M.Keep())
+GC.@preserve k M.sk_Keep_hold(Base.unsafe_convert(Ptr{M.Keep}, k), "text")
+# ERROR: ArgumentError: sk_Keep_hold keeps a reference to the std::string it is given …
+
+s = M.std_string("text")                  # a C++ std::string, made from Julia text
+GC.@preserve k M.sk_Keep_hold(Base.unsafe_convert(Ptr{M.Keep}, k), s)
+# k now holds the characters of `s`, for as long as `s` lives
+```
+
+What `std_string` returns:
+
+- It is a C++ `std::string` that lasts until Julia collects it, or until
+  `RepliBuild.release!(s)` frees it. After `release!`, using it is an error.
+- It is passed as the object itself wherever a `std::string` is taken, by
+  `const&`, by `&` and by value, and is never copied or freed by the call. A
+  function that changes it (`void append(std::string& s, …)`) changes `s`, and
+  you read the change back. A function that takes it by value and moves out
+  of it leaves `s` empty.
+- It is a Julia `AbstractString`: `String(s)`, `s == "text"`, `length(s)` and
+  iteration read the C++ string's current characters. Where a function takes
+  `const char*`, a copy of its characters is passed.
+- It exists in every module with a function that takes a `std::string`. It is
+  not exported: call it as `M.std_string`. A string type with its own
+  allocator gets its own maker, `M.std_string_<type name>`.
+
+Only the deleted overload is read. A function that keeps the string and has
+no deleted overload (simdjson's `padded_string_view(const std::string&)`)
+still takes a Julia `String`, and keeps freed memory: pass a `std_string` to
+such a function yourself. A free function's deleted overload is invisible to
+the wrapper too, since the compiler records nothing for it. A library whose
+`[compile] flags` ask for `-gdwarf-4` gives no sign either. A wrapper made by
+an earlier RepliBuild gets both the refusal and `std_string` on a re-wrap.
 
 ### A string the library keeps
 
