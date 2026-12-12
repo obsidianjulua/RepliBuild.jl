@@ -53,8 +53,21 @@ load order; without it they are read from the graph manifest in `out_dir`
 path, both relative to `out_dir` (as the graph module and the registry spell
 them).
 
-A library whose target has no artifact of its file name in `g` is an error.
+A library is placed at its target's shared-library artifact
+(`library_artifact`), whatever that file is called: CMake names it from
+`OUTPUT_NAME`, `PREFIX` and `SUFFIX` (POCO's `Foundation` writes
+`libPocoFoundation.so`), never from RepliBuild's `lib<target>.so`. Where the
+project's build has already made that artifact as a link to a versioned file
+(`libx.so -> libx.so.1 -> libx.so.1.2`), the library is placed at the file the
+links end in (`_followed`), so every name the project gives it is RepliBuild's
+file. A shared or module target with no shared-library artifact is an error; a
+static target, which RepliBuild links into a library of its own, has no place
+in the project's build and is left out (it loads from its own directory).
 Off Linux it does nothing and returns no pairs (module header).
+
+RepliBuild's own file name and soname stay `lib<target>.so`: the libraries of
+the graph that link it record that soname, and the loader matches it against
+the library opened through its run path, whatever that path is called.
 """
 function lay_out_graph(out_dir::AbstractString, g::BuildGraph.TargetGraph)::Vector{Pair{String,String}}
     Sys.islinux() || return Pair{String,String}[]
@@ -73,14 +86,61 @@ function lay_out_graph(out_dir::AbstractString, g::BuildGraph.TargetGraph,
     for (id, lib) in libraries
         t = get(byid, id, nothing)
         t === nothing && error("GraphRunTree: target $id is not in the configured graph")
-        name = basename(lib)
-        arts = [a for a in t.artifacts if basename(a) == name]
-        isempty(arts) && error("GraphRunTree: the project's build gives $(t.name) no artifact named $name")
-        push!(placed, relpath(abspath(first(arts)), bld) => joinpath(out_dir, lib))
+        art = library_artifact(t, basename(lib))
+        if art === nothing
+            t.kind in (:shared, :module) &&
+                error("GraphRunTree: the project's build gives $(t.name) no shared library " *
+                      "among its artifacts ($(join(basename.(t.artifacts), ", ")))")
+            continue   # a static or object target: the project's build makes no library to replace
+        end
+        push!(placed, _followed(bld, relpath(abspath(art), bld)) => joinpath(out_dir, lib))
         push!(own, replace(String(lib), '\\' => '/'))
     end
     run = lay_out(joinpath(out_dir, "run"), bld, placed)
     return [replace(relpath(r, out_dir), '\\' => '/') => o for (r, o) in zip(run, own)]
+end
+
+"""
+    library_artifact(t, own_name) -> Union{String,Nothing}
+
+The artifact of target `t` that is a shared library (`.so`, or `.so` with a
+version: `_is_shared_library`), the one whose base name is `own_name` (the
+name of RepliBuild's file) where there are several; `nothing` when there is
+none. CMake reports a versioned library by its name link (`libx.so`), not by
+the versioned file.
+"""
+function library_artifact(t::BuildGraph.GraphTarget, own_name::AbstractString)::Union{String,Nothing}
+    libs = [a for a in t.artifacts if _is_shared_library(a)]
+    isempty(libs) && return nothing
+    i = findfirst(a -> basename(a) == own_name, libs)
+    return i === nothing ? first(libs) : libs[i]
+end
+
+_is_shared_library(p::AbstractString) = occursin(r"\.so(\.\d+)*$", basename(replace(String(p), '\\' => '/')))
+
+"""
+    _followed(build_dir, rel) -> String
+
+`rel` (relative to `build_dir`) followed through the relative symlinks the
+project's build made there, as long as they stay inside the build tree: CMake's
+`libx.so -> libx.so.1 -> libx.so.1.2` gives `libx.so.1.2`. `rel` itself when it
+is no symlink, when the build has not made it, or when a link leaves the tree,
+dangles or loops.
+"""
+function _followed(build_dir::AbstractString, rel::AbstractString)::String
+    r = replace(String(rel), '\\' => '/')
+    cur = r
+    for _ in 1:16
+        p = joinpath(build_dir, cur)
+        islink(p) || return isfile(p) ? cur : r
+        target = readlink(p)
+        isabspath(target) && return r
+        d = dirname(cur)
+        next = _relative(d == "" ? target : d * "/" * target)
+        next === nothing && return r
+        cur = next
+    end
+    return r
 end
 
 """

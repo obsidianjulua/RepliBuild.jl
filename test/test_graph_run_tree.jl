@@ -79,8 +79,9 @@ else
     end
 
     @testset "a versioned library's links name the placed library" begin
-        # CMake's VERSION/SOVERSION: the artifact is libv.so.1.2, beside two
+        # CMake's VERSION/SOVERSION: the library is libv.so.1.2, beside two
         # relative links to it, which a loader or a dlopen by name follows.
+        # (The File API names the link libv.so; lay_out_graph follows it.)
         grt_write(joinpath(bld, "lib", "libv.so.1.2"), "project's v")
         symlink("libv.so.1.2", joinpath(bld, "lib", "libv.so.1"))
         symlink("libv.so.1", joinpath(bld, "lib", "libv.so"))
@@ -95,6 +96,54 @@ else
         @test readlink(joinpath(run, "lib", "etc_up")) == "../etc"
         @test readlink(joinpath(run, "lib", "far")) == joinpath(bld, "lib", "far")
         foreach(n -> rm(joinpath(bld, "lib", n)), ("libv.so.1.2", "libv.so.1", "libv.so", "etc_up", "far"))
+    end
+
+    @testset "lay_out_graph: a library goes where its target's artifact is, whatever it is called" begin
+        # RepliBuild names its own file lib<target>.so; CMake names the
+        # project's from OUTPUT_NAME, PREFIX, SUFFIX and VERSION.
+        gw = joinpath(work, "names")
+        gbld = joinpath(gw, "build")
+        gout = joinpath(gw, "out")
+        grt_write(joinpath(gbld, "lib", "marker"), "")
+        # `ver` (OUTPUT_NAME absl_ver, VERSION 1.2, SOVERSION 1), made by the
+        # project's own build: the File API's artifact is the name link.
+        grt_write(joinpath(gbld, "lib", "libabsl_ver.so.1.2"), "project's ver")
+        symlink("libabsl_ver.so.1.2", joinpath(gbld, "lib", "libabsl_ver.so.1"))
+        symlink("libabsl_ver.so.1", joinpath(gbld, "lib", "libabsl_ver.so"))
+        own(n) = grt_write(joinpath(gout, n, "lib", "lib$n.so"), "RepliBuild's $n")
+        foreach(own, ("world", "ver", "fresh", "st", "bad"))
+        T(id, kind, arts...) = RepliBuild.BuildGraph.GraphTarget(id * "::@1", id, kind,
+            RepliBuild.BuildGraph.GraphSource[], RepliBuild.BuildGraph.CompileGroup[],
+            String[], String[], String[joinpath(gbld, a) for a in arts])
+        g = RepliBuild.BuildGraph.TargetGraph(gw, gbld, [
+            T("world", :shared, "lib/libhelloworld.so"),     # OUTPUT_NAME helloworld, not built
+            T("ver", :shared, "lib/libabsl_ver.so"),         # built: lib/libabsl_ver.so -> … .so.1.2
+            T("fresh", :shared, "lib/libfresh_x.so"),        # versioned, not built: the name link
+            T("st", :static, "lib/libst.a"),                 # the project makes no shared library
+            T("bad", :shared, "bin/bad.exe")])
+        libs = ["world::@1" => "world/lib/libworld.so", "ver::@1" => "ver/lib/libver.so",
+                "fresh::@1" => "fresh/lib/libfresh.so", "st::@1" => "st/lib/libst.so"]
+        got = GRT.lay_out_graph(gout, g, libs)
+        @test got == ["run/lib/libhelloworld.so" => "world/lib/libworld.so",
+                      "run/lib/libabsl_ver.so.1.2" => "ver/lib/libver.so",
+                      "run/lib/libfresh_x.so" => "fresh/lib/libfresh.so"]
+        for (r, o) in got
+            @test !islink(joinpath(gout, r)) && inode(joinpath(gout, r)) == inode(joinpath(gout, o))
+        end
+        # every name the project gives the versioned library is RepliBuild's file
+        for n in ("libabsl_ver.so", "libabsl_ver.so.1")
+            p = joinpath(gout, "run", "lib", n)
+            @test islink(p) && !isabspath(readlink(p)) && inode(p) == inode(joinpath(gout, "ver", "lib", "libver.so"))
+        end
+        @test read(joinpath(gbld, "lib", "libabsl_ver.so.1.2"), String) == "project's ver"
+        @test !ispath(joinpath(gout, "run", "lib", "libst.so"))
+        # a shared target with no shared library among its artifacts is refused
+        @test_throws "gives bad no shared library" GRT.lay_out_graph(gout, g, ["bad::@1" => "bad/lib/libbad.so"])
+        # of several shared libraries, the one named as RepliBuild's file
+        two = T("two", :shared, "lib/libtwo_a.so", "lib/libtwo.so", "lib/libtwo.a")
+        @test GRT.library_artifact(two, "libtwo.so") == joinpath(gbld, "lib", "libtwo.so")
+        @test GRT.library_artifact(two, "libother.so") == joinpath(gbld, "lib", "libtwo_a.so")
+        @test GRT.library_artifact(T("s", :static, "lib/libs.a"), "libs.so") === nothing
     end
 
     @testset "refusals name what is wrong" begin

@@ -687,8 +687,16 @@ If you are asked to work on it:
   before the layout**, or the run path holds the old file and the graph
   module refuses to load. What the project's build copies at run time and no
   generator needs (ROOT's `move_artifacts`: `etc/plugins`) is not made.
+  **The place is the target's shared-library artifact, never a name derived
+  from RepliBuild's file** (2026-12-11, `library_artifact`): CMake names it
+  from `OUTPUT_NAME`, `PREFIX` and `VERSION` (`libPocoFoundation.so`,
+  `libabsl_<name>.so.<v>`), and a versioned one the project's build already
+  made goes at the file its name links end in (`_followed`). RepliBuild's own
+  file and soname stay `lib<target>.so`: the graph's libraries record that
+  soname, and the loader matches it against the library opened by its run
+  path. A static target has no place and is not laid out.
   (`test_graph_run_tree.jl`, devtests `test_graph_run_tree_live.jl` on
-  `test/runtree_test`.)
+  `test/runtree_test`, `test_graph_names_live.jl` on `test/graph_names_test`.)
 - `Builder/RustBuild.jl`, `RustABI.jl`, `RustDWARF.jl` — the Rust front end's
   build side. `RustBuild.build_rust_project` writes a ROOT crate under
   `[paths] build` (`extern crate <name>;`, a `dylib`, the wrapped crate a path
