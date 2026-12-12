@@ -123,6 +123,21 @@ bitfields) has no named fields. It holds the raw bytes, and the wrapper gives
 it a getter and a setter per field. `wrap` warns when it does this, and
 `names(M)` shows the accessors.
 
+**A struct the library aligns to more than 16 bytes** (`_Alignas(64)`,
+`alignas(32)`; xxHash's `XXH3_state_t` is one) cannot be placed by Julia,
+which aligns what it stores to 16 bytes at most. `Ref(s)` is storage at the
+struct's alignment, so the usual way works:
+
+```julia
+r = Ref(XXH3_state_s())    # 64-byte aligned
+XXH3_64bits_reset(r)
+```
+
+A pointer into a struct of your own that holds one, or into an array of them,
+is usually not aligned, and the call is then an `ArgumentError` before the
+library runs (it would crash the process otherwise). Use `Ref(s)`, or what the
+library allocates (`XXH3_createState()`).
+
 **Unions** hold their bytes and have a getter and a setter per member:
 `get_U_m(u)` and `set_U_m!(u, v)` in a C wrapper, `get_m(u)` and
 `set_m!(u, v)` in a C++ wrapper. `U()` makes a zeroed one.

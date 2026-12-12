@@ -399,6 +399,10 @@ _parse_json(text::AbstractString) = JSON.parse(String(text); dicttype=Dict{Strin
 
 # The type every generated wrapper's C enums are (`OpenEnum`); wrappers name it.
 include("Runtime/OpenEnums.jl")
+# Storage and address checks for a record C aligns above 16 bytes, which no
+# storage Julia makes is (`@over_aligned`); wrappers name it, and so does a
+# Tier 2 call (`JITManager.pointer_arg`).
+include("Runtime/AlignedRecords.jl")
 # A `std::string` returned by value, read into a `String`; wrappers name it.
 include("Runtime/StdStrings.jl")
 

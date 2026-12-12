@@ -2507,6 +2507,103 @@ end
 const _STRUCT_UNSAFE_CACHE = IdDict{Any,Bool}()
 
 """
+    _record_storage_align(info, dwarf_structs; best_dwarf_key) -> Int
+
+The alignment C requires of a record when it is above what Julia gives any
+storage it makes (`AlignedRecords.STORAGE_ALIGN`, 16), else 0. Such a record
+is declared to `RepliBuild.AlignedRecords` by the wrapper
+([`_over_aligned_chunk`](@ref)): its `Ref` is storage at that alignment, and an
+address of one that is not aligned is refused before the library is called.
+One answer for both generators.
+
+Only what DWARF states counts: `DW_AT_alignment` on the record (`alignas`,
+`__attribute__((aligned))`), on a member (an `alignas` member, an
+over-aligned typedef, a SIMD vector), and the same of every record it holds
+by value at any depth (in an array too) and of every base class, which C++
+aligns the derived class to and DWARF does not repeat on it. No scalar is
+aligned above 16, so a member whose type cannot be measured adds nothing
+here. `_c_record_align` stands in for one with the largest power of two that
+divides the record's size, which is safe for a return buffer and wrong here:
+it would call a 576-byte record 64-aligned, and the wrapper would then refuse
+the library's own pointers to it, which are aligned to what C really asks.
+"""
+function _record_storage_align(info, dwarf_structs;
+                               best_dwarf_key::Dict{String,String} = Dict{String,String}())
+    info isa AbstractDict || return 0
+    a = _stated_record_align(info, dwarf_structs, best_dwarf_key, Set{String}())
+    return a > AlignedRecords.STORAGE_ALIGN ? a : 0
+end
+
+function _stated_record_align(info, dwarf_structs, best_dwarf_key, seen::Set{String})
+    al = _c_explicit_align(get(info, "alignment", nothing))
+    for m in get(info, "members", [])
+        m isa AbstractDict || continue
+        # A C++ static data member or the `__clang_vtable` placeholder takes no
+        # storage (`_c_record_align` skips them the same way).
+        (get(m, "offset", nothing) === nothing && !haskey(m, "bit_size") &&
+         !haskey(m, "data_bit_offset")) && continue
+        al = max(al, _c_explicit_align(get(m, "alignment", nothing)))
+        jt, ct = get(m, "julia_type", "Any"), get(m, "c_type", "")
+        jt isa AbstractString || (jt = "Any")
+        ct isa AbstractString || (ct = "")
+        jt, ct = String(jt), String(strip(replace(ct, r"\b(?:const|volatile)\b" => "")))
+        # An array's element: `NTuple{N, X}` and `X[N]`, at any rank.
+        while (nt = match(r"^NTuple\{\d+,\s*(.+)\}$", jt)) !== nothing
+            jt = String(strip(nt.captures[1]))
+            ct = String(strip(replace(ct, r"\[\d*\]" => ""; count = 1)))
+        end
+        al = max(al, _held_record_align(jt, ct, dwarf_structs, best_dwarf_key, seen))
+    end
+    for b in get(info, "base_classes", [])
+        b isa AbstractDict || continue
+        t = String(replace(String(get(b, "type", "")), r"^(?:class|struct)\s+" => ""))
+        isempty(t) || (al = max(al, _held_record_align(t, t, dwarf_structs, best_dwarf_key, seen)))
+    end
+    return al
+end
+
+function _held_record_align(jt::String, ct::String, dwarf_structs, best_dwarf_key, seen::Set{String})
+    rec = _c_member_record(jt, ct, dwarf_structs, best_dwarf_key)
+    rec === nothing && return 1
+    key, rinfo = rec
+    key in seen && return 1                 # a record cannot hold itself by value
+    push!(seen, key)
+    a = _stated_record_align(rinfo, dwarf_structs, best_dwarf_key, seen)
+    delete!(seen, key)
+    return a
+end
+
+"""
+    _over_aligned_chunk(over_aligned, struct_text) -> String
+
+The wrapper's declarations of the records C aligns above 16 bytes, one
+`RepliBuild.AlignedRecords.@over_aligned <name> <alignment>` line each, sorted
+by name, after every struct definition; "" when there is none, so a wrapper
+with no such record is byte for byte what it was. `over_aligned` is what the
+struct loop found ([`_record_storage_align`](@ref), keyed by the Julia name of
+the DWARF key the loop emitted); a name is declared only where `struct_text`
+defines it with fields (`struct`, a byte blob, a `mutable struct` of its
+bytes), never a placeholder, an owning type or a type another library owns:
+that library's wrapper declared it, and a second declaration would define its
+methods twice.
+"""
+function _over_aligned_chunk(over_aligned::AbstractDict, struct_text::AbstractString)
+    isempty(over_aligned) && return ""
+    kinds = _emitted_type_kinds(struct_text)
+    names = sort!([n for n in keys(over_aligned) if get(kinds, n, "") in ("struct", "blob", "mutable")])
+    isempty(names) && return ""
+    io = IOBuffer()
+    println(io, "# Records C aligns above 16 bytes, where no storage Julia makes is: `Ref(x)` of")
+    println(io, "# one is storage at its alignment, and an address of one that is not aligned")
+    println(io, "# is refused before the library is called (`RepliBuild.AlignedRecords`).")
+    for n in names
+        println(io, "RepliBuild.AlignedRecords.@over_aligned ", n, " ", over_aligned[n])
+    end
+    println(io)
+    return String(take!(io))
+end
+
+"""
     _is_struct_unsafe(s_info, dwarf_structs) -> Bool
 
 Check if a struct type is unsafe for ccall (should route to MLIR).

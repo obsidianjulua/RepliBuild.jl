@@ -1749,6 +1749,9 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     end
 
     struct_chunks = String[]
+    # Records C aligns above 16 bytes, by Julia name (`_record_storage_align`),
+    # declared after the structs (`_over_aligned_chunk`).
+    over_aligned = Dict{String,Int}()
     union_accessor_chunks = String[]  # Deferred union accessors (emitted after all struct defs)
     blob_setters_emitted = false  # gates the one module-level `setproperties`
 
@@ -2037,6 +2040,14 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                 end
                 get(imp, "class_risk", false) == true && push!(abi_class_risk, julia_struct_name)
                 continue
+            end
+
+            # A record C aligns above 16 bytes, which no storage Julia makes is,
+            # is declared to `RepliBuild.AlignedRecords` after the structs, if
+            # this loop emits it (`_over_aligned_chunk` reads the final text).
+            let a = _record_storage_align(get(dwarf_structs, struct_name, nothing), dwarf_structs;
+                                          best_dwarf_key)
+                a > 0 && (over_aligned[julia_struct_name] = a)
             end
 
             # Check if we have DWARF member information for this struct
@@ -4668,7 +4679,11 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
     # compilation_metadata.json. The enum section is not text yet; its type
     # names are known.
     (_tiers, _kernels) = _dispatch_facts(func_chunks)
-    introspection = _dispatch_tier_chunk(_tiers, _kernels) *
+    # First, right after the structs: the records C aligns above 16 bytes, which
+    # the wrapper's own text (`T()`'s `Ref{T}()`) and every caller then place
+    # through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
+    introspection = _over_aligned_chunk(over_aligned, _structs) *
+                    _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs,
                                   setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
                                           imported_jl_names),
