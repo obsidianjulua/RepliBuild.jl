@@ -2,15 +2,23 @@
 # test/test_overload_dispatch_live.jl — overloads of one name, built, wrapped
 # and called, each call checked against the function C++ calls (2026-12-11).
 #
-# A member function beside a static of one name taking a `std::string` where
-# the member takes its object (POCO's `RegularExpression::match`): the
-# string's spelling also took an untyped pointer, more specifically than the
-# member's `::Any` receiver, so an object made with `Libc.malloc` went to the
-# static and was read as a `std::string`, with no error.
+# Two shapes from the Hub, each a call that ran another C++ function with no
+# error:
+#   * a member function beside a static of one name taking a `std::string`
+#     where the member takes its object (POCO's `RegularExpression::match`):
+#     the string's spelling also took an untyped pointer, more specifically
+#     than the member's `::Any` receiver, so an object made with
+#     `Libc.malloc` went to the static and was read as a `std::string`;
+#   * two overloads whose containers both relax to `::Any` (tinygltf's
+#     `Value(const Array&)` beside `Value(const Object&)`): one was kept, and
+#     a `std::map` was read as a `std::vector`.
 #
-# Negative check: in `Wrapper._receiver_overload_positions` return an empty
+# Negative checks: in `Wrapper._receiver_overload_positions` return an empty
 # Dict and wrap again: "untyped_handle_reaches_the_member" fails (101 comes
-# back 200, the static's answer).
+# back 200, the static's answer). Make `Wrapper._crossings_differ` return
+# `false`: "containers_julia_cannot_tell_apart_call_neither" fails (the
+# vector's overload takes the map, and the null pointer kills the child in
+# `std::vector::size`).
 
 using Test
 using RepliBuild
@@ -32,7 +40,7 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
     root = "$(escape_string(ODL_DIR))"
 
     [compile]
-    flags = ["-std=c++17", "-fPIC", "-O1"]
+    flags = ["-std=c++17", "-fPIC", "-O1", "-fstandalone-debug"]
     include_dirs = ["$(escape_string(joinpath(ODL_DIR, "src")))"]
     source_files = ["$(escape_string(joinpath(ODL_DIR, "src", "od.cpp")))"]
 
@@ -45,6 +53,9 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
 
     [wrap]
     language = "cpp"
+
+    [wrap.rename]
+    "_ZN2od8count_ofERKSt3map*" = "od_count_of_object"
 
     [types]
     strictness = "warn"
@@ -72,12 +83,21 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
         @test all(s -> occursin("Ptr{Cvoid}", s), h)
     end
 
+    @testset "two containers Julia cannot tell apart: neither is bound" begin
+        @test length(heads("od_size_of")) == 1
+        @test occursin("FFI Safety Trap: cannot call 'od_size_of'", code)
+        @test length(heads("od_count_of")) == 1 && length(heads("od_count_of_object")) == 1
+        @test !occursin("cannot call 'od_count_of'", code)
+        @test allunique(RepliBuild.Wrapper._method_sig_keys(code))
+    end
+
     @testset "called from Julia" begin
         r = run_isolated(`$(joinpath(ODL_DIR, "probe_overload_dispatch.jl")) $wrapper`; timeout = 900)
         v = probe_verdicts(r.output)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["untyped_handle_reaches_the_member", "typed_pointer_reaches_the_member",
-                 "held_object_reaches_the_member", "julia_string_reaches_the_static"]
+                 "held_object_reaches_the_member", "julia_string_reaches_the_static",
+                 "containers_julia_cannot_tell_apart_call_neither", "a_name_of_its_own_calls_it"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
         end

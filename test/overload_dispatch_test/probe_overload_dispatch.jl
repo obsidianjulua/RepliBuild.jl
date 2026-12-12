@@ -21,6 +21,8 @@ function probe(f, name)
     flush(stdout)
 end
 check(p, what, got, want) = isequal(got, want) || push!(p, "$what: got $(repr(got)), want $(repr(want))")
+# What a call raised, or `nothing`.
+raised(f) = try f(); nothing catch e; e end
 
 # Every case is called from a compiled function. C++ (`od::Matcher m("b@c")`):
 # m.match("ab@cd") is 101 (found at 1), m.match("ab@cd", 2) is 99 (not after
@@ -68,6 +70,34 @@ probe("julia_string_reaches_the_static") do p
     check(p, "match(s, s)", M.od_Matcher_match("ab@cd", "ab@cd"), Int32(201))
     check(p, "match(s, t)", M.od_Matcher_match("label", "x"), Int32(200))
     check(p, "match(s, s, 0)", M.od_Matcher_match("ab@cd", "ab@cd", 0), Int32(201))
+end
+
+probe("containers_julia_cannot_tell_apart_call_neither") do p
+    obj = M.od_make_object_abi_cxx11()
+    arr = M.od_make_array()
+    # C++ calls size_of(const Object&) for the map (202) and size_of(const
+    # Array&) for the vector (103). Julia's argument is the same kind of
+    # object for both, so the call is an error naming them, never the other.
+    for (what, x) in (("map", obj), ("vector", arr), ("untyped pointer", Ptr{Cvoid}(0)))
+        e = raised(() -> M.od_size_of(x))
+        check(p, "size_of($what) raised", e isa ErrorException, true)
+        e isa ErrorException && check(p, "size_of($what) names both",
+                                      occursin("od::size_of(std::map<", e.msg) && occursin("od::size_of(std::vector<", e.msg), true)
+    end
+    check(p, "methods(size_of)", length(methods(M.od_size_of)), 1)
+    # The constructors from the two containers, alike.
+    h = Libc.malloc(M.struct_size(:Node))
+    try
+        check(p, "Node(h, map) raised", raised(() -> M.od_Node_Node(h, obj)) isa ErrorException, true)
+    finally
+        Libc.free(h)
+    end
+end
+
+probe("a_name_of_its_own_calls_it") do p
+    # [wrap.rename] gave the map's `count_of` a name of its own: each is called.
+    check(p, "count_of_object(map)", M.od_count_of_object(M.od_make_object_abi_cxx11()), Int32(402))
+    check(p, "count_of(vector)", M.od_count_of(M.od_make_array()), Int32(303))
 end
 
 println("PROBE_DONE")

@@ -559,6 +559,17 @@ an object you constructed) at the object's position always goes to the member
 function. Where the static function takes a `std::string` there, it takes a
 `String` or a `CppString` at that position, and not a raw pointer.
 
+Where two overloads take objects of different C++ types that Julia holds the
+same way (two containers the wrapper does not convert, such as a
+`std::vector` and a `std::map` of a class), Julia cannot tell which one an
+argument is for. Neither is called: the method raises an error naming both,
+and `wrap` lists them. Give one a name of its own to call each:
+
+```toml
+[wrap.rename]
+"_ZN2od8count_ofERKSt3map*" = "od_count_of_object"   # the map overload's symbol
+```
+
 A function with default arguments has a shorter method for each argument you
 may leave out, with the values C++ would use:
 

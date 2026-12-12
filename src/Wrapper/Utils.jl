@@ -4582,13 +4582,26 @@ returns a `TString`, beside the static `GetTypeName(EDataType)`, which returns
 a C string and so brings `_ptr`). The siblings of a dropped function go with
 it: `f_ptr` beside an `f` that calls another C++ function would be worse than
 neither.
+
+**Two functions that read their arguments as different C++ types are never
+one method** (`distinct(lost, kept)`, by mangled symbol; the default answers
+`false`, which is the dedup as it was). A position spelled `::Any` takes
+anything, so the function kept would be given what a caller meant for the
+other and read it as its own type: tinygltf's `Value(const Array&)` was kept
+for `Value(const Object&)`, and a `std::map` was read as a `std::vector`
+(2026-12-11). There neither is bound under the shared signature: the chunk
+that claimed it goes too, with every chunk it took a signature from, and one
+`wrap:` line names them (`describe` gives each symbol's spelling there). A
+trap stub is not asked: it calls nothing.
 """
-function _dedup_method_chunks(chunks::Vector{String})
+function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false, describe = identity)
     seen = Set{String}()
     keep = trues(length(chunks))
     # Which chunk claimed each signature, so a drop can name what shadowed it.
     claimed_by = Dict{String,String}()
+    claimed_at = Dict{String,Int}()
     dropped = Tuple{String,String,String}[]   # (signature, dropped symbol, kept symbol)
+    dropped_at = Tuple{Int,Int}[]             # (dropped chunk, claiming chunk), beside `dropped`
     # A trap stub (a function the generator refuses to call, see
     # `_is_trap_chunk`) never claims a signature ahead of a callable definition,
     # wherever the two sit. pugixml's `child(const char*)` and
@@ -4608,15 +4621,52 @@ function _dedup_method_chunks(chunks::Vector{String})
             sym = _chunk_mangled_symbol(chunks[i])
             for k in taken
                 push!(dropped, (k, sym, get(claimed_by, k, "?")))
+                push!(dropped_at, (i, get(claimed_at, k, 0)))
             end
         else
             union!(seen, ks)
             sym = _chunk_mangled_symbol(chunks[i])
             for k in ks
                 get!(claimed_by, k, sym)
+                get!(claimed_at, k, i)
             end
         end
     end
+    # A claim that stood for a function reading its arguments as another type
+    # is refused, and so is everything it took a signature from.
+    refused_claims = Set{Int}()
+    for (j, (_, lost, kept)) in enumerate(dropped)
+        (i, c) = dropped_at[j]
+        (c == 0 || lost == kept || _is_trap_chunk(chunks[i]) || _is_trap_chunk(chunks[c])) && continue
+        distinct(lost, kept) && push!(refused_claims, c)
+    end
+    refused = Dict{String,Set{String}}()      # signature => every symbol none of which is bound
+    if !isempty(refused_claims)
+        still = Int[]
+        for (j, (sig, lost, kept)) in enumerate(dropped)
+            if dropped_at[j][2] in refused_claims
+                union!(get!(() -> Set{String}(), refused, sig), (lost, kept))
+            else
+                push!(still, j)
+            end
+        end
+        dropped = dropped[still]
+        for c in refused_claims
+            keep[c] = false
+        end
+        n = length(union(values(refused)...))
+        io = IOBuffer()
+        print(io, "  wrap: $n C++ function(s) read their arguments as different C++ types where Julia ",
+                  "cannot tell the arguments apart, so none of them is bound under the shared signature ",
+                  "(a call there raises an error naming them; [wrap.rename] on a symbol gives it a name of its own):")
+        for sig in sort!(collect(keys(refused)))
+            print(io, "\n    ", sig, ": ", join(sort!([String(describe(s)) for s in refused[sig]]), "; "))
+        end
+        println(String(take!(io)))
+    end
+    stubs = String[_overload_refusal_stub(sig, sort!([String(describe(s)) for s in refused[sig]]),
+                                          sort!(collect(refused[sig])))
+                   for sig in sort!(collect(keys(refused)))]
     if !isempty(dropped)
         # Naming the losers is the point. The count alone cannot distinguish a
         # destructor-variant drop — where dropping the extras is exactly right —
@@ -4658,7 +4708,30 @@ function _dedup_method_chunks(chunks::Vector{String})
         end
         @info String(take!(io))
     end
-    return chunks[keep]
+    return vcat(chunks[keep], stubs)
+end
+
+"""
+    _overload_refusal_stub(sig, spellings, symbols) -> String
+
+The method a signature `_dedup_method_chunks` binds to no function gets
+instead: it raises, naming the C++ functions that share it (`spellings`) and
+how to call each (`[wrap.rename]` on its symbol). Written from the signature
+key (`name(type,…)`), with arguments `arg1`, `arg2`, …. A trap stub
+(`_is_trap_chunk`): it calls nothing.
+"""
+function _overload_refusal_stub(sig::AbstractString, spellings, symbols)
+    m = match(r"^([^(]+)\((.*)\)$", sig)
+    name = String(m.captures[1])
+    types = isempty(m.captures[2]) ? String[] : String[strip(t) for t in _split_toplevel_commas(m.captures[2])]
+    args = join(("arg$(i)::$(t)" for (i, t) in enumerate(types)), ", ")
+    msg = "FFI Safety Trap: cannot call '$name' with these arguments. They are taken by " *
+          "$(length(spellings)) C++ functions that read them as different types, and Julia cannot tell " *
+          "which one an argument is for: " * join(spellings, "; ") * ". None of them is called. " *
+          "To call one, give it a name of its own with [wrap.rename] on its symbol (" * join(symbols, ", ") * ")."
+    return "# The C++ functions of this signature read their arguments as different types: none is bound\n" *
+           "# (`_dedup_method_chunks`).\n" *
+           "function $name($args)\n    Base.error($(repr(msg)))\nend\n\n"
 end
 
 """

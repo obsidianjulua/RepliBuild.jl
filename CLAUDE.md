@@ -1853,6 +1853,19 @@ the test named when you touch the area.
   refuses a wrapper whose parsed text defines one method twice.
   (`test_factory_ctor_collisions.jl`, devtests
   `test_factory_ctor_collisions_live.jl`, `test_cpp_finalizers.jl`.)
+  **Two functions of one signature that read an argument as different C++
+  types bind neither** (2026-12-11, `_dedup_method_chunks(…; distinct)`,
+  `_crossing_identities`, `_crossings_differ`). The dedup's "last wins" kept
+  tinygltf's `Value(const Array&)` for `Value(const Object&)`, both `::Any`,
+  and the kept one read a `std::map` as a `std::vector`. The claim and every
+  chunk it took the signature from go; one stub raises naming them
+  (`_overload_refusal_stub`, a trap) and a `wrap:` line lists them;
+  `[wrap.rename]` on a symbol binds it under a name of its own. What a
+  position reads is the demangler's spelling with cv, spaces and one
+  declarator cut, an integer by its width on this host, any `char*` one, a
+  `void*` anything; two receivers are never compared. A collapse whose
+  functions read the same types (`f(T*)` beside `f(const T&)`, `int` beside
+  `long` on LLP64) and one beside a trap stub are the dedup's as before.
 - **Of a `const` member and its twin that is not `const`, the wrapper calls
   the twin** (2026-12-07, `_const_shadowed`; John: "Yes, fix it"). Both are
   one Julia signature (`T& at(int)`, `const T& at(int) const`), and the dedup
