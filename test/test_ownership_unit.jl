@@ -462,6 +462,104 @@ end
     @test collect(keys(_OU.metadata(q, Dict{String,Any}(), Dict{String,Any}())["types"])) == ["spelled::Later"]
 end
 
+# A smart pointer a library returns by value is held, and passed where C++
+# takes the object it points at (2026-12-12): its row also asks the compiler
+# what `operator->` or `get()` points at, and compiles the function that reads
+# the stored pointer (`PTR_PREAMBLE`). The name, or a declaration, only
+# nominates.
+@testset "a smart pointer's row says what it points at (2026-12-12)" begin
+    sp = "shared_ptr<own::Tracked>"
+    up = "unique_ptr<own::Tracked, std::default_delete<own::Tracked> >"
+    # A demangler for the made-up symbols below.
+    names = Dict("_ZN3own6Handle3getEv" => "own::Handle::get()", "_ZNK3own6Handle3getEv" => "own::Handle::get() const",
+                 "_ZNK3own5Arrow2ptEv" => "own::Arrow::operator->() const", "_ZN3own4Pick3getEi" => "own::Pick::get(int)",
+                 "_ZNK3own4Priv3getEv" => "own::Priv::get() const")
+    dm(s) = get(names, s, nothing)
+    method(sym; acc = "public") = Dict{String,Any}("symbol" => sym, "accessibility" => acc)
+    abi = Dict{String,Any}(
+        "Handle" => Dict{String,Any}("methods" => [method("_ZNK3own6Handle3getEv")]),
+        "Arrow" => Dict{String,Any}("methods" => [method("_ZNK3own5Arrow2ptEv")]),
+        "Pick" => Dict{String,Any}("methods" => [method("_ZN3own4Pick3getEi")]),
+        "Priv" => Dict{String,Any}("methods" => [method("_ZNK3own5Priv3getEv"; acc = "private")]))
+    @testset "which types are asked" begin
+        @test _OU.may_point(sp, abi; demangle = dm) && _OU.may_point(up, abi; demangle = dm)
+        @test _OU.may_point("std::shared_ptr<int>", abi; demangle = dm)
+        @test _OU.may_point("Handle", abi; demangle = dm) && _OU.may_point("Arrow", abi; demangle = dm)
+        # `get(int)` is no accessor of a stored pointer, a private one is no
+        # way in, and a name alone that is no smart pointer's is nothing.
+        @test !_OU.may_point("Pick", abi; demangle = dm) && !_OU.may_point("Priv", abi; demangle = dm)
+        @test !_OU.may_point("weak_ptr<own::Tracked>", abi; demangle = dm)
+        @test !_OU.may_point("vector<int, std::allocator<int> >", abi; demangle = dm)
+        @test !_OU.may_point("Absent", abi; demangle = dm)
+    end
+
+    @testset "the plan marks the row, and only a row nothing else claims" begin
+        (structs, record_abi, vec, _) = _ou_tables()
+        record_abi[up] = Dict{String,Any}("byte_size" => "0x8", "pass" => "reference", "empty" => false)
+        fns = Any[_ou_fn("_ZNK3own5Shape5boxedEi", "own::Shape::boxed(int) const", up; params = Any[_ou_this()]),
+                  _ou_fn("_ZNK3own5Shape6pointsEi", "own::Shape::points(int) const", vec; params = Any[_ou_this()])]
+        p = _OU.plan(fns, structs, record_abi)
+        by_key = Dict(c["key"] => c for c in p["candidates"])
+        @test get(by_key[up], "pointer", false) == true
+        @test _OU.row_kind(by_key[up]) === :pointer
+        @test _OU.row_helpers(by_key[up]) == ("end", "copy", "move", "ptr")
+        @test !haskey(by_key[vec], "pointer")              # an array is an array
+    end
+
+    @testset "the unit: the preamble only where a row needs it" begin
+        row = Dict{String,Any}("id" => 3, "expr" => "std::unique_ptr<own::Tracked>", "from" => "f returns it",
+                               "pointer" => true)
+        plain = Dict{String,Any}("id" => 4, "expr" => "own::Tracked", "from" => "g returns it")
+        text = _OU.unit_text(["own.hpp"], [row, plain])
+        lines = split(text, '\n')
+        @test any(l -> startswith(l, "RB_OWN_PTR_ROW(3, std::unique_ptr<own::Tracked>)"), lines)
+        @test any(l -> startswith(l, "RB_OWN_ROW(4, own::Tracked)"), lines)
+        @test sort!(collect(values(_OU.row_of_line(text)))) == [3, 4]
+        @test occursin("replibuild_own_ptr_##n", text) && occursin("template <class T> struct own_ptr", text)
+        @test !occursin("own_ptr", _OU.unit_text(["own.hpp"], [plain]))
+    end
+
+    # IR as clang writes it for a pointer row (the names read off a real
+    # compile of `PTR_PREAMBLE`), and one whose type is no smart pointer.
+    mktempdir() do dir
+        ir = joinpath(dir, "own.ll")
+        open(ir, "w") do io
+            for (id, flags, pointee) in ((0, 1, "N3own7TrackedE"), (1, 0, "v"))
+                println(io, "define weak_odr dso_local void @_ZN16replibuild_force9own_factsILy$(id)ELy8ELy8ELy5EEEvv() #0 comdat {\n  ret void\n}")
+                println(io, "define weak_odr dso_local void @_ZN16replibuild_force9ptr_factsILy$(id)ELy$(flags)EEEvv() #0 comdat {\n  ret void\n}")
+                println(io, "define weak_odr dso_local void @_ZN16replibuild_force8ptr_typeILy$(id)E$(pointee)EEvv() #0 comdat {\n  ret void\n}")
+                for k in ("end", "copy", "move", "ptr")
+                    println(io, "define dso_local void @$(_OU.helper(k, id))(ptr noundef %0) #1 {\n  ret void\n}")
+                end
+            end
+        end
+        @testset "the compiler's answer, read off the unit's IR" begin
+            @test _OU.ptr_facts(ir) == Dict(0 => 1, 1 => 0)
+            @test _OU.ptr_types(ir) == Dict(0 => "own::Tracked")          # `void`: points at nothing
+            @test isempty(_OU.ptr_facts(joinpath(dir, "absent.ll")))
+        end
+        @testset "checked, and filed in the metadata" begin
+            (structs, record_abi, _, _) = _ou_tables()
+            row(id, key) = Dict{String,Any}("id" => id, "key" => key, "c_type" => key, "ret" => true, "bytes" => 8,
+                                            "expr" => "x", "headers" => String[], "from" => "f$id returns it",
+                                            "pointer" => true)
+            p = Dict{String,Any}("skipped" => Dict{String,Any}[], "rows" => Dict{String,Any}[row(0, up), row(1, "Handle")])
+            _OU.checked!(p, ir)
+            @test [r["key"] for r in p["rows"]] == [up, "Handle"]     # no smart pointer is still a row
+            @test p["rows"][1]["ptr"] == Dict{String,Any}("type" => "own::Tracked", "via" => "operator->", "const" => false)
+            @test !haskey(p["rows"][2], "ptr")
+            m = _OU.metadata(p, structs, record_abi)
+            @test m["types"][up]["pointee"] == Dict{String,Any}("type" => "own::Tracked", "symbol" => "replibuild_own_ptr_0",
+                                                               "via" => "operator->", "const" => false)
+            @test !haskey(m["types"]["Handle"], "pointee")
+            # A row whose `ptr` function the unit does not define is refused.
+            q = Dict{String,Any}("skipped" => Dict{String,Any}[], "rows" => Dict{String,Any}[row(0, up)])
+            _OU.exported!(q, Set{String}([_OU.helper(k, 0) for k in ("end", "copy", "move")]))
+            @test isempty(q["rows"])
+        end
+    end
+end
+
 # A std::string a function takes as a parameter on a host whose C++ runtime
 # exports no constructor for it (libc++ keeps it out of its ABI): its row also
 # compiles `replibuild_own_string_<n>`, a placement new from characters

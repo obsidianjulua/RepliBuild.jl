@@ -44,6 +44,24 @@ _cxo_throwing_copy(d::Ptr{Cvoid}, s::Ptr{Cvoid}) = Cint(1)
 
 const _CXO_T = NTuple{16, UInt8}
 
+# Wrapper types a pointer position may name: two laid-out classes (the second
+# beginning with the first) and a placeholder with no layout.
+struct _CxoBox
+    v::UInt64
+end
+struct _CxoBoxDerived
+    base::_CxoBox
+    w::UInt64
+end
+struct _CxoPlaceholder end
+struct _CxoOther
+    w::UInt64
+end
+
+# The stand-in for `replibuild_own_ptr_<n>`: a smart pointer "stores" its
+# pointer in its first word.
+_cxo_stored(o::Ptr{Cvoid}) = unsafe_load(Ptr{Ptr{Cvoid}}(o))
+
 # A kind whose functions are this file's, marked found for this process.
 function _cxo_kind(name; ends = true, copies = true, moves = true, copier = _cxo_copy)
     k = _CXO.Kind(name, 16, 8, ends, copies, moves, "end_x", "copy_x", "move_x")
@@ -317,6 +335,106 @@ _cxo_value(p::Ptr) = unsafe_load(Ptr{UInt64}(p))
         @test_throws ArgumentError _CXO_J.pointer_arg(Ptr{Cvoid}, Ref(o))
     end
 
+    # A held `std::shared_ptr<Box>` given to `Box::get()` as `this` was read as
+    # a `Box` (the Hub's concurrencpp and spdlog, 2026-12-11).
+    @testset "an object held as bytes is no object of a type the wrapper lays out" begin
+        k = _cxo_kind("shared_ptr<sp::Box>")
+        o = _cxo_make(k, 0x1234)
+        p = pointer_from_objref(o)
+        for P in (Ptr{_CxoBox}, Ptr{_CxoBoxDerived})
+            e = try _CXO_J.pointer_arg(P, o); nothing catch err; err end
+            @test e isa ArgumentError
+            e isa ArgumentError && @test occursin("`shared_ptr<sp::Box>`", e.msg) &&
+                                         occursin("`$(nameof(eltype(P)))`", e.msg)
+            @test_throws ArgumentError _CXO_J.pointer_arg(P, Ref(o))
+        end
+        # Where nothing says what the position points at, its address as before:
+        # `void*`, a type with no layout, the smart pointer's own placeholder.
+        for P in (Ptr{Cvoid}, Ptr{_CXO_J.Opaque}, Ptr{_CxoPlaceholder}, Ptr{_CXO_T})
+            @test _CXO_J.pointer_arg(P, o).ptr == p
+        end
+        # A plain call's `Ptr{Box}` refuses it too.
+        @test_throws ArgumentError Base.unsafe_convert(Ptr{_CxoBox}, o)
+        # An object held as its own struct passes at its type, and at a laid-out
+        # type it may begin with (a base class), as before.
+        kb = _CXO.Kind("BoxDerived", sizeof(_CxoBoxDerived), 8, true, true, true, "e", "c", "m")
+        kb.ender = @cfunction(_cxo_end, Cvoid, (Ptr{Cvoid},)); kb.process = _CXO._PROCESS[]
+        b = _cxo_make(kb, 5; T = _CxoBoxDerived)
+        for P in (Ptr{_CxoBoxDerived}, Ptr{_CxoBox}, Ptr{Cvoid})
+            @test _CXO_J.pointer_arg(P, b).ptr == pointer_from_objref(b)
+        end
+        _CXO.release!(o); _CXO.release!(b)
+    end
+
+    # What the build's compiler said a smart pointer points at (`points_at!`):
+    # a held one passes as that object, as `sp->f()` does in C++.
+    @testset "a smart pointer passes as the object it points at" begin
+        target = Ref(_CxoBoxDerived(_CxoBox(41), 42))
+        k = _cxo_kind("shared_ptr<sp::Box>")
+        _CXO.points_at!(k, "sp::Box", "replibuild_own_ptr_9", _CxoBoxDerived, (_CxoBox,))
+        @test k.pointee === _CxoBoxDerived && k.pointee_name == "sp::Box" && k.pointee_bases == (_CxoBox,)
+        @test k.process == 0 && k.getter == C_NULL         # `resolve!` finds the function next
+        k.getter = @cfunction(_cxo_stored, Ptr{Cvoid}, (Ptr{Cvoid},)); k.process = _CXO._PROCESS[]
+        GC.@preserve target begin
+            at = Base.unsafe_convert(Ptr{Cvoid}, target)
+            o = _cxo_make(k, UInt64(at))
+            own = pointer_from_objref(o)
+            # The class and the base it begins with: the object it points at.
+            for P in (Ptr{_CxoBoxDerived}, Ptr{_CxoBox})
+                @test _CXO_J.pointer_arg(P, o).ptr == at
+                @test _CXO_J.pointer_arg(P, o).keep === o           # the holder lives across the call
+                @test _CXO_J.pointer_arg(P, Ref(o)).ptr == at
+                @test Base.unsafe_convert(P, o) == P(at)            # a plain call's `Ptr{X}`
+            end
+            # `pointee(x)`: the object's address, typed.
+            @test _CXO.pointee(o) === Ptr{_CxoBoxDerived}(at)
+            @test RepliBuild.pointee(Ref(o)) === Ptr{_CxoBoxDerived}(at)
+            @test unsafe_load(RepliBuild.pointee(o)).w == 42
+            # Where nothing says what the position points at, its own address,
+            # as before: `void*`, a type with no layout, its own placeholder.
+            for P in (Ptr{Cvoid}, Ptr{_CXO_J.Opaque}, Ptr{_CxoPlaceholder}, Ptr{_CXO_T})
+                @test _CXO_J.pointer_arg(P, o).ptr == own
+            end
+            @test Base.unsafe_convert(Ptr{Cvoid}, o) == own
+            # Another class: refused, naming the smart pointer, the class it
+            # was given for and the class it points at; never its own bytes.
+            e = try _CXO_J.pointer_arg(Ptr{_CxoOther}, o); nothing catch err; err end
+            @test e isa ArgumentError
+            e isa ArgumentError && @test occursin("`shared_ptr<sp::Box>`", e.msg) && occursin("`_CxoOther`", e.msg) &&
+                                         occursin("`sp::Box`", e.msg) && occursin("RepliBuild.pointee", e.msg)
+            @test_throws ArgumentError Base.unsafe_convert(Ptr{_CxoOther}, o)
+            # Never a C string, and never code.
+            @test_throws MethodError _CXO_J.pointer_arg(Cstring, o)
+            @test_throws MethodError _CXO_J.pointer_arg(Ptr{_CXO_J.Code}, o)
+            # One that points at nothing is refused before any call.
+            n = _cxo_make(k, 0)
+            for f in (() -> _CXO_J.pointer_arg(Ptr{_CxoBox}, n), () -> _CXO.pointee(n),
+                      () -> Base.unsafe_convert(Ptr{_CxoBox}, n))
+                e = try f(); nothing catch err; err end
+                @test e isa ArgumentError && occursin("points at no object", e.msg)
+            end
+            # A released one passes nowhere.
+            _CXO.release!(o)
+            @test_throws ArgumentError _CXO_J.pointer_arg(Ptr{_CxoBox}, o)
+            @test_throws ArgumentError _CXO.pointee(o)
+            _CXO.release!(n)
+        end
+        # A smart pointer to a class the wrapper has no struct for: `pointee`
+        # is untyped, and a laid-out position is no place for it.
+        kv = _cxo_kind("shared_ptr<sp::Impl>")
+        _CXO.points_at!(kv, "sp::Impl", "replibuild_own_ptr_10")
+        kv.getter = @cfunction(_cxo_stored, Ptr{Cvoid}, (Ptr{Cvoid},)); kv.process = _CXO._PROCESS[]
+        ov = _cxo_make(kv, 0x5000)
+        @test _CXO.pointee(ov) === Ptr{Cvoid}(UInt(0x5000))
+        @test _CXO_J.pointer_arg(Ptr{Cvoid}, ov).ptr == pointer_from_objref(ov)
+        @test_throws ArgumentError _CXO_J.pointer_arg(Ptr{_CxoBox}, ov)
+        # An object that is no smart pointer has no pointee.
+        plain = _cxo_make(_cxo_kind("vector<int>"), 1)
+        e = try _CXO.pointee(plain); nothing catch err; err end
+        @test e isa ArgumentError && occursin("no smart pointer", e.msg)
+        _CXO.release!(ov); _CXO.release!(plain)
+    end
+
     @testset "a record's fields are read where the object is" begin
         k = _CXO.Kind("Pair", 16, 8, true, true, true, "e", "c", "m")
         k.ender = @cfunction(_cxo_end, Cvoid, (Ptr{Cvoid},)); k.process = _CXO._PROCESS[]
@@ -382,6 +500,32 @@ end
         # Metadata from before the question was asked.
         @test kind(vec; o = Dict{String,Any}()) === nothing
         @test _CXO_W._ownership_const(k) == "_RB_OWN_0"
+    end
+
+    @testset "what a smart pointer points at, after the structs" begin
+        pointed = merge(facts(1, 8, true, false), Dict{String,Any}("pointee" => Dict{String,Any}(
+            "type" => "own::Tracked", "symbol" => "replibuild_own_ptr_1", "via" => "operator->", "const" => false)))
+        k = _CXO_W._kind_from_facts(up, pointed)
+        @test k.pointee == (type = "own::Tracked", symbol = "replibuild_own_ptr_1")
+        @test _CXO_W._kind_from_facts(vec, own[vec]).pointee === nothing     # no smart pointer, or older metadata
+        kinds = Dict{Int,Any}(1 => k, 0 => _CXO_W._kind_from_facts(vec, own[vec]))
+        text = "f(x) = RepliBuild.CxxObjects.slot(NTuple{8, UInt8}, _RB_OWN_1, L)\ng(x) = _RB_OWN_0\n"
+        chunk = _CXO_W._pointee_chunk(text, kinds, n -> n == "own::Tracked" ? ("Tracked", ["TrackedBase"]) : nothing)
+        @test occursin("\nRepliBuild.CxxObjects.points_at!(_RB_OWN_1, \"own::Tracked\", \"replibuild_own_ptr_1\", " *
+                       "Tracked, (TrackedBase,))\n", chunk)
+        @test count("points_at!", chunk) == 1                    # one per smart pointer kind the text names
+        # A class the module has no struct for: its name and function alone.
+        @test occursin("points_at!(_RB_OWN_1, \"own::Tracked\", \"replibuild_own_ptr_1\")\n",
+                       _CXO_W._pointee_chunk(text, kinds, _ -> nothing))
+        # A kind the text does not name, and a text with no smart pointer, write nothing.
+        @test _CXO_W._pointee_chunk("g(x) = _RB_OWN_0\n", kinds, _ -> nothing) == ""
+        # What it writes loads, and sets the kind.
+        m = Module()
+        Core.eval(m, :(import RepliBuild; struct Tracked; a::Int; end; struct TrackedBase; a::Int; end))
+        Core.eval(m, :(const _RB_OWN_1 = RepliBuild.CxxObjects.Kind($up, 8, 8, true, false, true, "e", "c", "m")))
+        Base.include_string(m, chunk)
+        @test m._RB_OWN_1.pointee === m.Tracked && m._RB_OWN_1.pointee_bases == (m.TrackedBase,)
+        @test m._RB_OWN_1.pointee_symbol == "replibuild_own_ptr_1"
     end
 
     @testset "the signature's spelling" begin

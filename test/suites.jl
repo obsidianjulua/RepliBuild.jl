@@ -264,6 +264,7 @@ const TESTS = TestFile[
     T("test_jlcs_soname_live.jl", :dev, [:dialect]),
     T("test_ownership_unit_live.jl", :dev, [:build, :cpp], locks = ["ownership_test"]),
     T("test_cxx_objects_live.jl", :dev, [:cpp, :dialect], locks = ["ownership_test"]),
+    T("test_smart_pointee_live.jl", :dev, [:build, :cpp, :dialect], locks = ["smart_pointee_test"]),
     T("test_template_dtor_thunks_live.jl", :dev, [:build, :cpp, :dialect], locks = ["template_dtor_test"]),
     T("test_std_function_live.jl", :dev, [:build, :cpp, :dialect], locks = ["std_function_test"]),
     T("test_string_members_live.jl", :dev, [:build, :cpp], locks = ["string_members_test"]),

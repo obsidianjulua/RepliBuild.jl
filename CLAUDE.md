@@ -2818,6 +2818,43 @@ the test named when you touch the area.
 
   (`test_ownership_unit.jl`, `test_cxx_objects.jl`, devtests
   `test_ownership_unit_live.jl`, `test_cxx_objects_live.jl`.)
+- **A held object passes at a pointer position only as what it is, and a
+  smart pointer as the object it points at** (2026-12-12,
+  `CxxObjects._position_address`). A held `std::shared_ptr<Box>` went to
+  `Box::get()` as `this` through `pointer_arg`'s last method, which asks only
+  whether `unsafe_convert(Ptr{Cvoid}, x)` applies, and the method read the
+  smart pointer's bytes as a `Box` (the Hub's concurrencpp hung or crashed,
+  every spdlog logger was the wrong object).
+  - **`pointer_arg(Ptr{X}, x)` for an `Owned{T}`**: `X === T`, its address;
+    `X` the class its kind points at or a base that class begins with, the
+    object it points at (null is an `ArgumentError`); `X` a struct with
+    fields and `T` bytes, an `ArgumentError` naming both; anything else
+    (`void*`, `Opaque`, a placeholder, a laid-out `T` at another laid-out
+    `X`, which may be its base) its address as before. A plain call's
+    `Ptr{X}` takes only the pointee case. A new way of converting a held
+    object at a pointer position goes through `_position_address`.
+  - **What a smart pointer points at is the compiler's answer**: a key that
+    is `shared_ptr<…>`/`unique_ptr<…>` by name, or a record whose public
+    declarations have `get()` or `operator->()` (`OwnershipUnit.may_point`),
+    is a `pointer` row (`PTR_PREAMBLE`), which states in instantiations'
+    names whether either gives a pointer to an object of a class and which
+    (`ptr_facts`, `ptr_types`) and compiles `replibuild_own_ptr_<n>`, the
+    stored pointer. The metadata's `ownership.types[key]["pointee"]`; the
+    wrapper writes one `CxxObjects.points_at!` line per such kind after its
+    structs (`_pointee_chunk`: the struct, and the bases at offset 0 from
+    `_primary_bases`), since the `Kind` constants sit ahead of them. The
+    wrapper never reads a smart pointer's layout.
+  - `RepliBuild.pointee(x)` is the user's way to the address (`Ptr{X}`).
+    A strictly typed reference position (an overload set's `Union`) does not
+    take the smart pointer itself: `pointee(x)` passes there.
+  - A smart pointer whose class has no struct here, or one the name screen
+    renamed (the compiler's name does not find the key), gets `points_at!`
+    with no type: `pointee(x)` is a `Ptr{Cvoid}`, and a laid-out position
+    refuses the smart pointer. Needs a rebuild; a wrapper without the lines
+    refuses as above.
+
+  (`test_cxx_objects.jl`, `test_ownership_unit.jl`, devtests
+  `test_smart_pointee_live.jl` on `test/smart_pointee_test`.)
 - **A `std::function` is made, called and described by the build's compiler**
   (2026-12-02, `CxxFunctions`, `OwnershipUnit.FN_PREAMBLE`). A wrapped
   function that takes one by value, `const&` or `&&` takes a Julia function;

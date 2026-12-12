@@ -247,12 +247,18 @@ function _kind_from_facts(key::AbstractString, facts::AbstractDict)
     m = match(r"_(\d+)$", String(get(facts, "end_symbol", "")))
     m === nothing && return nothing
     key = String(get(facts, "same_as", key))
+    # A smart pointer: the class the build's compiler said it points at, and
+    # the function that reads the stored pointer (`OwnershipUnit.PTR_PREAMBLE`).
+    p = get(facts, "pointee", nothing)
+    pointee = (p isa AbstractDict && get(p, "type", nothing) isa AbstractString &&
+               get(p, "symbol", nothing) isa AbstractString) ?
+              (type = String(p["type"]), symbol = String(p["symbol"])) : nothing
     return (id = parse(Int, m.captures[1]), key = String(key),
             size = Int(get(facts, "size", 0)), align = Int(get(facts, "align", 0)),
             ends = get(facts, "ends", false) == true, copies = get(facts, "copy", false) == true,
             moves = get(facts, "move", false) == true,
             end_symbol = String(get(facts, "end_symbol", "")), copy_symbol = String(get(facts, "copy_symbol", "")),
-            move_symbol = String(get(facts, "move_symbol", "")))
+            move_symbol = String(get(facts, "move_symbol", "")), pointee = pointee)
 end
 
 """
@@ -482,6 +488,36 @@ function _ownership_kind_chunk(text::AbstractString, kinds::AbstractDict)
     end
     println(io)
     return String(take!(io))
+end
+
+"""
+    _pointee_chunk(text, kinds, struct_of) -> String
+
+One `RepliBuild.CxxObjects.points_at!(_RB_OWN_<id>, …)` line per smart pointer
+kind the text names (`kinds[id].pointee`, what the build's compiler said it
+points at), in id order: the class's C++ name, the function that reads the
+stored pointer, and, where `struct_of(name)` finds this module's struct for
+the class, that struct and the structs of the bases it begins with. Written
+after the structs, which it names; a held smart pointer then passes where
+C++ takes that class (`CxxObjects._position_address`).
+"""
+function _pointee_chunk(text::AbstractString, kinds::AbstractDict, struct_of)
+    ids = sort!(unique(Int[parse(Int, m.captures[1]) for m in eachmatch(r"\b_RB_OWN_(\d+)\b", text)]))
+    io = IOBuffer()
+    for id in ids
+        k = get(kinds, id, nothing)
+        (k === nothing || !hasproperty(k, :pointee) || k.pointee === nothing) && continue
+        found = struct_of(k.pointee.type)
+        print(io, "RepliBuild.CxxObjects.points_at!(_RB_OWN_$id, $(repr(k.pointee.type)), $(repr(k.pointee.symbol))")
+        found === nothing ||
+            print(io, ", ", found[1], ", (", join(found[2], ", "), length(found[2]) == 1 ? "," : "", ")")
+        println(io, ")")
+    end
+    body = String(take!(io))
+    isempty(body) && return ""
+    return "# What each smart pointer this wrapper holds points at, as the build's compiler said: a held one\n" *
+           "# passes where C++ takes that class, and `RepliBuild.pointee(x)` is the object's address.\n" *
+           body * "\n"
 end
 
 """
@@ -8202,6 +8238,34 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
     array_section = _array_shape_chunk(_funcs, array_plans)
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    # ...and what each smart pointer kind points at (`_pointee_chunk`), after
+    # the structs: this module's struct for the class the build's compiler
+    # named (`sp::Box`: a record of the debug information's, in that scope),
+    # and the structs of the bases it begins with.
+    _pointee_struct(name) = begin
+        FG = JLCSIRGenerator.FunctionGen
+        full = String(name)
+        for cand in FG._scope_suffixes(full)
+            key = haskey(dwarf_structs, cand) ? String(cand) : nothing
+            if key === nothing
+                want = _same_type_spelling(cand)
+                hits = sort!(String[String(k) for k in keys(dwarf_structs) if _same_type_spelling(k) == want])
+                isempty(hits) || (key = first(hits))
+            end
+            key === nothing && continue
+            def = dwarf_structs[key]
+            (def isa AbstractDict && get(def, "conflict", false) != true) || return nothing
+            # A bare key is the class only where its scope is the one named.
+            sc = get(def, "scope", nothing)
+            (cand != full && sc isa AbstractString && !isempty(sc) &&
+             sc != first(full, length(full) - length(cand) - 2)) && return nothing
+            jn = _sanitize_cpp_type_name(key)
+            jn in defined_struct_names || return nothing
+            return (jn, String[b for b in _primary_bases(key) if b in defined_struct_names])
+        end
+        return nothing
+    end
+    function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     # What the wrapper could not hold, said once at wrap as well as beside
