@@ -695,6 +695,206 @@ function _strict_param_spelling(t::AbstractString; bound = _ -> true, owners = _
 end
 
 """
+    _overload_receiver(func, struct_types) -> (jname, listed, injected)
+
+How the function loop names `func` and whether it takes a receiver: `listed`
+when the metadata's first parameter is `this`, `injected` when the loop puts
+one in front (a member whose definition did not say it is static, of a class
+`_cpp_this_param` knows, or one whose definition says it has a receiver). The
+overload questions ask this, so they see the receivers the loop writes.
+
+With `name = false` the name is `""` and `_julia_function_name` is not asked:
+it records each operator's old name for the run (`_OPERATOR_LEGACY`), which
+a caller after `_operator_legacy_aliases` must not fill again.
+"""
+function _overload_receiver(func, struct_types; name::Bool = true)
+    raw = get(func, "parameters", Any[])
+    func_name = String(get(func, "name", ""))
+    mangled = String(get(func, "mangled", func_name))
+    class_name = String(get(func, "class", ""))
+    is_method = get(func, "is_method", false) == true
+    hop = get(func, "has_object_pointer", nothing)
+    jname = !name ? "" :
+            _julia_function_name(is_method && !isempty(class_name) ? "$(class_name)_$(func_name)" : func_name, mangled)
+    listed = !isempty(raw) && get(raw[1], "name", "") == "this"
+    injected = is_method && !isempty(class_name) && hop !== false && !listed &&
+               (_cpp_this_param(class_name, func_name, struct_types) !== nothing || hop === true)
+    return (jname, listed, injected)
+end
+
+"""
+    _receiver_overload_positions(functions, struct_types) -> Dict{String,Set{Int}}
+
+For each mangled symbol of a function with no receiver, the positions in
+`func["parameters"]` where another function of the same Julia name and as
+many arguments (a receiver counted) takes its receiver: position 1, where a
+member function's object goes and a static or free function's first
+argument. Only functions with no receiver have such a position.
+
+An untyped pointer (`Ptr{Cvoid}`) is how a caller holds an object it made
+(`Libc.malloc` and the constructor, a pointer a library function returned),
+and a receiver is `::Any`, so it takes one. A parameter spelled to take an
+untyped pointer as well (a `std::string`'s address, `_STD_STRING_PARAM`; an
+array's or a `std::function`'s strict spelling where the type has no typed
+pointer) is more specific than `::Any`, so Julia gave it the object: POCO's
+`RegularExpression::match(subject, offset)` called the static
+`match(subject, pattern, options)` with the object read as a `std::string`
+(2026-12-11). At such a position the parameter takes no untyped pointer
+(`_untyped_pointer_dropped`), and the object goes to the member, as in C++.
+The overload prediction and the function loop both spell the position so.
+"""
+function _receiver_overload_positions(functions, struct_types)::Dict{String,Set{Int}}
+    # (name, arguments with a receiver counted) => (symbol, has a receiver, parameter count)
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Bool,Int}}}()
+    for func in functions
+        get(func, "is_vararg", false) == true && continue
+        (jname, listed, injected) = _overload_receiver(func, struct_types)
+        n = length(get(func, "parameters", Any[]))
+        push!(get!(() -> Tuple{String,Bool,Int}[], groups, (jname, n + (injected ? 1 : 0))),
+              (String(get(func, "mangled", "")), listed || injected, n))
+    end
+    out = Dict{String,Set{Int}}()
+    for key in sort!(collect(keys(groups)))
+        members = groups[key]
+        length(unique(first.(members))) >= 2 || continue
+        any(m -> m[2], members) || continue
+        for (mangled, receiver, n) in members
+            (receiver || n < 1) && continue
+            push!(get!(() -> Set{Int}(), out, mangled), 1)
+        end
+    end
+    return out
+end
+
+"""
+    _untyped_pointer_dropped(spelled) -> String
+
+`spelled` without `Ptr{Cvoid}` among the types of its `Union`: what a
+position facing another overload's receiver takes
+(`_receiver_overload_positions`). Anything else is returned as it is.
+"""
+function _untyped_pointer_dropped(spelled::AbstractString)::String
+    s = String(spelled)
+    (startswith(s, "Union{") && endswith(s, "}")) || return s
+    parts = String[strip(p) for p in _split_toplevel_commas(s[ncodeunits("Union{")+1:prevind(s, lastindex(s))])]
+    kept = filter(p -> !(p in ("Ptr{Cvoid}", "Ptr{Nothing}")), parts)
+    (length(kept) == length(parts) || isempty(kept)) && return s
+    return "Union{" * join(kept, ", ") * "}"
+end
+
+"""
+    _demangled_param_types(demangled) -> Union{Nothing,Vector{String}}
+
+The parameter types of a demangled function name, as the demangler spells
+them: the last parenthesized group, after any trailing `const`, `volatile`,
+`&`, `&&` or `noexcept`, split at its depth-0 commas (`<>`, `()`, `[]` and
+`{}` nest). `(void)` is no parameters. `nothing` where the name does not end
+in a parameter list.
+"""
+function _demangled_param_types(demangled::AbstractString)
+    s = String(strip(demangled))
+    while true
+        m = match(r"\s*(?:\bconst|\bvolatile|&&|&|\bnoexcept)$", s)
+        (m === nothing || m.offset <= 1) && break
+        s = String(rstrip(SubString(s, 1, prevind(s, m.offset))))
+    end
+    endswith(s, ")") || return nothing
+    depth = 0
+    open = 0
+    i = lastindex(s)
+    while i >= firstindex(s)
+        c = s[i]
+        if c == ')'
+            depth += 1
+        elseif c == '('
+            depth -= 1
+            depth == 0 && (open = i; break)
+        end
+        i = prevind(s, i)
+    end
+    open == 0 && return nothing
+    inner = strip(SubString(s, nextind(s, open), prevind(s, lastindex(s))))
+    (isempty(inner) || inner == "void") && return String[]
+    out = String[]
+    depth = 0
+    start = firstindex(inner)
+    for j in eachindex(inner)
+        c = inner[j]
+        if c in ('<', '(', '[', '{')
+            depth += 1
+        elseif c in ('>', ')', ']', '}')
+            depth = max(0, depth - 1)
+        elseif c == ',' && depth == 0
+            push!(out, String(strip(SubString(inner, start, prevind(inner, j)))))
+            start = nextind(inner, j)
+        end
+    end
+    push!(out, String(strip(SubString(inner, start))))
+    return out
+end
+
+"""
+    _crossing_identities(functions, struct_types, ccall_param_type; concrete) -> Dict{String,Vector{Tuple{Bool,String}}}
+
+Per mangled symbol, what the function reads each argument as, receiver
+first where the loop writes one: `(is_receiver, type)`. A receiver is its
+class; an integer is the Julia type its width is on this host (`concrete`),
+so `int` and `long` on LLP64 are one; a pointer to `char` of either sign is
+`char*`; anything else is the demangler's spelling of the parameter (the
+metadata's C spelling where the demangled name does not list as many), with
+`const`, `volatile`, spaces and one `&`, `&&` or `*` cut, so `const T&` and
+`T*` read one `T`. A `void*` is `void`.
+
+`_crossings_differ` compares two of these for `_dedup_method_chunks`.
+"""
+function _crossing_identities(functions, struct_types, ccall_param_type; concrete = _concrete_ctype)
+    norm(t) = replace(replace(replace(String(t), r"\b(?:const|volatile)\b" => ""), r"\s+" => ""),
+                      r"(?:&&|&|\*)$" => "")
+    out = Dict{String,Vector{Tuple{Bool,String}}}()
+    for func in functions
+        mangled = String(get(func, "mangled", ""))
+        isempty(mangled) && continue
+        (_, listed, injected) = _overload_receiver(func, struct_types; name = false)
+        raw = get(func, "parameters", Any[])
+        own = listed ? raw[2:end] : raw
+        dem = _demangled_param_types(String(get(func, "demangled", "")))
+        (dem !== nothing && length(dem) == length(own)) || (dem = nothing)
+        ids = Tuple{Bool,String}[]
+        (listed || injected) && push!(ids, (true, norm(get(func, "class", ""))))
+        for (j, p) in enumerate(own)
+            c = String(get(p, "c_type", ""))
+            ct = ccall_param_type(String(get(p, "julia_type", "Any")), c)
+            push!(ids, (false, ct in _INTEGER_CTYPES ? "int:" * concrete(ct) :
+                               ct in _CHAR_POINTER_CTYPES ? "char*" :
+                               norm(dem === nothing ? c : dem[j])))
+        end
+        out[mangled] = ids
+    end
+    return out
+end
+
+"""
+    _crossings_differ(a, b) -> Bool
+
+Whether two functions of one Julia signature read some argument as different
+C++ types (`_crossing_identities`): a position where they are not the same
+type, neither is a `void*`, and they are not both receivers. Two receivers
+are never compared: a member's entries can name a base and a derived class
+(tinyxml2's two `~XMLComment` entries), and the receiver is the object either
+way. A receiver beside a parameter is: the object, or what the static
+function takes.
+"""
+function _crossings_differ(a, b)::Bool
+    length(a) == length(b) || return false
+    for ((ra, ta), (rb, tb)) in zip(a, b)
+        (ra && rb) && continue
+        (ta == tb || ta == "void" || tb == "void") && continue
+        return true
+    end
+    return false
+end
+
+"""
     _deleting_destructor_doc(mangled, julia_name, only_one) -> String
 
 The sentences a deleting destructor's (D0) docstring carries after "Wrapper
@@ -814,7 +1014,8 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   owned_ref = _ -> false, owned_class_ref = _ -> false,
                                   managed_ref = _ -> nothing,
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
-                                  array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing)
+                                  array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing,
+                                  receiver_facing = Dict{String,Set{Int}}())
     # name and relaxed signature => (symbol, each parameter's type, what a receiver points at)
     groups = Dict{String,Vector{Tuple{String,Vector{String},String}}}()
     for func in functions
@@ -822,14 +1023,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         raw = get(func, "parameters", Any[])
         func_name = String(get(func, "name", ""))
         mangled = String(get(func, "mangled", func_name))
-        class_name = String(get(func, "class", ""))
-        is_method = get(func, "is_method", false) == true
-        hop = get(func, "has_object_pointer", nothing)
-        jname = is_method && !isempty(class_name) ? "$(class_name)_$(func_name)" : func_name
-        jname = _julia_function_name(jname, mangled)
-        has_this = !isempty(raw) && get(raw[1], "name", "") == "this"
-        injects = is_method && !isempty(class_name) && hop !== false && !has_this &&
-                  (_cpp_this_param(class_name, func_name, struct_types) !== nothing || hop === true)
+        (jname, has_this, injects) = _overload_receiver(func, struct_types)
         # A container taken by value crosses by address and is spelled as a
         # pointer, here as in the loop (`_by_address_ctype`).
         ctypes = String[(ct = ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")));
@@ -882,6 +1076,11 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             xp === nothing && continue
             kinds[i] = _fixed_param_spelling(kinds[i], xp.plan, xp.strict)
         end
+        # Where another overload's receiver is, no untyped pointer, here as
+        # in the loop (`_receiver_overload_positions`).
+        for i in get(receiver_facing, mangled, _NO_POSITIONS)
+            i <= length(kinds) && (kinds[i] = _untyped_pointer_dropped(kinds[i]))
+        end
         injects && pushfirst!(kinds, "Any")
         # A receiver DWARF supplied is position 1 of `ctypes`; it is never a
         # strict position (below), so it is recorded as such, and what it
@@ -893,6 +1092,9 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
     end
     spell(t) = t in _INTEGER_CTYPES ? concrete(t) :
                _concrete_sig_type(_strict_param_spelling(t; bound, owners, is_enum))
+    # ...at a member's position, as the loop spells it there.
+    spellat(m, i) = (s = spell(m[2][i]);
+                     i in get(receiver_facing, m[1], _NO_POSITIONS) ? _untyped_pointer_dropped(s) : s)
     strict = Dict{String,Set{Int}}()
     for (_, members) in groups
         length(unique(first.(members))) >= 2 || continue
@@ -921,7 +1123,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                 receivers = Set{String}(spell(m[3]) for m in members if m[2][i] == "this")
                 for m in members
                     m[2][i] == "this" && continue
-                    s = spell(m[2][i])
+                    s = spellat(m, i)
                     (s == "Any" || s in receivers) && continue
                     push!(get!(() -> Set{Int}(), strict, m[1]), i)
                 end
@@ -929,7 +1131,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             end
             # Two spellings of one type (`int`/`long` on LLP64, `char*` of
             # either sign) are one type.
-            length(Set(spell(m[2][i]) for m in members)) >= 2 || continue
+            length(Set(spellat(m, i) for m in members)) >= 2 || continue
             for m in members
                 push!(get!(() -> Set{Int}(), strict, m[1]), i)
             end
@@ -6182,8 +6384,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         ap = _array_of(c)
         (ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref)) ? ap : nothing
     end
+    # Where another overload of a name takes its receiver, a parameter takes
+    # no untyped pointer: that is the object (`_receiver_overload_positions`).
+    receiver_facing = _receiver_overload_positions(dispatch_functions, struct_types)
     strict_int_positions = _integer_width_overloads(
-        dispatch_functions, struct_types, _ccall_param_type;
+        dispatch_functions, struct_types, _ccall_param_type; receiver_facing,
         bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
         string_param = c -> _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple,
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
@@ -6582,9 +6787,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                           strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
                                                           owners = _sig_owners, is_enum = _sig_is_enum) :
                                    _relaxed_param_kind(sig_c_type, _sig_type_bound)
-                push!(julia_param_types, vplan !== nothing ? _view_param_spelling(spelled) :
-                                         (aplan !== nothing && !strict) ? _array_param_spelling(spelled) :
-                                         xparam !== nothing ? _fixed_param_spelling(spelled, xparam.plan, xparam.strict) : spelled)
+                final = vplan !== nothing ? _view_param_spelling(spelled) :
+                        (aplan !== nothing && !strict) ? _array_param_spelling(spelled) :
+                        xparam !== nothing ? _fixed_param_spelling(spelled, xparam.plan, xparam.strict) : spelled
+                # Another overload's receiver is here: the object is not this
+                # parameter's (`_receiver_overload_positions`).
+                raw_i in get(receiver_facing, mangled, _NO_POSITIONS) && (final = _untyped_pointer_dropped(final))
+                push!(julia_param_types, final)
             end
             push!(needs_conversion, actual_c_type in _INTEGER_CTYPES)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
@@ -8184,7 +8393,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # shared, where that is not ambiguous (`_underscore_legacy_aliases`).
     (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
-    func_chunks = _dedup_method_chunks(func_chunks)
+    # Inside the dedup, different C++ names under one Julia name are decided
+    # first (`_refuse_shared_names!`); then, of the chunks left, two C++
+    # functions that read an argument as different types are never one method:
+    # neither is bound there (`_crossings_differ`). A forwarder names no symbol
+    # and is never asked.
+    let ids = _crossing_identities(functions, struct_types, _ccall_param_type),
+        spelled = Dict{String,String}(String(get(f, "mangled", "")) => String(get(f, "demangled", "")) for f in functions)
+        func_chunks = _dedup_method_chunks(func_chunks;
+            distinct = (a, b) -> haskey(ids, a) && haskey(ids, b) && _crossings_differ(ids[a], ids[b]),
+            describe = s -> (d = get(spelled, s, ""); isempty(d) ? s : d))
+    end
 
     # Each section is joined ONCE and reused for both the export filter and the
     # file, so the list of names exported and the text defining them cannot be

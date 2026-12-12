@@ -1701,9 +1701,25 @@ the test named when you touch the area.
     would have refused it.
   - **A new emitter that puts a second function in a chunk relies on that**:
     the siblings of a dropped function go with it.
+  - **Where a member's receiver is, a parameter takes no untyped pointer**
+    (2026-12-11, `_receiver_overload_positions`, `_untyped_pointer_dropped`).
+    The receiver is `::Any` and an object made with `Libc.malloc` is a
+    `Ptr{Cvoid}`; a parameter of a static of the same name and as many
+    arguments whose spelling also takes `Ptr{Cvoid}` (a `std::string`'s
+    `_STD_STRING_PARAM`, an array's or `std::function`'s strict spelling
+    with no typed pointer) is more specific, and Julia gave it the object:
+    POCO's `RegularExpression::match(re, s)` ran the static `match(subject,
+    pattern)` with the object read as a `std::string`. Such a position
+    drops `Ptr{Cvoid}`, in the prediction and the loop alike. Not by the
+    relaxed key: the two methods were never one signature, so no
+    disagreement pass saw them. **A spelling that admits `Ptr{Cvoid}` beside
+    a sibling's `::Any` position is a dispatch question, whether or not the
+    two collide.**
 
-  Reaches a package on a re-wrap. (`test_member_static.jl`, devtests
-  `test_member_static_live.jl` on `test/member_static_test`.)
+  Reaches a package on a re-wrap. (`test_member_static.jl`,
+  `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
+  `test/member_static_test`, `test_overload_dispatch_live.jl` on
+  `test/overload_dispatch_test`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
@@ -1888,6 +1904,24 @@ the test named when you touch the area.
   refuses a wrapper whose parsed text defines one method twice.
   (`test_factory_ctor_collisions.jl`, devtests
   `test_factory_ctor_collisions_live.jl`, `test_cpp_finalizers.jl`.)
+  **Two functions of one signature that read an argument as different C++
+  types bind neither** (2026-12-11, `_dedup_method_chunks(…; distinct)`,
+  `_crossing_identities`, `_crossings_differ`). The dedup's "last wins" kept
+  tinygltf's `Value(const Array&)` for `Value(const Object&)`, both `::Any`,
+  and the kept one read a `std::map` as a `std::vector`. The claim and every
+  chunk it took the signature from go; one stub raises naming them
+  (`_overload_refusal_stub`, a trap) and a `wrap:` line lists them;
+  `[wrap.rename]` on a symbol binds it under a name of its own. What a
+  position reads is the demangler's spelling with cv, spaces and one
+  declarator cut, an integer by its width on this host, any `char*` one, a
+  `void*` anything; two receivers are never compared. A collapse whose
+  functions read the same types (`f(T*)` beside `f(const T&)`, `int` beside
+  `long` on LLP64) and one beside a trap stub are the dedup's as before.
+  **The shared-name rule runs first** (`_refuse_shared_names!`, between
+  DIFFERENT C++ names): a chunk it leaves out claims and collides with
+  nothing, so `distinct` is asked only of what is left, and never stubs a
+  keeper for a function that rule left out or a signature it refused. An
+  earlier-name forwarder has no `Mangled symbol` line and is never a party.
 - **Of a `const` member and its twin that is not `const`, the wrapper calls
   the twin** (2026-12-07, `_const_shadowed`; John: "Yes, fix it"). Both are
   one Julia signature (`T& at(int)`, `const T& at(int) const`), and the dedup
