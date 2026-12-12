@@ -1,5 +1,5 @@
-# A record C aligns above 16 bytes is never handed to the library misplaced
-# (2026-12-10).
+# A record C aligns to 16 bytes or more is never handed to the library
+# misplaced (2026-12-10).
 #
 # No storage Julia makes is aligned past 16 bytes: a `Ref`, an array, a struct
 # holding the record. xxHash's `XXH3_state_s` is aligned to 64 (its members
@@ -14,6 +14,12 @@
 # storage at the record's alignment, and every address of one a call is given
 # is checked, so one that is not aligned is an `ArgumentError` before the
 # library runs. Both generators, one derivation (`_record_storage_align`).
+#
+# At exactly 16 Julia's own storage is placed right (a `Ref`, an array, a
+# stack slot), and a field of a struct is not where the record's Julia struct
+# is aligned less (two `double`s: 8; a byte blob: 1): Jolt's `Vec3`, box2d3's
+# `b2Vec2W`. Such a record is declared too, with the checks and Base's `Ref`;
+# one Julia aligns to 16 itself (an `Int128` inside) is not.
 #
 # Toolchain-free: both generators run on metadata written here, the modules
 # are loaded in this process, and the function the wrappers bind is libc's
@@ -40,8 +46,12 @@ oar_member(name, jt, ct, off, size; align = nothing) = (d = Dict{String,Any}(
 
 # struct S  { XXH_ALIGN_MEMBER(64, uint64_t acc[8]); size_t n; };    128 bytes, 64-aligned
 # struct O  { int tag; S s; };                                       192 bytes, 64 through S
-# struct V  { alignas(16) double d[2]; };                            16: Julia can place it
+# struct V  { alignas(16) double d[2]; };                            16, a Julia struct aligned 8
+# struct OV { char c; V v; };                                        32, 16 through V
+# struct L  { long double x; };                                      16, by the scalar
+# struct I  { __int128 x; };                                         16, and Julia aligns Int128 so
 # union  U  { alignas(64) unsigned char b[64]; double d; };          64, a mutable struct
+# union  U16 { alignas(16) unsigned char b[16]; };                   16, a mutable struct: a heap object
 oar_S() = Dict{String,Any}("kind" => "struct", "byte_size" => "0x80", "members" => Any[
     oar_member("acc", "NTuple{8, UInt64}", "uint64_t[8]", "0x0", 64; align = 64),
     oar_member("n", "Csize_t", "size_t", "0x40", 8)])
@@ -53,20 +63,35 @@ oar_V() = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" 
 oar_U() = Dict{String,Any}("kind" => "union", "byte_size" => "0x40", "members" => Any[
     oar_member("b", "NTuple{64, UInt8}", "unsigned char[64]", "0x0", 64; align = 64),
     oar_member("d", "Cdouble", "double", "0x0", 8)])
+oar_OV() = Dict{String,Any}("kind" => "struct", "byte_size" => "0x20", "members" => Any[
+    oar_member("c", "Cchar", "char", "0x0", 1),
+    oar_member("v", "V", "V", "0x10", 16)])
+oar_L() = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" => Any[
+    oar_member("x", "NTuple{2, UInt64}", "long double", "0x0", 16)])
+oar_I() = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" => Any[
+    oar_member("x", "Int128", "__int128", "0x0", 16)])
+oar_U16() = Dict{String,Any}("kind" => "union", "byte_size" => "0x10", "members" => Any[
+    oar_member("b", "NTuple{16, UInt8}", "unsigned char[16]", "0x0", 16; align = 16)])
 
-# void *memset(S *s, int c, size_t n): libc's, declared as the library's.
+oar_structs() = Dict{String,Any}("S" => oar_S(), "O" => oar_O(), "V" => oar_V(), "U" => oar_U(),
+                                 "OV" => oar_OV(), "L" => oar_L(), "I" => oar_I(), "U16" => oar_U16())
+
+# void *memset(S *s, int c, size_t n) and void *memmove(V *d, const void *s,
+# size_t n): libc's, declared as the library's.
 function oar_metadata(lang)
     p(name, ct, jt) = Dict{String,Any}("name" => name, "c_type" => ct, "julia_type" => jt)
-    fill_fn = Dict{String,Any}(
-        "name" => "memset", "mangled" => "memset", "demangled" => "memset", "class" => "",
+    libc(name, params) = Dict{String,Any}(
+        "name" => name, "mangled" => name, "demangled" => name, "class" => "",
         "is_method" => false, "is_vararg" => false, "is_noexcept" => true, "nounwind" => true,
-        "exported" => true,
-        "parameters" => Any[p("s", "S *", "Ptr{S}"), p("c", "int", "Cint"), p("n", "size_t", "Csize_t")],
+        "exported" => true, "parameters" => Any[params...],
         "return_type" => Dict{String,Any}("c_type" => "void *", "julia_type" => "Ptr{Cvoid}", "size" => 8))
     return Dict{String,Any}(
-        "functions" => Any[fill_fn],
+        "functions" => Any[
+            libc("memset", (p("s", "S *", "Ptr{S}"), p("c", "int", "Cint"), p("n", "size_t", "Csize_t"))),
+            libc("memmove", (p("d", "V *", "Ptr{V}"), p("s", "const void *", "Ptr{Cvoid}"),
+                             p("n", "size_t", "Csize_t")))],
         "globals" => Dict{String,Any}(),
-        "struct_definitions" => Dict{String,Any}("S" => oar_S(), "O" => oar_O(), "V" => oar_V(), "U" => oar_U()),
+        "struct_definitions" => oar_structs(),
         "function_pointer_typedefs" => Dict{String,Any}())
 end
 
@@ -131,15 +156,21 @@ function oar_behaviour(code, M)
     fill = oar_g(M, :memset)
     n = sizeof(S)
 
-    # Declared after the structs, the records whose storage Julia cannot align
-    # and none other: S by its member, O through S, U by its member; V is 16.
-    @test occursin("\nRepliBuild.AlignedRecords.@over_aligned O 64\n", code)
-    @test occursin("\nRepliBuild.AlignedRecords.@over_aligned S 64\n", code)
-    @test occursin("\nRepliBuild.AlignedRecords.@over_aligned U 64\n", code)
-    @test !occursin("@over_aligned V", code)
+    # Declared after the structs, the records whose alignment Julia's
+    # placement does not give, and none other: S, O and U above 16; V, OV
+    # (through V) and L (`long double`) at 16, whose Julia structs are aligned
+    # 8. I is 16 too, and Julia aligns its `Int128` so; U16 is a heap object.
+    declared = 0
+    for (n, a) in (("O", 64), ("S", 64), ("U", 64), ("L", 16), ("OV", 16), ("V", 16))
+        @test (n, occursin("\nRepliBuild.AlignedRecords.@over_aligned $n $a\n", code)) == (n, true)
+        @test (n, OAR_AR.alignment(oar_g(M, Symbol(n)))) == (n, a)
+        declared += 1
+    end
+    @test declared == 6
+    @test !occursin("@over_aligned I ", code) && !occursin("@over_aligned U16 ", code)
+    @test OAR_AR.alignment(oar_g(M, :I)) == 0 && Base.datatype_alignment(oar_g(M, :I)) == 16
+    @test Base.datatype_alignment(oar_g(M, :V)) < 16
     @test findfirst("@over_aligned S", code).start > findfirst(r"\nstruct O\n", code).start
-    @test OAR_AR.alignment(S) == 64 && OAR_AR.alignment(O) == 64 && OAR_AR.alignment(U) == 64
-    @test OAR_AR.alignment(oar_g(M, :V)) == 0
     @test sizeof(S) == 128 && sizeof(O) == 192          # still the C layout
 
     # `Ref(x)`, `Ref{S}()`, the zero-initializer: storage at 64, every time,
@@ -204,6 +235,32 @@ function oar_behaviour(code, M)
     u = oar_call(U)
     @test Ref(u) isa Base.RefValue{U}
 
+    # At 16 Julia's own storage is placed right, and `Ref` stays Base's: only
+    # a field of a struct of the caller's can be misplaced, 8 bytes past a
+    # multiple of 16 after a `UInt64`, and that address is refused.
+    V = oar_g(M, :V); move = oar_g(M, :memmove)
+    v = oar_call(V)
+    @test Ref(v) isa Base.RefValue{V} && Ref{V}() isa Base.RefValue{V}
+    vref(f, v) = (local vr = Ref(v); UInt(f(vr, C_NULL, 0)) % 16 == 0)
+    @test all(_ -> oar_call(vref, move, v), 1:300)
+    @test all(_ -> UInt(oar_call(move, V[v, v, v], C_NULL, 0)) % 16 == 0, 1:300)
+    H16 = Core.eval(Module(:OarUser16), :(struct H16; tag::UInt64; v::$V; end; H16))
+    rh16 = Ref(Base.invokelatest(H16, UInt64(1), v))
+    GC.@preserve rh16 begin
+        p = Ptr{V}(pointer_from_objref(rh16) + fieldoffset(H16, 2))
+        @test UInt(p) % 16 == 8
+        @test_throws ArgumentError oar_call(move, p, C_NULL, 0)
+        @test_throws ArgumentError OAR_JM.pointer_arg(Ptr{V}, p)
+    end
+    # ...and one a struct of the caller's places at a multiple of 16 is let through.
+    H32 = Core.eval(Module(:OarUser32), :(struct H32; a::UInt64; b::UInt64; v::$V; end; H32))
+    rh32 = Ref(Base.invokelatest(H32, UInt64(1), UInt64(2), v))
+    GC.@preserve rh32 begin
+        p = Ptr{V}(pointer_from_objref(rh32) + fieldoffset(H32, 3))
+        @test oar_call(move, p, C_NULL, 0) == p
+    end
+    @test !occursin("gcframe", sprint(code_llvm, move, (Ptr{V}, Ptr{Cvoid}, Int)))
+
     # A call through a thunk asks `JITManager.pointer_arg` for the address,
     # which checks it the same way.
     GC.@preserve rh begin
@@ -221,14 +278,31 @@ function oar_behaviour(code, M)
     @test !occursin("gcframe", sprint(code_llvm, fill, (Ptr{S}, Int, Int)))
 end
 
-@testset "a record C aligns above 16 bytes is never handed to C misplaced" begin
+@testset "a record aligned to 16 bytes or more is never handed to C misplaced" begin
     @testset "_record_storage_align" begin
         W = OAR_W
-        ds = Dict{String,Any}("S" => oar_S(), "O" => oar_O(), "V" => oar_V(), "U" => oar_U())
+        ds = oar_structs()
         @test W._record_storage_align(ds["S"], ds) == 64           # by a member's alignas
         @test W._record_storage_align(ds["O"], ds) == 64           # by a record it holds
         @test W._record_storage_align(ds["U"], ds) == 64
-        @test W._record_storage_align(ds["V"], ds) == 0            # 16: Julia can place it
+        @test W._record_storage_align(ds["V"], ds) == 16           # by a member's alignas
+        @test W._record_storage_align(ds["OV"], ds) == 16          # through V
+        @test W._record_storage_align(ds["L"], ds) == 16           # `long double` measures 16
+        @test W._record_storage_align(ds["I"], ds) == 16           # so does `__int128`
+        @test W._record_storage_align(ds["U16"], ds) == 16
+        eight = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" => Any[
+            oar_member("a", "Cdouble", "double", "0x0", 8), oar_member("b", "Cdouble", "double", "0x8", 8)])
+        @test W._record_storage_align(eight, ds) == 0              # below 16: nothing to place
+        # A library record named like Julia's 16-aligned integer is that record
+        # (Bullet's `struct Int128 { uint64_t low, high; }`, aligned 8), not the scalar.
+        own128 = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "members" => Any[
+            oar_member("low", "UInt64", "uint64_t", "0x0", 8), oar_member("high", "UInt64", "uint64_t", "0x8", 8)])
+        r128 = Dict{String,Any}("kind" => "struct", "byte_size" => "0x28", "members" => Any[
+            oar_member("numerator", "Int128", "Int128", "0x0", 16),
+            oar_member("denominator", "Int128", "Int128", "0x10", 16),
+            oar_member("sign", "Cint", "int", "0x20", 4)])
+        @test W._record_storage_align(r128, merge(ds, Dict{String,Any}("Int128" => own128))) == 0
+        @test W._record_storage_align(r128, ds) == 16              # with no such record, the scalar
         # The record's own alignment, and an array of over-aligned records.
         own = Dict{String,Any}("kind" => "struct", "byte_size" => "0x40", "alignment" => 32,
                                "members" => Any[oar_member("x", "Cint", "int", "0x0", 4)])
@@ -260,6 +334,21 @@ end
         # No such record, no text: a wrapper without one is what it was.
         @test W._over_aligned_chunk(Dict{String,Int}(), "struct S\n    x::Cint\nend\n") == ""
         @test W._over_aligned_chunk(Dict("S" => 64), "struct S end\n") == ""          # a placeholder
+        # At 16: a struct Julia aligns less, a byte blob; not one Julia aligns
+        # to 16 itself (through an `Int128`, at any depth), nor a mutable struct.
+        text = "struct A\n    x::Int128\nend\nstruct B\n    a::A\n    c::Cint\nend\n" *
+               "struct C\n    d::NTuple{2, Cdouble}\nend\nstruct D\n    _data::NTuple{16, UInt8}\nend\n" *
+               "struct E\n    x::NTuple{2, UInt128}\nend\nmutable struct F\n    data::NTuple{16, UInt8}\nend\n"
+        @test W._julia_aligned_16(text) == Set(["A", "B", "E"])
+        chunk = W._over_aligned_chunk(Dict(n => 16 for n in ("A", "B", "C", "D", "E", "F")), text)
+        @test [m.captures[1] for m in eachmatch(r"@over_aligned (\w+) 16", chunk)] == ["C", "D"]
+        @test occursin("@over_aligned F 32", W._over_aligned_chunk(Dict("F" => 32), text))
+        # The macro takes 16 and more, and only above 16 makes `Ref` its own.
+        bad = try; macroexpand(@__MODULE__, :(RepliBuild.AlignedRecords.@over_aligned Foo 8)); nothing
+              catch e; e; end
+        @test bad isa ArgumentError || (bad isa LoadError && bad.error isa ArgumentError)
+        @test !occursin(".Ref(", string(macroexpand(@__MODULE__, :(RepliBuild.AlignedRecords.@over_aligned Foo 16))))
+        @test occursin(".Ref(", string(macroexpand(@__MODULE__, :(RepliBuild.AlignedRecords.@over_aligned Foo 32))))
     end
     @testset "C" begin
         oar_check("c")

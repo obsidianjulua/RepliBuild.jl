@@ -1,9 +1,10 @@
 """
     RepliBuild.AlignedRecords
 
-What a generated wrapper gives a C or C++ record whose alignment is above 16
-bytes: storage at that alignment where Julia code asks for storage (`Ref`), and
-a check on every address of one that Julia code passes to the library.
+What a generated wrapper gives a C or C++ record whose alignment Julia's
+placement does not give: a check on every address of one that Julia code
+passes to the library, and, above 16 bytes, storage at that alignment where
+Julia code asks for storage (`Ref`).
 
 No storage Julia makes is aligned past 16 bytes. A type can claim more (a
 tuple of `VecElement`s claims its size), and Julia then lays out fields at that
@@ -27,26 +28,33 @@ offsets, and a value of it is read like any other), and declares it with
     runs. A pointer the library allocated is aligned and passes; one computed
     from a struct holding the record is not, and does not.
 
+A record C aligns to exactly 16 is declared too where its Julia struct is
+aligned less (8 bytes for two `double`s, 1 for a byte blob): Julia's own
+storage of it is at 16 (a `Ref`, an array element, a heap object, a stack
+slot), but a field of a struct of the caller's is placed at the Julia
+struct's alignment, 8 bytes past a multiple of 16 for a struct after a
+`UInt64`, and the library's `movaps` faults there. Such a record gets the
+checks and keeps Base's `Ref`, which is aligned already.
+
 A wrapper writes one `@over_aligned` line per such record, after the record's
-definition (`Wrapper._over_aligned_chunk`). A record aligned to 16 or less is
-not declared: Julia gives 16 to a type that asks for it.
+definition (`Wrapper._over_aligned_chunk`, which decides which).
 """
 module AlignedRecords
 
 """
     STORAGE_ALIGN
 
-The most any storage Julia makes is aligned: a heap object, an array's
-elements, a stack slot. A record C aligns above this is the wrapper's to
-place.
+The most any storage Julia makes is aligned, and what it gives every heap
+object, array and stack slot: 16. A record C aligns above this gets storage
+of its own ([`AlignedRef`](@ref)); one aligned to exactly this keeps Julia's.
 """
 const STORAGE_ALIGN = 16
 
 """
     alignment(::Type{T}) -> Int
 
-The alignment C requires of `T`, when a wrapper declared `T` a record Julia
-cannot place (above [`STORAGE_ALIGN`](@ref)); 0 for every other type. Its
+The alignment C requires of `T`, when a wrapper declared `T` a record whose
+alignment Julia's placement does not give; 0 for every other type. Its
 `@over_aligned` line defines the method for each such record.
 """
 alignment(::Type) = 0
@@ -126,14 +134,18 @@ Base.show(io::IO, r::AlignedRef{T}) where {T} =
 """
     ref(T), ref(T, x), ref(x)
 
-What `Ref{T}()`, `Ref{T}(x)` and `Ref(x)` are for a record a wrapper declared:
-an [`AlignedRef`](@ref) for plain data. A record the wrapper emits as a
-`mutable struct` (a union, a bitfield record) keeps Base's `RefValue`, which
-refers to the object itself, so a function that fills it fills the object; its
-address is still checked at the call.
+What `Ref{T}()`, `Ref{T}(x)` and `Ref(x)` are for a record a wrapper declared
+above 16 bytes: an [`AlignedRef`](@ref) for plain data. A record the wrapper
+emits as a `mutable struct` (a union, a bitfield record) keeps Base's
+`RefValue`, which refers to the object itself, so a function that fills it
+fills the object; its address is still checked at the call. A record aligned
+to 16 keeps Base's `RefValue` too, which Julia places at 16 (the macro defines
+no `Ref` method for it; `ref` is still what a `Ref{T}` argument given a value
+of `T` is copied into).
 """
-ref(::Type{T}) where {T} = isbitstype(T) ? AlignedRef{T}() : Base.RefValue{T}()
-ref(::Type{T}, x) where {T} = isbitstype(T) ? AlignedRef{T}(x) : Base.RefValue{T}(convert(T, x))
+_own_storage(::Type{T}) where {T} = isbitstype(T) && alignment(T) > STORAGE_ALIGN
+ref(::Type{T}) where {T} = _own_storage(T) ? AlignedRef{T}() : Base.RefValue{T}()
+ref(::Type{T}, x) where {T} = _own_storage(T) ? AlignedRef{T}(x) : Base.RefValue{T}(convert(T, x))
 ref(x) = ref(typeof(x), x)
 
 """
@@ -181,14 +193,15 @@ end
 """
     @over_aligned T A
 
-Declare the record `T`, which C aligns to `A` bytes (above
-[`STORAGE_ALIGN`](@ref)), in the module that defines `T`: one line per record
-in a generated wrapper, after `T`'s definition. It defines [`alignment`](@ref)
-for `T`, makes `Ref(x)`, `Ref{T}()` and `Ref{T}(x)` storage at `A`
-([`ref`](@ref)), and has every address of a `T` that a `ccall` takes as
-`Ptr{T}` or `Ref{T}` checked ([`checked`](@ref)): from a `Ptr`, a `Ref`, an
-`Array` or a `Memory`, and a value of `T` itself, which is copied into
-storage at `A` where Base would copy it into a `RefValue`.
+Declare the record `T`, which C aligns to `A` bytes (a power of two, at
+least [`STORAGE_ALIGN`](@ref)), in the module that defines `T`: one line per
+record in a generated wrapper, after `T`'s definition. It defines
+[`alignment`](@ref) for `T` and has every address of a `T` that a `ccall`
+takes as `Ptr{T}` or `Ref{T}` checked ([`checked`](@ref)): from a `Ptr`, a
+`Ref`, an `Array` or a `Memory`, and a value of `T` itself, which is copied
+into storage at `A` ([`ref`](@ref)). Above 16 it also makes `Ref(x)`,
+`Ref{T}()` and `Ref{T}(x)` storage at `A`; at 16 they stay Base's, which Julia
+places at 16 already.
 
 The methods are written per argument family, never for any `x`: Base has
 `cconvert(::Type{Ptr{T}}, x::C{T}) where T` for several containers
@@ -197,14 +210,17 @@ would be ambiguous with each. Anything else (a view of an array of `T`)
 converts as Base converts it, unchecked.
 """
 macro over_aligned(T, A)
-    (A isa Integer && A > STORAGE_ALIGN && ispow2(A)) ||
-        throw(ArgumentError("@over_aligned: the alignment must be a power of two above $STORAGE_ALIGN, got $(repr(A))"))
+    (A isa Integer && A >= STORAGE_ALIGN && ispow2(A)) ||
+        throw(ArgumentError("@over_aligned: the alignment must be a power of two of at least $STORAGE_ALIGN, got $(repr(A))"))
     T = esc(T)
-    return quote
-        $(@__MODULE__).alignment(::Type{$T}) = $A
+    own = A > STORAGE_ALIGN ? quote
         Base.Ref(x::$T) = $ref(x)
         (::Type{Base.Ref{$T}})() = $ref($T)
         (::Type{Base.Ref{$T}})(x) = $ref($T, x)
+    end : nothing
+    return quote
+        $(@__MODULE__).alignment(::Type{$T}) = $A
+        $own
         Base.cconvert(::Type{Base.Ptr{$T}}, x::Base.Ptr) = $Checked{$T}(x)
         Base.cconvert(::Type{Base.Ptr{$T}}, x::Base.Ref) = $Checked{$T}(x)
         Base.cconvert(::Type{Base.Ptr{$T}}, x::Base.Array) =

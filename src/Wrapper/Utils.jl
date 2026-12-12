@@ -2509,29 +2509,35 @@ const _STRUCT_UNSAFE_CACHE = IdDict{Any,Bool}()
 """
     _record_storage_align(info, dwarf_structs; best_dwarf_key) -> Int
 
-The alignment C requires of a record when it is above what Julia gives any
-storage it makes (`AlignedRecords.STORAGE_ALIGN`, 16), else 0. Such a record
-is declared to `RepliBuild.AlignedRecords` by the wrapper
-([`_over_aligned_chunk`](@ref)): its `Ref` is storage at that alignment, and an
-address of one that is not aligned is refused before the library is called.
-One answer for both generators.
+The alignment C requires of a record when it is 16 bytes or more
+(`AlignedRecords.STORAGE_ALIGN`), else 0. Such a record is the wrapper's to
+place: above 16 no storage Julia makes is aligned to it, and at 16 Julia's
+own storage is (a `Ref`, an array, a heap object), but a field of another
+struct is placed at the struct's Julia alignment, which may be 8 or 1. The
+wrapper declares it to `RepliBuild.AlignedRecords` ([`_over_aligned_chunk`](@ref)
+decides which): an address of one that is not aligned is refused before the
+library is called, and above 16 its `Ref` is storage at that alignment. One
+answer for both generators.
 
-Only what DWARF states counts: `DW_AT_alignment` on the record (`alignas`,
-`__attribute__((aligned))`), on a member (an `alignas` member, an
-over-aligned typedef, a SIMD vector), and the same of every record it holds
-by value at any depth (in an array too) and of every base class, which C++
-aligns the derived class to and DWARF does not repeat on it. No scalar is
-aligned above 16, so a member whose type cannot be measured adds nothing
-here. `_c_record_align` stands in for one with the largest power of two that
+What counts is what DWARF states and what a member's type measures:
+`DW_AT_alignment` on the record (`alignas`, `__attribute__((aligned))`), on a
+member (an `alignas` member, an over-aligned typedef, a SIMD vector), the
+alignment of a scalar member (`long double` and `__int128` are 16), and the
+same of every record it holds by value at any depth (in an array too) and of
+every base class, which C++ aligns the derived class to and DWARF does not
+repeat on it. A member whose type cannot be measured adds nothing.
+`_c_record_align` stands in for one with the largest power of two that
 divides the record's size, which is safe for a return buffer and wrong here:
 it would call a 576-byte record 64-aligned, and the wrapper would then refuse
 the library's own pointers to it, which are aligned to what C really asks.
+Below 16 nothing is declared: no instruction a compiler emits for an ordinary
+access faults on an address misaligned for one (atomics aside).
 """
 function _record_storage_align(info, dwarf_structs;
                                best_dwarf_key::Dict{String,String} = Dict{String,String}())
     info isa AbstractDict || return 0
     a = _stated_record_align(info, dwarf_structs, best_dwarf_key, Set{String}())
-    return a > AlignedRecords.STORAGE_ALIGN ? a : 0
+    return a >= AlignedRecords.STORAGE_ALIGN ? a : 0
 end
 
 function _stated_record_align(info, dwarf_structs, best_dwarf_key, seen::Set{String})
@@ -2547,25 +2553,45 @@ function _stated_record_align(info, dwarf_structs, best_dwarf_key, seen::Set{Str
         jt isa AbstractString || (jt = "Any")
         ct isa AbstractString || (ct = "")
         jt, ct = String(jt), String(strip(replace(ct, r"\b(?:const|volatile)\b" => "")))
+        sz = get(m, "size", 0)
+        sz = sz isa Integer ? Int(sz) : 0
         # An array's element: `NTuple{N, X}` and `X[N]`, at any rank.
-        while (nt = match(r"^NTuple\{\d+,\s*(.+)\}$", jt)) !== nothing
-            jt = String(strip(nt.captures[1]))
+        while (nt = match(r"^NTuple\{(\d+),\s*(.+)\}$", jt)) !== nothing
+            n = parse(Int, nt.captures[1])
+            jt = String(strip(nt.captures[2]))
             ct = String(strip(replace(ct, r"\[\d*\]" => ""; count = 1)))
+            sz = (n > 0 && sz > 0) ? sz ÷ n : 0
         end
-        al = max(al, _held_record_align(jt, ct, dwarf_structs, best_dwarf_key, seen))
+        rec = _member_record(jt, ct, dwarf_structs, best_dwarf_key)
+        al = max(al, if rec !== nothing
+            _held_record_align(rec, dwarf_structs, best_dwarf_key, seen)
+        else
+            something(_c_scalar_align(jt, ct, sz, dwarf_structs), 1)
+        end)
     end
     for b in get(info, "base_classes", [])
         b isa AbstractDict || continue
         t = String(replace(String(get(b, "type", "")), r"^(?:class|struct)\s+" => ""))
-        isempty(t) || (al = max(al, _held_record_align(t, t, dwarf_structs, best_dwarf_key, seen)))
+        isempty(t) && continue
+        rec = _c_member_record(t, t, dwarf_structs, best_dwarf_key)
+        rec === nothing || (al = max(al, _held_record_align(rec, dwarf_structs, best_dwarf_key, seen)))
     end
     return al
 end
 
-function _held_record_align(jt::String, ct::String, dwarf_structs, best_dwarf_key, seen::Set{String})
-    rec = _c_member_record(jt, ct, dwarf_structs, best_dwarf_key)
-    rec === nothing && return 1
-    key, rinfo = rec
+# The record a member holds by value. A C spelling that is a record of the
+# library is that record before any scalar table is asked: Bullet has its own
+# `struct Int128` (two `uint64_t`, aligned 8), and a member of it is spelled
+# `Int128`, which `_c_member_record` reads as Julia's 16-aligned integer. (A
+# wrap's name screen moves such a record to `c_Int128` first; this does not
+# rely on that.)
+function _member_record(jt::String, ct::String, dwarf_structs, best_dwarf_key)
+    info = get(dwarf_structs, ct, nothing)
+    (info isa AbstractDict && haskey(info, "members")) && return (ct, info)
+    return _c_member_record(jt, ct, dwarf_structs, best_dwarf_key)
+end
+
+function _held_record_align((key, rinfo), dwarf_structs, best_dwarf_key, seen::Set{String})
     key in seen && return 1                 # a record cannot hold itself by value
     push!(seen, key)
     a = _stated_record_align(rinfo, dwarf_structs, best_dwarf_key, seen)
@@ -2574,28 +2600,82 @@ function _held_record_align(jt::String, ct::String, dwarf_structs, best_dwarf_ke
 end
 
 """
+    _julia_aligned_16(struct_text) -> Set{String}
+
+The structs `struct_text` defines that Julia itself aligns to 16: one with a
+field of a type Julia aligns so (`Int128`, `UInt128`, an `NTuple` of them),
+or of a struct of the text that is one. Read off the field lines as the
+generators write them. A struct not shown to be one counts as aligned less,
+which can only declare it when it did not need to be.
+"""
+function _julia_aligned_16(struct_text::AbstractString)
+    fields = Dict{String,Vector{String}}()
+    for m in eachmatch(r"^struct ([A-Za-z_][A-Za-z0-9_]*)\n((?:    [^\n]*\n)*?)end$"m, struct_text)
+        ts = String[]
+        for line in eachsplit(String(m.captures[2]), '\n'; keepempty = false)
+            fm = match(r"^    [A-Za-z_][A-Za-z0-9_!]*::(\S.*)$", line)
+            fm === nothing || push!(ts, String(strip(fm.captures[1])))
+        end
+        fields[String(m.captures[1])] = ts
+    end
+    aligned = Set{String}()
+    function sixteen(t)
+        nt = match(r"^NTuple\{\d+,\s*(.+)\}$", t)
+        nt === nothing || (t = String(strip(nt.captures[1])))
+        return t in ("Int128", "UInt128") || t in aligned
+    end
+    changed = true
+    while changed
+        changed = false
+        for (n, ts) in fields
+            (n in aligned || !any(sixteen, ts)) && continue
+            push!(aligned, n)
+            changed = true
+        end
+    end
+    return aligned
+end
+
+"""
     _over_aligned_chunk(over_aligned, struct_text) -> String
 
-The wrapper's declarations of the records C aligns above 16 bytes, one
-`RepliBuild.AlignedRecords.@over_aligned <name> <alignment>` line each, sorted
-by name, after every struct definition; "" when there is none, so a wrapper
-with no such record is byte for byte what it was. `over_aligned` is what the
-struct loop found ([`_record_storage_align`](@ref), keyed by the Julia name of
-the DWARF key the loop emitted); a name is declared only where `struct_text`
-defines it with fields (`struct`, a byte blob, a `mutable struct` of its
-bytes), never a placeholder, an owning type or a type another library owns:
-that library's wrapper declared it, and a second declaration would define its
+The wrapper's declarations of the records whose alignment Julia's placement
+does not give, one `RepliBuild.AlignedRecords.@over_aligned <name>
+<alignment>` line each, sorted by name, after every struct definition; ""
+when there is none, so a wrapper with no such record is byte for byte what
+it was. `over_aligned` is what the struct loop found
+([`_record_storage_align`](@ref), keyed by the Julia name of the DWARF key
+the loop emitted).
+
+  * Above 16: every record `struct_text` defines with fields (`struct`, a
+    byte blob, a `mutable struct` of its bytes). No storage Julia makes is
+    aligned so.
+  * At 16: a `struct` or a byte blob whose Julia struct is aligned less
+    ([`_julia_aligned_16`](@ref)). Julia's own storage of it is at 16 (a
+    `Ref`, an array element, a heap object), but a field of a struct of the
+    caller's is placed at the Julia struct's alignment, 8 bytes past a
+    multiple of 16 or worse. A `mutable struct` is a heap object of its own,
+    and Julia places it at 16.
+
+Never a placeholder, an owning type or a type another library owns: that
+library's wrapper declared it, and a second declaration would define its
 methods twice.
 """
 function _over_aligned_chunk(over_aligned::AbstractDict, struct_text::AbstractString)
     isempty(over_aligned) && return ""
     kinds = _emitted_type_kinds(struct_text)
-    names = sort!([n for n in keys(over_aligned) if get(kinds, n, "") in ("struct", "blob", "mutable")])
+    sixteen = any(==(AlignedRecords.STORAGE_ALIGN), values(over_aligned)) ?
+              _julia_aligned_16(struct_text) : Set{String}()
+    declared(n) = (a = over_aligned[n]; k = get(kinds, n, "");
+                   a > AlignedRecords.STORAGE_ALIGN ? k in ("struct", "blob", "mutable") :
+                   (k == "blob" || (k == "struct" && !(n in sixteen))))
+    names = sort!([n for n in keys(over_aligned) if declared(n)])
     isempty(names) && return ""
     io = IOBuffer()
-    println(io, "# Records C aligns above 16 bytes, where no storage Julia makes is: `Ref(x)` of")
-    println(io, "# one is storage at its alignment, and an address of one that is not aligned")
-    println(io, "# is refused before the library is called (`RepliBuild.AlignedRecords`).")
+    println(io, "# Records whose alignment Julia does not give where it places them: an address")
+    println(io, "# of one that is not aligned is refused before the library is called, and a")
+    println(io, "# `Ref(x)` of one aligned above 16 bytes is storage at its alignment")
+    println(io, "# (`RepliBuild.AlignedRecords`).")
     for n in names
         println(io, "RepliBuild.AlignedRecords.@over_aligned ", n, " ", over_aligned[n])
     end

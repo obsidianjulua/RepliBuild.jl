@@ -138,6 +138,12 @@ is usually not aligned, and the call is then an `ArgumentError` before the
 library runs (it would crash the process otherwise). Use `Ref(s)`, or what the
 library allocates (`XXH3_createState()`).
 
+A struct the library aligns to exactly 16 bytes (a SIMD vector type, an
+`alignas(16)` struct, one holding a `long double`) is placed right by `Ref(s)`
+and in an array already. Inside a struct of your own it can land 8 bytes off,
+and a pointer to it there is refused the same way: put it at a multiple of 16
+in your struct, or pass a `Ref` of a copy.
+
 **Unions** hold their bytes and have a getter and a setter per member:
 `get_U_m(u)` and `set_U_m!(u, v)` in a C wrapper, `get_m(u)` and
 `set_m!(u, v)` in a C++ wrapper. `U()` makes a zeroed one.

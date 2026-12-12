@@ -15,6 +15,29 @@ static int off64(const void *p) {
 }
 
 /* MinGW has no posix_memalign; its aligned allocation is the CRT's own. */
+static int off16(const void *p) {
+    int r = (int)((uintptr_t)p % 16);
+    if (r != 0) misplaced++;
+    return r;
+}
+
+int v16_set(V16 *v, double a, double b) RB_NOEXCEPT {
+    int r = off16(v);
+    v->a = a;
+    v->b = b;
+    return r;
+}
+
+int pair16_set(Pair16 *p, double a, double b) RB_NOEXCEPT { return v16_set(&p->v, a, b); }
+
+int v16_touch(V16 *v, double a) { return v16_set(v, a, a); }
+
+void v16_clear(V16 *v) RB_NOEXCEPT {
+    double *d = (double *)__builtin_assume_aligned(v, 16);
+    d[0] = 0;
+    d[1] = 0;
+}
+
 State *state_new(void) RB_NOEXCEPT {
     void *p = NULL;
 #ifdef _WIN32
