@@ -7376,7 +7376,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         c_return_type = return_type["c_type"]
 
         # Check if return type is a struct (not primitive, not pointer)
-        is_struct_return = julia_return_type == "Any" && !contains(c_return_type, "*") && !contains(c_return_type, "void") && c_return_type != "unknown"
+        # A `*` inside template arguments is not the return's declarator
+        # (`__normal_iterator<T *, …>` is a record): `_aggregate_return_spelling`.
+        is_struct_return = julia_return_type == "Any" && _aggregate_return_spelling(c_return_type) && c_return_type != "unknown"
         
         # Also detect resolved struct returns: julia_return_type was mapped to a
         # known struct name (e.g. Matrix_double_minus_1...) but is_struct_return

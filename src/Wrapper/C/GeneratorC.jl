@@ -4085,7 +4085,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
         julia_return_type = _resolve_forward_ptr(julia_return_type, emitted_type_names)
 
         # Check if return type is a struct (not primitive, not pointer)
-        is_struct_return = julia_return_type == "Any" && !contains(c_return_type, "*") && !contains(c_return_type, "void") && c_return_type != "unknown"
+        is_struct_return = julia_return_type == "Any" && _aggregate_return_spelling(c_return_type) && c_return_type != "unknown"
         
         # Also detect resolved struct returns: julia_return_type was mapped to a
         # known struct name (e.g. Matrix_double_minus_1...) but is_struct_return
