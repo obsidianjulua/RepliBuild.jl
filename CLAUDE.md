@@ -1325,6 +1325,18 @@ the test named when you touch the area.
     struct that is defined after it (`_base_defined_here`): pv.h's `Dog`
     under `Animal` refused the whole wrap. Through a thunk the object still
     passes.
+  - **A base's spelling is its bare name, which can be another type's key**
+    (2026-12-11, `_base_struct_key`): `nlohmann::detail::exception :
+    std::exception` names its base `exception`, the class's own key, and its
+    `Managed` type converted to `Ptr{exception}` twice (tinygltf and
+    nlohmannjson had no wrapper). The build writes each base entry's `scope`
+    (`_stated_scope` of the base's DIE); a key that is the class itself, or
+    whose scopes do not hold the base's, is not the base: no conversion, no
+    members, no dependency, and a `wrap:` line. GeneratorCpp's conversions,
+    `has_subclass`, struct order and flattened fields go through it; the
+    upcast helpers and the IRGen readers (`SysVRecordABI`, `FunctionGen`)
+    still resolve a base by name. Needs a rebuild for the scope; the
+    class-is-its-own-base half works on a re-wrap.
   - **The build's `del<X>` owns only what `Managed<X>(args...)` made**: it
     gives a class a `Managed` type, and never an `<f>_safe` wrapper that
     adopts a pointer a library function returns (`_managed_safe_wrapper`
