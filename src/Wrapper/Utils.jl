@@ -223,36 +223,63 @@ consumers call these names. What is new is that the function is total:
   `operator()`, `operator[]` and `operator,` also keep their old shared
   `Class_operator` (`_operator_legacy_aliases`).
 
+- **A C++ spelling's own underscores are kept where dropping them would give
+  two C++ names one Julia name** (2026-12-12, `_function_name_plan`): the
+  curated pass collapses `__` and strips a trailing `_`, so `logger::flush()`
+  and `logger::flush_()`, or `os::thread_id()` and `os::_thread_id()`, came
+  out alike and the dedup kept one of them. Where the generator's function
+  list has such a pair, the function whose C++ spelling the shared name
+  spells exactly keeps it (`spdlog_logger_flush`), and every other takes its
+  spelling with its underscores kept (`spdlog_logger_flush_`,
+  `spdlog_details_os__thread_id`; `_curated_function_name`'s
+  `keep_underscores`). A function with no such sibling is named as before.
+
 Not injective in general, on purpose. C++ overloads share one name, and Julia
 dispatches on argument types. The `_+` collapse, the trailing-`_` rstrip and
 `<`/`>` → `_` already merge distinct spellings in shipped wrappers, and changing
 them would rename working APIs. A collision on name and dispatch signature is
-reported by `_dedup_method_chunks`. Anything keyed per symbol uses `mangled`
+reported by `_dedup_method_chunks`; when the two are different C++ names
+(`_NamePlan`) the one whose own spelling the name is keeps it, and a tie is
+refused (`_refuse_shared_names!`). Anything keyed per symbol uses `mangled`
 (`_slice_const_name!`, `_aot_fptr_const_name!`).
+
+`keep_underscores` overrides the plan's answer for `mangled` (the proxy's
+short name, which has no symbol of its own to look up).
 """
 function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
-                              rename::Bool = true)::String
+                              rename::Bool = true,
+                              keep_underscores::Union{Nothing,Bool} = nothing)::String
+    keep = something(keep_underscores, _keeps_own_underscores(mangled))
     # An operator whose curated spelling is not a function of the operator
     # alone gets its word (`_OPERATOR_WORDS`); every other name, operators
     # included, goes through the curated pass unchanged.
     op = _operator_spelling(String(raw), mangled)
     legacy = nothing
-    n = if op === nothing
-        _curated_function_name(String(raw), mangled)
+    base = if op === nothing
+        String(raw)
     else
         (respelled, token) = op
         token in _OPERATOR_LEGACY_ALIASED && (legacy = _curated_function_name(String(raw), mangled))
-        _curated_function_name(respelled, mangled)
+        respelled
     end
+    # An operator is named by its word, never kept: no operator has underscores.
+    keep = keep && op === nothing
+    n = _curated_function_name(base, mangled; keep_underscores = keep,
+                               parts = keep ? _member_parts(raw, mangled) : nothing)
+    # The name this function shares with a sibling that differs from it only
+    # in underscores: what a `[wrap.rename]` key matched before the split.
+    shared = keep ? _curated_function_name(base, mangled) : nothing
+    shared == n && (shared = nothing)
     # `[wrap.rename]`, the one hand-chosen name, applied here so the function
     # loop, the overload prediction, both varargs paths and the proxy and
     # deleter references all see it. Off (`rename = false`) only for a name
     # that is not a binding of the symbol: the proxy's short method name. A
-    # key written against an operator's old shared name (`Vec3_operator`)
-    # still matches it.
+    # key written against an operator's old shared name (`Vec3_operator`), or
+    # against the name a function shared with a sibling before its own
+    # underscores were kept, still matches it.
     rt = _RENAMES[]
     if rename && rt !== nothing
-        chosen = _apply_rename!(rt, n, mangled; legacy = legacy)
+        chosen = _apply_rename!(rt, n, mangled; legacy = legacy, shared = shared)
         chosen === nothing || return chosen
     end
     # The name screen (NameScreen.jl), last: a name Julia or the wrapper's own
@@ -260,6 +287,10 @@ function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
     # keyed by the name as it is here, before the screen (`String`).
     src = isempty(mangled) ? raw : mangled
     n = _screened_function_name(n, src)
+    rename && _note_derived_name!(mangled, n)
+    # The name it shared before its own underscores were kept stays bound
+    # wherever nothing else has that signature (`_underscore_legacy_aliases`).
+    rename && shared !== nothing && _note_legacy_name!(mangled, n, _screened_function_name(shared, src))
     rename && rt !== nothing &&
         push!(get!(() -> Set{String}(), rt.derived, n), isempty(mangled) ? n : String(mangled))
     if rename && legacy !== nothing
@@ -273,7 +304,58 @@ end
 
 # The curated pass: the replace-list, the catch-all and the fallbacks
 # `_julia_function_name` documents, before `[wrap.rename]` and the screen.
-function _curated_function_name(raw::String, mangled::AbstractString)::String
+#
+# `keep_underscores`: the spelling `_function_name_plan` gives a function whose
+# underscores tell it from a sibling (`_kept_spelling`). `parts` is its class
+# and member when `raw` is the generator's `"<class>_<member>"`: each is
+# spelled on its own and joined with one `_`, since the join is no underscore
+# of the C++ name.
+function _curated_function_name(raw::String, mangled::AbstractString;
+                                keep_underscores::Bool = false,
+                                parts::Union{Nothing,Tuple{String,String}} = nothing)::String
+    keep_underscores && return _curated_keeping_underscores(raw, mangled, parts)
+    n = _respelled_punctuation(raw, mangled)
+    n = replace(n, r"_+" => "_")         # collapse consecutive underscores
+    n = replace(n, r"^replibuild_shim_" => "")   # macro shim prefix
+    was_all_underscore = !isempty(n) && all(==('_'), n)
+    n = String(rstrip(n, '_'))
+    return _finished_function_name(n, raw, mangled, was_all_underscore)
+end
+
+function _curated_keeping_underscores(raw::String, mangled::AbstractString,
+                                      parts::Union{Nothing,Tuple{String,String}})::String
+    n = parts === nothing ? _kept_spelling(raw, mangled) :
+        _kept_spelling(parts[1], mangled) * "_" * _kept_spelling(parts[2], mangled)
+    n = replace(n, r"^replibuild_shim_" => "")
+    # Nothing but underscores cannot name a Julia function: the curated name,
+    # `c__`, which the sibling gets too, and the dedup refuses the pair.
+    (isempty(n) || all(==('_'), n)) && return _curated_function_name(raw, mangled)
+    return _finished_function_name(n, raw, mangled, false)
+end
+
+"""
+    _kept_spelling(s, mangled) -> String
+
+`s` spelled as the curated pass spells it, except that every underscore of `s`
+itself stays where it is (`flush_`, `_thread_id`, `a__b`). The underscores the
+punctuation becomes (`::`, `<`, `>`, `,`, a space) collapse to one among
+themselves and are dropped at the end, as the curated pass does with all of
+them: `ns::_Tag` is `ns__Tag`, `log_<int>` is `log__int`, `base_sink<std::mutex>`
+is `base_sink_std_mutex`.
+"""
+function _kept_spelling(s::AbstractString, mangled::AbstractString)::String
+    pieces = split(String(s), '_')
+    out = String[]
+    for (i, p) in enumerate(pieces)
+        q = replace(_respelled_punctuation(String(p), mangled), r"_+" => "_")
+        i == length(pieces) && (q = rstrip(q, '_'))
+        push!(out, String(q))
+    end
+    return join(out, "_")
+end
+
+# The curated replace-list and the catch-all, in their frozen order.
+function _respelled_punctuation(raw::String, mangled::AbstractString)::String
     n = raw
     # A destructor. The deleting variant (Itanium D0) is `delete_`: it runs
     # `~X()` AND the class's `operator delete`, so a caller who frees the
@@ -307,11 +389,12 @@ function _curated_function_name(raw::String, mangled::AbstractString)::String
     n = replace(n, "%"  => "mod")
     n = replace(n, "^"  => "xor")
     n = replace(n, "|"  => "or")
-    n = map(c -> Base.is_id_char(c) ? c : '_', n)
-    n = replace(n, r"_+" => "_")         # collapse consecutive underscores
-    n = replace(n, r"^replibuild_shim_" => "")   # macro shim prefix
-    was_all_underscore = !isempty(n) && all(==('_'), n)
-    n = String(rstrip(n, '_'))
+    return map(c -> Base.is_id_char(c) ? c : '_', n)
+end
+
+# The fallbacks: never empty, a valid first character, no reserved word.
+function _finished_function_name(n::String, raw::String, mangled::AbstractString,
+                                 was_all_underscore::Bool)::String
     if isempty(n)
         fallback = (isempty(mangled) || mangled == raw) ? "" :
                    _julia_function_name(mangled; rename = false)
@@ -536,15 +619,148 @@ function with_renames(f, table::AbstractDict)
     end
 end
 
+# ── Names two C++ names would share (2026-12-12) ────────────────────────────
+
+"""
+    _NamePlan
+
+What one generator run knows about its functions' names before it names any:
+`keep`, the symbols whose Julia name keeps the underscores of their C++
+spelling (`_function_name_plan`); `identity`, each symbol's C++ name
+(`Class::member`, or the free function's name), which overloads, `const`
+twins, destructor variants and default-argument entry points share and two
+different functions do not; and `bound`, filled while the run names them, the
+names the derivation gave each symbol that no `[wrap.rename]` chose.
+`_dedup_method_chunks` reads the last two.
+"""
+struct _NamePlan
+    keep::Set{String}
+    identity::Dict{String,String}
+    parts::Dict{String,Tuple{String,String}}
+    bound::Dict{String,Set{String}}
+    legacy::Dict{String,Tuple{String,String}}
+end
+
+# The plan of the generator run in progress (`with_function_names`).
+const _NAME_PLAN = Ref{Union{Nothing,_NamePlan}}(nothing)
+
+_keeps_own_underscores(mangled::AbstractString) =
+    (p = _NAME_PLAN[]; p !== nothing && !isempty(mangled) && String(mangled) in p.keep)
+
+# Symbol => (its name, the name it shared before its own underscores were
+# kept), filled by the derivation. Not for the build's internal `_rb_` names,
+# which no consumer calls.
+function _note_legacy_name!(mangled::AbstractString, name::String, old::String)
+    p = _NAME_PLAN[]
+    (p === nothing || isempty(mangled) || old == name || startswith(old, "_rb_")) && return nothing
+    p.legacy[String(mangled)] = (name, old)
+    return nothing
+end
+
+# A member's class and own name, when `raw` is the generator's
+# `"<class>_<member>"` spelling of the symbol's function.
+function _member_parts(raw::AbstractString, mangled::AbstractString)::Union{Nothing,Tuple{String,String}}
+    p = _NAME_PLAN[]
+    p === nothing && return nothing
+    cn = get(p.parts, String(mangled), nothing)
+    (cn === nothing || raw != "$(cn[1])_$(cn[2])") && return nothing
+    return cn
+end
+
+function _note_derived_name!(mangled::AbstractString, name::String)
+    p = _NAME_PLAN[]
+    (p === nothing || isempty(mangled)) && return nothing
+    push!(get!(() -> Set{String}(), p.bound, String(mangled)), name)
+    return nothing
+end
+
+# The spelling a generator hands the derivation for `f`, its C++ name (a
+# macro's shim is the macro's), and its class and member when it has a class.
+function _function_raw_spelling(f)
+    n = String(get(f, "name", ""))
+    c = String(get(f, "class", ""))
+    member = get(f, "is_method", false) == true && !isempty(c)
+    return (member ? "$(c)_$(n)" : n,
+            member ? "$(c)::$(n)" : replace(n, r"^replibuild_shim_" => ""),
+            member ? (c, n) : nothing)
+end
+
+"""
+    _function_name_plan(functions) -> _NamePlan
+
+Which of `functions` keep their own underscores in their Julia name. The
+curated pass collapses a run of underscores and strips trailing ones, so C++
+names that differ only there have one curated name: spdlog's `logger::flush()`
+and its protected helper `logger::flush_()`, or `os::thread_id()` and
+`os::_thread_id()`. The dedup then kept whichever came last in nm's collation,
+which for a trailing `_` is always the helper, and the public name called it.
+
+Functions are grouped by curated name. In a group where keeping the
+underscores (`_curated_function_name`'s `keep_underscores`) tells them apart,
+a function whose spelling with underscores kept IS the curated name keeps it
+(`flush`, `thread_id`), and every other takes its spelling with underscores
+kept (`flush_`, `_thread_id`): one name per C++ spelling, the same on every
+wrap, and the curated one where the C++ spelling is it. With `f_` and `f__`
+and no `f`, neither is `f`. A group the underscores do not tell apart (one
+C++ name and its overloads, or two names that differ in punctuation) is
+named as before, and a function with no such sibling keeps its name byte for
+byte.
+"""
+function _function_name_plan(functions)::_NamePlan
+    groups = Dict{String,Vector{Tuple{String,String}}}()   # curated => (symbol, kept)
+    identity = Dict{String,String}()
+    parts = Dict{String,Tuple{String,String}}()
+    for f in functions
+        f isa AbstractDict || continue
+        mangled = String(get(f, "mangled", get(f, "name", "")))
+        isempty(mangled) && continue
+        (raw, id, cn) = _function_raw_spelling(f)
+        identity[mangled] = id
+        cn === nothing || (parts[mangled] = cn)
+        op = _operator_spelling(raw, mangled)
+        base = op === nothing ? raw : op[1]
+        cur = _curated_function_name(base, mangled)
+        kept = op === nothing ? _curated_function_name(raw, mangled; keep_underscores = true, parts = cn) : cur
+        push!(get!(() -> Tuple{String,String}[], groups, cur), (mangled, kept))
+    end
+    keep = Set{String}()
+    for (cur, members) in groups
+        length(unique(last.(members))) > 1 || continue
+        for (m, kept) in members
+            kept == cur || push!(keep, m)
+        end
+    end
+    return _NamePlan(keep, identity, parts, Dict{String,Set{String}}(),
+                     Dict{String,Tuple{String,String}}())
+end
+
+"""
+    with_function_names(f, functions)
+
+Run `f` (a generator) with `_function_name_plan(functions)` as the plan every
+name it derives reads. Both generators' entry points run their body inside it.
+"""
+function with_function_names(f, functions)
+    prev = _NAME_PLAN[]
+    _NAME_PLAN[] = _function_name_plan(functions === nothing ? Any[] : functions)
+    try
+        return f()
+    finally
+        _NAME_PLAN[] = prev
+    end
+end
+
 # The chosen name, or `nothing` when no key names this symbol: the caller then
 # records the name it binds (`rt.derived`), which the name screen may still move.
 function _apply_rename!(rt::_RenameTable, derived::String, mangled::AbstractString;
-                        legacy::Union{Nothing,String} = nothing)::Union{Nothing,String}
+                        legacy::Union{Nothing,String} = nothing,
+                        shared::Union{Nothing,String} = nothing)::Union{Nothing,String}
     symbol = isempty(mangled) ? derived : String(mangled)
     chosen = Dict{String,Vector{String}}()      # Julia name => keys that chose it
     for (key, re, value) in rt.entries
         (occursin(re, derived) || (!isempty(mangled) && occursin(re, mangled)) ||
-         (legacy !== nothing && occursin(re, legacy))) || continue
+         (legacy !== nothing && occursin(re, legacy)) ||
+         (shared !== nothing && occursin(re, shared))) || continue
         rt.hit[key] += 1
         push!(get!(() -> String[], chosen, value), key)
     end
@@ -3424,7 +3640,11 @@ generator's own bookkeeping — the same discipline as `_tier1_emit_slices!` and
 `_assert_cstring_policy`, and for the same reason: a table built from intent
 agrees with the bug when intent and emission disagree.
 """
-function _dispatch_facts(func_chunks)
+function _dispatch_facts(func_chunks; forwards = Pair{String,String}[])
+    # An earlier name `_underscore_legacy_aliases` bound forwards to the new
+    # name, whose chunk comes just before: it takes that tier and kernel, at
+    # the place the method it replaced had.
+    forwards_to = Dict{String,String}(forwards)
     tier = Dict{String,Symbol}()
     kernels = Dict{String,String}()
     unclassified = String[]
@@ -3436,8 +3656,15 @@ function _dispatch_facts(func_chunks)
         b = String(take!(body))
         # A Tier-1 wrapper delegates to its kernel; the kernel itself carries
         # the llvmcall. Either shape means Tier 1 for the function in hand.
-        k = match(r"\b(_TIER1_\w+)\(", b)
-        t = if k !== nothing || occursin("Base.llvmcall(", b)
+        km = match(r"\b(_TIER1_\w+)\(", b)
+        k = km === nothing ? nothing : String(km.captures[1])
+        fwd = get(forwards_to, current, nothing)
+        if fwd !== nothing && occursin("return $(fwd)(", b) && haskey(tier, fwd)
+            k = get(kernels, fwd, nothing)
+        end
+        t = if fwd !== nothing && occursin("return $(fwd)(", b) && haskey(tier, fwd)
+            tier[fwd]
+        elseif k !== nothing || occursin("Base.llvmcall(", b)
             :tier1
         # THREE Tier-2 spellings, because AOT has TWO emission shapes and they
         # are not variants of each other:
@@ -3496,12 +3723,12 @@ function _dispatch_facts(func_chunks)
             prior = get(tier, current, nothing)
             if prior === nothing
                 tier[current] = t
-                t === :tier1 && k !== nothing && (kernels[current] = String(k.captures[1]))
+                t === :tier1 && k !== nothing && (kernels[current] = k)
             elseif prior !== t
                 tier[current] = :mixed
                 delete!(kernels, current)   # no single kernel can answer for it
             elseif t === :tier1 && k !== nothing && !haskey(kernels, current)
-                kernels[current] = String(k.captures[1])
+                kernels[current] = k
             end
         end
         current = ""
@@ -4583,6 +4810,19 @@ a C string and so brings `_ptr`). The siblings of a dropped function go with
 it: `f_ptr` beside an `f` that calls another C++ function would be worse than
 neither.
 
+**Two different C++ names are never a pick** (2026-12-12). Where the chunks
+defining one signature come from functions the derivation itself named alike
+(no `[wrap.rename]` chose the name) and their C++ names differ (`_NamePlan`'s
+`identity`: `ns::f` against a global `ns_f`, `C::get<bool>` against
+`C::get_bool`, `end` against `end_`), the name is the function's whose own
+C++ spelling it is, the one with the fewest runs of punctuation in its
+qualified name (`_punctuation_runs`: the global `ns_f`, the member
+`get_bool`); the others are dropped and a `wrap:` line names them. Where the
+fewest is shared, every one is dropped: a Julia caller of that name could
+mean either. Overloads of one C++ name, its `const`
+twin, its destructor variants and its default-argument entry points share an
+identity and are deduplicated as before.
+
 **Two functions that read their arguments as different C++ types are never
 one method** (`distinct(lost, kept)`, by mangled symbol; the default answers
 `false`, which is the dedup as it was). A position spelled `::Any` takes
@@ -4593,10 +4833,23 @@ for `Value(const Object&)`, and a `std::map` was read as a `std::vector`
 that claimed it goes too, with every chunk it took a signature from, and one
 `wrap:` line names them (`describe` gives each symbol's spelling there). A
 trap stub is not asked: it calls nothing.
+
+**Which rule runs first** (2026-12-12). `_refuse_shared_names!` decides
+between DIFFERENT C++ names before anything else, and the chunks it leaves
+out claim nothing and collide with nothing (`keep[i] || continue` in the
+walk below). Only then is `distinct` asked, and only of the chunks left: a
+function the name rule left out cannot turn the function that kept the
+name into a refusal stub, and a signature the name rule refused whole has
+no claim left, so it gets no second stub. A forwarder of an earlier name
+(`_underscore_legacy_aliases`, "The earlier name of …") carries no
+`Mangled symbol` line, so `_chunk_mangled_symbol` reads it as no function
+and `distinct` is never true for it: it forwards to one function, and is
+written only where its signature is free.
 """
 function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false, describe = identity)
     seen = Set{String}()
     keep = trues(length(chunks))
+    _refuse_shared_names!(keep, chunks)
     # Which chunk claimed each signature, so a drop can name what shadowed it.
     claimed_by = Dict{String,String}()
     claimed_at = Dict{String,Int}()
@@ -4613,6 +4866,7 @@ function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false
     order = vcat([i for i in length(chunks):-1:1 if !_is_trap_chunk(chunks[i])],
                  [i for i in length(chunks):-1:1 if _is_trap_chunk(chunks[i])])
     for i in order
+        keep[i] || continue
         ks = _method_sig_keys(chunks[i])
         isempty(ks) && continue
         taken = [k for k in ks if k in seen]
@@ -4752,6 +5006,235 @@ function _aggregate_return_spelling(c_type::AbstractString)::Bool
     outer = _outside_template_args(c_type)
     return !occursin('*', outer) && !occursin("void", outer)
 end
+
+# How much punctuation a qualified C++ name (no parameter list) took to become
+# a Julia name: its maximal runs of characters that are not an identifier's
+# (`::`, `<`, `>`, `,`, a space, `*`, `&`). `ns_f` 0, `ns::f` 1, `C::get_bool`
+# 1, `C::get<bool>` 3. Depends on the name alone, so on no order.
+_punctuation_runs(id::AbstractString) = count(_ -> true, eachmatch(r"[^A-Za-z0-9_]+", id))
+
+# `_dedup_method_chunks`' first step, for a signature two different C++ names
+# were derived to: the function whose own C++ spelling the Julia name is keeps
+# it, and the others are marked out of `keep`; when no one function is that,
+# all are. The principle of `_function_name_plan`'s underscore rule (the
+# function the shared name spells keeps it), measured on the whole qualified
+# name: `ns_f` beside `ns::f`, `C::get_bool` beside `C::get<bool>`.
+function _refuse_shared_names!(keep::BitVector, chunks::Vector{String})
+    plan = _NAME_PLAN[]
+    plan === nothing && return keep
+    by_key = Dict{String,Vector{Int}}()
+    for i in eachindex(chunks)
+        for k in unique(_method_sig_keys(chunks[i]))
+            push!(get!(() -> Int[], by_key, k), i)
+        end
+    end
+    refused = Tuple{String,Vector{Tuple{String,String}}}[]   # (signature, [(symbol, C++ name)])
+    kept_by = Tuple{String,String,Vector{Tuple{String,String}}}[]   # (signature, owner, [left out])
+    for k in sort!(collect(keys(by_key)))
+        idx = by_key[k]
+        length(idx) >= 2 || continue
+        name = String(first(split(k, '('; limit = 2)))
+        members = Tuple{Int,String,String}[]
+        for i in idx
+            sym = _chunk_mangled_symbol(chunks[i])
+            id = get(plan.identity, sym, nothing)
+            (id === nothing || !(name in get(plan.bound, sym, ()))) && continue
+            push!(members, (i, sym, id))
+        end
+        ids = unique(m[3] for m in members)
+        length(ids) >= 2 || continue
+        # The name is the function's whose own C++ spelling it is: the one whose
+        # name took the least punctuation to become it (`_punctuation_runs`),
+        # where exactly one has the least. A tie is refused whole.
+        runs = Dict(id => _punctuation_runs(id) for id in ids)
+        least = minimum(values(runs))
+        owners = [id for id in ids if runs[id] == least]
+        if length(owners) == 1
+            owner = only(owners)
+            for (i, _, id) in members
+                id == owner || (keep[i] = false)
+            end
+            push!(kept_by, (k, owner, sort!(unique([(m[2], m[3]) for m in members if m[3] != owner]))))
+            continue
+        end
+        for (i, _, _) in members
+            keep[i] = false
+        end
+        push!(refused, (k, sort!(unique([(m[2], m[3]) for m in members]))))
+    end
+    if !isempty(kept_by)
+        io = IOBuffer()
+        print(io, "wrap: $(length(kept_by)) Julia signature(s) kept by the C++ function whose own spelling ",
+                  "the name is; the other functions named to them are left out ([wrap.rename] on a ",
+                  "mangled symbol gives one a name of its own):")
+        for (sig, owner, ms) in kept_by
+            print(io, "\n    ", sig, " is `", owner, "`")
+            for (sym, id) in ms
+                print(io, "\n      left out: ", id, "  ", sym)
+            end
+        end
+        @info String(take!(io))
+    end
+    if !isempty(refused)
+        io = IOBuffer()
+        print(io, "wrap: $(length(refused)) Julia signature(s) bound by none of the C++ functions ",
+                  "named to them — different C++ names came out as one Julia name, and a caller ",
+                  "could mean either; give one a name with [wrap.rename]:")
+        for (sig, ms) in refused
+            print(io, "\n    ", sig)
+            for (sym, id) in ms
+                print(io, "\n      ", id, "  ", sym)
+            end
+        end
+        @info String(take!(io))
+    end
+    return keep
+end
+
+"""
+    _underscore_legacy_aliases(chunks) -> (chunks, names, pairs)
+
+`chunks` with, after each chunk of a function `_function_name_plan` gave its
+own underscores (`flush_`), one forwarding method per Julia function the chunk
+defines under the name the function had before (`flush(this) = flush_(this)`,
+and `f_ptr` for `f__ptr`), so code written against the old name keeps working
+where it was not ambiguous. A forwarder calls the function by its new name, so
+it needs no thunk, kernel or slice of its own. It is left out where:
+
+- anything in `chunks` already defines its dispatch signature: a function whose
+  own spelling is the old name (spdlog's `flush()`: the old name is its), or
+  any other binding;
+- a forwarder of a different C++ function defines that signature too: both are
+  left out and a `wrap:` line names them, never a pick between the two.
+
+A chunk is forwarded whole or not at all, as the dedup keeps or drops a chunk
+whole. `names` are the old names bound, to export; `pairs` are `old => new`,
+for the dispatch table (`_dispatch_facts`' `forwards`). Not for an internal `_rb_`
+name or one `[wrap.rename]` chose: `_note_legacy_name!` records neither.
+"""
+function _underscore_legacy_aliases(chunks::Vector{String})
+    plan = _NAME_PLAN[]
+    (plan === nothing || isempty(plan.legacy)) && return (chunks, String[], Pair{String,String}[])
+    taken = Set{String}(k for c in chunks for k in _method_sig_keys(c))
+    # chunk index => (forwarder text, its keys, C++ name, old => new)
+    cands = Dict{Int,Tuple{String,Vector{String},String,Pair{String,String}}}()
+    for (i, c) in enumerate(chunks)
+        sym = _chunk_mangled_symbol(c)
+        haskey(plan.legacy, sym) || continue
+        (new, old) = plan.legacy[sym]
+        fw = _legacy_forwarders(c, new, old)
+        fw === nothing && continue
+        ks = _method_sig_keys(fw)
+        (isempty(ks) || any(k -> k in taken, ks)) && continue
+        cands[i] = (fw, ks, get(plan.identity, sym, sym), old => new)
+    end
+    isempty(cands) && return (chunks, String[], Pair{String,String}[])
+    # A signature two different C++ functions' forwarders define is neither's.
+    ids = Dict{String,Set{String}}()
+    for (_, (_, ks, id, _)) in cands, k in ks
+        push!(get!(() -> Set{String}(), ids, k), id)
+    end
+    shared = sort!([k for (k, s) in ids if length(s) > 1])
+    if !isempty(shared)
+        io = IOBuffer()
+        print(io, "wrap: $(length(shared)) earlier name(s) bound by none of the functions that had them — ",
+                  "two C++ functions would take the same old name and signature; call them by their own names:")
+        for k in shared
+            print(io, "\n    ", k, " — ", join(sort!(collect(ids[k])), ", "))
+        end
+        @info String(take!(io))
+        filter!(((_, v),) -> !any(k -> k in shared, v[2]), cands)
+    end
+    out = String[]
+    names = String[]
+    pairs = Pair{String,String}[]
+    seen = Set{String}()
+    for (i, c) in enumerate(chunks)
+        push!(out, c)
+        haskey(cands, i) || continue
+        (fw, ks, _, pair) = cands[i]
+        # Overloads of one C++ function the dedup merges: one forwarder does
+        # for them all, since it calls the new name, which dispatches.
+        any(k -> k in seen, ks) && continue
+        union!(seen, ks)
+        push!(out, fw)
+        for (d, _, _) in _defined_bindings(fw)
+            d in names || push!(names, d)
+        end
+        pair in pairs || push!(pairs, pair)
+    end
+    return (out, names, pairs)
+end
+
+# The forwarding methods for one chunk, or `nothing` when a definition of it
+# cannot be read well enough to forward (then none is written).
+function _legacy_forwarders(chunk::AbstractString, new::String, old::String)::Union{Nothing,String}
+    io = IOBuffer()
+    documented = occursin("\"\"\"", chunk)
+    done = Set{String}()
+    for line in eachsplit(String(chunk), '\n')
+        m = match(r"^function\s+([A-Za-z_][A-Za-z0-9_!]*)\(", line)
+        m === nothing && continue
+        d = String(m.captures[1])
+        o = d == new ? old :
+            startswith(d, new * "_") ? old * d[ncodeunits(new)+1:end] : nothing
+        o === nothing && continue
+        args = _paren_contents(line, ncodeunits(m.match))
+        args === nothing && return nothing
+        (pos, kw) = let parts = split(args, ';'; limit = 2)
+            (strip(parts[1]), length(parts) == 2 ? strip(parts[2]) : "")
+        end
+        call = String[]
+        if !isempty(pos)
+            for a in _split_toplevel_commas(pos)
+                nm = strip(first(split(first(split(a, '='; limit = 2)), "::"; limit = 2)))
+                splat = endswith(nm, "...")
+                nm = splat ? nm[1:end-3] : nm
+                Base.isidentifier(nm) || return nothing
+                push!(call, splat ? "$(nm)..." : nm)
+            end
+        end
+        kwcall = String[]
+        if !isempty(kw)
+            for a in _split_toplevel_commas(kw)
+                nm = strip(first(split(first(split(a, '='; limit = 2)), "::"; limit = 2)))
+                Base.isidentifier(nm) || return nothing
+                push!(kwcall, "$(nm) = $(nm)")
+            end
+        end
+        sig = "$o($args)"
+        sig in done && continue
+        push!(done, sig)
+        if documented
+            print(io, "\"\"\"\n    ", sig, "\n\nThe earlier name of `", d,
+                  "`, kept so that code written against it still runs.\n\"\"\"\n")
+        end
+        print(io, "function ", sig, "\n    return ", d, "(", join(call, ", "),
+              isempty(kwcall) ? "" : "; " * join(kwcall, ", "), ")\nend\n\n")
+    end
+    s = String(take!(io))
+    return isempty(s) ? nothing : s
+end
+
+# The text between the `(` that ends at byte `start` of `line` and its
+# matching `)`, or `nothing`.
+function _paren_contents(line::AbstractString, start::Int)::Union{Nothing,String}
+    depth = 1
+    i = nextind(line, start)
+    first_i = i
+    while i <= ncodeunits(line)
+        c = line[i]
+        if c in ('(', '{', '[')
+            depth += 1
+        elseif c in (')', '}', ']')
+            depth -= 1
+            depth == 0 && return String(SubString(line, first_i, prevind(line, i)))
+        end
+        i = nextind(line, i)
+    end
+    return nothing
+end
+
 
 """
     _x87_crossings(func) -> Vector{String}

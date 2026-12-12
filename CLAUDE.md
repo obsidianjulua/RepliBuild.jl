@@ -1917,6 +1917,11 @@ the test named when you touch the area.
   `void*` anything; two receivers are never compared. A collapse whose
   functions read the same types (`f(T*)` beside `f(const T&)`, `int` beside
   `long` on LLP64) and one beside a trap stub are the dedup's as before.
+  **The shared-name rule runs first** (`_refuse_shared_names!`, between
+  DIFFERENT C++ names): a chunk it leaves out claims and collides with
+  nothing, so `distinct` is asked only of what is left, and never stubs a
+  keeper for a function that rule left out or a signature it refused. An
+  earlier-name forwarder has no `Mangled symbol` line and is never a party.
 - **Of a `const` member and its twin that is not `const`, the wrapper calls
   the twin** (2026-12-07, `_const_shadowed`; John: "Yes, fix it"). Both are
   one Julia signature (`T& at(int)`, `const T& at(int) const`), and the dedup
@@ -2326,6 +2331,35 @@ the test named when you touch the area.
   with `rename = false`). `_check_renames` then refuses an unmatched key and
   a chosen name another function derives or the wrapper binds otherwise. The
   old name is bound nowhere. (`test_function_name_derivation.jl`.)
+- **Two C++ names never share a Julia name because the curated pass dropped
+  underscores** (2026-12-12, `_function_name_plan`). The pass collapses `__`
+  and strips a trailing `_`, so spdlog's `logger::flush()` and its helper
+  `flush_()` were one name and the dedup kept the helper. Each generator
+  entry point runs inside `with_function_names`: functions are grouped by
+  curated name, and where keeping each C++ spelling's own underscores
+  (`_kept_spelling`, class and member spelled apart) tells a group apart, the
+  one it spells exactly keeps the name and the others take the kept spelling
+  (`logger_flush_`, `os__thread_id`). A function with no such sibling is
+  named byte for byte as before. A `[wrap.rename]` key on the old shared
+  name still matches both. **What still comes out as one name and one
+  signature from two C++ names is the one whose own spelling the name is**
+  (`_refuse_shared_names!`, the same principle measured on the whole
+  qualified name): the fewest runs of punctuation (`_punctuation_runs`)
+  keeps it, the global `ns_f` beside `ns::f`, the member `get_bool` beside
+  `get<bool>` (simdjson's accessors); the others are left out and named in a
+  `wrap:` line. A tie (`a::b_c`, `a_b::c`; `end`, `end_`) is bound by
+  neither. Names only, never order; not a name `[wrap.rename]` chose; a
+  forwarder (below) is never a keeper. **The old shared name keeps working
+  where it was unambiguous** (`_underscore_legacy_aliases`, run just before the dedup):
+  each renamed function gets a forwarder per Julia function its chunk defines
+  (`inflateInit(strm, v, n) = inflateInit_(strm, v, n)`, `f_ptr` for
+  `f__ptr`), left out where anything else defines that signature (the
+  keeper's `flush()`), and where two functions' forwarders would share one
+  (both left out, a `wrap:` line); not for `_rb_` names or a renamed one.
+  `_dispatch_facts`' `forwards` gives the old name its target's tier and
+  kernel. A new caller of the derivation passes the symbol, or the proxy's
+  `keep_underscores`, or it names the function the old way.
+  (`test_underscore_names.jl`, devtests `test_underscore_names_live.jl`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is

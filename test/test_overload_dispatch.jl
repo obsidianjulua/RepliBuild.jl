@@ -174,6 +174,88 @@ _od_static() = _od_func("match", "_ZN2od2RE5matchERKNSt7__cxx1112basic_stringIcS
         @test _OD_W._dedup_method_chunks([a, other]; distinct) == [a, other]
     end
 
+    @testset "where the shared-name rule meets this one" begin
+        # Two different C++ names come out as one Julia name and signature
+        # (`od::size_of` and a global `od_size_of`, both `od_size_of(::Any)`):
+        # `_refuse_shared_names!` gives the name to the global, whose own
+        # spelling it is, and runs first. The member it left out reads a
+        # vector where the keeper reads a map, and must not turn the keeper
+        # into a refusal stub. Where the keeper has an overload of its own
+        # that reads a third type, the two are refused, and only they are named.
+        dir = mktempdir()
+        write(joinpath(dir, "replibuild.toml"), """
+        [project]
+        name = "bothrules"
+        root = "$(escape_string(dir))"
+        [wrap]
+        language = "cpp"
+        [types]
+        strictness = "warn"
+        allow_unknown_structs = true
+        [cache]
+        enabled = false
+        """)
+        cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+        libref = abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
+        VEC = "vector<od::Node, std::allocator<od::Node> >"
+        MAP = "map<int, od::Node, std::less<int>, std::allocator<std::pair<const int, od::Node> > >"
+        SET = "set<int, std::less<int>, std::allocator<int> >"
+        member(name, m, dem, c) = _od_func(name, m, dem, [("a", "const $c&", "Ref{$c}")]; class = "od", static = true)
+        glob(name, m, dem, c) = _od_func(name, m, dem, [("a", "const $c&", "Ref{$c}")]; class = "", method = false)
+        functions = Any[
+            member("size_of", "_ZN2od7size_ofERKSt6vectorINS_4NodeESaIS1_EE",
+                   "od::size_of(std::vector<od::Node, std::allocator<od::Node> > const&)", VEC),
+            glob("od_size_of", "_Z10od_size_ofRKSt3mapIiN2od4NodeESt4lessIiESaISt4pairIKiS1_EEE",
+                 "od_size_of(std::map<int, od::Node, std::less<int>, std::allocator<std::pair<int const, od::Node> > > const&)", MAP),
+            member("count_of", "_ZN2od8count_ofERKSt6vectorINS_4NodeESaIS1_EE",
+                   "od::count_of(std::vector<od::Node, std::allocator<od::Node> > const&)", VEC),
+            glob("od_count_of", "_Z11od_count_ofRKSt3mapIiN2od4NodeESt4lessIiESaISt4pairIKiS1_EEE",
+                 "od_count_of(std::map<int, od::Node, std::less<int>, std::allocator<std::pair<int const, od::Node> > > const&)", MAP),
+            glob("od_count_of", "_Z11od_count_ofRKSt3setIiSt4lessIiESaIiEE",
+                 "od_count_of(std::set<int, std::less<int>, std::allocator<int> > const&)", SET),
+        ]
+        meta = Dict{String,Any}("functions" => functions, "globals" => Dict{String,Any}(),
+                                "struct_definitions" => Dict{String,Any}(), "record_abi" => Dict{String,Any}())
+        code = redirect_stdout(devnull) do
+            _OD_W.generate_introspective_module_cpp(cfg, libref, meta, "BothRules", _OD_W.create_type_registry(cfg), true)[1]
+        end
+        @test !any(a -> a isa Expr && a.head in (:incomplete, :error), Meta.parseall(code).args)
+        body(name) = (m = match(Regex("\\nfunction " * name * "\\([^\\n]*\\n(.*?)\\nend\\n", "s"), code);
+                      m === nothing ? "no function $name" : String(m.captures[1]))
+        heads(name) = [String(m.captures[1]) for m in eachmatch(Regex("\\nfunction " * name * "\\(([^\\n]*)\\)\\n"), code)]
+        # the keeper is bound, and calls its own function: no stub for what the name rule left out
+        @test length(heads("od_size_of")) == 1
+        @test occursin("_Z10od_size_ofRKSt3map", body("od_size_of"))
+        @test !occursin("Safety Trap", body("od_size_of"))
+        @test !occursin("_ZN2od7size_ofERKSt6vector", code)
+        # the keeper's own overload reading another type: both refused, the member not named
+        @test length(heads("od_count_of")) == 1
+        b = body("od_count_of")
+        @test occursin("FFI Safety Trap: cannot call 'od_count_of'", b)
+        @test occursin("od_count_of(std::map<int", b) && occursin("od_count_of(std::set<int", b)
+        @test !occursin("od::count_of", b)
+        @test allunique(_OD_W._method_sig_keys(code))
+        @test _OD_W._assert_no_duplicate_methods(code, "BothRules") === nothing
+    end
+
+    @testset "a forwarder of an earlier name is no party to the refusal" begin
+        # `_underscore_legacy_aliases` writes "The earlier name of …" with no
+        # `Mangled symbol` line: it names no function, so `distinct`, however
+        # it answers, never refuses through it.
+        fn = "\"\"\"\n- Mangled symbol: `_ZN2ns2f_Ev`\n\"\"\"\nfunction ns_f_(a::Any)\n    1\nend\n"
+        fw = _OD_W._legacy_forwarders(fn, "ns_f_", "ns_f")
+        @test fw !== nothing && occursin("The earlier name of `ns_f_`", fw)
+        @test _OD_W._chunk_mangled_symbol(fw) == "<unknown symbol>"
+        other = "\"\"\"\n- Mangled symbol: `_ZN2ns1gEv`\n\"\"\"\nfunction ns_f(b::Any)\n    2\nend\n"
+        # the forwarder and the other function collide; the generator's question
+        # (`_crossing_identities` has no entry for an unknown symbol) is false there
+        ids = Dict("_ZN2ns1gEv" => [(false, "B")], "_ZN2ns2f_Ev" => [(false, "A")])
+        gen_distinct = (a, b) -> haskey(ids, a) && haskey(ids, b) && _OD_W._crossings_differ(ids[a], ids[b])
+        @test !gen_distinct("<unknown symbol>", "_ZN2ns1gEv") && !gen_distinct("_ZN2ns1gEv", "<unknown symbol>")
+        kept2 = _OD_W._dedup_method_chunks([fn, fw, other]; distinct = gen_distinct)
+        @test fn in kept2 && !any(_OD_W._is_trap_chunk, kept2)
+    end
+
     @testset "the wrapper" begin
         dir = mktempdir()
         write(joinpath(dir, "replibuild.toml"), """
