@@ -1504,6 +1504,15 @@ the test named when you touch the area.
   (`std::byte`), a toolchain one only where the exported surface names it, and
   such enums skip the member-set dedup. (`test_type_mapping.jl`, devtests
   `test_type_mapping_live.jl`.)
+- **A reference to a pointer is the address of a pointer** (2026-12-12):
+  `X*&`, `X* const&` (DWARF: `const X*&`) and `const X* const&` are
+  `Ref{Ptr{X}}`, on both call paths. The mapper strips the reference before
+  counting stars; GeneratorCpp's `_ccall_param_type` re-types older metadata's
+  `Ref{X}` from the C spelling (`_reference_to_pointer_type`) and spells each
+  level of a nested `Ref{Ptr{…}}` on its own, never sanitizing the inner
+  `Ptr{ns::X}` whole (`Ptr_ns_X` is bound nowhere, and the module did not
+  load). (`test_pointer_references.jl`, devtests
+  `test_pointer_references_live.jl`.)
 - **A constructor's marker can carry ABI tags** (2026-12-01):
   `C4B9nqe230104E…` is a libc++ constructor (`_LIBCPP_HIDE_FROM_ABI` tags
   every member libc++ keeps out of its ABI with its release). Find a marker

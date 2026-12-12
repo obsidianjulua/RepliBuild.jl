@@ -15311,6 +15311,15 @@ function cpp_to_julia_type(cpp_type::AbstractString,
     base_type = strip(base_type)
 
     if base_type in struct_names
+        # A reference is to what is in front of it, which may be a pointer:
+        # `X*&` and `X* const&` (DWARF: `const X*&`) are the address of an
+        # `X*`, `Ref{Ptr{X}}`. Counting only the stars at the end of the
+        # spelling typed them `Ref{X}`, one level short, so the callee read the
+        # object's bytes as a pointer (and wrote one into them).
+        if endswith(cpp_type, "&")
+            inner = strip(replace(cpp_type, r"&&?$" => ""))
+            return "Ref{$(cpp_to_julia_type(inner, struct_names, enum_names))}"
+        end
         # Count pointer levels: sqlite3** → 2, sqlite3* → 1
         ptr_suffix = match(r"(\*+)\s*$", cpp_type)
         if !isnothing(ptr_suffix)
