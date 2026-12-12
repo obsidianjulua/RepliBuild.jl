@@ -3028,11 +3028,50 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     _struct_key(t::AbstractString) = t in struct_types ? String(t) :
         get(sanitized_struct_key, _sanitize_cpp_type_name(String(t)), nothing)
 
+    # The struct_types key a base entry of class `key` names, or `nothing`.
+    # DWARF names a base by its bare name, which a type of this library can
+    # share with a base declared elsewhere (`mini::exception : std::exception`:
+    # the toolchain's `exception` has no entry, the library's has the key
+    # `exception`). A key that is the class itself, or whose scope is not the
+    # one the build read for the base (`scope`, metadata since 2026-12-11), is
+    # another C++ type: never taken for the base, and named in the wrap report
+    # (`foreign_bases`).
+    foreign_bases = Dict{String,Vector{String}}()   # class key -> base spellings
+    function _base_struct_key(base, key)
+        spelled = replace(String(get(base, "type", "")), r"^(class|struct)\s+" => "")
+        b = _struct_key(spelled)
+        b === nothing && return nothing
+        other = b == key
+        if !other
+            bs = get(base, "scope", nothing)
+            def = get(dwarf_structs, b, nothing)
+            if bs isa AbstractString && def isa AbstractDict
+                kscopes = get(def, "scopes", nothing)
+                ks = get(def, "scope", nothing)
+                other = kscopes isa AbstractVector && !isempty(kscopes) ? !(bs in kscopes) :
+                        ks isa AbstractString && ks != bs
+            end
+        end
+        if other
+            bs = get(base, "scope", nothing)
+            full = bs isa AbstractString && !isempty(bs) ? "$(bs)::$(spelled)" :
+                   "$(spelled), another type of that name"
+            v = get!(() -> String[], foreign_bases, String(key))
+            full in v || push!(v, full)
+            return nothing
+        end
+        return b
+    end
+    # A base whose spelling names a key that is another type: its members are
+    # not this class's, and its key is no dependency.
+    _base_names_other_type(base, key) =
+        _struct_key(replace(String(get(base, "type", "")), r"^(class|struct)\s+" => "")) !== nothing &&
+        _base_struct_key(base, key) === nothing
     function _base_keys(key)
         found = String[]
         for base in get(get(dwarf_structs, key, Dict{String,Any}()), "base_classes", Any[])
             base isa AbstractDict || continue
-            b = _struct_key(replace(String(get(base, "type", "")), r"^(class|struct)\s+" => ""))
+            b = _base_struct_key(base, key)
             b === nothing || push!(found, b)
         end
         return found
@@ -3051,7 +3090,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                 get(base, "virtual", false) == true && continue
                 off = get(base, "offset", 0)
                 (off isa Integer && Int(off) == 0) || continue
-                b = _struct_key(replace(String(get(base, "type", "")), r"^(class|struct)\s+" => ""))
+                # A base no key names, or whose key is another type of its
+                # name (`_base_struct_key`), gets no conversion.
+                b = _base_struct_key(base, cur)
                 b === nothing && continue
                 push!(out, _sanitize_cpp_type_name(b))
                 nxt = b
@@ -3751,6 +3792,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     get(base, "virtual", false) == true && continue   # never flattened
                     bt = replace(String(get(base, "type", "")), r"^(class|struct)\s+" => "")
                     isempty(bt) && continue
+                    _base_names_other_type(base, struct_name) && continue
                     cpp_dep = haskey(dwarf_structs, bt) ? bt :
                               get(julia_to_cpp_struct, _sanitize_cpp_type_name(bt), nothing)
                     (cpp_dep === nothing || cpp_dep == struct_name) || push!(deps, cpp_dep)
@@ -3841,6 +3883,9 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                     # Strip "class " or "struct " prefix if present
                     base_type = replace(base_type, r"^(class|struct)\s+" => "")
                     isempty(base_type) && continue
+                    # Named like a type of this module that is another type
+                    # (`_base_struct_key`): its members are not the base's.
+                    _base_names_other_type(base, s_name) && continue
 
                     # Virtual base: its offset is vtable-resident, not static —
                     # flattening it at a guessed offset would corrupt every
@@ -5360,6 +5405,12 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         append!(struct_chunks, managed_chunks)
     end
     let plain = get(heap_meta, "plain", Any[])
+        if !isempty(foreign_bases)
+            fb = ["$(k) (base $(join(foreign_bases[k], ", ")))" for k in sort!(collect(keys(foreign_bases)))]
+            println("  wrap: $(length(fb)) class(es) derive from a base named like another type of this module, ",
+                    "which is not that base: no conversion to it and none of its members: ",
+                    join(first(fb, 8), ", "), length(fb) > 8 ? ", …" : "")
+        end
         isempty(heap_owned) || println("  wrap: $(length(heap_owned)) class(es) made with C++ new by their Managed type ",
                                        "(`Managed<X>(args...)`): ", join(first(sort(heap_owned), 8), ", "),
                                        length(heap_owned) > 8 ? ", …" : "")

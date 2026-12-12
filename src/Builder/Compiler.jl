@@ -12060,6 +12060,16 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                                 if haskey(inh_info, "vbase_vtable_offset")
                                     base_entry["vbase_vtable_offset"] = inh_info["vbase_vtable_offset"]
                                 end
+                                # Where the base is declared, as its own entry
+                                # would state it (`_stated_scope`): `type` is the
+                                # bare name, which a type of this library can
+                                # share (`mini::exception : std::exception`, a
+                                # toolchain base no split renames), and the
+                                # generator then tells the two apart by scope.
+                                let bti = get(type_refs, base_type_ref, nothing)
+                                    sc = bti isa AbstractDict ? _stated_scope(bti, type_refs) : nothing
+                                    sc === nothing || (base_entry["scope"] = sc)
+                                end
                                 push!(base_classes, base_entry)
                             end
                         end
