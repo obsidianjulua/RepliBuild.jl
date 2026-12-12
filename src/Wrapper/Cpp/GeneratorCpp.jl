@@ -728,6 +728,10 @@ function _report_inline_constructors(plan; what::String = "constructor")
             startswith(reason, "its header does not compile on its own") ?
                 (reason = "its header does not compile on its own (a fragment, or one that needs another included first; " *
                           "each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
+            # A member no address of its stated type names (`Compiler._method_skip_reason`).
+            (startswith(reason, "no overload of ") && occursin(" can be named by its address", reason)) ?
+                (reason = "no overload of the stated parameters can be named by its address " *
+                          "(each member and why is in the metadata's inline_methods)") :
             occursin("does not compile", reason) &&
                 (reason = "does not compile in the unit (each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))")
             push!(get!(() -> String[], by_reason, reason), String(get(s, "class", "?")))
