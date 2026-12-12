@@ -1,0 +1,87 @@
+#!/usr/bin/env julia
+# test/test_overload_dispatch_live.jl — overloads of one name, built, wrapped
+# and called, each call checked against the function C++ calls (2026-12-11).
+#
+# A member function beside a static of one name taking a `std::string` where
+# the member takes its object (POCO's `RegularExpression::match`): the
+# string's spelling also took an untyped pointer, more specifically than the
+# member's `::Any` receiver, so an object made with `Libc.malloc` went to the
+# static and was read as a `std::string`, with no error.
+#
+# Negative check: in `Wrapper._receiver_overload_positions` return an empty
+# Dict and wrap again: "untyped_handle_reaches_the_member" fails (101 comes
+# back 200, the static's answer).
+
+using Test
+using RepliBuild
+
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
+haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
+
+const ODL_DIR = joinpath(@__DIR__, "overload_dispatch_test")
+
+if requires("overloads of one name, live", :libJLCS, :clangxx)
+@testset "overloads of one name, live" begin
+    toml_path = joinpath(ODL_DIR, "replibuild.toml")
+    write(toml_path, """
+    [project]
+    name = "od"
+    root = "$(escape_string(ODL_DIR))"
+
+    [compile]
+    flags = ["-std=c++17", "-fPIC", "-O1"]
+    include_dirs = ["$(escape_string(joinpath(ODL_DIR, "src")))"]
+    source_files = ["$(escape_string(joinpath(ODL_DIR, "src", "od.cpp")))"]
+
+    [link]
+    enable_lto = false
+    optimization_level = "1"
+
+    [binary]
+    type = "shared"
+
+    [wrap]
+    language = "cpp"
+
+    [types]
+    strictness = "warn"
+    allow_unknown_structs = true
+
+    [cache]
+    enabled = false
+    """)
+    RepliBuild.build(toml_path)
+    wrapper = RepliBuild.wrap(toml_path)
+    @test isfile(wrapper)
+
+    code = read(wrapper, String)
+    heads(name) = sort!([String(m.captures[1]) for m in eachmatch(Regex("^function " * name * "\\(([^\\n]*?)\\)(?:::[^\\n]*)?\$", "m"), code)])
+
+    @testset "the static's string takes no untyped pointer where the member's object goes" begin
+        h = heads("od_Matcher_match")
+        @test length(h) == 4
+        statics = filter(s -> !startswith(s, "this::"), h)
+        members = filter(s -> startswith(s, "this::Any, "), h)
+        @test length(statics) == 2 && length(members) == 2
+        # the first argument: a string, or a `CppString`, and no `Ptr{Cvoid}`
+        @test all(s -> startswith(s, "subject::Union{AbstractString, RepliBuild.STLWrappers.CppString}, "), statics)
+        # every other `std::string` position is what it was
+        @test all(s -> occursin("Ptr{Cvoid}", s), h)
+    end
+
+    @testset "called from Julia" begin
+        r = run_isolated(`$(joinpath(ODL_DIR, "probe_overload_dispatch.jl")) $wrapper`; timeout = 900)
+        v = probe_verdicts(r.output)
+        (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
+        cases = ["untyped_handle_reaches_the_member", "typed_pointer_reaches_the_member",
+                 "held_object_reaches_the_member", "julia_string_reaches_the_static"]
+        for c in cases
+            @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
+        end
+        @test count(k -> k != "PROBE_DONE", collect(keys(v))) == length(cases)
+    end
+end
+end # requires

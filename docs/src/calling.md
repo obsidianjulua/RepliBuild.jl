@@ -554,6 +554,11 @@ Where the static function takes a pointer to the class itself, or a `void*`,
 nothing tells its argument from an object. There is then one method, and
 `wrap` names the function that is not reachable.
 
+An untyped pointer (`Ptr{Cvoid}`, such as memory from `Libc.malloc` holding
+an object you constructed) at the object's position always goes to the member
+function. Where the static function takes a `std::string` there, it takes a
+`String` or a `CppString` at that position, and not a raw pointer.
+
 A function with default arguments has a shorter method for each argument you
 may leave out, with the values C++ would use:
 

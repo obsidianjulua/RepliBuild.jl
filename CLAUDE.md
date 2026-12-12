@@ -1650,9 +1650,25 @@ the test named when you touch the area.
     would have refused it.
   - **A new emitter that puts a second function in a chunk relies on that**:
     the siblings of a dropped function go with it.
+  - **Where a member's receiver is, a parameter takes no untyped pointer**
+    (2026-12-11, `_receiver_overload_positions`, `_untyped_pointer_dropped`).
+    The receiver is `::Any` and an object made with `Libc.malloc` is a
+    `Ptr{Cvoid}`; a parameter of a static of the same name and as many
+    arguments whose spelling also takes `Ptr{Cvoid}` (a `std::string`'s
+    `_STD_STRING_PARAM`, an array's or `std::function`'s strict spelling
+    with no typed pointer) is more specific, and Julia gave it the object:
+    POCO's `RegularExpression::match(re, s)` ran the static `match(subject,
+    pattern)` with the object read as a `std::string`. Such a position
+    drops `Ptr{Cvoid}`, in the prediction and the loop alike. Not by the
+    relaxed key: the two methods were never one signature, so no
+    disagreement pass saw them. **A spelling that admits `Ptr{Cvoid}` beside
+    a sibling's `::Any` position is a dispatch question, whether or not the
+    two collide.**
 
-  Reaches a package on a re-wrap. (`test_member_static.jl`, devtests
-  `test_member_static_live.jl` on `test/member_static_test`.)
+  Reaches a package on a re-wrap. (`test_member_static.jl`,
+  `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
+  `test/member_static_test`, `test_overload_dispatch_live.jl` on
+  `test/overload_dispatch_test`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
