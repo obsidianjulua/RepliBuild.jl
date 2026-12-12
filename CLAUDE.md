@@ -558,10 +558,11 @@ If you are asked to work on it:
   then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `StdStrings`, `CxxObjects`, `CxxFunctions`, `CxxArrays`,
-  `RustRuntime`. `RepliBuild.jl` includes each where its dependencies are
-  loaded (`CxxObjects` after `JITManager` and `OwnershipUnit`), so the order
-  there matters. A new runtime module goes in this folder; the change map
+  file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
+  `CxxFunctions`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
+  where its dependencies are loaded (`AlignedRecords` before `JITManager`,
+  which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
+  the order there matters. A new runtime module goes in this folder; the change map
   (`areas_of_path`) already has its rule. `JITManager` and `STLWrappers` are
   called at run time too and stay in their folders.
 - `Builder/OwnershipUnit.jl`, `Runtime/CxxObjects.jl` — C++ ownership. The first is

@@ -402,7 +402,7 @@ include("Runtime/OpenEnums.jl")
 # Storage and address checks for a record C aligns above 16 bytes, which no
 # storage Julia makes is (`@over_aligned`); wrappers name it, and so does a
 # Tier 2 call (`JITManager.pointer_arg`).
-include("AlignedRecords.jl")
+include("Runtime/AlignedRecords.jl")
 # A `std::string` returned by value, read into a `String`; wrappers name it.
 include("Runtime/StdStrings.jl")
 
