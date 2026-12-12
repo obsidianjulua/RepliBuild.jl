@@ -49,6 +49,9 @@ int Table::named_count() const { return (int)names_.size(); }
 Iter Table::begin() { return Iter{cells_.empty() ? nullptr : &cells_[0], 1}; }
 ConstIter Table::begin() const { return ConstIter{cells_.empty() ? nullptr : &cells_[0], 2}; }
 
+bool Table::flag(int key) const { return at(key).value != 0; }
+Bit Table::flag(int key) { at(key); return Bit{this, key}; }
+
 int Table::count() const { return (int)keys_.size(); }
 void Table::clear() { keys_.clear(); cells_.clear(); }
 

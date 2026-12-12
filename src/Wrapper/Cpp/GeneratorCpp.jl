@@ -1082,7 +1082,7 @@ function _twin_param(p::AbstractString)::String
 end
 
 """
-    _const_shadowed(functions, reads_value; emitted, callable, is_enum) -> Set{String}
+    _const_shadowed(functions, reads_value; emitted, callable, is_enum, structs, record_abi) -> Set{String}
 
 The mangled symbols of `const` member functions that are not emitted because
 their twin that is not `const` is: the same class, name, parameters and other
@@ -1108,17 +1108,26 @@ missing key aborted the process); and a pair returning two different records
 (toml++'s `iterator begin()` beside `const_iterator begin() const`), which the
 old rule kept on purpose and should not have.
 
-The `const` twin is kept where it is the one that gives Julia a value and the
-twin gives an address (`gives_value`): it returns by value, or
-`reads_value(c_type)` is true of its return (text read from a `const
-std::string&`, a vector from a `const std::vector<T>&`), while the twin returns
-a pointer or a reference the wrapper does not read (`float operator[](int)
-const` beside `float& operator[](int)`). Two values (two records, a record and
-its `const`) or two addresses are a pair: the twin is called. It is also kept
-where the twin is not emitted (`emitted(mangled)`), where the wrapper refuses
-the twin and not it (`callable(func)`: a record by value with no layout), and
-where the two have different Julia names, which is how a recipe keeps both: a
-`[wrap.rename]` key on the `const` twin's symbol.
+The `const` twin is kept where it gives Julia a value Julia has natively and
+the twin does not (`native`). Native: a scalar or an enum by value, and what
+`reads_value(c_type)` says the wrapper reads into a Julia value (text from a
+`std::string` by value or by `const&`, a vector from a `std::vector<T>` by
+value or by `const&`, a fixed array as a tuple). Not native: a record by value
+(an object either way), a pointer, a reference the wrapper does not read,
+`void`. A record is what `FunctionGen.by_value_crossing` of the return says
+against `structs` and `record_abi` (anything but `:direct` and `:enum`, a
+standard container included), never the spelling alone. So:
+  * a scalar beside a reference (`float operator[](int) const` beside
+    `float& operator[](int)`), or beside a record (a proxy: `bool
+    operator[](size_t) const` beside `reference operator[](size_t)`): the
+    `const` one, which gives Julia the value;
+  * a record beside a record (`const_iterator` / `iterator`, `const Node` /
+    `Node`), or beside a pointer or a reference, and two addresses: the twin,
+    as C++ calls it.
+It is also kept where the twin is not emitted (`emitted(mangled)`), where the
+wrapper refuses the twin and not it (`callable(func)`: a record by value with
+no layout), and where the two have different Julia names, which is how a
+recipe keeps both: a `[wrap.rename]` key on the `const` twin's symbol.
 
 A default-argument entry point stands for the member it calls
 (`default_arguments`: `of`, `omitted`), so one that calls a `const` member is
@@ -1127,7 +1136,8 @@ out. `_rvalue_shadowed` and `_array_const_shadowed` are the same rule for a
 `T&&` and for a vector the function writes.
 """
 function _const_shadowed(functions, reads_value; emitted = _ -> true, callable = _ -> true,
-                         is_enum = _ -> false)::Set{String}
+                         is_enum = _ -> false, structs = Dict{String,Any}(),
+                         record_abi = Dict{String,Any}())::Set{String}
     FG = JLCSIRGenerator.FunctionGen
     # What a row stands for: a member's own symbol, or for a default-argument
     # entry point the member it calls and how many arguments it leaves out.
@@ -1146,12 +1156,16 @@ function _const_shadowed(functions, reads_value; emitted = _ -> true, callable =
         r = get(f, "return_type", nothing)
         String(something(r isa AbstractDict ? get(r, "c_type", nothing) : nothing, "void"))
     end
-    # A value the wrapper hands Julia: a return by value, or one it reads
-    # through a reference. `void`, a pointer or another reference is an address.
-    gives_value(c) = begin
-        t = FG._strip_top_cv(String(c))
-        reads_value(c) ||
-            !(isempty(strip(t)) || strip(t) == "void" || occursin(r"[*&]", FG._outside_template_args(t)))
+    # A value Julia has natively: one the wrapper reads (text, a vector, a
+    # tuple), or a scalar or an enum by value. A record by value is an object,
+    # as the crossing verdict says (a container too, unless it is read);
+    # `void`, a pointer or a reference is an address.
+    native(c) = begin
+        reads_value(c) && return true
+        t = String(strip(FG._strip_top_cv(String(c))))
+        (isempty(t) || t == "void" || occursin(r"[*&]", FG._outside_template_args(t))) && return false
+        get_stl_container_size(t) > 0 && return false
+        FG.by_value_crossing(t, structs, record_abi; ret = true)[1] in (:direct, :enum)
     end
     # A parameter one row takes by value and the other by `const&` is one
     # parameter only for a class (`_twin_param`); the demangling cannot tell
@@ -1196,8 +1210,8 @@ function _const_shadowed(functions, reads_value; emitted = _ -> true, callable =
             emitted(String(get(g, "mangled", ""))) || continue
             jname(f) == jname(g) || continue
             alike_by_value(f, g) || continue
-            # The `const` one gives Julia a value where the twin gives its address.
-            (gives_value(ret(f)) && !gives_value(ret(g))) && continue
+            # The `const` one gives Julia a value it has natively, the twin does not.
+            (native(ret(f)) && !native(ret(g))) && continue
             # The wrapper can call the `const` one and refuses the twin.
             (callable(f) && !callable(g)) && continue
             push!(out, String(get(f, "mangled", "")))
@@ -6163,17 +6177,23 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
     # A `const` member beside its twin that is not `const`: one Julia
     # signature, and the twin is the one C++ calls on an object that is not
     # `const`, which is every object a Julia caller holds (`_const_shadowed`).
-    # The `const` one stays where only it gives Julia a value (a return by
-    # value beside a reference to it; text read from a `const std::string&`, a
-    # vector read from a `const std::vector<T>&`), and where the wrapper
-    # refuses the twin and not it.
+    # The `const` one stays where only it gives Julia a value Julia has
+    # natively (a scalar or enum by value; text, a vector or a tuple the
+    # wrapper reads) and where the wrapper refuses the twin and not it.
     _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing ||
+        (JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
+         _string_return_plan(String(c), record_abi; own_types) isa Tuple) ||
         (ap = _array_of(c);
-         ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref))
+         ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref)) ||
+        (JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref) &&
+         (key = JLCSIRGenerator.FunctionGen.fixed_array_key(String(c));
+          key !== nothing && !isempty(own_fixed) &&
+          _fixed_type_plan(key, own_fixed, dwarf_structs; value_struct = _value_struct) isa NamedTuple))
     _twin_callable(f) = JLCSIRGenerator.FunctionGen.thunk_crossings(f, dwarf_structs, record_abi; class_raii).trap === nothing
     const_shadowed = _const_shadowed(functions, _reads_value;
                                      emitted = m -> !(m in rvalue_shadowed) && !(m in array_const_shadowed),
-                                     callable = _twin_callable, is_enum = _sig_is_enum)
+                                     callable = _twin_callable, is_enum = _sig_is_enum,
+                                     structs = dwarf_structs, record_abi)
     isempty(const_shadowed) ||
         println("  wrap: $(length(const_shadowed)) const member function(s) are not wrapped beside the member of the ",
                 "same name and parameters (a class by value or by const& alike) that is not const, unless only the ",

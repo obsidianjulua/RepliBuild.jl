@@ -17,7 +17,9 @@
 #   3. Two different records returned (toml++'s and jsoncpp's `iterator
 #      begin()` beside `const_iterator begin() const`), kept on purpose by
 #      the old rule, whose reason (the `const` one gives a value) holds only
-#      for a value beside its address.
+#      where the `const` one gives a value Julia has natively (a scalar or
+#      enum, text, a vector, a tuple) and the twin does not: a scalar beside
+#      a reference or beside a proxy record keeps the `const` one.
 #
 # The twin is now found by the demangled member (`_member_form`): qualified
 # name without return type, parameters, qualifiers. No toolchain: the rule on
@@ -128,6 +130,22 @@ const _CS_CTHIS = ("this", "const Table*", "Ptr{Table}")
         v  = _cs_func("peek", "_ZN2ns5Table4peekEi", [_CS_THIS, ("k", "int", "Cint")]; ret = ("long&", "Ptr{Clong}"))
         vc = _cs_func("peek", "_ZNK2ns5Table4peekEi", [_CS_CTHIS, ("k", "int", "Cint")]; ret = ("long", "Clong"))
         @test isempty(S(Any[v, vc]))
+        # a scalar beside a proxy record (`bool operator[](size_t) const` beside
+        # `reference operator[](size_t)`): the scalar is what Julia uses directly
+        x  = _cs_func("flag", "_ZN2ns5Table4flagEi", [_CS_THIS, ("k", "int", "Cint")]; ret = ("Bit", "Bit"))
+        xc = _cs_func("flag", "_ZNK2ns5Table4flagEi", [_CS_CTHIS, ("k", "int", "Cint")]; ret = ("bool", "Bool"))
+        @test isempty(S(Any[x, xc]))
+        # ...decided by what the record IS, not its spelling: a name that is an enum of the
+        # library is a native value, so an enum beside a proxy record also keeps the const one
+        ex  = _cs_func("mode", "_ZN2ns5Table4modeEv", [_CS_THIS]; ret = ("ModeRef", "ModeRef"))
+        exc = _cs_func("mode", "_ZNK2ns5Table4modeEv", [_CS_CTHIS]; ret = ("Mode", "Mode"))
+        enum_structs = Dict{String,Any}("__enum__Mode" => Dict{String,Any}("julia_type" => "Cint"))
+        @test isempty(S(Any[ex, exc]; structs = enum_structs))
+        @test S(Any[ex, exc]) == Set(["_ZNK2ns5Table4modeEv"])   # unknown to the tables: an object, a pair
+        # ...a record beside a pointer: two objects, the twin
+        o  = _cs_func("probe", "_ZN2ns5Table5probeEv", [_CS_THIS]; ret = ("Cell*", "Ptr{Cell}"))
+        oc = _cs_func("probe", "_ZNK2ns5Table5probeEv", [_CS_CTHIS]; ret = ("Cell", "Cell"))
+        @test S(Any[o, oc]) == Set(["_ZNK2ns5Table5probeEv"])
         # ...and where the wrapper refuses the twin and not the const one, the const one stays
         @test isempty(S(Any[b, bc]; callable = f -> f !== b))
         @test S(Any[b, bc]; callable = _ -> false) == Set(["_ZNK2ns5Table5beginEv"])
@@ -185,11 +203,13 @@ const _CS_CTHIS = ("this", "const Table*", "Ptr{Table}")
                          ret = ("const Cell&", "Ptr{Cell}")),
                 _cs_func("peek", "_ZN2ns5Table4peekEi", [_CS_THIS, ("k", "int", "Cint")]; ret = ("long&", "Ptr{Clong}")),
                 _cs_func("peek", "_ZNK2ns5Table4peekEi", [_CS_CTHIS, ("k", "int", "Cint")]; ret = ("long", "Clong")),
+                _cs_func("flag", "_ZN2ns5Table4flagEi", [_CS_THIS, ("k", "int", "Cint")]; ret = ("Bit", "Bit")),
+                _cs_func("flag", "_ZNK2ns5Table4flagEi", [_CS_CTHIS, ("k", "int", "Cint")]; ret = ("bool", "Bool")),
             ],
             "globals" => Dict{String,Any}(),
             "struct_definitions" => Dict{String,Any}("Cell" => rec("Cell", ["value"]), "Table" => rec("Table", ["a", "b"]),
                                                      "Iter" => rec("Iter", ["p"]), "ConstIter" => rec("ConstIter", ["p"]),
-                                                     "Key" => rec("Key", ["k"])),
+                                                     "Key" => rec("Key", ["k"]), "Bit" => rec("Bit", ["owner", "key"])),
             "record_abi" => Dict{String,Any}())
         res = _CS_W.generate_introspective_module_cpp(cfg, libref, meta, "ConstTwinShapes",
                                                       _CS_W.create_type_registry(cfg), true)
@@ -206,6 +226,7 @@ const _CS_CTHIS = ("this", "const Table*", "Ptr{Table}")
         @test thunks("begin") == ["_ZN2ns5Table5beginEv"]
         @test thunks("lookup") == ["_ZN2ns5Table6lookupENS_3KeyE"]
         @test thunks("peek") == ["_ZNK2ns5Table4peekEi"]          # the value, as before
+        @test thunks("flag") == ["_ZNK2ns5Table4flagEi"]          # the scalar beside a proxy record
         for s in ("_ZNK2ns5Table2atIiEERKNS_4CellERKT_", "_ZNK2ns5Table5beginEv", "_ZNK2ns5Table6lookupERKNS_3KeyE")
             @test (s, occursin(s, code), s in needed) == (s, false, false)
         end

@@ -26,6 +26,14 @@ struct ConstIter {
     int form;      // 2: from the const form
 };
 
+class Table;
+// A proxy for one row's flag (a bit array's `reference`): what the form that
+// is not const hands back.
+struct Bit {
+    Table* owner;
+    int key;
+};
+
 class Table {
 public:
     Table();
@@ -81,6 +89,11 @@ public:
     // iterator). C++ calls the first on a table that is not const.
     Iter begin();
     ConstIter begin() const;
+
+    // A proxy pair: the const form gives the flag as a bool, the other a
+    // proxy record for it. Julia keeps the bool.
+    bool flag(int key) const;
+    Bit flag(int key);
 
     // No twin.
     int count() const;

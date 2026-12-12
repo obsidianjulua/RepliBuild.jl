@@ -142,6 +142,19 @@ probe("two_records_returned") do p
     end
 end
 
+probe("a_scalar_beside_a_proxy") do p
+    # `bool flag(int) const` beside `Bit flag(int)`: Julia gets the Bool,
+    # which reads without adding a row.
+    with_table() do t
+        f = M.tw_Table_flag(t, 3)
+        f isa Bool || push!(p, "flag(3) gave a $(typeof(f))")
+        check(p, "a missing row is false", f, false)
+        check(p, "and is not added", M.tw_Table_count(t), Cint(0))
+        unsafe_store!(M.tw_Table_at(t, 3), M.Cell(1))
+        check(p, "a set row is true", M.tw_Table_flag(t, 3), true)
+    end
+end
+
 probe("many_calls_with_collections") do p
     with_table() do t
         for i in 1:40

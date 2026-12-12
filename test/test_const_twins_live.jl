@@ -19,6 +19,8 @@
 # `[types] instantiate`; yaml-cpp's `Node::operator[]<Key>`), a string by value
 # beside by `const&` (`named`; nlohmann/json's `operator[](key_type)`), and two
 # different records returned (`begin`: an iterator beside a const iterator).
+# Beside them the pair that keeps its const form: `bool flag(int) const`
+# beside `Bit flag(int)`, a scalar beside a proxy record (Julia gets the Bool).
 #
 # Negative check: make `Wrapper._const_shadowed` return an empty set, wrap the
 # fixture again and run the probe: `a_missing_key_is_added`,
@@ -92,7 +94,7 @@ if requires("const and non-const member pairs, live", :libJLCS, :clangxx)
     bodies(name) = length(collect(eachmatch(Regex("^function " * name * "\\(", "m"), code)))
 
     @testset "the library has both forms of each pair" begin
-        for stem in ("2atEi", "ixEi", "5firstEv", "4growEil", "4peekEi", "4keysEv", "5beginEv")
+        for stem in ("2atEi", "ixEi", "5firstEv", "4growEil", "4peekEi", "4keysEv", "5beginEv", "4flagEi")
             @test (stem, "_ZN2tw5Table" * stem in symbols, "_ZNK2tw5Table" * stem in symbols) == (stem, true, true)
         end
         # ...and the pairs whose symbols are not one `K` apart: a template's
@@ -138,6 +140,10 @@ if requires("const and non-const member pairs, live", :libJLCS, :clangxx)
         @test called("tw_Table_peek") == ["_ZNK2tw5Table4peekEi"]
         @test called("tw_Table_keys") == ["_ZNK2tw5Table4keysEv"]
         @test called("tw_Table_count") == ["_ZNK2tw5Table5countEv"]
+        # a scalar beside a proxy record: the scalar
+        @test called("tw_Table_flag") == ["_ZNK2tw5Table4flagEi"]
+        @test occursin(r"^function tw_Table_flag\(this::Any, key::\w+\)::Bool$"m, code) ||
+              occursin("_ZNK2tw5Table4flagEi_thunk\", Bool", code)
         @test occursin(r"^function tw_Table_keys\(this::Any\)::Vector\{Int32\}$"m, code)
         title = [m.match for m in eachmatch(r"^function tw_Table_title\w*\(this::Any\)::String$"m, code)]
         @test length(title) == 1
@@ -151,7 +157,7 @@ if requires("const and non-const member pairs, live", :libJLCS, :clangxx)
         names = ["a_missing_key_is_added", "a_write_goes_to_the_row", "operator_index", "a_default_argument",
                  "a_pair_that_differs_only_in_const", "the_const_form_still_gives_a_value",
                  "a_member_function_template", "a_parameter_by_value_beside_by_const_ref",
-                 "two_records_returned", "many_calls_with_collections"]
+                 "two_records_returned", "a_scalar_beside_a_proxy", "many_calls_with_collections"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end
