@@ -11,8 +11,18 @@ name: Tier 2 (Linux)
 # it), so the AAPCS64 struct ABI classifier runs live nowhere: on x86-64 it is
 # reached through the dialect's probe seam alone (test_aapcs64_abi_spec.jl).
 # The job is heavy (the toolchain, the dialect build, every fixture), so it runs
-# on demand and on pull requests that touch what devtests covers, not on every
-# push.
+# on demand, on pull requests that touch what devtests covers, and on main
+# when such a change lands there.
+#
+# A pull request runs the whole dev suite on ONE cell (FULL_LLVM, FULL_JULIA
+# below: the newest of each) and the toolchain set on the others (`devtests.jl
+# --toolchain`: the fixtures and the files test/suites.jl marks `toolchain =
+# true`, about a quarter of the suite's time). The two answer different
+# questions: the full cell says whether the change is right, the other cells
+# whether this toolchain differs. So a red toolchain cell beside a green full
+# cell points at the compiler, the dumper or the dialect's LLVM, and a red
+# full cell at the change. A push to main and a manual run are the whole
+# suite on every cell, so each cell's full verdict follows a merge.
 
 on:
   workflow_dispatch:
@@ -43,12 +53,24 @@ on:
       - 'test/**'
       - 'Project.toml'
       - '.github/workflows/tier2-linux.yml'
+  # The whole suite on every cell once a change is on main: what a pull
+  # request's toolchain cells did not run. The same paths as above (the pkg
+  # suite holds the two lists equal).
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - 'Project.toml'
+      - '.github/workflows/tier2-linux.yml'
 
-# A new push to a pull request supersedes its running jobs. Manual runs never
-# cancel each other.
+# A new push to a pull request supersedes its running jobs. On main a run in
+# progress finishes (its verdict is about a commit that is on main) and at
+# most one waits behind it, so a burst of merges costs two runs, not one each.
+# Manual runs never cancel each other.
 concurrency:
-  group: tier2-linux-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: tier2-linux-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -81,6 +103,12 @@ jobs:
         runner: [ubuntu-latest]
     env:
       LLVM_MAJOR: ${{ matrix.llvm }}
+      # The cell that runs the whole suite on a pull request: the newest LLVM
+      # with the newest Julia of the matrix above. Both must be values of that
+      # matrix, or no cell of a pull request runs the whole suite (the pkg
+      # suite checks this file for it).
+      FULL_LLVM: "23"
+      FULL_JULIA: "1.14.0-beta1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -254,11 +282,27 @@ jobs:
           status.tier2_ready || error("check_environment(): Tier 2 is not ready (report above)")
           RepliBuild.MLIRNative.test_dialect()
 
-      # A full run is one process (test/run.jl: a child pays Julia's compilation
-      # of the build paths again, so children only win for a selection).
+      # What this cell runs: on a pull request the whole suite on the full cell
+      # and the toolchain set on the others; otherwise the whole suite.
+      - name: Choose what this cell runs
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          JULIA: ${{ matrix.julia }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && { [ "$LLVM_MAJOR" != "$FULL_LLVM" ] || [ "$JULIA" != "$FULL_JULIA" ]; }; then
+            echo "args=--toolchain" >> "$GITHUB_OUTPUT"
+            echo "- devtests: the toolchain set. The whole suite runs on LLVM $FULL_LLVM with Julia $FULL_JULIA, and on every cell once this is on main." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+            echo "- devtests: the whole suite" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # One process either way (test/run.jl: a child pays Julia's compilation
+      # of the build paths again, so children only win for a small selection).
       - name: devtests.jl
         timeout-minutes: 120
-        run: julia --project=. test/devtests.jl
+        run: julia --project=. test/devtests.jl ${{ steps.scope.outputs.args }}
 
       # Linux failures are rarely reproducible on the Windows dev box, so keep
       # what the fixtures produced: wrappers, metadata, libraries and the MLIR a
