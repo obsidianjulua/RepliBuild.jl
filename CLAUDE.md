@@ -3639,7 +3639,12 @@ the test named when you touch the area.
   (`sysv_trap_reason`: st0), so is a record of 16 bytes or less whose
   member kinds DWARF does not settle; `thunk_crossings` reports both as
   `abi_trap`, which GeneratorCpp explains apart from a missing layout.
-  (`test_sysv_record_abi.jl`, `test_sysv_live.jl`.)
+  A member's or base's spelling loses only the qualifiers of the type itself
+  (`_sysv_norm`): a `const` inside template arguments is part of the name
+  (`Ptr<const double>`, Eigen's `TransposeImpl<const M, Dense>`), and cut
+  there it named no record and refused the holder (2026-12-12; a re-wrap).
+  (`test_sysv_record_abi.jl`, `test_sysv_live.jl`, devtests
+  `test_const_tmplarg_records_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`
   and `jlcs_abi_oracle_sysv` are test seams: nothing on the JIT or wrap path

@@ -123,8 +123,36 @@ const _SYSV_JULIA_INT = Set(["Bool", "Cchar", "Cuchar", "UInt8", "Int8", "Cshort
                              "Int64", "UInt64", "Csize_t", "Cssize_t", "Cptrdiff_t", "Cintmax_t", "Cuintmax_t",
                              "Cwchar_t", "Int128", "UInt128", "Int", "UInt", "Cstring", "Cwstring"])
 
-_sysv_norm(t::AbstractString) = String(strip(replace(
-    replace(String(t), r"\b(?:const|volatile|restrict|_Atomic)\b" => ""), r"\s+" => " ")))
+# A spelling with its qualifiers cut where they qualify the type itself, and
+# its whitespace collapsed. A qualifier inside template arguments is part of
+# the type's NAME (`Ptr<const double>`, Eigen's `TransposeImpl<const
+# Matrix<…>, Dense>`) and stays: cut there, the name was `Ptr< double>`, no
+# record of the metadata, and every record holding one by value, as a member
+# or a base, was refused as unclassifiable.
+function _sysv_norm(t::AbstractString)
+    s = String(t)
+    io = IOBuffer()
+    depth = 0
+    i = firstindex(s)
+    while i <= lastindex(s)
+        c = s[i]
+        if c == '<'
+            depth += 1
+        elseif c == '>'
+            depth = max(0, depth - 1)
+        elseif depth == 0 && (i == firstindex(s) || !_sysv_ident_char(s[prevind(s, i)]))
+            m = match(r"^(?:const|volatile|restrict|_Atomic)\b", SubString(s, i))
+            if m !== nothing
+                i = nextind(s, i, length(m.match))
+                continue
+            end
+        end
+        write(io, c)
+        i = nextind(s, i)
+    end
+    return String(strip(replace(String(take!(io)), r"\s+" => " ")))
+end
+_sysv_ident_char(c::Char) = isletter(c) || isdigit(c) || c == '_'
 
 # The scalar a C spelling names: `(kind, size, align)`, or `nothing`. `size` is
 # the member's bytes where the metadata has them (a typedef'd integer is its

@@ -363,6 +363,7 @@ const TESTS = TestFile[
     T("test_string_keep_live.jl", :dev, [:build, :dialect, :cpp], locks = ["string_keep_test"]),
     T("test_single_load_live.jl", :dev, [:build, :cpp], locks = ["single_load_test"]),
     T("test_template_arg_records_live.jl", :dev, [:build, :dialect, :cpp], locks = ["tmplarg_records_test"]),
+    T("test_const_tmplarg_records_live.jl", :dev, [:build, :dialect, :cpp], locks = ["const_tmplarg_test"]),
     T("test_iterator_returns_live.jl", :dev, [:dwarf, :cpp, :dialect], locks = ["iterator_return_test"]),
     T("test_placeholder_references_live.jl", :dev, [:dialect, :cpp], locks = ["placeholder_refs_test"]),
     T("test_byvalue_class_live.jl", :dev, [:dialect, :cpp], locks = ["byvalue_class_test"]),
