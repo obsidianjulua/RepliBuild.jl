@@ -720,3 +720,242 @@ Contents of the .debug_info section:
         @test !BVW._is_trap_chunk(callable)
     end
 end
+
+# clang 23.1.5, `clang++ -std=c++17 -g -O1 -fPIC -shared` of:
+#   namespace oe {
+#   enum class Conv : unsigned char;              // declared, defined nowhere
+#   enum class Defd : short;
+#   enum class Defd : short { A = 1, B = 2 };     // declared, then defined
+#   struct Spec { Conv conv; int width; };
+#   struct Held { Defd d; Conv c[2]; };
+#   int width_of(Spec s) { return s.width; }
+#   int held_of(Held h) { return static_cast<int>(h.d) + static_cast<int>(h.c[1]); }
+#   }
+# `Conv` is a DW_TAG_enumeration_type with DW_AT_declaration and
+# DW_AT_byte_size, and nothing else (Abseil's `FormatConversionChar`).
+const DECLARED_ENUM_DUMP = raw"""
+Contents of the .debug_info section:
+
+  Compilation Unit @ offset 0:
+   Length:        0xc8 (32-bit)
+   Version:       5
+   Unit Type:     DW_UT_compile (1)
+   Abbrev Offset: 0
+   Pointer Size:  8
+ <0><c>: Abbrev Number: 1 (DW_TAG_compile_unit)
+    <d>   DW_AT_producer    : (indexed string: 0): clang version 23.1.5
+    <e>   DW_AT_language    : 33	(C++14)
+    <10>   DW_AT_name        : (indexed string: 0x1): de.cpp
+    <11>   DW_AT_str_offsets_base: 0x8
+    <15>   DW_AT_stmt_list   : 0
+    <19>   DW_AT_comp_dir    : (indexed string: 0x2): <dir>
+    <1a>   DW_AT_low_pc      : (index: 0): 0x10f0
+    <1b>   DW_AT_high_pc     : 0x19
+    <1f>   DW_AT_addr_base   : 0x8
+    <23>   DW_AT_loclists_base: 0xc (location list)
+ <1><27>: Abbrev Number: 2 (DW_TAG_base_type)
+    <28>   DW_AT_name        : (indexed string: 0xc): DW_ATE_unsigned_64
+    <29>   DW_AT_encoding    : 7	(unsigned)
+    <2a>   DW_AT_byte_size   : 8
+ <1><2b>: Abbrev Number: 2 (DW_TAG_base_type)
+    <2c>   DW_AT_name        : (indexed string: 0xb): DW_ATE_unsigned_32
+    <2d>   DW_AT_encoding    : 7	(unsigned)
+    <2e>   DW_AT_byte_size   : 4
+ <1><2f>: Abbrev Number: 2 (DW_TAG_base_type)
+    <30>   DW_AT_name        : (indexed string: 0xa): DW_ATE_unsigned_16
+    <31>   DW_AT_encoding    : 7	(unsigned)
+    <32>   DW_AT_byte_size   : 2
+ <1><33>: Abbrev Number: 2 (DW_TAG_base_type)
+    <34>   DW_AT_name        : (indexed string: 0x9): DW_ATE_unsigned_8
+    <35>   DW_AT_encoding    : 7	(unsigned)
+    <36>   DW_AT_byte_size   : 1
+ <1><37>: Abbrev Number: 3 (DW_TAG_namespace)
+    <38>   DW_AT_name        : (indexed string: 0x3): oe
+ <2><39>: Abbrev Number: 4 (DW_TAG_enumeration_type)
+    <3a>   DW_AT_type        : <0xb3>
+    <3e>   DW_AT_enum_class  : 1
+    <3e>   DW_AT_name        : (indexed string: 0x7): Defd
+    <3f>   DW_AT_byte_size   : 2
+    <40>   DW_AT_decl_file   : 1
+    <41>   DW_AT_decl_line   : 4
+ <3><42>: Abbrev Number: 5 (DW_TAG_enumerator)
+    <43>   DW_AT_name        : (indexed string: 0x5): A
+    <44>   DW_AT_const_value : 1
+ <3><45>: Abbrev Number: 5 (DW_TAG_enumerator)
+    <46>   DW_AT_name        : (indexed string: 0x6): B
+    <47>   DW_AT_const_value : 2
+ <3><48>: Abbrev Number: 0
+ <2><49>: Abbrev Number: 6 (DW_TAG_subprogram)
+    <4a>   DW_AT_low_pc      : (index: 0): 0x10f0
+    <4b>   DW_AT_high_pc     : 0x8
+    <4f>   DW_AT_frame_base  : 1 byte block: 57 	(DW_OP_reg7 (rsp))
+    <51>   DW_AT_call_all_calls: 1
+    <51>   DW_AT_linkage_name: (indexed string: 0xd): _ZN2oe8width_ofENS_4SpecE
+    <52>   DW_AT_name        : (indexed string: 0xe): width_of
+    <53>   DW_AT_decl_file   : 1
+    <54>   DW_AT_decl_line   : 7
+    <55>   DW_AT_type        : <0xb7>
+    <59>   DW_AT_external    : 1
+ <3><59>: Abbrev Number: 7 (DW_TAG_formal_parameter)
+    <5a>   DW_AT_location    : (index: 0): 0x14 (location list)
+    <5b>   DW_AT_name        : (indexed string: 0x11): s
+    <5c>   DW_AT_decl_file   : 1
+    <5d>   DW_AT_decl_line   : 7
+    <5e>   DW_AT_type        : <0x7d>
+ <3><62>: Abbrev Number: 0
+ <2><63>: Abbrev Number: 6 (DW_TAG_subprogram)
+    <64>   DW_AT_low_pc      : (index: 0x1): 0x1100
+    <65>   DW_AT_high_pc     : 0x9
+    <69>   DW_AT_frame_base  : 1 byte block: 57 	(DW_OP_reg7 (rsp))
+    <6b>   DW_AT_call_all_calls: 1
+    <6b>   DW_AT_linkage_name: (indexed string: 0xf): _ZN2oe7held_ofENS_4HeldE
+    <6c>   DW_AT_name        : (indexed string: 0x10): held_of
+    <6d>   DW_AT_decl_file   : 1
+    <6e>   DW_AT_decl_line   : 8
+    <6f>   DW_AT_type        : <0xb7>
+    <73>   DW_AT_external    : 1
+ <3><73>: Abbrev Number: 7 (DW_TAG_formal_parameter)
+    <74>   DW_AT_location    : (index: 0x1): 0x3e (location list)
+    <75>   DW_AT_name        : (indexed string: 0x16): h
+    <76>   DW_AT_decl_file   : 1
+    <77>   DW_AT_decl_line   : 8
+    <78>   DW_AT_type        : <0x99>
+ <3><7c>: Abbrev Number: 0
+ <2><7d>: Abbrev Number: 8 (DW_TAG_structure_type)
+    <7e>   DW_AT_calling_convention: 5	(pass by value)
+    <7f>   DW_AT_name        : (indexed string: 0x15): Spec
+    <80>   DW_AT_byte_size   : 8
+    <81>   DW_AT_decl_file   : 1
+    <82>   DW_AT_decl_line   : 5
+ <3><83>: Abbrev Number: 9 (DW_TAG_member)
+    <84>   DW_AT_name        : (indexed string: 0x12): conv
+    <85>   DW_AT_type        : <0x96>
+    <89>   DW_AT_decl_file   : 1
+    <8a>   DW_AT_decl_line   : 5
+    <8b>   DW_AT_data_member_location: 0
+ <3><8c>: Abbrev Number: 9 (DW_TAG_member)
+    <8d>   DW_AT_name        : (indexed string: 0x14): width
+    <8e>   DW_AT_type        : <0xb7>
+    <92>   DW_AT_decl_file   : 1
+    <93>   DW_AT_decl_line   : 5
+    <94>   DW_AT_data_member_location: 4
+ <3><95>: Abbrev Number: 0
+ <2><96>: Abbrev Number: 10 (DW_TAG_enumeration_type)
+    <97>   DW_AT_name        : (indexed string: 0x13): Conv
+    <98>   DW_AT_byte_size   : 1
+    <99>   DW_AT_declaration : 1
+ <2><99>: Abbrev Number: 8 (DW_TAG_structure_type)
+    <9a>   DW_AT_calling_convention: 5	(pass by value)
+    <9b>   DW_AT_name        : (indexed string: 0x1a): Held
+    <9c>   DW_AT_byte_size   : 4
+    <9d>   DW_AT_decl_file   : 1
+    <9e>   DW_AT_decl_line   : 6
+ <3><9f>: Abbrev Number: 9 (DW_TAG_member)
+    <a0>   DW_AT_name        : (indexed string: 0x17): d
+    <a1>   DW_AT_type        : <0x39>
+    <a5>   DW_AT_decl_file   : 1
+    <a6>   DW_AT_decl_line   : 6
+    <a7>   DW_AT_data_member_location: 0
+ <3><a8>: Abbrev Number: 9 (DW_TAG_member)
+    <a9>   DW_AT_name        : (indexed string: 0x18): c
+    <aa>   DW_AT_type        : <0xbb>
+    <ae>   DW_AT_decl_file   : 1
+    <af>   DW_AT_decl_line   : 6
+    <b0>   DW_AT_data_member_location: 2
+ <3><b1>: Abbrev Number: 0
+ <2><b2>: Abbrev Number: 0
+ <1><b3>: Abbrev Number: 2 (DW_TAG_base_type)
+    <b4>   DW_AT_name        : (indexed string: 0x4): short
+    <b5>   DW_AT_encoding    : 5	(signed)
+    <b6>   DW_AT_byte_size   : 2
+ <1><b7>: Abbrev Number: 2 (DW_TAG_base_type)
+    <b8>   DW_AT_name        : (indexed string: 0x8): int
+    <b9>   DW_AT_encoding    : 5	(signed)
+    <ba>   DW_AT_byte_size   : 4
+ <1><bb>: Abbrev Number: 11 (DW_TAG_array_type)
+    <bc>   DW_AT_type        : <0x96>
+ <2><c0>: Abbrev Number: 12 (DW_TAG_subrange_type)
+    <c1>   DW_AT_type        : <0xc7>
+    <c5>   DW_AT_count       : 2
+ <2><c6>: Abbrev Number: 0
+ <1><c7>: Abbrev Number: 13 (DW_TAG_base_type)
+    <c8>   DW_AT_name        : (indexed string: 0x19): __ARRAY_SIZE_TYPE__
+    <c9>   DW_AT_byte_size   : 8
+    <ca>   DW_AT_encoding    : 7	(unsigned)
+ <1><cb>: Abbrev Number: 0
+
+
+"""
+
+@testset "A record holding an enum only declared crosses by value" begin
+    rt, sd, _, _, ra = BVC.parse_dwarf_dump(DECLARED_ENUM_DUMP)
+    member(rec, name) = only(m for m in sd[rec]["members"] if m["name"] == name)
+
+    @testset "the member is the integer the enum is" begin
+        # No entry for an enum with no enumerators that is only declared.
+        @test !haskey(sd, "__enum__Conv")
+        @test haskey(sd, "__enum__Defd")
+        conv = member("Spec", "conv")
+        @test (conv["c_type"], conv["julia_type"], conv["size"]) == ("unsigned char", "UInt8", 1)
+        @test conv["declared_enum"] == "Conv"
+        # An array of it, the extent kept.
+        c = member("Held", "c")
+        @test (c["c_type"], c["size"], c["declared_enum"]) == ("unsigned char[2]", 2, "Conv")
+        # An enum some unit defines keeps its name and its entry.
+        d = member("Held", "d")
+        @test d["c_type"] == "Defd"
+        @test !haskey(d, "declared_enum")
+    end
+
+    @testset "and the record crosses: layout, class, thunk" begin
+        @test BVF.by_value_crossing("Spec", sd, ra; abi = :sysv)[1] === :layout
+        @test BVF.sysv_call_fact(BVF.sysv_record_abi("Spec", sd)) == "regs:int"
+        @test BVF.sysv_call_fact(BVF.sysv_record_abi("Held", sd)) == "regs:int"
+        fn = Dict{String,Any}("name" => "width_of", "mangled" => "_ZN2oe8width_ofENS_4SpecE",
+                              "parameters" => Any[Dict{String,Any}("name" => "s", "c_type" => "Spec")],
+                              "return_type" => Dict{String,Any}("c_type" => "int"))
+        for abi in (:sysv, :win64, :aapcs64)
+            @test (abi, BVF.thunk_crossings(fn, sd, ra; abi).trap) == (abi, nothing)
+        end
+        ir = BVF.generate_function_thunks([fn], sd; record_abi = ra, abi = :sysv)
+        @test occursin("callee = @_ZN2oe8width_ofENS_4SpecE, sysv_args = [\"regs:int\"]", ir)
+        # The thunk's body is the C layout: an i8, its padding, an i32.
+        body = RepliBuild.JLCSIRGenerator.StructGen.get_llvm_equivalent_type_string("Spec", sd["Spec"], sd)
+        @test occursin("i8", body) && occursin("i32", body) && !occursin("!llvm.ptr", body)
+    end
+
+    @testset "a declaration with no size keeps the refusal, and says why" begin
+        unsized = Dict{String,Any}(
+            "U" => Dict{String,Any}("kind" => "struct", "byte_size" => "0x8", "members" => Any[
+                Dict{String,Any}("name" => "e", "c_type" => "E", "julia_type" => "E", "offset" => "0x0",
+                                 "size" => 0, "declared_enum" => "E"),
+                Dict{String,Any}("name" => "i", "c_type" => "int", "julia_type" => "Cint", "offset" => "0x4",
+                                 "size" => 4)]))
+        u = BVF.sysv_record_abi("U", unsized)
+        @test u.kind === :unknown
+        @test occursin("`E` is an enum this library's DWARF only declares", u.reason)
+    end
+
+    @testset "_declared_enum_member!: the chain, and what keeps its name" begin
+        refs = Dict{String,Any}(
+            "0x1" => Dict{String,Any}("kind" => "enum", "name" => "E", "byte_size" => "0x4",
+                                      "declaration" => true, "enumerators" => Any[]),
+            "0x2" => Dict{String,Any}("kind" => "const", "target" => "0x1"),
+            "0x3" => Dict{String,Any}("kind" => "typedef", "name" => "E_t", "target" => "0x2"),
+            "0x4" => Dict{String,Any}("kind" => "pointer", "target" => "0x1"),
+            "0x5" => Dict{String,Any}("kind" => "enum", "name" => "S", "byte_size" => "0x1",
+                                      "declaration" => true, "enumerators" => Any[], "underlying_type" => "0x6"),
+            "0x6" => "signed char",
+            "0x7" => Dict{String,Any}("kind" => "enum", "name" => "N", "declaration" => true,
+                                      "enumerators" => Any[]))
+        res(ref, type_refs, _...) = (v = type_refs[ref]; v isa String ? v : String(get(v, "name", "?")))
+        mark(ref, ct; defined = Set{String}()) = (m = Dict{String,Any}("c_type" => ct);
+            BVC._declared_enum_member!(m, ref, refs, defined, res); m)
+        @test mark("0x1", "E") == Dict("c_type" => "unsigned int", "declared_enum" => "E")
+        @test mark("0x3", "const E")["c_type"] == "const unsigned int"   # through a typedef and a const
+        @test mark("0x4", "E*") == Dict("c_type" => "E*")               # a pointer is an address
+        @test mark("0x1", "E"; defined = Set(["E"])) == Dict("c_type" => "E")   # defined in another unit
+        @test mark("0x5", "S")["c_type"] == "signed char"                # its DW_AT_type, where clang writes one
+        @test mark("0x7", "N") == Dict("c_type" => "N", "declared_enum" => "N")   # no size: only marked
+    end
+end

@@ -123,8 +123,36 @@ const _SYSV_JULIA_INT = Set(["Bool", "Cchar", "Cuchar", "UInt8", "Int8", "Cshort
                              "Int64", "UInt64", "Csize_t", "Cssize_t", "Cptrdiff_t", "Cintmax_t", "Cuintmax_t",
                              "Cwchar_t", "Int128", "UInt128", "Int", "UInt", "Cstring", "Cwstring"])
 
-_sysv_norm(t::AbstractString) = String(strip(replace(
-    replace(String(t), r"\b(?:const|volatile|restrict|_Atomic)\b" => ""), r"\s+" => " ")))
+# A spelling with its qualifiers cut where they qualify the type itself, and
+# its whitespace collapsed. A qualifier inside template arguments is part of
+# the type's NAME (`Ptr<const double>`, Eigen's `TransposeImpl<const
+# Matrix<…>, Dense>`) and stays: cut there, the name was `Ptr< double>`, no
+# record of the metadata, and every record holding one by value, as a member
+# or a base, was refused as unclassifiable.
+function _sysv_norm(t::AbstractString)
+    s = String(t)
+    io = IOBuffer()
+    depth = 0
+    i = firstindex(s)
+    while i <= lastindex(s)
+        c = s[i]
+        if c == '<'
+            depth += 1
+        elseif c == '>'
+            depth = max(0, depth - 1)
+        elseif depth == 0 && (i == firstindex(s) || !_sysv_ident_char(s[prevind(s, i)]))
+            m = match(r"^(?:const|volatile|restrict|_Atomic)\b", SubString(s, i))
+            if m !== nothing
+                i = nextind(s, i, length(m.match))
+                continue
+            end
+        end
+        write(io, c)
+        i = nextind(s, i)
+    end
+    return String(strip(replace(String(take!(io)), r"\s+" => " ")))
+end
+_sysv_ident_char(c::Char) = isletter(c) || isdigit(c) || c == '_'
 
 # The scalar a C spelling names: `(kind, size, align)`, or `nothing`. `size` is
 # the member's bytes where the metadata has them (a typedef'd integer is its
@@ -325,6 +353,15 @@ function _sysv_record_leaves!(out::Vector{_SysVLeaf}, key::String, structs, base
         if vectors && _sysv_vector_unrecorded(m)
             push!(out, _SysVLeaf(base_bit + 8 * off, 8 * size, :unknown, 1, false,
                                  "$key.$name: $(_SYSV_VECTOR_REBUILD)"))
+            continue
+        end
+        # An enum the DWARF only declares is the integer it is, which the
+        # build spells in `c_type` (`_declared_enum_member!`); one whose
+        # declaration has no size is still its name, and says so.
+        de = get(m, "declared_enum", nothing)
+        if de !== nothing && replace(_sysv_norm(String(get(m, "c_type", ""))), r"(?:\s*\[\d*\])+$" => "") == _sysv_norm(String(de))
+            push!(out, _SysVLeaf(base_bit + 8 * off, 8 * size, :unknown, 1, false,
+                                 "$key.$name: `$de` is an enum this library's DWARF only declares, with no size"))
             continue
         end
         _sysv_type_leaves!(out, String(get(m, "c_type", "")), String(get(m, "julia_type", "Any")), size,
