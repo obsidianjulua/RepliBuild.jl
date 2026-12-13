@@ -44,6 +44,7 @@ const WF_LAMBDA = Dict(
 )
 const LOC_VISIT = ("_ZN3fmt3v129loc_value5visitINS0_6detail10loc_writerIcEEEEDTclfp_Li0EEEOT_",
                    "decltype ({parm#1}(0)) fmt::v12::loc_value::visit<fmt::v12::detail::loc_writer<char> >(fmt::v12::detail::loc_writer<char>&&)")
+const VEC_SPLAT = ("double __vector(2) vx::splat<double __vector(2)>(double)", "vx", "splat<double __vector(2)>")
 const IMGUI_INVOKE = ("_ZZN18ExampleDualListBox22ApplySelectionRequestsEP18ImGuiMultiSelectIOiENUlP26ImGuiSelectionBasicStorageiE_8__invokeES3_i",
                       "ExampleDualListBox::ApplySelectionRequests(ImGuiMultiSelectIO*, int)::{lambda(ImGuiSelectionBasicStorage*, int)#1}::__invoke(ImGuiSelectionBasicStorage*, int)")
 
@@ -104,6 +105,22 @@ const CASES = [
     # _ZN1A3getIiEEDTcl1gIT_EEEv, _Z1fIiEDTcl1gIT_EEEv — decltype, member and free
     ("decltype ((g<int>)()) A::get<int>()",      "A", "get<int>"),
     ("decltype ((g<int>)()) f<int>()",           "", "f<int>"),
+    # A function template returning a vector type (2026-12-12): its return is
+    # mangled and printed first, and `__vector(2)`'s paren is no parameter
+    # list. Cut there, every one was name `__vector` with no class (Hub
+    # eigen, 228 rows; these three verbatim). _Z…5splatIDv2_dEET_d:
+    VEC_SPLAT,
+    ("double __vector(2) vx::twice<double __vector(2)>(double __vector(2) const&)",
+     "vx", "twice<double __vector(2)>"),
+    ("double __vector(4) Eigen::internal::pabs<double __vector(4)>(double __vector(4) const&)",
+     "Eigen::internal", "pabs<double __vector(4)>"),
+    ("double __vector(4) Eigen::internal::conditional_conj<double, true>::packet<double __vector(4)>(double __vector(4) const&)",
+     "Eigen::internal::conditional_conj<double, true>", "packet<double __vector(4)>"),
+    ("double __vector(4) Eigen::internal::pminmax_impl<0, false>::run<double __vector(4), Eigen::internal::pmax<0, double __vector(4)>(double __vector(4) const&, double __vector(4) const&)::{lambda(double __vector(4) const&, double __vector(4) const&)#1}>(double __vector(4) const&, double __vector(4) const&, Eigen::internal::pmax<0, double __vector(4)>(double __vector(4) const&, double __vector(4) const&)::{lambda(double __vector(4) const&, double __vector(4) const&)#1})",
+     "Eigen::internal::pminmax_impl<0, false>",
+     "run<double __vector(4), Eigen::internal::pmax<0, double __vector(4)>(double __vector(4) const&, double __vector(4) const&)::{lambda(double __vector(4) const&, double __vector(4) const&)#1}>"),
+    # A member function template returning one.
+    ("float __vector(4) S::get<float __vector(4)>() const", "S", "get<float __vector(4)>"),
 ]
 
 # Shapes whose answer is the historical one, pinned in test_symbol_hygiene.jl
@@ -121,6 +138,13 @@ const HISTORICAL = [
     # the declarator. Not a local entity or a decltype, so still unparsed.
     ("void (*signal_like<int>(int))(int)",                            "", ""),
     ("sum_vector(std::vector<int, std::allocator<int> > const&)",     "", "sum_vector"),
+    # A vector type that is not a return was read right before the step-over.
+    ("vx::first(double __vector(2) const&)",                          "vx", "first"),
+    ("Eigen::internal::ptranspose(Eigen::internal::PacketBlock<double __vector(2), 2>&)",
+     "Eigen::internal", "ptranspose"),
+    # No size, or a name of one's own: not the token.
+    ("my__vector(int)",                                               "", "my__vector"),
+    ("ns::__vector(int)",                                             "ns", "__vector"),
 ]
 
 # ── Generator harness (same shape as test_function_name_derivation) ──────────
@@ -238,6 +262,35 @@ _jl_name(row) = W._julia_function_name(
         for w in want
             @test count(Regex("^function " * w * "\\(", "m"), code) == 1
         end
+    end
+
+    @testset "a vector return type: every reader of the parameter list" begin
+        splat, twice = VEC_SPLAT[1], CASES[findfirst(c -> startswith(c[1], "double __vector(2) vx::twice"), CASES)][1]
+        # The list the parameters are read from is the function's own.
+        @test [p["c_type"] for p in C.parse_parameters(splat)] == ["double"]
+        @test [p["c_type"] for p in C.parse_parameters(twice)] == ["double __vector(2) const&"]
+        @test C._name_prefix(splat) == "double __vector(2) vx::splat<double __vector(2)>"
+        # The const-twin reader (`_member_form`) keys the member, not `__vector`.
+        mf = W._member_form("_ZN2vx5splatIDv2_dEET_d", splat)
+        @test mf !== nothing && mf.key[1] == "vx::splat<double__vector(2)>" && mf.key[2] == ["double"]
+        # The forced unit's constructor speller reads the list after the class.
+        @test C._constructor_spelling("vx::V::V(double __vector(2) const&, int)") ==
+              ("vx::V", ["double __vector(2) const&", "int"])
+        # A parameter list holding one, read from its end, is unchanged.
+        ms = C._method_spelling("vx::V::scale(double __vector(2) const&) const")
+        @test ms !== nothing && ms.type == "vx::V" && ms.name == "scale" && ms.parameters == ["double __vector(2) const&"]
+
+        # Two functions, two Julia names, in class `vx`; until this fix both
+        # were `_vector`, and the dedup kept one.
+        v2 = _param("a", "NTuple{2, Cdouble}", "double __vector(2) const&")
+        rows = [_built_row("_ZN2vx5splatIDv2_dEET_d", splat, Any[_param("x", "Cdouble", "double")]),
+                _built_row("_ZN2vx5twiceIDv2_dEET_RKS2_", twice, Any[v2])]
+        @test [r["class"] for r in rows] == ["vx", "vx"]
+        @test [r["name"] for r in rows] == ["splat<double __vector(2)>", "twice<double __vector(2)>"]
+        want = _jl_name.(rows)
+        @test length(unique(want)) == 2
+        @test all(w -> startswith(w, "vx_splat_") || startswith(w, "vx_twice_"), want)
+        @test !any(==("_vector"), want)
     end
 
     @testset "receiver gates on the new class spellings" begin

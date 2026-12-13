@@ -55,6 +55,16 @@ struct Plain {
     virtual int get() const = 0;
 };
 
+// A constructor with a default argument, of a class with a virtual base (Hub
+// poco's streams): the short call `Tall(width)` is named from the declaration.
+// The base-object variant's list is `(this, vtt, width, height)`, and read
+// position by position the short call took `(this, vtt)`.
+struct Tall : virtual Root {
+    int w, h;
+    explicit Tall(int width, int height = 3);
+    ~Tall() override;
+};
+
 int   live_roots();                 // Root objects constructed and not yet destroyed
 Both *spawn_both();                 // `new Both(4, 5)`
 

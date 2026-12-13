@@ -1727,13 +1727,20 @@ See `packages/utf8proc/GENERATOR-enum-bitflags.md` in the Hub.
 
 Deliberately conservative. A false positive costs a real enumeration its named
 printing and its distinct type, silently; a false negative just leaves today's
-behaviour. So all four of these must hold:
+behaviour. So all of these must hold:
 
   * **at least three distinct single-bit members.** Two is not enough: `{0,1,2}`
     is the most common ordinary enum shape there is, and it satisfies every
     other rule here.
   * **no contiguous runs.** `{0,1,2,3}` passes the bit tests (`3 == 1|2`) and is
     plainly a sequence. `{1,2,4,8}` is not contiguous, and no real mask is.
+  * **no more values that are several bits than values that are one.** A run
+    with one reserved value past a gap is not contiguous (abseil's
+    `StatusCode`: `0..16` and `20`) and passes every other test; twelve of its
+    values are neither zero nor a single bit, against five single bits. No
+    mask of the Hub names more combinations than flags (measured 2026-12-12
+    over every DWARF enum of its metadata and every bitmask its wrappers emit:
+    this flips none of them).
   * **every value must be spelled in declared bits.** A member using a bit that
     no single-bit member declares means the enum is carrying a number, not a
     mask, so leave it alone.
@@ -1769,6 +1776,12 @@ function _is_bitflag_enum(values)::Bool
 
     singles = filter(v -> v > 0 && count_ones(v) == 1, uniq)
     length(singles) >= 3 || return false
+
+    # A mask names its bits and some of their unions; an enumeration that
+    # counts past a gap names mostly values that are neither (abseil's
+    # `StatusCode`, 0..16 and a reserved 20: five single bits, twelve others).
+    composites = count(v -> v > 0 && count_ones(v) > 1, uniq)
+    composites > length(singles) && return false
 
     mask = reduce(|, singles; init=Int128(0))
     all(v -> v & ~mask == 0, uniq) || return false

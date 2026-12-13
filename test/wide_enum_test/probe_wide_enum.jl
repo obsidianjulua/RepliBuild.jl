@@ -44,4 +44,15 @@ probe("small_flag_set_unchanged") do p
     M.small_bits(M.SmallA | M.SmallC) == 5 || push!(p, "small_bits = $(M.small_bits(M.SmallA | M.SmallC))")
 end
 
+# A run with a reserved value past a gap is an enum type: values print by
+# name, and the library takes and returns it.
+probe("run_with_a_sentinel_is_an_enum") do p
+    M.Code <: M.RepliBuild.OpenEnums.OpenEnum || push!(p, "Code is $(M.Code)")
+    M.code_value(M.kQ) == 16 || push!(p, "code_value(kQ) = $(M.code_value(M.kQ))")
+    M.code_value(M.kReserved) == 20 || push!(p, "code_value(kReserved) = $(M.code_value(M.kReserved))")
+    M.code_of(16) === M.kQ || push!(p, "code_of(16) = $(M.code_of(16))")
+    string(M.code_of(20)) == "kReserved" || push!(p, "code_of(20) prints as $(string(M.code_of(20)))")
+    string(M.code_of(3)) == "kD" || push!(p, "code_of(3) prints as $(string(M.code_of(3)))")
+end
+
 println("PROBE_DONE")

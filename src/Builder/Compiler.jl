@@ -14378,6 +14378,27 @@ function _record_declared_constructors!(record_abi::AbstractDict, struct_defs::A
 end
 
 """
+    _declared_parameters(target, full) -> Vector
+
+The parameters a member's entry (`target`) names as its declaration does:
+without `this`, and without the VTT a base-object variant of a class with a
+virtual base takes after it (`Leaf(int width, int height)` is `C2(this, vtt,
+width, height)`). The VTT is the entry the parser marks `artificial` on that
+variant's own list, and only where the list is one longer than the call's
+`full` parameter count, so a list that is the declaration's keeps its first
+name. Both the default-argument and the heap identities read their names
+from here: the default-argument one took the VTT's name for the first
+argument and gave every later one its left neighbour's.
+"""
+function _declared_parameters(target::AbstractDict, full::Integer)::Vector{Any}
+    tp = Any[p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+    if length(tp) == full + 1 && get(tp[1], "artificial", false) == true
+        tp = tp[2:end]
+    end
+    return tp
+end
+
+"""
     _apply_default_argument_identity!(functions, bound) -> functions
 
 Finish what the demangled-name rewrite began for each default-argument
@@ -14445,7 +14466,7 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
         params = Any[Dict{String,Any}(p) for p in params]
         params[1]["name"] = "this"
         if target !== nothing
-            tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+            tp = _declared_parameters(target, length(params) - 1 + Int(row["omitted"]))
             for i in 2:length(params)
                 (i - 1) <= length(tp) || break
                 n = String(get(tp[i-1], "name", ""))
@@ -14514,11 +14535,7 @@ function _apply_heap_identity!(functions::AbstractVector, bound::AbstractDict)
         end
         params = Any[Dict{String,Any}(p) for p in params]
         if target !== nothing
-            tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
-            # A base-object constructor of a class with a virtual base has its
-            # VTT as a parameter of its own, one more than the declaration
-            # (`Left(int x)` is `C2(this, vtt, x)`): its names start after it.
-            length(tp) == length(params) + Int(row["omitted"]) + 1 && (tp = tp[2:end])
+            tp = _declared_parameters(target, length(params) + Int(row["omitted"]))
             for i in eachindex(params)
                 i <= length(tp) || break
                 n = String(get(tp[i], "name", ""))
@@ -16792,7 +16809,14 @@ This correctly handles template parameters like `std::vector<int, std::allocator
 """
 function _find_toplevel_paren(s::String)::Int
     depth = 0
+    skip_to = 0
     for (i, c) in enumerate(s)
+        # A vector type's size is no parameter list (`_vector_token_end`).
+        i <= skip_to && continue
+        if c == '_' && (e = _vector_token_end(s, i)) != 0
+            skip_to = e
+            continue
+        end
         if c == '<'
             depth += 1
         elseif c == '>'
@@ -16863,10 +16887,37 @@ function _operator_token_at(s::AbstractString, i::Int)::Union{Nothing,Tuple{Stri
     return ("", kw_end)
 end
 
+"""
+    _vector_token_end(s, i) -> Int
+
+The byte index of the `)` closing a vector type's size when `s` holds the
+token `__vector(N)` at `i` (`double __vector(2)`: how both demanglers spell a
+GCC/clang vector type, `_normalize_llvm_demangling`), else 0. A scan for a
+function's own parameter list steps over it, as over an operator's token:
+Itanium mangles a function template's return type, the demangler prints it
+first, and `double __vector(2) vx::splat<double __vector(2)>(double)` cut at
+the first `(` was a function named `__vector` with no class.
+"""
+function _vector_token_end(s::AbstractString, i::Int)::Int
+    tok = "__vector("
+    (checkbounds(Bool, s, i) && isvalid(s, i)) || return 0
+    ncodeunits(s) - i + 1 > ncodeunits(tok) || return 0
+    all(k -> codeunit(s, i + k - 1) == codeunit(tok, k), 1:ncodeunits(tok)) || return 0
+    i > firstindex(s) && _is_ident_char(s[prevind(s, i)]) && return 0
+    j = i + ncodeunits(tok)
+    k = j
+    while k <= lastindex(s) && isdigit(s[k])
+        k = nextind(s, k)
+    end
+    (k > j && k <= lastindex(s) && s[k] == ')') || return 0
+    return k
+end
+
 # First '(' at or after byte index `from` that is outside `<>` and `{}`. Angle
 # depth is unclamped, exactly as in `_find_toplevel_paren`. An operator's own
 # token is stepped over (`_operator_token_at`), so `operator<` no longer hides
-# every later '('; `operator()`'s paren is not, and is the one returned.
+# every later '('; `operator()`'s paren is not, and is the one returned. A
+# vector type's `__vector(N)` is stepped over too (`_vector_token_end`).
 # Braces are what `{lambda(int)#1}` needs.
 function _next_toplevel_paren(s::String, from::Int)::Int
     angle = 0
@@ -16877,6 +16928,10 @@ function _next_toplevel_paren(s::String, from::Int)::Int
         c = s[i]
         if c == 'o' && (t = _operator_token_at(s, i)) !== nothing && t[1] != "()"
             i = nextind(s, t[2])
+            continue
+        end
+        if c == '_' && (e = _vector_token_end(s, i)) != 0
+            i = nextind(s, e)
             continue
         end
         if c == '<'

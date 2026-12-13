@@ -1009,7 +1009,11 @@ the test named when you touch the area.
   enclosing `f(…)::`), strip the return type (template functions mangle it in;
   bail on `operator`), then split on `::` at depth 0 (template args contain `::`).
   A lambda's class therefore carries its enclosing signature, and its name is
-  `operator`, like every `operator()`. (`test_local_entity_names.jl`.)
+  `operator`, like every `operator()`. A vector type's `__vector(N)` is
+  stepped over like an operator's token (`_vector_token_end`, 2026-12-12): a
+  function template returning one prints it first, and cut there each was
+  named `__vector` with no class (eigen's packet math, one Julia `_vector`).
+  (`test_local_entity_names.jl`, devtests `test_vector_return_names_live.jl`.)
 - Readelf DIE context must close on depth (`Abbrev Number: 0`). Signatures are snapshot
   with `copy`. Parameters must be **direct children** of the subprogram.
   `check_param_arity!` hard-errors on an over-count, since that would emit a wrong
@@ -1383,7 +1387,11 @@ the test named when you touch the area.
     `[wrap.rename]` and `exclude_symbols` treat it as the method with fewer
     parameters; the parameters and return type are the function's own DWARF.
     An entry carries `default_arguments` (`of`, `omitted`). A function taking
-    `Class*` first is called as a member is on Itanium, mingw included.
+    `Class*` first is called as a member is on Itanium, mingw included. Its
+    names are the member's declared ones, read through `_declared_parameters`
+    with the heap identity (2026-12-12): a base-object constructor of a class
+    with a virtual base lists its VTT (`artificial`) after `this`, and read
+    position by position POCO's short stream constructors were `(this, vtt)`.
   - **A member's short call has two rows, and the unit decides which is
     its own, not DWARF**: the call on an object (`d<id>(Class* self, …)`)
     names `&Class::f` through `replibuild_force::nonstatic<full
@@ -2581,7 +2589,10 @@ the test named when you touch the area.
   values `Int64` cannot (Jolt's `EIterationStatus : uint64`,
   `0xffff000000000000`), and `Int64(v)` on one threw and ended the whole
   wrap. An enum screen answers `false` for what it cannot judge, never an
-  exception: one enum is not worth the module.
+  exception: one enum is not worth the module. An enum with more values of
+  several bits than of one is no mask (2026-12-12): abseil's `StatusCode`,
+  0..16 and a reserved 20, passed every other test; over the Hub this flips
+  only enumerations (POCO's `Facility`, oneDNN's `Opcode`, `ConditionModifier`).
   (`test_c_generator_policies.jl`, devtests `test_wide_enums_live.jl`.)
 - **An enumerator's value is read through `_enumerator_value`** (2026-11-17,
   both generators). `Project.toml` allows two JSON majors and they read an
