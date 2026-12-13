@@ -132,6 +132,39 @@ const _TAR_FN = "function<int (int)>"
         @test !addr("Holder<int *>", laid, Dict{String,Any}("Holder<int *>" => byref("0x10")))   # it has a layout: its bytes cross
     end
 
+    @testset "a const inside the template arguments is part of the name" begin
+        # Eigen's `Transpose<const M>` derives from `TransposeImpl<const M,
+        # Dense>`, and `View<double>` below from `Base<const double>`. The SysV
+        # classifier cut every `const` out of a member's or base's spelling,
+        # so it looked up `Ptr< double>`, found no record, and every function
+        # crossing the holder was an ABI Safety Trap (35 in Eigen).
+        rec(size, members...; kw...) = Dict{String,Any}("kind" => "struct", "byte_size" => "0x" * string(size, base = 16),
+                                                        "members" => Any[members...], (String(k) => v for (k, v) in kw)...)
+        mem(n, ct, off, size) = Dict{String,Any}("name" => n, "c_type" => ct, "julia_type" => "Any",
+                                                 "offset" => off, "size" => size)
+        structs = Dict{String,Any}(
+            "Ptr<const double>" => rec(8, mem("p", "const double *", "0x0", 8)),
+            "Base<const double>" => rec(1),
+            "View<double>" => rec(16, mem("data", "Ptr<const double>", "0x0", 8), mem("n", "long", "0x8", 8);
+                                  base_classes = Any[Dict{String,Any}("type" => "Base<const double>", "offset" => 0,
+                                                                      "empty" => true)]))
+        ra = Dict{String,Any}("View<double>" => Dict{String,Any}("byte_size" => "0x10", "pass" => "value", "empty" => false))
+        fn(ret, params...) = Dict{String,Any}("name" => "f", "mangled" => "_Z1f",
+            "parameters" => Any[Dict{String,Any}("name" => "p$i", "c_type" => t) for (i, t) in enumerate(params)],
+            "return_type" => Dict{String,Any}("c_type" => ret))
+        checked = 0
+        for abi in (:sysv, :win64, :aapcs64)
+            @test (abi, _TAR_FG.by_value_crossing("View<double>", structs, ra; abi)[1]) == (abi, :layout)
+            for f in (fn("View<double>", "int"), fn("long", "View<double>"), fn("long", "const View<double>"))
+                @test (abi, _TAR_FG.thunk_crossings(f, structs, ra; abi).trap) == (abi, nothing)
+            end
+            checked += 1
+        end
+        @test checked == 3
+        ir = _TAR_FG.generate_function_thunks([fn("View<double>", "View<double>")], structs; record_abi = ra, abi = :sysv)
+        @test occursin("sysv_args = [\"regs:int,int\"], sysv_ret = \"regs:int,int\"", ir)
+    end
+
     @testset "the wrapper: one size for the buffer, the value and the parameter" begin
         fn(name, mangled, ret, ps) = Dict{String,Any}("name" => name, "mangled" => mangled, "demangled" => name,
             "class" => "", "is_method" => false, "is_vararg" => false, "is_noexcept" => false,

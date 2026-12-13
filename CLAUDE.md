@@ -1624,8 +1624,14 @@ the test named when you touch the area.
   trap stub naming the C type (`_unmapped_crossings`), on every ccall-emitting
   path of both generators. An enum defined with no enumerators has an entry
   (`std::byte`), a toolchain one only where the exported surface names it, and
-  such enums skip the member-set dedup. (`test_type_mapping.jl`, devtests
-  `test_type_mapping_live.jl`.)
+  such enums skip the member-set dedup. An enum only DECLARED, and defined by
+  no unit (Abseil's `enum class FormatConversionChar : uint8_t;`), has none: a
+  record member of one is spelled as the integer of the declaration's
+  `DW_AT_byte_size` (its `DW_AT_type` where written, else unsigned) and marked
+  `declared_enum` (`_declared_enum_member!`, 2026-12-12, needs a rebuild), and
+  without a size it stays a refusal saying so. (`test_type_mapping.jl`,
+  `test_by_value_crossing.jl`, devtests `test_type_mapping_live.jl`,
+  `test_declared_enum_members_live.jl`.)
 - **A reference to a pointer is the address of a pointer** (2026-12-12):
   `X*&`, `X* const&` (DWARF: `const X*&`) and `const X* const&` are
   `Ref{Ptr{X}}`, on both call paths. The mapper strips the reference before
@@ -3698,7 +3704,12 @@ the test named when you touch the area.
   record, and `thunk_crossings` keeps it apart as `scalar_trap`, by position
   (`UNHELD_FLOAT_SCALARS`, `_thunk_trap_msg`): explained as a missing layout,
   it sent users to `-fstandalone-debug` (`test_unheld_float_traps.jl`).
-  (`test_sysv_record_abi.jl`, `test_sysv_live.jl`.)
+  A member's or base's spelling loses only the qualifiers of the type itself
+  (`_sysv_norm`): a `const` inside template arguments is part of the name
+  (`Ptr<const double>`, Eigen's `TransposeImpl<const M, Dense>`), and cut
+  there it named no record and refused the holder (2026-12-12; a re-wrap).
+  (`test_sysv_record_abi.jl`, `test_sysv_live.jl`, devtests
+  `test_const_tmplarg_records_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`
   and `jlcs_abi_oracle_sysv` are test seams: nothing on the JIT or wrap path
