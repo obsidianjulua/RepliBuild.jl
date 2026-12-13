@@ -22,6 +22,7 @@ import ..MLIRNative
 import ..DWARFParser
 import ..JLCSIRGenerator
 import .._read_json
+import ..Compiler     # the build's sidecars a wrap report reads (`_instantiated_entries`)
 import ..StdStrings   # a std::string return read into a String (GeneratorCpp)
 import ..CxxFunctions # what a std::function's call crosses as (GeneratorCpp)
 import ..CxxArrays    # the conventions an array's two functions are served under (GeneratorCpp)

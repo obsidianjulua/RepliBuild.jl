@@ -1449,6 +1449,14 @@ the test named when you touch the area.
   them the same way. Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
+  An entry's symbols are API in ANY namespace (2026-12-12): every
+  standard-library screen between the symbol table and the wrapper asks
+  `_stdlib_screened` with the sidecar's set, by symbol, so
+  `std::make_shared<T, A...>` and a library's `std::numeric_limits<T>::max`
+  are wrapped; an entry the metadata cannot offer is a build warning and one
+  the wrapper does not call a `wrap:` line, each naming it
+  (`_report_unbound_instances`, `_report_uncalled_instances`, from
+  `replibuild_instantiate_entries.json`).
   An entry whose overload set also holds a function template is named
   through a call, as a forced member is (the rule on inline member
   functions): the unit is compiled as written, the rows that failed to

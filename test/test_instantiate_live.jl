@@ -171,6 +171,60 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
         @test count(n -> haskey(v, n), names) == length(names)
     end
 
+    # A function in namespace std was compiled into the library and dropped
+    # by the standard-library screen, without a word: spdlog's
+    # `std::make_shared<sink, A...>`, the only way to make the `sink_ptr` its
+    # loggers take, and Boost.Multiprecision's `std::numeric_limits<number<…>>`
+    # members (2026-12-12). An entry is the recipe's own line, so it is API
+    # whatever namespace it is in; one the wrapper still cannot call is named.
+    @testset "a function in namespace std the recipe names is API: wrapped and callable" begin
+        std_entries = ["std::make_shared<inst::Widget, int>", "std::numeric_limits<inst::Q>::max",
+                       "std::numeric_limits<inst::Q>::lowest", "inst::widget_value",
+                       # A `long double` return no call carries: the wrapper's function is a refusal.
+                       "std::numeric_limits<long double>::max"]
+        write_toml(vcat(["inst::answer"], std_entries); headers = ["inst/inst.hpp", "inst/stdlib.hpp"])
+        (logs, log) = Test.collect_test_logs() do
+            build_logged()
+        end
+        @test occursin("instantiate: $(1 + length(std_entries)) function(s) [types] instantiate names", log)
+        @test !any(l -> occursin("[types] instantiate", string(l.message)), logs)
+        md = RepliBuild._read_json(md_path)
+        demangled = [String(get(f, "demangled", "")) for f in md["functions"]]
+        for n in ("std::make_shared<inst::Widget, int>(", "std::numeric_limits<inst::Q>::max()",
+                  "std::numeric_limits<inst::Q>::lowest()", "std::numeric_limits<long double>::max()")
+            @test (n, any(d -> occursin(n, d), demangled)) == (n, true)
+        end
+        # Only what the recipe names: the standard library's other functions
+        # in the library (the control block's, the allocator's) stay out.
+        @test count(d -> startswith(d, "std::") || occursin(" std::", first(split(d, '('))), demangled) == 4
+        wlog = mktemp() do path, io
+            redirect_stdout(io) do
+                RepliBuild.wrap(toml_path)
+            end
+            close(io)
+            read(path, String)
+        end
+        # Named by the existing rule, like any C++ function.
+        code = read(wrapper, String)
+        for f in ("std_make_shared_inst_Widget_int", "std_numeric_limits_inst_Q_max",
+                  "std_numeric_limits_inst_Q_lowest", "inst_widget_value")
+            @test (f, occursin("\nfunction $f(", code)) == (f, true)
+        end
+        # The one the wrapper cannot call is said, by entry; the rest are not.
+        @test occursin("wrap: [types] instantiate: 1 entry is not called by the wrapper, its wrapper function " *
+                       "is a refusal, whose message says why: `std::numeric_limits<long double>::max`", wlog)
+        @test count("[types] instantiate:", wlog) == 1
+        r = run_isolated(`$(joinpath(INSTANTIATE_DIR, "probe_stdlib.jl")) $wrapper`)
+        v = probe_verdicts(r.output)
+        @test r.ok
+        @test haskey(v, "PROBE_DONE")
+        names = ["make_shared_owner_passed_by_value", "numeric_limits_specialization_members"]
+        for n in names
+            @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
+        end
+        @test count(n -> haskey(v, n), names) == length(names)
+    end
+
     @testset "an entry the build cannot emit is a build error that names it" begin
         write_toml(["inst::answer",                 # fine
                     "inst::twice<double>",          # two overloads

@@ -577,10 +577,16 @@ Hol.hol_Meter_as_int(Ref(Hol.Meter(7.9))) # 7
 - Constructors are not entries. A class's constructors written in the header
   are compiled for you once the class is fully described
   ([Types declared only in headers](#Types-declared-only-in-headers)).
+- A function in namespace `std` is an entry like any other. `"std::make_shared<ns::Widget, int>"`
+  gives `std_make_shared_ns_Widget_int(Ref{Cint}(7))`, the `std::shared_ptr`
+  a library function takes by value, and the members of a library's own
+  `std::numeric_limits<T>` are entries as `"std::numeric_limits<ns::T>::max"`.
 
 **If you leave it out.** The function is missing from the wrapper, with no
-message. An entry the build cannot compile from those headers stops the build
-with an error naming it and saying what is wrong:
+message. A listed function the wrapper still cannot call (a type in its
+signature that no call can carry) is named by `wrap`, with the reason. An
+entry the build cannot compile from those headers stops the build with an
+error naming it and saying what is wrong:
 
 ```
 [types] instantiate: 1 entry cannot be emitted:

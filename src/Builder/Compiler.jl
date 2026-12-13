@@ -3254,6 +3254,9 @@ _instantiate_unit_path(config::RepliBuildConfig) = joinpath(get_cache_path(confi
 "The sidecar naming the symbols the unit's rows define, read at link time (`_instantiated_symbols`)."
 _instantiate_symbols_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_instantiate.json")
 
+"The sidecar naming each entry's symbols, for the reports that name an entry no wrapper function calls (`_instantiated_entries`)."
+_instantiate_entries_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_instantiate_entries.json")
+
 """
     _parse_instance_entry(entry) -> NamedTuple or String
 
@@ -3643,15 +3646,18 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     unit_path = _instantiate_unit_path(config)
     symbols_path = _instantiate_symbols_path(config)
     entries = unique(String[String(strip(e)) for e in config.types.instantiate])
+    entries_path = _instantiate_entries_path(config)
     if isempty(entries)
         rm(unit_path; force = true)
         rm(symbols_path; force = true)
+        rm(entries_path; force = true)
         return cpp_files
     end
     config.wrap.language == :cpp ||
         error("[types] instantiate names C++ functions, and this project's [wrap] language is " *
               "$(repr(string(config.wrap.language))).")
     rm(symbols_path; force = true)
+    rm(entries_path; force = true)
     cache_dir = get_cache_path(config)
     mkpath(cache_dir)
     headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
@@ -3752,6 +3758,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
               "[types] template_headers.")
     end
     symbols = String[]
+    of_entry = Dict{String,Vector{String}}()
     bad = String[]
     for (k, (e, p)) in enumerate(parsed)
         names = get(held, k - 1, String[])
@@ -3764,6 +3771,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
                        "specialization or an inline function")
         else
             append!(symbols, filter(in(defined), names))
+            of_entry[e] = sort!(unique!(filter(in(defined), names)))
         end
     end
     isempty(bad) || fail(bad)
@@ -3773,8 +3781,71 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     open(symbols_path, "w") do io
         JSON.print(io, symbols)
     end
+    open(entries_path, "w") do io
+        JSON.print(io, of_entry)
+    end
     println("  instantiate: $(length(symbols)) function(s) [types] instantiate names, compiled from the headers")
     return vcat(cpp_files, [unit_path])
+end
+
+"""
+    _instantiated_entries(config) -> Dict{String,Vector{String}}
+
+Each `[types] instantiate` entry of the current build with the symbols its
+row defines, or none.
+"""
+function _instantiated_entries(config::RepliBuildConfig)::Dict{String,Vector{String}}
+    path = _instantiate_entries_path(config)
+    isfile(path) || return Dict{String,Vector{String}}()
+    d = try
+        _read_json(path)
+    catch
+        return Dict{String,Vector{String}}()
+    end
+    d isa AbstractDict || return Dict{String,Vector{String}}()
+    return Dict{String,Vector{String}}(String(k) => String[String(x) for x in v]
+                                       for (k, v) in d if v isa AbstractVector)
+end
+
+"""
+    _unbound_instances(entries, functions) -> Vector{Tuple{String,String}}
+
+The `[types] instantiate` entries (entry => its symbols) none of whose
+symbols the metadata's `functions` describe so that a wrapper can call it,
+each with the reason: no row (a screen between the symbol table and the
+metadata left it out, or the library does not export it), or a row with no
+debug information (the wrapper refuses a call it would have to guess).
+"""
+function _unbound_instances(entries::AbstractDict, functions::AbstractVector)::Vector{Tuple{String,String}}
+    rows = Dict{String,Any}()
+    for f in functions
+        f isa AbstractDict && (rows[String(get(f, "mangled", ""))] = f)
+    end
+    out = Tuple{String,String}[]
+    for e in sort!(collect(keys(entries)))
+        syms = String[String(s) for s in entries[e]]
+        found = [rows[s] for s in syms if haskey(rows, s)]
+        if isempty(found)
+            push!(out, (e, "the build compiled $(join(syms, ", ")) and the metadata has no function for it: " *
+                           "the library's symbol table does not offer it to the wrapper"))
+        elseif all(f -> get(f, "return_type_source", "dwarf") == "inferred", found)
+            push!(out, (e, "no debug information describes $(join(syms, ", ")), and the wrapper refuses to " *
+                           "call a function whose signature it would have to guess"))
+        end
+    end
+    return out
+end
+
+"Say, by entry, which `[types] instantiate` functions the build compiled and the metadata cannot offer to a wrapper."
+function _report_unbound_instances(config::RepliBuildConfig, metadata_path::AbstractString)
+    (isempty(config.types.instantiate) || config.wrap.language != :cpp) && return Tuple{String,String}[]
+    entries = _instantiated_entries(config)
+    isempty(entries) && return Tuple{String,String}[]
+    unbound = _unbound_instances(entries, get(_read_json(metadata_path), "functions", Any[]))
+    isempty(unbound) || @warn "[types] instantiate: $(length(unbound)) entr$(length(unbound) == 1 ? "y is" : "ies are") " *
+                              "compiled into the library and cannot be wrapped:\n" *
+                              join(("  $e: $why" for (e, why) in unbound), "\n")
+    return unbound
 end
 
 "The symbols the current build's `[types] instantiate` unit defines, or none."
@@ -7871,6 +7942,8 @@ function compile_project(config::RepliBuildConfig)
 
     # A `[types] records` entry the DWARF still does not define is named.
     _report_invisible_records(config, metadata_path)
+    # ...and a `[types] instantiate` entry the metadata cannot offer a wrapper.
+    _report_unbound_instances(config, metadata_path)
 
     # Guard: the functions metadata says are wrappable must actually be reachable
     # through the dynamic symbol table the generated wrapper will dlsym against.
@@ -9258,10 +9331,18 @@ function _order_like_listing(pairs::AbstractVector{NTuple{4,String}}, sorted_out
 end
 
 """
+    extract_symbols_from_binary(binary_path; api = Set{String}()) -> Vector{Dict}
+
 Extract symbol information from compiled binary using nm.
 Returns vector of symbol dictionaries with mangled/demangled names.
+
+`api` names symbols that are the library's API whatever namespace they are
+in: the functions a recipe's `[types] instantiate` names (`_instantiated_symbols`),
+which the standard-library screen (`_is_stdlib_internal`) would otherwise
+drop (`std::make_shared<T, A...>`, a member of a library's own
+`std::numeric_limits<T>` specialization). Every other screen still applies.
 """
-function extract_symbols_from_binary(binary_path::String)
+function extract_symbols_from_binary(binary_path::String; api::AbstractSet{String} = Set{String}())
     # Two listings in the symbol table's own order (`-p`), so they pair line
     # by line (`_pair_nm_outputs`), and the sorted demangled listing for the
     # order (`_order_like_listing`): nm's default sort collates the demangled
@@ -9301,7 +9382,9 @@ function extract_symbols_from_binary(binary_path::String)
         # referencing types we never declared (e.g. `std::less<void>`).
         # Deliberate STL container wrapping goes through extract_stl_method_symbols
         # under [types].templates, not this general path.
-        if _is_stdlib_internal(mangled_name, demangled_name)
+        # A function the recipe names in `[types] instantiate` is its own
+        # line, and API whatever namespace it is in.
+        if _stdlib_screened(mangled_name, demangled_name, api)
             continue
         end
 
@@ -9472,6 +9555,20 @@ function _is_stdlib_internal(mangled::AbstractString, demangled::AbstractString)
 
     return false
 end
+
+"""
+    _stdlib_screened(mangled, demangled, api) -> Bool
+
+Is this symbol kept out of the surface as the standard library's own
+(`_is_stdlib_internal`)? Not when `api` names it: the functions a recipe's
+`[types] instantiate` names (`_instantiated_symbols`) are its own lines, and
+API whatever namespace they are in (`std::make_shared<T, A...>`, a member of
+a library's `std::numeric_limits<T>` specialization). Asked by symbol, never
+by a name pattern, everywhere the standard-library screen stands between the
+symbol table and the wrapper.
+"""
+_stdlib_screened(mangled::AbstractString, demangled::AbstractString, api::AbstractSet{String}) =
+    _is_stdlib_internal(mangled, demangled) && !(String(mangled) in api)
 
 """
 Extract mangled symbol name from nm output.
@@ -10196,6 +10293,7 @@ Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi)
 """
 function extract_dwarf_return_types(binary_path::String;
                                     exported::Union{Nothing,AbstractSet{String}} = nothing,
+                                    api::AbstractSet{String} = Set{String}(),
                                     no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
     # GNU binutils format only — `_dwarf_dumper()` picks readelf (ELF) or
     # objdump (PE). Both print from binutils' dwarf.c; llvm-dwarfdump is a
@@ -10234,7 +10332,7 @@ function extract_dwarf_return_types(binary_path::String;
     end
 
     (return_types, struct_defs, global_vars, typedefs, record_abi) = parse_dwarf_dump(output; file_tables=file_tables,
-                                                                                      exported=exported)
+                                                                                      exported=exported, api=api)
 
     # A non-empty dump that yields nothing is a dialect or format mismatch, not
     # a library without debug info — and it is indistinguishable downstream from
@@ -10387,7 +10485,8 @@ does — the filter simply does not run, and parsing behaves exactly as before.
 """
 function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                           file_tables::Vector{Dict{Int,String}}=Vector{Dict{Int,String}}(),
-                          exported::Union{Nothing,AbstractSet{String}}=nothing
+                          exported::Union{Nothing,AbstractSet{String}}=nothing,
+                          api::AbstractSet{String}=Set{String}()
                          )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
     # Which CU we are inside, 1-based; readelf emits line programs and DIEs in the
     # same section order, so the Nth "Compilation Unit @ offset" uses the Nth table.
@@ -13102,8 +13201,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     # (vk::Event, vk::Semaphore, …) that no exported function names (2026-11-08).
     # `exported === nothing` (no binary to ask, as in a parser test) falls back
     # to every function that is not the standard library's own.
+    # A function `[types] instantiate` names (`api`) is the library's own
+    # wherever it is declared, so it seeds like one (`std::make_shared<T>`).
     seed_fn = if exported === nothing
-        Set(String(k) for k in keys(return_types) if !_is_stdlib_internal(String(k), ""))
+        Set(String(k) for k in keys(return_types) if !_stdlib_screened(String(k), "", api))
     else
         # Exported AND not the standard library's own, the two screens the
         # function list passes: libstdc++ gives `namespace std` default
@@ -13111,7 +13212,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         # -fvisibility=hidden build and seeded 55 `_Rb_tree_iterator`s and
         # friends for a llama.cpp no wrapper function returns one from.
         Set{String}(something(haskey(return_types, e) ? e : nothing, _structor_dwarf_key(e, return_types), "")
-                    for e in exported if !_is_stdlib_internal(e, ""))
+                    for e in exported if !_stdlib_screened(e, "", api))
     end
     toolchain_seeds = String[]
     for (fkey, info) in return_types
@@ -14886,7 +14987,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                       ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
     # Extract compilation metadata
-    symbols = extract_symbols_from_binary(binary_path)
+    # The functions the recipe's `[types] instantiate` names are API whatever
+    # namespace they are in (`_instantiated_symbols`, the sidecar the unit
+    # wrote): the standard-library screens let them through by symbol.
+    instantiated = isempty(config.types.instantiate) ? Set{String}() : _instantiated_symbols(config)
+    symbols = extract_symbols_from_binary(binary_path; api = instantiated)
 
     # Extract return types and struct definitions from DWARF debug info (if available)
     # What the loader can resolve: a toolchain record keeps its layout only for an
@@ -14898,7 +15003,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     exported === nothing ||
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
     (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi) =
-        extract_dwarf_return_types(binary_path; exported = exported,
+        extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
     # Whether the wrapper can find the constructor a `std::string` parameter
