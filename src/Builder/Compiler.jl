@@ -3817,45 +3817,362 @@ function _cxa_demangle_ptr()
 end
 
 """
-    _demangle(symbol) -> Union{String,Nothing}
+    _cxa_demangle(symbol) -> Union{String,Nothing}
+
+`symbol` read by the in-process demangler (`__cxa_demangle` of the C++ runtime
+Julia loads), or `nothing`: no such runtime, or a name it refuses.
+"""
+function _cxa_demangle(symbol::AbstractString)::Union{String,Nothing}
+    p = _cxa_demangle_ptr()
+    p == C_NULL && return nothing
+    status = Ref{Cint}(0)
+    r = ccall(p, Ptr{UInt8}, (Cstring, Ptr{UInt8}, Ptr{Csize_t}, Ref{Cint}),
+              String(symbol), C_NULL, C_NULL, status)
+    r == C_NULL && return nothing
+    s = status[] == 0 ? unsafe_string(r) : nothing
+    # The buffer is the C++ runtime's `malloc`. On Linux that is the one
+    # libc; on Windows Julia's `libstdc++-6.dll` and Julia share msvcrt,
+    # but a few hundred bytes per build are cheaper than being wrong
+    # about which CRT, so they are left to the process there.
+    Sys.iswindows() || Libc.free(r)
+    return s
+end
+
+"""
+    _demangle(symbol; inprocess, fallback) -> Union{String,Nothing}
 
 The Itanium demangling of `symbol`, or `nothing`. In process through the C++
 runtime Julia loads (`__cxa_demangle`), which also reads clang's unified
-`C4`/`D4` keys, else through `c++filt`/`llvm-cxxfilt` on PATH. A `C4` key
-demangles to the constructor as the compiler spelled it, class and parameters
-fully qualified: `btRigidBody::btRigidBodyConstructionInfo::
-btRigidBodyConstructionInfo(float, btMotionState*, btCollisionShape*,
-btVector3 const&)`.
+`C4`/`D4` keys. A `C4` key demangles to the constructor as the compiler
+spelled it, class and parameters fully qualified: `btRigidBody::
+btRigidBodyConstructionInfo::btRigidBodyConstructionInfo(float, btMotionState*,
+btCollisionShape*, btVector3 const&)`.
+
+A name the in-process demangler refuses goes to `fallback`
+(`_fallback_demangle_many`: the LLVM demangler, `llvm-cxxfilt`, its text
+normalised to the in-process one's spelling, cached per process). That
+runtime is older than the compiler: clang 17 and later mangle a non-type
+template parameter of dependent type (the `enable_if` idiom) with `Tn`, which
+libstdc++ answers "invalid name", and until 2026-12-12 this returned `nothing`
+there and every reader fell back to the symbol (imath's `Vec3<T>::length`
+was named `_ZNK9Imath_3_24Vec3IdE6lengthIdTnNSt9enable_ifI…`). Only a refused
+name reaches the fallback, so no name the in-process demangler reads moves.
+
+`inprocess` and `fallback` are seams for tests: `inprocess(sym)` answers a
+string or `nothing`; `fallback(syms::Vector{String})` answers one string or
+`nothing` per name. A caller with many symbols asks `_demangle_many`.
 """
-function _demangle(symbol::AbstractString)
-    sym = String(symbol)
-    p = _cxa_demangle_ptr()
-    if p != C_NULL
-        status = Ref{Cint}(0)
-        r = ccall(p, Ptr{UInt8}, (Cstring, Ptr{UInt8}, Ptr{Csize_t}, Ref{Cint}),
-                  sym, C_NULL, C_NULL, status)
-        if r != C_NULL
-            s = status[] == 0 ? unsafe_string(r) : nothing
-            # The buffer is the C++ runtime's `malloc`. On Linux that is the one
-            # libc; on Windows Julia's `libstdc++-6.dll` and Julia share msvcrt,
-            # but a few hundred bytes per build are cheaper than being wrong
-            # about which CRT, so they are left to the process there.
-            Sys.iswindows() || Libc.free(r)
-            return s
+function _demangle(symbol::AbstractString; inprocess = _cxa_demangle,
+                   fallback = _fallback_demangle_many)::Union{String,Nothing}
+    return _demangle_many([String(symbol)]; inprocess, fallback)[1]
+end
+
+"""
+    _demangle_many(symbols; inprocess, fallback) -> Vector{Union{String,Nothing}}
+
+`_demangle` of each of `symbols`, with every name the in-process demangler
+refuses handed to `fallback` in ONE call (one process for the lot), never one
+per symbol. Without an in-process demangler at all (no C++ runtime found), the
+names go to GNU `c++filt` first, as they always did, and what it does not read
+to `fallback`.
+"""
+function _demangle_many(symbols::AbstractVector; inprocess = _cxa_demangle,
+                        fallback = _fallback_demangle_many)::Vector{Union{String,Nothing}}
+    out = Union{String,Nothing}[inprocess(String(s)) for s in symbols]
+    refused = String[String(symbols[i]) for i in eachindex(out) if out[i] === nothing && _is_itanium_name(symbols[i])]
+    isempty(refused) && return out
+    if inprocess === _cxa_demangle && _cxa_demangle_ptr() == C_NULL
+        gnu = Dict(zip(refused, _cxxfilt_many("c++filt", refused)))
+        for i in eachindex(out)
+            out[i] === nothing && (out[i] = get(gnu, String(symbols[i]), nothing))
         end
-        return nothing
+        refused = String[r for r in refused if gnu[r] === nothing]
+        isempty(refused) && return out
     end
-    for tool in ("c++filt", "llvm-cxxfilt")
-        (Tools.known(tool) ? Tools.have(tool) : Sys.which(tool) !== nothing) || continue
-        out = try
-            strip(read(pipeline(Tools.tool_cmd(`$tool`), stdin = IOBuffer(sym * "\n")), String))
-        catch
-            ""
+    answers = Dict(zip(refused, fallback(refused)))
+    for i in eachindex(out)
+        out[i] === nothing && (out[i] = get(answers, String(symbols[i]), nothing))
+    end
+    return out
+end
+
+"Whether `s` is an Itanium mangled name (`_Z…`), the only thing a C++ demangler is asked."
+_is_itanium_name(s::AbstractString)::Bool = startswith(s, "_Z")
+
+"""
+    _warm_demangler!(record_abi) -> Nothing
+
+Every constructor and member function symbol `record_abi` declares, through
+`_demangle_many` once, so the names the in-process demangler refuses are in
+the fallback's per-process cache before the forced unit's plans ask
+`_demangle` about each.
+"""
+function _warm_demangler!(record_abi::AbstractDict)::Nothing
+    syms = String[]
+    for entry in values(record_abi)
+        entry isa AbstractDict || continue
+        for key in ("constructors", "methods")
+            rows = get(entry, key, nothing)
+            rows isa AbstractVector || continue
+            for r in rows
+                r isa AbstractDict || continue
+                s = String(get(r, "symbol", ""))
+                _is_itanium_name(s) && push!(syms, s)
+            end
         end
-        (isempty(out) || out == sym) && continue
-        return String(out)
     end
+    isempty(syms) || _demangle_many(unique!(syms))
     return nothing
+end
+
+"""
+    _demangle_unread(pairs; demangle_many = _demangle_many) -> pairs
+
+`nm`'s `(address, type, mangled, demangled)` rows (`_pair_nm_outputs`) with
+every Itanium name `nm -C` printed back unread demangled by `_demangle_many`,
+in one batch. `nm` is GNU binutils, whose demangler is as old as the
+in-process one: the `Tn` names it cannot read reached the metadata as their
+own `demangled`, and the function was named by its symbol. Rows `nm` read are
+untouched, and so is the order, which is `nm`'s (`_order_like_listing`).
+"""
+function _demangle_unread(pairs::AbstractVector{NTuple{4,String}}; demangle_many = _demangle_many)
+    unread = String[p[3] for p in pairs if p[3] == p[4] && _is_itanium_name(p[3])]
+    isempty(unread) && return pairs
+    read_now = Dict(zip(unread, demangle_many(unread)))
+    return NTuple{4,String}[(p[3] == p[4] && (d = get(read_now, p[3], nothing)) !== nothing) ?
+                            (p[1], p[2], p[3], d) : p for p in pairs]
+end
+
+const _FALLBACK_LOCK = ReentrantLock()
+# Symbol => the fallback demangler's answer (`nothing`: it could not read it,
+# or there is none). Per process: a symbol's demangling does not change.
+const _FALLBACK_DEMANGLED = Dict{String,Union{String,Nothing}}()
+
+"""
+    _fallback_demangle_many(symbols) -> Vector{Union{String,Nothing}}
+
+What the LLVM demangler (`llvm-cxxfilt`, `Tools`) reads of each of `symbols`,
+normalised (`_normalize_llvm_demangling`), or `nothing`. The names it has not
+been asked in this process go to it in one run; every answer, `nothing`
+included, is kept, so a name is never asked twice. A host with no
+`llvm-cxxfilt` (none on PATH and no bundled copy) answers `nothing` for every
+name: the old behaviour, never an error.
+"""
+function _fallback_demangle_many(symbols::AbstractVector)::Vector{Union{String,Nothing}}
+    syms = String[String(s) for s in symbols]
+    lock(_FALLBACK_LOCK) do
+        ask = unique!(String[s for s in syms if !haskey(_FALLBACK_DEMANGLED, s)])
+        if !isempty(ask)
+            for (s, d) in zip(ask, _cxxfilt_many("llvm-cxxfilt", ask))
+                _FALLBACK_DEMANGLED[s] = d === nothing ? nothing : _normalize_llvm_demangling(d)
+            end
+        end
+        return Union{String,Nothing}[_FALLBACK_DEMANGLED[s] for s in syms]
+    end
+end
+
+"""
+    _cxxfilt_many(tool, symbols) -> Vector{Union{String,Nothing}}
+
+`tool` (`c++filt` or `llvm-cxxfilt`, resolved by `Tools`) run once over
+`symbols`, one name a line on its stdin, and its answer per name: `nothing`
+where it printed the name back (it could not read it), and for every name
+when the tool is missing, fails, or answers a different number of lines.
+`-n`: never strip a leading underscore, whatever the tool's default target.
+"""
+function _cxxfilt_many(tool::String, symbols::Vector{String})::Vector{Union{String,Nothing}}
+    none = Union{String,Nothing}[nothing for _ in symbols]
+    (isempty(symbols) || !Tools.have(tool)) && return none
+    text = try
+        read(pipeline(Tools.tool_cmd(`$tool -n`); stdin = IOBuffer(join(symbols, '\n') * "\n"),
+                      stderr = devnull), String)
+    catch
+        return none
+    end
+    lines = split(chomp(text), '\n')
+    length(lines) == length(symbols) || return none
+    return Union{String,Nothing}[(l = String(rstrip(l, '\r')); (isempty(l) || l == s) ? nothing : l)
+                                 for (s, l) in zip(symbols, lines)]
+end
+
+"""
+    _normalize_llvm_demangling(text) -> String
+
+The LLVM demangler's text spelled as the in-process one (libiberty's printer,
+which libstdc++'s `__cxa_demangle` and GNU `c++filt` share) spells it, where
+the two differ in a way a reader of demangled names can see. Measured
+2026-12-12 over the 74,517 `_Z` symbols of the Hub's libraries both read:
+
+  * `>>` closing two template argument lists is `> >` (libiberty avoids two
+    `>` in a row; LLVM since 14 does not). An operator's own `>` is kept:
+    `operator>>`, `operator->`.
+  * A lambda is `{lambda(<params>)#<n>}`, not `'lambda<k>'(<params>)`, and an
+    unnamed type `{unnamed type#<n>}`, not `'unnamed<k>'`: LLVM numbers from
+    an empty suffix (`'lambda'` is the first, `'lambda0'` the second),
+    libiberty from `#1`. `_param_list_paren` and `_qualified_name_parts` read
+    the `{…}` form as one scope component.
+  * A vector type is `T __vector(N)`, not `T vector[N]`: a `[` there would be
+    read as an array.
+  * A local entity's enclosing function template carries no return type:
+    libiberty omits it (`f<int>()::{lambda()#1}`), LLVM prints it
+    (`void f<int>()::'lambda'()`).
+
+Left as LLVM spells them (no reader of a function's name is affected, and
+the reach is the few names the in-process demangler refuses): an explicitly
+mangled `std::basic_ostream<char, std::char_traits<char> >` LLVM shortens to
+`std::ostream`, and the spelling of a `decltype` or `requires` expression.
+"""
+function _normalize_llvm_demangling(text::AbstractString)::String
+    s = String(text)
+    # A special name's phrase (`guard variable for `, `typeinfo for `, …) is
+    # the same in both, and no part of the name after it.
+    m = match(_SPECIAL_NAME_PHRASE, s)
+    phrase = m === nothing ? "" : m.match
+    s = s[ncodeunits(phrase) + 1:end]
+    s = _respell_llvm_entities(s)
+    s = replace(s, r" vector\[(\d+)\]" => s" __vector(\1)")
+    s = replace(s, r"\bstd::nullptr_t\b" => "decltype(nullptr)")
+    # `operator<` and `operator<<` with template arguments: libiberty puts a
+    # space before the arguments' `<`, LLVM does not, which reads as
+    # `operator<<` (`operator<<Eigen::…>` is `operator<` of `<Eigen::…>`).
+    s = replace(s, r"\boperator<<<" => "operator<< <")
+    s = replace(s, r"\boperator<<(?=[^(<= ])" => "operator< <")
+    s = _space_closing_angles(s)
+    return phrase * _strip_local_return_types(s)
+end
+
+const _SPECIAL_NAME_PHRASE = r"^(?:guard variable for |TLS (?:init|wrapper) function for |typeinfo (?:name )?for |vtable for |VTT for |construction vtable for |(?:non-virtual |virtual |covariant return )thunk to |reference temporary #\d+ for )"
+
+# Every local name's enclosing function, wherever it is (the outermost name,
+# or a template argument: `callable_vtable<auto f<…>(…)::{lambda()#1}>`),
+# without the return type LLVM prints for it. An enclosing function is a
+# parameter group followed by `::` (with its cv and ref qualifiers,
+# `_LOCAL_SCOPE_TAIL`), never `(anonymous namespace)`; its name starts after
+# the `<`, `,` or `(` that opens its component, or at the start of the text,
+# and the return type is that component's text up to its last space outside
+# brackets (`_strip_return_type`).
+function _strip_local_return_types(s::String)::String
+    occursin("::", s) || return s
+    for _ in 1:64
+        changed = false
+        i = firstindex(s)
+        while i <= lastindex(s)
+            c = s[i]
+            if c == 'o' && (t = _operator_token_at(s, i)) !== nothing && t[1] != "()"
+                i = nextind(s, t[2]); continue
+            end
+            if c == '(' && (close = _matching_paren(s, i)) != 0 && close < lastindex(s) &&
+               SubString(s, i, close) != "(anonymous namespace)" &&
+               match(_LOCAL_SCOPE_TAIL, SubString(s, nextind(s, close))) !== nothing &&
+               !occursin(r"(?:^|[^\w])decltype\s*$", SubString(s, 1, prevind(s, i)))
+                start = _component_start(s, i)
+                head = s[start:prevind(s, i)]
+                nlead = ncodeunits(head) - ncodeunits(lstrip(head))
+                body = String(lstrip(head))
+                stripped = isempty(body) ? body : _strip_return_type(body)
+                if !isempty(stripped) && stripped != body
+                    s = s[1:prevind(s, start)] * head[1:nlead] * stripped * s[i:end]
+                    changed = true
+                    break
+                end
+            end
+            i = nextind(s, i)
+        end
+        changed || break
+    end
+    return s
+end
+
+# The byte index where the component holding byte `i` starts: just after the
+# nearest `<` or `,` that is not closed before `i`, or the start of `s`.
+function _component_start(s::String, i::Int)::Int
+    depth = 0
+    j = prevind(s, i)
+    while j >= firstindex(s)
+        c = s[j]
+        if c == '>' || c == ')' || c == '}'
+            depth += 1
+        elseif c == '<' || c == '(' || c == '{'
+            depth == 0 && return nextind(s, j)
+            depth -= 1
+        elseif c == ',' && depth == 0
+            return nextind(s, j)
+        end
+        j = prevind(s, j)
+    end
+    return firstindex(s)
+end
+
+# `'lambda<k>'(…)` → `{lambda(…)#n}` and `'unnamed<k>'` → `{unnamed type#n}`,
+# `n` = 1 for no `k`, `k + 2` otherwise. A lambda's template head (`<…>`, a
+# generic lambda) stays inside the braces with its parameter list.
+function _respell_llvm_entities(s::String)::String
+    occursin('\'', s) || return s
+    io = IOBuffer()
+    i = firstindex(s)
+    while i <= lastindex(s)
+        m = s[i] == '\'' ? match(r"^'(lambda|unnamed)(\d*)'", SubString(s, i)) : nothing
+        if m === nothing
+            write(io, s[i]); i = nextind(s, i); continue
+        end
+        n = isempty(m.captures[2]) ? 1 : parse(Int, m.captures[2]) + 2
+        j = i + ncodeunits(m.match)
+        if m.captures[1] == "unnamed"
+            write(io, "{unnamed type#", string(n), "}")
+            i = j; continue
+        end
+        # The lambda's own `<…>` (generic) and `(…)`.
+        k = j
+        if k <= lastindex(s) && s[k] == '<'
+            d = 0
+            while k <= lastindex(s)
+                c = s[k]
+                c == '<' ? (d += 1) : c == '>' ? (d -= 1) : nothing
+                k = nextind(s, k)
+                d == 0 && break
+            end
+        end
+        close = (k <= lastindex(s) && s[k] == '(') ? _matching_paren(s, k) : 0
+        if close == 0
+            write(io, "{lambda", SubString(s, j, prevind(s, k)), "#", string(n), "}")
+            i = k
+        else
+            # A generic lambda's `auto` parameters are `auto:1`, `auto:2`, … to
+            # libiberty, the invented template parameters they are.
+            a = 0
+            params = replace(SubString(s, k, close), r"\bauto\b(?!:)" => _ -> "auto:" * string(a += 1))
+            write(io, "{lambda", SubString(s, j, prevind(s, k)), params, "#", string(n), "}")
+            i = nextind(s, close)
+        end
+    end
+    return String(take!(io))
+end
+
+# A space between two `>` in a row, as libiberty prints a template argument
+# list's close after another's; an operator token (`operator>>`, `operator->`)
+# is copied as it is.
+function _space_closing_angles(s::String)::String
+    occursin(">>", s) || return s
+    io = IOBuffer()
+    prev = '\0'
+    i = firstindex(s)
+    while i <= lastindex(s)
+        c = s[i]
+        if c == 'o' && (t = _operator_token_at(s, i)) !== nothing
+            write(io, SubString(s, i, t[2]))
+            prev = s[t[2]]
+            # An operator token ending in `>` (`operator>`, `operator->`)
+            # followed by a template list's close is not two closes.
+            prev == '>' && (prev = '\0')
+            i = nextind(s, t[2])
+            continue
+        end
+        c == '>' && prev == '>' && write(io, ' ')
+        write(io, c)
+        prev = c
+        i = nextind(s, i)
+    end
+    return String(take!(io))
 end
 
 """
@@ -9051,7 +9368,7 @@ function extract_symbols_from_binary(binary_path::String)
 
     # Build symbols array with both mangled and demangled
     symbols = Dict{String,Any}[]
-    paired = _order_like_listing(_pair_nm_outputs(mangled_output, demangled_output), sorted_output)
+    paired = _demangle_unread(_order_like_listing(_pair_nm_outputs(mangled_output, demangled_output), sorted_output))
     for (address, symbol_type, mangled_name, demangled_name) in paired
         # Filter out libstdc++/libc++ internals that get inlined into the
         # binary as weak symbols. These come from #include <vector> et al.
@@ -14814,6 +15131,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # virtual and a defined function, the defined one is still the one kept.
     # And the records such a function leaves abstract (`pure_virtuals`).
     vplan = Dict{String,Any}("bound" => Any[], "skipped" => Any[])
+    # The plans below demangle every declared member's symbol one at a time:
+    # the ones the in-process demangler refuses are read here in one batch
+    # (`_warm_demangler!`), never one process each.
+    config.wrap.language == :cpp && _warm_demangler!(record_abi)
     if config.wrap.language == :cpp
         _mark_abstract_records!(record_abi, struct_defs)
         vplan = _vtable_only_plan(struct_defs, record_abi, symbols, dwarf_return_types)

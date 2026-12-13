@@ -14,8 +14,9 @@
 #      one on PATH, in the order `REPLIBUILD_TOOLS` names: `jll` (the default
 #      off Windows) or `system` (the default on Windows, where the supported
 #      host is MSYS2 and the JLL copies are unverified). `llvm-dwarfdump` is
-#      the one exception to that default: the system's first on every host,
-#      LLVM_unified_jll's only where there is none (see PROVIDERS).
+#      one of two exceptions to that default, `llvm-cxxfilt` the other: the
+#      system's first on every host, LLVM_unified_jll's only where there is
+#      none (see PROVIDERS).
 #   3. The bare name, so a machine with neither fails by naming the tool.
 #
 # A JLL copy counts only if it STARTS (`--version` exits 0): its shared
@@ -86,6 +87,18 @@ const PROVIDERS = Dict{String, Provider}(
     # whose LLVM is older there is no bundled copy, as there was none before.
     "llvm-dwarfdump" => Provider(LLVM_unified_jll, :opt_path, "LLVM_DWARFDUMP", true;
                                  sibling = "llvm-dwarfdump", min_llvm = 20, system_first = true),
+    # The demangler for a C++ symbol the in-process one (`__cxa_demangle` of
+    # the libstdc++ Julia loads, older than the compiler) refuses
+    # (`Compiler._demangle`): clang's `Tn` for a non-type template parameter
+    # of dependent type, the `enable_if` idiom. The system's copy first, for
+    # llvm-dwarfdump's reason: it is the demangler of the LLVM that compiled
+    # the library, so it reads every name that compiler writes. GNU c++filt
+    # is libiberty, as old as the in-process one. LLVM_unified_jll's (Julia's
+    # LLVM) where there is none: LLVM 17 is the first to read `Tn`, and every
+    # supported Julia's LLVM is newer. A machine with neither keeps the old
+    # answer: such a symbol is named by its mangled name.
+    "llvm-cxxfilt" => Provider(LLVM_unified_jll, :opt_path, "LLVM_CXXFILT", true;
+                               sibling = "llvm-cxxfilt", min_llvm = 17, system_first = true),
 )
 
 "What a tool resolved to. `source` is `:override`, `:jll`, `:system` or `:missing`."

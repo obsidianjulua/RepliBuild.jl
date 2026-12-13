@@ -459,6 +459,25 @@ function _check_llvm_dwarfdump()::ToolStatus
         "llvm-dwarfdump $version" * (bundled ? " $(DIM)(bundled)$(RESET)" : ""); section=SEC_CPP)
 end
 
+# The demangler for a C++ symbol the in-process one refuses
+# (`Compiler._demangle`): the libstdc++ Julia loads is older than the
+# compiler, and clang's `Tn` (a template constrained by `enable_if` as a
+# non-type parameter) is "invalid" to it. Optional: without it such a
+# function keeps its mangled symbol as its name, as before.
+function _check_llvm_cxxfilt()::ToolStatus
+    found, path = _find_tool("llvm-cxxfilt")
+    found || return ToolStatus("llvm-cxxfilt", false, false, "", "", false,
+        "not on PATH, and no bundled copy — a C++ template constrained by `enable_if` keeps its mangled name"; section=SEC_CPP,
+        advice=Sys.iswindows() ?
+            ["It is in C:\\msys64\\clang64\\bin: put that directory on the Windows PATH."] :
+            ["Put LLVM's bin directory on PATH (/usr/lib/llvm-<N>/bin for apt.llvm.org),",
+             "or name the program in REPLIBUILD_TOOL_LLVM_CXXFILT."])
+    version = _get_version(path)
+    bundled = Tools.tool_source("llvm-cxxfilt") === :jll
+    ToolStatus("llvm-cxxfilt", false, true, path, version, true,
+        "llvm-cxxfilt $version" * (bundled ? " $(DIM)(bundled)$(RESET)" : ""); section=SEC_CPP)
+end
+
 # "dialect compiled" used to mean "the file exists". A package-manager LLVM upgrade
 # leaves the file and removes the libLLVM it imports (MSYS2: libLLVM-23.dll for
 # libLLVM-24.dll), so the doctor certified Tier 2 on a library that could not load.
@@ -774,6 +793,7 @@ function check_environment(; verbose::Bool=true, throw_on_error::Bool=false)::To
         _check_mlir_tblgen(),
         _check_cmake(),
         _check_llvm_dwarfdump(),
+        _check_llvm_cxxfilt(),
         _check_libJLCS(llvm_config.version),
         _check_rust_tool("cargo"),
         _check_rust_tool("rustc"),

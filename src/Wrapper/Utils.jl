@@ -318,6 +318,11 @@ end
 function _curated_function_name(raw::String, mangled::AbstractString;
                                 keep_underscores::Bool = false,
                                 parts::Union{Nothing,Tuple{String,String}} = nothing)::String
+    # A name that is still the symbol (no demangler read it) is the whole
+    # symbol, not the curated pass's reading of it: that collapsed `__` and
+    # dropped the trailing `_` most Itanium names end in (`…S2_S2_` became
+    # `…S2_S2`), a name that was neither the symbol nor anything else.
+    (raw == mangled && _is_symbol_name(raw)) && return _symbol_as_name(raw)
     keep_underscores && return _curated_keeping_underscores(raw, mangled, parts)
     n = _respelled_punctuation(raw, mangled)
     n = replace(n, r"_+" => "_")         # collapse consecutive underscores
@@ -397,11 +402,25 @@ function _respelled_punctuation(raw::String, mangled::AbstractString)::String
     return map(c -> Base.is_id_char(c) ? c : '_', n)
 end
 
+"Whether `s` is an Itanium symbol (`_Z…`), which the name derivation keeps whole when it stands for the name."
+_is_symbol_name(s::AbstractString)::Bool = startswith(s, "_Z")
+
+"""
+    _symbol_as_name(sym) -> String
+
+The Julia name of a function named by its symbol: the whole symbol, every
+character kept that can be in an identifier and any other (`.` of a clone
+suffix, `@` of a version) made `_`. An Itanium symbol starts `_Z`, so it is
+never a reserved word and always starts an identifier.
+"""
+_symbol_as_name(sym::AbstractString)::String = map(c -> Base.is_id_char(c) ? c : '_', String(sym))
+
 # The fallbacks: never empty, a valid first character, no reserved word.
 function _finished_function_name(n::String, raw::String, mangled::AbstractString,
                                  was_all_underscore::Bool)::String
     if isempty(n)
         fallback = (isempty(mangled) || mangled == raw) ? "" :
+                   _is_symbol_name(mangled) ? _symbol_as_name(mangled) :
                    _julia_function_name(mangled; rename = false)
         n = (was_all_underscore || isempty(fallback)) ? "c__" : fallback
     end

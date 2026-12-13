@@ -153,6 +153,8 @@ const TESTS = TestFile[
     T("test_name_screen.jl", :unit, [:c, :cpp]),
     T("test_type_name_collisions.jl", :unit, [:c, :cpp]),
     T("test_local_entity_names.jl", :unit, [:dwarf]),
+    # A symbol the in-process demangler refuses (clang's `Tn`) goes to llvm-cxxfilt.
+    T("test_demangle_fallback.jl", :unit, [:build, :dwarf, :c, :cpp]),
     T("test_symbol_hygiene.jl", :unit, [:build, :cpp]),
     T("test_config_surface.jl", :unit, [:build]),
     T("test_exclude_symbols.jl", :unit, [:build, :c, :cpp]),
@@ -347,6 +349,7 @@ const TESTS = TestFile[
     T("test_default_arg_overloads_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_overload_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["instantiate_test"]),
+    T("test_tn_names_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["tn_template_test"]),
     # A plain overload beside a function template, in the forced unit and in [types] instantiate.
     T("test_overload_template_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["overload_template_test"]),
     T("test_header_sources_live.jl", :dev, [:build, :c, :cpp], locks = ["header_sources_test"]),
