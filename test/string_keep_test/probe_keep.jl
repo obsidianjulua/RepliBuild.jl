@@ -159,16 +159,23 @@ end
 
 probe("by_value_and_by_const_reference") do p
     s = M.std_string("banana")
+    built = SS.RELEASES[]
     check(p, "count_a", M.sk_count_a(s), UInt(3))
     check(p, "unchanged after a by-value call", String(s), "banana")
+    # By value the call got a copy of its own, built and ended by the call.
+    check(p, "temporaries ended by the by-value call", SS.RELEASES[] - built, 1)
+    built = SS.RELEASES[]
     check(p, "length_of", M.sk_length_of(s), UInt(6))
+    check(p, "no temporary at const&", SS.RELEASES[] - built, 0)
     check(p, "still alive", RepliBuild.isalive(s), true)
-    # A function that moves out of its by-value parameter is given the object
-    # itself: it is left a valid, moved-from string, and still ended once.
+    # A function that moves out of its by-value parameter moves out of a
+    # copy: the caller's string is as it was, as in C++.
+    ended = SS.LASTING_ENDED[]
     t = M.std_string("x"^50)
     check(p, "consume", M.sk_consume(t), UInt(50))
-    check(p, "a moved-from string reads", raised(() -> String(t)), nothing)
+    check(p, "a string moved from by value is unchanged", String(t), "x"^50)
     RepliBuild.release!(s); RepliBuild.release!(t)
+    check(p, "both ended once", SS.LASTING_ENDED[] - ended, 2)
 end
 
 probe("it_is_a_julia_string") do p

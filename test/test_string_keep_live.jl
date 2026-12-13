@@ -14,9 +14,11 @@
 #   * the same class without the twin (`Peek`), a member that only reads, and
 #     a free function (whose deleted overload leaves nothing in the debug
 #     info) take a Julia string as before;
-#   * the lasting string passes at `std::string&` (a thunk and a plain call,
-#     the change read back), by value and at `const std::string&`, and where C
-#     takes `const char*`; it is ended once, and nothing leaks.
+#   * the lasting string passes as itself at `std::string&` (a thunk and a
+#     plain call, the change read back) and at `const std::string&`; by value
+#     it is copied, so a callee that moves out of its parameter leaves it as
+#     it was; where C takes `const char*`, its text; it is ended once, and
+#     nothing leaks.
 #
 # Needs clang++ and libJLCS.
 # =============================================================================
@@ -114,12 +116,18 @@ if requires("a std::string a function keeps a reference to, live", :libJLCS, :cl
         for f in ("sk_Keep_hold", "sk_Keep_hold_from", "sk_Keep_Keep")
             b = body(f)
             @test occursin("RepliBuild.StdStrings.kept_string(s, \"$f\", \"Sk.std_string\")", b)
-            @test findfirst("kept_string", b) < findfirst("string_arg", b)
+            @test something(findfirst("kept_string", b), typemax(Int):typemax(Int)) < findfirst("string_arg", b)
         end
         for f in ("sk_Peek_hold", "sk_Keep_measure", "sk_remember", "sk_length_of", "sk_count_a")
             @test occursin("string_arg", body(f)) && !occursin("kept_string", body(f))
         end
         @test count("kept_string(", code) == 3
+        # A lasting string is copied where the string is taken by value, and
+        # only there.
+        for f in ("sk_count_a", "sk_consume")
+            @test occursin("string_arg(RepliBuild.StdStrings.by_value(s), ", body(f))
+        end
+        @test count("StdStrings.by_value(", code) == 2
         # One maker, not exported.
         @test count("\nstd_string(text::AbstractString) =", code) == 1
         @test !occursin(r"export[^\n]*\bstd_string\b", code)

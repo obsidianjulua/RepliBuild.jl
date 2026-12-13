@@ -108,6 +108,9 @@ end
     # argument's short call, and a `new` row.
     @test kept("_ZN18replibuild_default2d1EPN2sk4KeepERK$(_SK_STR)";
                default_arguments = Dict{String,Any}("of" => _SK_FROM, "omitted" => 0)) == Set([2])
+    # A function standing for a virtual member (`virtual_dispatch`).
+    @test kept("_ZN18replibuild_vcall2v1EPN2sk4KeepERK$(_SK_STR)";
+               virtual_dispatch = Dict{String,Any}("of" => _SK_HOLD)) == Set([1])
     @test kept("_ZN14replibuild_new2n1ERK$(_SK_STR)";
                heap_constructor = Dict{String,Any}("of" => _SK_CTOR, "omitted" => 0)) == Set([1])
     # A row not marked deleted is no twin; metadata without rows says nothing.
@@ -164,7 +167,9 @@ end
         "return_type" => Dict{String,Any}("c_type" => "void", "julia_type" => "Cvoid"))
     fns = Any[meth("hold", _SK_HOLD, [sp()]),
               meth("hold_from", _SK_FROM, [Dict{String,Any}("name" => "k", "c_type" => "int", "julia_type" => "Cint"), sp()]),
-              meth("look", _SK_LOOK, [sp(), Dict{String,Any}("name" => "k", "c_type" => "int", "julia_type" => "Cint")])]
+              meth("look", _SK_LOOK, [sp(), Dict{String,Any}("name" => "k", "c_type" => "int", "julia_type" => "Cint")]),
+              meth("take", "_ZN2sk4Keep4takeE$(_SK_STR)",
+                   [Dict{String,Any}("name" => "s", "c_type" => _SK_KEY, "julia_type" => "Any")])]
     dir = mktempdir()
     write(joinpath(dir, "replibuild.toml"), """
     [project]
@@ -194,9 +199,17 @@ end
     @test occursin("RepliBuild.StdStrings.kept_string(s, \"sk_Keep_hold\", \"Keepers.std_string\")\n", body("sk_Keep_hold"))
     @test occursin("RepliBuild.StdStrings.kept_string(s, \"sk_Keep_hold_from\", \"Keepers.std_string\")", body("sk_Keep_hold_from"))
     @test !occursin("kept_string", body("sk_Keep_look"))
+    # By value a lasting string is copied (`by_value`); at `const&` the
+    # argument is passed as it is.
+    @test occursin("_rb_s2 = RepliBuild.StdStrings.string_arg(RepliBuild.StdStrings.by_value(s), 32, ", body("sk_Keep_take"))
+    @test !occursin("kept_string", body("sk_Keep_take"))
+    for f in ("sk_Keep_hold", "sk_Keep_hold_from", "sk_Keep_look")
+        @test !occursin("by_value", body(f))
+        @test occursin(r"= RepliBuild\.StdStrings\.string_arg\(s, 32, ", body(f))
+    end
     # The refusal comes before the string is built, so nothing is built to end.
     b = body("sk_Keep_hold")
-    @test findfirst("kept_string", b) < findfirst("string_arg", b)
+    @test something(findfirst("kept_string", b), typemax(Int):typemax(Int)) < findfirst("string_arg", b)
     # The signature is what it was: everything else the position took passes.
     @test occursin("s::$(_SK_W._STD_STRING_PARAM)", b)
     # One maker, the lasting string's.
@@ -238,6 +251,13 @@ end
     @test !occursin("gcframe", ir(Ptr{Cvoid}))
     @test !occursin("gcframe", ir(String))
     @test occursin("_refuse_temporary", ir(String))
+    # `by_value` is the argument itself for everything but a lasting string.
+    Core.eval(mod, :(g(s) = RepliBuild.StdStrings.by_value(s)))
+    irg(T) = sprint(io -> code_llvm(io, mod.g, Tuple{T}; debuginfo = :none))
+    for T in (String, Ptr{Cvoid}, RepliBuild.STLWrappers.CppString)
+        @test !occursin("gcframe", irg(T))
+    end
+    @test _SK_SS.by_value("abc") === "abc" && _SK_SS.by_value(p) === p
 end
 
 @testset "StdString: made, read, passed as itself, ended once" begin
@@ -266,6 +286,13 @@ end
         _SK_SS.release!(a)
         @test _SK_SS.RELEASES[] == built && RepliBuild.isalive(s)
         @test _SK_SS.kept_string(s, "f", "m") === s
+        # By value: its text, so the position builds a temporary of its own.
+        bv = _SK_SS.by_value(s)
+        @test bv isa String && bv == "kept"
+        b = _SK_SS.string_arg(bv, 32, _SK_CXX, _SK_C1, true, _SK_D1, "f")
+        @test b.slot !== nothing && _SK_SS.address(b) != _SK_SS.address(s)
+        _SK_SS.release!(b)
+        @test _SK_SS.RELEASES[] == built + 1 && String(s) == "kept"
         # ...but not where the position is another string type.
         e = try _SK_SS.string_arg(s, 32, _SK_CXX, _SK_C1, true, "_ZN11no_such_type4noneD1Ev", "f_other"); nothing catch err; err end
         @test e isa ArgumentError && occursin("another string type", sprint(showerror, e))

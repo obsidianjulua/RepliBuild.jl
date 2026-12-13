@@ -630,11 +630,12 @@ What `std_string` returns:
 
 - It is a C++ `std::string` that lasts until Julia collects it, or until
   `RepliBuild.release!(s)` frees it. After `release!`, using it is an error.
-- It is passed as the object itself wherever a `std::string` is taken, by
-  `const&`, by `&` and by value, and is never copied or freed by the call. A
-  function that changes it (`void append(std::string& s, …)`) changes `s`, and
-  you read the change back. A function that takes it by value and moves out
-  of it leaves `s` empty.
+- It is passed as the object itself where a `std::string` is taken by
+  `const&` or by `&`, and is never copied or freed by the call. A function
+  that changes it (`void append(std::string& s, …)`) changes `s`, and you
+  read the change back.
+- Where a `std::string` is taken by value it is copied, as C++ copies a
+  string there: the function gets its own copy, and `s` is left as it was.
 - It is a Julia `AbstractString`: `String(s)`, `s == "text"`, `length(s)` and
   iteration read the C++ string's current characters. Where a function takes
   `const char*`, a copy of its characters is passed.

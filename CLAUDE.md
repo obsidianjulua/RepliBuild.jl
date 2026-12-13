@@ -3074,8 +3074,20 @@ the test named when you touch the area.
     string position it passes as itself (`string_arg(::StdString, …)`, only
     where the position's destructor is its own), at a pointer position by
     its address (`CxxObjects`' `_pointer_arg`), at `const char*` as a copy
-    of its text. By value too it is the object, as a pointer is: a callee
-    that moves out of it leaves it empty, never ended twice.
+    of its text. **It is copied at a by-value position**, as C++ copies a
+    named string there: the body wraps only that argument in
+    `StdStrings.by_value` (its text, so `string_arg` builds and ends a
+    temporary as for a Julia string), and a callee that moves out of its
+    parameter leaves the caller's string as it was. `const&` lines are not
+    touched. Never lend the object by value.
+  - The setup lines are written by `_string_setup_text`, a function of
+    its own, which finds the kept and by-value parameters by walking
+    `params` once into sets, never by indexing a vector pushed beside
+    `string_plans`. Written inside the generator's loop body, a neutered
+    `_kept_string_positions` made Julia 1.13.4 compile the generator wrong:
+    a BoundsError at an index the vector had, then, without the vector, a
+    wrapper whose string parameters passed the raw argument with no error.
+    Keep new per-parameter logic of that loop in small functions.
   - **It is an `AbstractString` so that no signature moves**: the position
     keeps `_STD_STRING_PARAM`, and the more specific methods take it before
     the `AbstractString` ones. A new runtime arm that takes `AbstractString`

@@ -427,10 +427,10 @@ destructor, when Julia collects it or at `RepliBuild.release!(s)`.
 It is what a caller passes where a function keeps a reference to the string it
 is given (`kept_string`): the function is given this object, never a copy, so
 what it keeps points at characters that live as long as `s`. It passes at
-`const std::string&`, at `std::string&` (the function may change it, and `s`
-reads what it wrote) and by value (the function is given the object itself,
-as with a pointer: one that moves out of its parameter leaves `s` empty). It
-is an `AbstractString` whose characters are read from the C++ object each
+`const std::string&` and at `std::string&` (the function may change it, and
+`s` reads what it wrote) as the object itself. By value it is copied, as C++
+copies a named string (`by_value`): the function gets a temporary, and `s` is
+left as it was whatever the function does with its parameter. It is an `AbstractString` whose characters are read from the C++ object each
 time: `String(s)` copies them out.
 
 Made by the `std_string` function of a generated module (`lasting`), which
@@ -539,6 +539,19 @@ function _held_arg(x::StdString, lib::AbstractString, dtor::AbstractString, fnam
                             "the function."))
     return StringArg(nothing, p, C_NULL, x)
 end
+
+"""
+    by_value(x)
+
+What a wrapper hands `string_arg` where C++ takes a `std::string` BY VALUE: a
+`StdString` as its text, so the call gets a temporary copy built and ended as
+a Julia string's is, and the caller's string is left as it was whatever the
+callee does with its parameter (moves out of it, changes it). C++ copies a
+named string there too. Anything else is returned as it is, inlined, so the
+argument path of a `String`, a `Ptr` or a `CppString` holds nothing new.
+"""
+@inline by_value(x) = x
+by_value(x::StdString) = String(x)
 
 """
     kept_string(x, fname, maker) -> x

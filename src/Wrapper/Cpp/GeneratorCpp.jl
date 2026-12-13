@@ -1582,13 +1582,16 @@ whose `deleted` is the declaration's `DW_AT_deleted`.
 Only that sign is read, never a name or what the class looks like. A free
 function's deleted overload leaves nothing in the debug info, and a function
 that keeps a view with no deleted twin says nothing: both are empty. A
-default-argument entry point and a `new` row ask about the member they call
-(`default_arguments`, `heap_constructor`: `of`); their parameters are that
-member's first ones. `cache` holds each class's deleted rows, demangled once.
+default-argument entry point, a `new` row and a function standing for a
+virtual member ask about the member they call (`default_arguments`,
+`heap_constructor`, `virtual_dispatch`: `of`); their parameters are that
+member's first ones. Only a `const T&` position can have such a twin: a
+by-value one beside `T&&` is no overload pair C++ can call. `cache` holds
+each class's deleted rows, demangled once.
 """
 function _kept_string_positions(func, record_abi, cache::AbstractDict)
     target = String(get(func, "mangled", ""))
-    for k in ("default_arguments", "heap_constructor")
+    for k in ("default_arguments", "heap_constructor", "virtual_dispatch")
         h = get(func, k, nothing)
         h isa AbstractDict && haskey(h, "of") && (target = String(h["of"]))
     end
@@ -1633,6 +1636,72 @@ function _kept_string_positions(func, record_abi, cache::AbstractDict)
         twin && union!(kept, marks)
     end
     return kept
+end
+
+"""
+    _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
+                       module_name, julia_name) -> (setup, syms, addresses, kept)
+
+The lines a Tier 2 body runs before the call for its `std::string`
+parameters (`string_plans`, one entry per entry of `params`): a reason beside
+the call where the plan is one; else `_rb_sN = StdStrings.string_arg(...)`,
+whose address (`addresses[N]`) is the argument and which the `finally` ends.
+
+Where the function keeps the string (`kept_positions`, written parameters
+counted without the receiver, `_kept_string_positions`) the first line is
+`StdStrings.kept_string(...)`, naming the module's maker; `kept` says one was
+written. Where C++ takes the string BY VALUE the argument is wrapped in
+`StdStrings.by_value`: a lasting string is copied there, as C++ copies a
+named string, and is never lent to a callee that may move out of it. A
+`const&` line is the argument as it is.
+
+The parameter indices are found by walking `params` once into sets, never by
+indexing a vector built beside `string_plans` (on Julia 1.13.4 an inference
+change in the generator made such a lookup fail at an index the vector had).
+"""
+function _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
+                            module_name, julia_name)
+    kept_si = Set{Int}()
+    if !isempty(kept_positions)
+        written = 0
+        for (pi, p) in enumerate(params)
+            (String(get(p, "name", "")) != "this" && get(p, "artificial", false) != true) || continue
+            written += 1
+            written in kept_positions && push!(kept_si, pi)
+        end
+    end
+    byvalue_si = Set{Int}()
+    for (pi, p) in enumerate(params)
+        c = strip(String(get(p, "c_type", "")))
+        (!isempty(c) && !endswith(c, "&") && !occursin('*', c)) && push!(byvalue_si, pi)
+    end
+    setup = ""
+    syms = String[]
+    addresses = Pair{Int,String}[]
+    kept = false
+    for (si, splan) in enumerate(string_plans)
+        if splan isa String
+            setup *= "# $(splan)\n    "
+        elseif splan isa Tuple
+            if si in kept_si
+                kept = true
+                maker = get(string_makers, splan[1], nothing)
+                maker_name = maker === nothing ? "std_string" : "$(module_name).$(maker.name)"
+                setup *= "RepliBuild.StdStrings.kept_string($(param_names[si]), " *
+                         "$(repr(julia_name)), $(repr(maker_name)))\n    "
+            end
+            sym = "_rb_s$(si)"
+            push!(syms, sym)
+            arg = si in byvalue_si ? "RepliBuild.StdStrings.by_value($(param_names[si]))" : param_names[si]
+            setup *= splan[4] === nothing ?
+                "$sym = RepliBuild.StdStrings.string_arg($arg, $(splan[2]), LIBRARY_PATH, " *
+                "RepliBuild.StdStrings.Builder($(repr(splan[3]))), $(repr(splan[5])), $(repr(julia_name)))\n    " :
+                "$sym = RepliBuild.StdStrings.string_arg($arg, $(splan[2]), LIBRARY_PATH, " *
+                "$(repr(splan[3])), $(splan[4]), $(repr(splan[5])), $(repr(julia_name)))\n    "
+            push!(addresses, si => "RepliBuild.StdStrings.address($sym)")
+        end
+    end
+    return (setup, syms, addresses, kept)
 end
 
 """
@@ -1700,8 +1769,9 @@ function _string_maker_chunk(maker, key::AbstractString)
 
     A C++ `std::$key` holding a copy of `text`, which lasts until Julia collects it or
     `RepliBuild.release!(s)` ends it. Pass it where a function keeps a reference to
-    the string it is given; it is passed as the object itself, never copied, and reads
-    what C++ writes into it. `String(s)` copies its text out.
+    the string it is given; it is passed as the object itself (copied only where a
+    function takes a `std::string` by value), and reads what C++ writes into it.
+    `String(s)` copies its text out.
     \"\"\"
     $(maker.name)(text::AbstractString) =
         RepliBuild.StdStrings.lasting(text, $bytes, LIBRARY_PATH, $built, $(_reader_literal(maker.reader)))
@@ -6644,7 +6714,6 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
         julia_param_types = String[]  # Julia types for function signature (may differ)
         needs_conversion = Bool[]
         string_plans = Any[]          # per parameter: nothing, a plan Tuple, or a reason String
-        written_index = Int[]         # per parameter: its place among the written ones, the receiver not counted
         pointer_types = Union{Nothing,String}[]   # per parameter: what `pointer_arg` is told (`_pointer_arg_type`)
         cstring_args = Union{Nothing,String}[]    # per parameter: the `ccall` path's string conversion (`_cstring_param_arg`)
         value_ref_params = Bool[]                 # per parameter: also takes a `Ref` of a value's bytes (`_value_ref_bytes`)
@@ -6692,8 +6761,6 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # spelling the prediction above used for this position.
             splan = _string_param_plan(String(get(param, "c_type", "")), record_abi; own_types, own_skipped)
             push!(string_plans, splan)
-            push!(written_index, count(p -> String(get(p, "name", "")) != "this" &&
-                                            get(p, "artificial", false) != true, view(params, 1:i)))
             # A container taken by value crosses by address: spelled as a
             # pointer (`_by_address_ctype`), as the prediction spelled it.
             # So does any other record the thunk takes by the caller's
@@ -6996,36 +7063,20 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
             # Where no image exports the constructor, the object is built by
             # the function the build compiled for the type
             # (`StdStrings.Builder`, `nothing` in the plan's allocator place).
-            string_setup = ""
-            string_syms = String[]
             invoke_names = copy(param_names)
             # Where the function keeps a reference to the string it is given
             # (a deleted `&&` twin, `_kept_string_positions`), a Julia string
-            # is refused before anything is built (`StdStrings.kept_string`):
-            # the temporary would end when the call returns. Counted by
-            # written parameter, the receiver not counted.
+            # is refused before anything is built (`StdStrings.kept_string`).
+            # The text is written by a function of its own
+            # (`_string_setup_text`), never in this loop body.
             kept_positions = any(p -> p isa Tuple, string_plans) ?
                 _kept_string_positions(func, record_abi, kept_rows_cache) : Set{Int}()
-            for (si, splan) in enumerate(string_plans)
-                if splan isa String
-                    string_setup *= "# $(splan)\n    "
-                elseif splan isa Tuple
-                    if written_index[si] in kept_positions
-                        push!(kept_string_functions, julia_name)
-                        maker = get(string_makers, splan[1], nothing)
-                        maker_name = maker === nothing ? "std_string" : "$(module_name).$(maker.name)"
-                        string_setup *= "RepliBuild.StdStrings.kept_string($(param_names[si]), " *
-                                        "$(repr(julia_name)), $(repr(maker_name)))\n    "
-                    end
-                    sym = "_rb_s$(si)"
-                    push!(string_syms, sym)
-                    string_setup *= splan[4] === nothing ?
-                        "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
-                        "RepliBuild.StdStrings.Builder($(repr(splan[3]))), $(repr(splan[5])), $(repr(julia_name)))\n    " :
-                        "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
-                        "$(repr(splan[3])), $(splan[4]), $(repr(splan[5])), $(repr(julia_name)))\n    "
-                    invoke_names[si] = "RepliBuild.StdStrings.address($sym)"
-                end
+            (string_setup, string_syms, string_addresses, string_kept) =
+                _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
+                                   module_name, julia_name)
+            string_kept && push!(kept_string_functions, julia_name)
+            for (si, a) in string_addresses
+                invoke_names[si] = a
             end
             # A by-value object the build asked its compiler about
             # (`own_plans`): `_rb_vN` is what the call is given, made before
