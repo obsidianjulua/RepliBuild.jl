@@ -173,6 +173,42 @@ end
     @test _OU.plan(reverse(functions), structs, abi; demangle = _ -> nothing) == p
 end
 
+# A class template's instance the recipe's `[types] templates` made is declared,
+# by the DWARF, in the generated templates unit and in no header: with no
+# header on its lines, nothing compiled, and every function returning one by
+# value gave back a copy of its bytes nothing ended (nlohmann's `basic_json`,
+# 2026-12-12). Its lines take the recipe's `[types] template_headers`.
+@testset "an instance [types] templates made is named under template_headers" begin
+    key = "Named<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >"
+    tu = "/proj/.replibuild_cache/replibuild_templates.cpp"
+    structs = Dict{String,Any}(
+        key => Dict{String,Any}("kind" => "class", "byte_size" => "0x20", "scope" => "mini", "decl_files" => [tu],
+            "members" => [Dict{String,Any}("name" => "name_", "c_type" => "basic_string<char>", "offset" => 0, "size" => 32)]))
+    mk = "_ZN4mini5NamedINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEE4makeERKS6_"
+    abi = Dict{String,Any}(key => Dict{String,Any}("byte_size" => "0x20", "pass" => "reference", "empty" => false,
+                                                   "methods" => [Dict{String,Any}("symbol" => mk)]))
+    functions = Any[_ou_fn(mk, "mini::Named<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >::make(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)",
+                           key; params = Any[Dict{String,Any}("name" => "n", "c_type" => "const basic_string<char>&")])]
+    # The project's headers on the lines (the standard ones, `std_headers`, aside).
+    hs(p) = sort!(unique(String[h for r in p["candidates"] if r["key"] == key for h in r["headers"] if !startswith(h, "<")]))
+    p = _OU.plan(functions, structs, abi; demangle = _ -> nothing, template_headers = ["named.hpp", "other.hpp"])
+    rows = [r for r in p["candidates"] if r["key"] == key]
+    @test length(rows) == 2
+    @test all(r -> issubset(["named.hpp", "other.hpp"], r["headers"]), rows)
+    @test rows[end]["expr"] == "mini::$key" && rows[end]["from"] == "its own name"
+    # Without the key, or for a record a header declares, as before.
+    @test isempty(hs(_OU.plan(functions, structs, abi; demangle = _ -> nothing)))
+    structs[key]["decl_files"] = ["/src/named.hpp"]
+    @test hs(_OU.plan(functions, structs, abi; demangle = _ -> nothing, template_headers = ["named.hpp"])) ==
+          ["/src/named.hpp"]
+    @test _OU._record_headers(["/src/a.hpp", tu], ["t.hpp"]) == ["t.hpp", "/src/a.hpp"]
+    @test _OU._record_headers(["/src/a.hpp"], ["t.hpp"]) == ["/src/a.hpp"]
+    @test _OU._record_headers([tu], String[]) == String[]
+    # The build passes the recipe's list.
+    src = read(joinpath(@__DIR__, "..", "src", "Builder", "Compiler.jl"), String)
+    @test occursin("strings = strings,\n                         template_headers = String[String(h) for h in config.types.template_headers])", src)
+end
+
 @testset "a type's own name, where no function is declared" begin
     (structs, abi, vec, fn) = _ou_tables()
     # The scope a record's facts carry is the one its definition was read in.

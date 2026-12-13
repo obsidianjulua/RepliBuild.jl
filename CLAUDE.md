@@ -2954,7 +2954,10 @@ the test named when you touch the area.
     it (`checked!`): a spelling is never trusted on its own. A class
     DEFINED in a source file has no line at all (no unit can include it,
     and including the source would give its statics a second copy), so it
-    gets no facts.
+    gets no facts. An instance `[types] templates` made is declared, by the
+    DWARF, in `replibuild_templates.cpp` and no header, so its lines take
+    `[types] template_headers` (`_record_headers`, 2026-12-12: nlohmann's
+    `basic_json` returns were byte copies nothing ended).
   - **The unit is written with the include block its rows were judged
     with** (`judged_with`), never the winners' headers alone: a row can
     compile only because another candidate's header declares what it
@@ -2992,7 +2995,13 @@ the test named when you touch the area.
     call took (a type C++ cannot copy, or `RepliBuild.move(x)`) is ended and
     marked spent, after which every use is an `ArgumentError`. Never lend
     the caller's object to a by-value parameter of a copyable type: the
-    callee may move out of it.
+    callee may move out of it. A library class whose temporary the thunk
+    cannot make (no copy or move constructor symbol a caller may use: an
+    implicit one nothing in an `-O2` library called) is `byvalue`'s too
+    where the facts say it copies or moves (`_caller_temporary`,
+    `class_raii`'s `"caller"`, GeneratorCpp's `:made`): the thunk passes the
+    address it is given, and makes and ends nothing (2026-12-12, tinygltf's
+    `SetURICallbacks`).
   - **One spelling for the signature**: `_by_address_ctype` (`owned_value`,
     `owned_ref`, `owned_class_ref`) in the loop and in
     `_integer_width_overloads`' prediction, and `_sig_owners` at a strict
