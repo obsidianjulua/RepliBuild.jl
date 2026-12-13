@@ -110,9 +110,12 @@ if requires("forced inline member functions, live", :libJLCS, :clangxx)
         @test all(f -> f["emitted"] == true, plan["forced"])
         skipped = Dict(String(s["symbol"]) => String(s["reason"]) for s in plan["skipped"])
         tmpl = RepliBuild.Compiler._TEMPLATE_MEMBER_SKIP
-        @test skipped == Dict("_ZN2im4Body12declaredOnlyEi" => "declared in its header with no body there",
+        # The member with no body: the reason names its header and what to do.
+        hdr = replace(joinpath(inc, "inline_method.h"), '\\' => '/')
+        @test skipped == Dict("_ZN2im4Body12declaredOnlyEi" => RepliBuild.Compiler._no_body_reason([hdr]),
                               # A class template's members are `[types] templates`' to ask for.
                               "_ZN2im3ArrIiE2atEi" => tmpl, "_ZNK2im3ArrIiE4sizeEv" => tmpl)
+        @test startswith(skipped["_ZN2im4Body12declaredOnlyEi"], "declared in `$hdr` with no body there; ")
         # The parser's rows behind the plan.
         rows = Dict(String(r["symbol"]) => r for r in md["record_abi"]["Body"]["methods"])
         @test rows["_ZN2im4Body13privateInlineEv"]["accessibility"] == "private"

@@ -1683,4 +1683,93 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
         @test rt["inner_fn"]["c_type"] == "void" && rt["outer_fn"]["c_type"] == "int"
     end
 
+
+    @testset "where a class's members are defined, in either unit order" begin
+        # yaml-cpp's shape: the class is declared in node.h, its members are
+        # defined, `inline`, in impl.h. Each definition names its in-class
+        # declaration (`DW_AT_specification`) and carries a file of its own:
+        # a concrete definition at -O0, the abstract instance an inlined body
+        # leaves at -O2 (`DW_AT_inline`; clang 23, read off a build of the
+        # Hub's reproduction). A definition in the declaration's own file
+        # writes no file, and a free function's says nothing about a record.
+        class_unit(o) = """
+          Compilation Unit @ offset 0x$(string(o; base = 16)):
+         <0><$(string(o + 0x0b; base = 16))>: Abbrev Number: 1 (DW_TAG_compile_unit)
+            <$(string(o + 0x0c; base = 16))>   DW_AT_producer    : clang version 23.1.5
+         <1><$(string(o + 0x20; base = 16))>: Abbrev Number: 2 (DW_TAG_namespace)
+            <$(string(o + 0x21; base = 16))>   DW_AT_name        : ih
+         <2><$(string(o + 0x30; base = 16))>: Abbrev Number: 3 (DW_TAG_class_type)
+            <$(string(o + 0x31; base = 16))>   DW_AT_name        : Widget
+            <$(string(o + 0x32; base = 16))>   DW_AT_byte_size   : 4
+            <$(string(o + 0x33; base = 16))>   DW_AT_decl_file   : 1
+         <3><$(string(o + 0x38; base = 16))>: Abbrev Number: 4 (DW_TAG_member)
+            <$(string(o + 0x39; base = 16))>   DW_AT_name        : v_
+            <$(string(o + 0x3a; base = 16))>   DW_AT_type        : <0x$(string(o + 0x90; base = 16))>
+            <$(string(o + 0x3b; base = 16))>   DW_AT_data_member_location: 0
+         <3><$(string(o + 0x40; base = 16))>: Abbrev Number: 5 (DW_TAG_subprogram)
+            <$(string(o + 0x41; base = 16))>   DW_AT_linkage_name: _ZNK2ih6Widget3getEv
+            <$(string(o + 0x42; base = 16))>   DW_AT_name        : get
+            <$(string(o + 0x43; base = 16))>   DW_AT_decl_file   : 1
+            <$(string(o + 0x44; base = 16))>   DW_AT_type        : <0x$(string(o + 0x90; base = 16))>
+            <$(string(o + 0x45; base = 16))>   DW_AT_declaration : 1
+            <$(string(o + 0x46; base = 16))>   DW_AT_external    : 1
+         <3><$(string(o + 0x50; base = 16))>: Abbrev Number: 5 (DW_TAG_subprogram)
+            <$(string(o + 0x51; base = 16))>   DW_AT_linkage_name: _ZN2ih6WidgetD4Ev
+            <$(string(o + 0x52; base = 16))>   DW_AT_name        : ~Widget
+            <$(string(o + 0x53; base = 16))>   DW_AT_decl_file   : 1
+            <$(string(o + 0x54; base = 16))>   DW_AT_declaration : 1
+            <$(string(o + 0x55; base = 16))>   DW_AT_external    : 1
+         <3><$(string(o + 0x60; base = 16))>: Abbrev Number: 0
+         <2><$(string(o + 0x68; base = 16))>: Abbrev Number: 6 (DW_TAG_subprogram)
+            <$(string(o + 0x69; base = 16))>   DW_AT_linkage_name: _ZN2ih4makeEi
+            <$(string(o + 0x6a; base = 16))>   DW_AT_name        : make
+            <$(string(o + 0x6b; base = 16))>   DW_AT_decl_file   : 1
+            <$(string(o + 0x6c; base = 16))>   DW_AT_declaration : 1
+         <2><$(string(o + 0x70; base = 16))>: Abbrev Number: 0
+         <1><$(string(o + 0x90; base = 16))>: Abbrev Number: 7 (DW_TAG_base_type)
+            <$(string(o + 0x91; base = 16))>   DW_AT_name        : int
+            <$(string(o + 0x92; base = 16))>   DW_AT_byte_size   : 4
+         <1><$(string(o + 0x98; base = 16))>: Abbrev Number: 0
+        """
+        # Definitions naming the declarations of the class unit at `c`.
+        def_unit(o, c) = """
+          Compilation Unit @ offset 0x$(string(o; base = 16)):
+         <0><$(string(o + 0x0b; base = 16))>: Abbrev Number: 1 (DW_TAG_compile_unit)
+            <$(string(o + 0x0c; base = 16))>   DW_AT_producer    : clang version 23.1.5
+         <1><$(string(o + 0x20; base = 16))>: Abbrev Number: 8 (DW_TAG_subprogram)
+            <$(string(o + 0x21; base = 16))>   DW_AT_decl_file   : 2
+            <$(string(o + 0x22; base = 16))>   DW_AT_decl_line   : 9
+            <$(string(o + 0x23; base = 16))>   DW_AT_specification: <0x$(string(c + 0x40; base = 16))>
+            <$(string(o + 0x24; base = 16))>   DW_AT_inline      : 1	(inlined)
+         <1><$(string(o + 0x30; base = 16))>: Abbrev Number: 9 (DW_TAG_subprogram)
+            <$(string(o + 0x31; base = 16))>   DW_AT_low_pc      : 0x1130
+            <$(string(o + 0x32; base = 16))>   DW_AT_specification: <0x$(string(c + 0x50; base = 16))>
+            <$(string(o + 0x33; base = 16))>   DW_AT_decl_file   : 3
+            <$(string(o + 0x34; base = 16))>   DW_AT_decl_line   : 7
+         <1><$(string(o + 0x40; base = 16))>: Abbrev Number: 9 (DW_TAG_subprogram)
+            <$(string(o + 0x41; base = 16))>   DW_AT_low_pc      : 0x1150
+            <$(string(o + 0x42; base = 16))>   DW_AT_decl_file   : 4
+            <$(string(o + 0x43; base = 16))>   DW_AT_specification: <0x$(string(c + 0x68; base = 16))>
+         <1><$(string(o + 0x50; base = 16))>: Abbrev Number: 0
+        """
+        class_files = Dict(1 => "/y/widget.h")
+        def_files = Dict(1 => "/y/lib.cpp", 2 => "/y/widget_impl.h", 3 => "/y/widget-inl.h", 4 => "/y/free_impl.h")
+        for (label, dump, tables) in
+                (("declaration first", class_unit(0x0) * def_unit(0x200, 0x0), [class_files, def_files]),
+                 ("definitions first", def_unit(0x0, 0x200) * class_unit(0x200), [def_files, class_files]))
+            @testset "$label" begin
+                _, sd, _, _, _ = DWARF_COMPILER.parse_dwarf_dump(dump; file_tables = tables)
+                @test haskey(sd, "Widget")
+                w = get(sd, "Widget", Dict{String,Any}())
+                @test get(w, "decl_files", nothing) == ["/y/widget.h"]
+                # The abstract instance (get) and the concrete definition
+                # (~Widget) both count; the free function's file does not.
+                @test get(w, "member_definition_files", nothing) == ["/y/widget-inl.h", "/y/widget_impl.h"]
+            end
+        end
+        # No file tables (a dump read without its line tables): no key.
+        _, sd0, _, _, _ = DWARF_COMPILER.parse_dwarf_dump(class_unit(0x0) * def_unit(0x200, 0x0))
+        @test haskey(sd0, "Widget") && !haskey(sd0["Widget"], "member_definition_files")
+    end
+
 end

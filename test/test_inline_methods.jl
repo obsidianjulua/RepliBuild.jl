@@ -358,7 +358,14 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
             "forced" => Any[Dict{String,Any}("class" => "Body", "symbol" => "a", "emitted" => true),
                             Dict{String,Any}("class" => "Body", "symbol" => "b", "emitted" => true)],
             "skipped" => Any[Dict{String,Any}("class" => "Body", "symbol" => "c",
-                                              "reason" => "declared in its header with no body there")])
+                                              "reason" => _IM._no_body_reason(["/p/body.h"])),
+                             # Metadata from before the header was named.
+                             Dict{String,Any}("class" => "Old", "symbol" => "o",
+                                              "reason" => "declared in its header with no body there"),
+                             Dict{String,Any}("class" => "Knob", "symbol" => "k",
+                                              "reason" => _IM._no_body_reason(["/p/knob.h", "/p/knob-inl.h"],
+                                                                              Set(["/p/knob-inl.h"]),
+                                                                              left_out = Dict("/p/knob-inl.h" => "x")))])
         out = mktemp() do path, io
             redirect_stdout(io) do
                 RepliBuild.Wrapper._report_inline_constructors(mplan; what = "member function")
@@ -367,7 +374,13 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
             read(path, String)
         end
         @test occursin("wrap: 2 inline member function(s) of 1 class(es) declared in headers and defined by the build's forced unit: Body", out)
-        @test occursin("wrap: 1 class(es) with an inline member function left undefined, declared in its header with no body there: Body", out)
+        # One group, whatever header each row names: the metadata keeps each.
+        @test occursin("wrap: 2 class(es) with an inline member function left undefined, declared in its header with " *
+                       "no body there (if another header of the library defines it, name that header, the library's " *
+                       "umbrella header, in [wrap] shim_headers; each header is in the metadata's inline_methods): Body, Old", out)
+        @test occursin("wrap: 1 class(es) with an inline member function left undefined, declared in its header with " *
+                       "no body there, its body in a header the unit leaves out (each header and why is in the " *
+                       "metadata's inline_methods): Knob", out)
         @test !occursin("constructor", out)
         # A header's failure is reported as the header's, apart from rows
         # that do not compile themselves.
@@ -393,5 +406,86 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         # Members no address of their stated type names: one group.
         @test occursin("wrap: 2 class(es) with an inline constructor left undefined, no overload of the stated " *
                        "parameters can be named by its address (each member and why is in the metadata's inline_methods): Log, Log2\n", hout)
+    end
+
+    @testset "a class's members defined in another header are included after its own" begin
+        # yaml-cpp: `YAML::Node` declared in node/node.h, its members defined,
+        # inline, in node/impl.h; the DWARF of the library's own units names
+        # impl.h on each definition (`member_definition_files`).
+        node = Dict{String,Any}("decl_files" => ["/y/node/node.h"],
+                                "member_definition_files" => ["/y/node/impl.h"])
+        @test _IM._record_unit_headers(node) == ["/y/node/node.h", "/y/node/impl.h"]
+        # Without the key: exactly what the declaring headers gave before.
+        plain = Dict{String,Any}("decl_files" => ["/p/b.h", "/p/a.hpp", "/p/a.cpp"])
+        @test _IM._record_unit_headers(plain) == _IM._inline_ctor_headers_of(plain["decl_files"]) == ["/p/a.hpp", "/p/b.h"]
+        @test _IM._record_unit_headers(nothing) == String[]
+        # The ownership unit asks the same function.
+        @test RepliBuild.OwnershipUnit._record_headers(node, String[]) == ["/y/node/node.h", "/y/node/impl.h"]
+        # A record declared only in the templates unit, whose members are also
+        # defined in another header: [types] template_headers, then where it
+        # is declared, then where its members are defined (2026-12-13).
+        tu = "/b/.replibuild_cache/replibuild_templates.cpp"
+        both = Dict{String,Any}("decl_files" => [tu, "/y/node/node.h"],
+                                "member_definition_files" => ["/y/node/impl.h"])
+        @test _IM._record_unit_headers(both, ["yaml-cpp/yaml.h", "<vector>"]) ==
+              ["yaml-cpp/yaml.h", "<vector>", "/y/node/node.h", "/y/node/impl.h"]
+        @test RepliBuild.OwnershipUnit._record_headers(both, ["yaml-cpp/yaml.h"]) ==
+              _IM._record_unit_headers(both, ["yaml-cpp/yaml.h"])
+        # template_headers only where the templates unit declares the record.
+        @test _IM._record_unit_headers(node, ["yaml-cpp/yaml.h"]) == ["/y/node/node.h", "/y/node/impl.h"]
+        # The decl_files form is the entry with no definition files.
+        @test _IM._record_unit_headers([tu, "/y/a.h"], ["t.hpp"]) == ["t.hpp", "/y/a.h"]
+        # template_headers are never late: only definition-only headers are.
+        @test _IM._late_headers(Dict{String,Any}("Both" => both)) == Set(["/y/node/impl.h"])
+
+        # Which files count: a header, not the class's own, not the toolchain's.
+        @test _IM._member_definition_headers(
+            ["/y/node/impl.h", "/y/src/node.cpp", "/y/node/node.h", "/usr/include/c++/14/bits/basic_string.tcc",
+             "/y/node/impl.h"], ["/y/node/node.h"]) == ["/y/node/impl.h"]
+        let def = Dict{String,Any}()
+            _IM._record_provenance!(def, ["YAML"], ["/y/node/node.h"];
+                                    member_definition_files = ["/y/src/node.cpp", "/y/node/node.h"])
+            @test !haskey(def, "member_definition_files")          # nothing left: no key
+            _IM._record_provenance!(def, ["YAML"], ["/y/node/node.h"];
+                                    member_definition_files = ["/y/node/impl.h"])
+            @test def["member_definition_files"] == ["/y/node/impl.h"]
+        end
+
+        # The include block: sorted as always, a header that only defines
+        # members last, where node/impl.h sorts before node/node.h.
+        structs = Dict{String,Any}("Node" => node,
+                                   "Mark" => Dict{String,Any}("decl_files" => ["/y/mark.h"]),
+                                   # A definition header that also declares a record is not late.
+                                   "Emitter" => Dict{String,Any}("decl_files" => ["/y/emit.h"],
+                                                                 "member_definition_files" => ["/y/mark.h"]))
+        late = _IM._late_headers(structs)
+        @test late == Set(["/y/node/impl.h"])
+        hs = ["/y/node/node.h", "/y/node/impl.h", "/y/mark.h", "/y/emit.h"]
+        @test _IM._include_block(["umbrella.h"], hs, late) ==
+              ["umbrella.h", "/y/emit.h", "/y/mark.h", "/y/node/node.h", "/y/node/impl.h"]
+        @test _IM._include_block(["umbrella.h"], hs, Set{String}()) ==
+              unique(vcat(["umbrella.h"], sort(hs)))
+
+        # A late header is judged beside its class's headers.
+        rows = [Dict{String,Any}("headers" => ["/y/node/node.h", "/y/node/impl.h"]),
+                Dict{String,Any}("headers" => ["/y/mark.h"])]
+        @test _IM._header_context("/y/node/impl.h", rows, late) == ["/y/node/node.h"]
+        @test _IM._header_context("/y/node/node.h", rows, late) == String[]
+        @test _IM._header_context("/y/mark.h", rows, late) == String[]
+    end
+
+    @testset "a member with no body names its header and what to do" begin
+        r = _IM._no_body_reason(["/y/node/node.h", "/y/node/impl.h"], Set(["/y/node/impl.h"]))
+        @test r == "declared in `/y/node/node.h` with no body there; if another header of the library defines it, " *
+                   "name that header (the library's umbrella header) in [wrap] shim_headers"
+        @test startswith(_IM._no_body_reason(["/p/w.h"]; nowhere = true),
+                         "declared in `/p/w.h` with no body there, and defined nowhere the library loads from; ")
+        @test _IM._no_body_reason(String[]) == "declared in its header with no body there; if another header of the " *
+                                               "library defines it, name that header (the library's umbrella header) in [wrap] shim_headers"
+        # A definition header the unit had to leave out is named instead.
+        @test _IM._no_body_reason(["/p/d.h", "/p/d_impl.h"], Set(["/p/d_impl.h"]);
+                                  left_out = Dict("/p/d_impl.h" => "it does not compile after its class's header: e")) ==
+              "declared in `/p/d.h` with no body there; its body is in `/p/d_impl.h`, which the unit leaves out: " *
+              "it does not compile after its class's header: e"
     end
 end

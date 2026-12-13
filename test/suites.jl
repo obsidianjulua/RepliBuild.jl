@@ -360,6 +360,8 @@ const TESTS = TestFile[
     # A class template specialised on an enumerator, a `short`, a `bool`, an `unsigned` (Boost.Multiprecision's number<>).
     T("test_enum_template_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["enum_template_arg_test"]),
     T("test_abi_tagged_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["abi_tag_inline_test"]),
+    # Inline members defined in another header than their class's (yaml-cpp's node/impl.h, "-inl.h").
+    T("test_inline_other_header_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_other_header_test"]),
     # A header that defines functions (fmt's format-inl.h, clipper2's clipper.export.h) and the forced unit.
     T("test_defining_headers_live.jl", :dev, [:build, :cpp], locks = ["defining_header_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp], locks = ["fragment_header_test"]),

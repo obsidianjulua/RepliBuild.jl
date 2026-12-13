@@ -209,6 +209,64 @@ end
     @test occursin("strings = strings,\n                         template_headers = String[String(h) for h in config.types.template_headers])", src)
 end
 
+@testset "a record's members defined in another header, and a row that reaches nothing defined" begin
+    # yaml-cpp: `YAML::Node` declared in node/node.h, its destructor defined,
+    # inline, in node/impl.h (`member_definition_files`). The row includes
+    # both, the declaring header first, through the forced unit's function.
+    node = Dict{String,Any}("decl_files" => ["/y/node/node.h"], "member_definition_files" => ["/y/node/impl.h"])
+    @test _OU._record_headers(node, String[]) == ["/y/node/node.h", "/y/node/impl.h"] ==
+          RepliBuild.Compiler._record_unit_headers(node)
+    # The decl_files form is the same answer for a record without the key.
+    @test _OU._record_headers(Dict{String,Any}("decl_files" => ["/src/a.hpp"]), ["t.hpp"]) ==
+          _OU._record_headers(["/src/a.hpp"], ["t.hpp"])
+
+    # Where no unit of the library defines a member, the DWARF cannot say
+    # where it is, and the row's functions call it: the row is refused alone,
+    # before the relink, naming the symbol. The other rows stay.
+    ir = tempname() * ".ll"
+    write(ir, """
+    define void @replibuild_own_end_1(ptr %p) {
+      call void @_ZN2ih6GadgetD1Ev(ptr %p)
+      ret void
+    }
+    define i32 @replibuild_own_copy_1(ptr %d, ptr %s) {
+      call void @_ZN2ih6GadgetC1ERKS0_(ptr %d, ptr %s)
+      ret i32 0
+    }
+    define i32 @replibuild_own_move_1(ptr %d, ptr %s) {
+      ret i32 2
+    }
+    define void @replibuild_own_end_2(ptr %p) {
+      call void @_ZN2ih6WidgetD2Ev(ptr %p)
+      ret void
+    }
+    define i32 @replibuild_own_copy_2(ptr %d, ptr %s) {
+      ret i32 0
+    }
+    define i32 @replibuild_own_move_2(ptr %d, ptr %s) {
+      ret i32 0
+    }
+    define linkonce_odr void @_ZN2ih6WidgetD2Ev(ptr %p) {
+      call void @_ZdlPv(ptr %p)
+      ret void
+    }
+    declare void @_ZN2ih6GadgetD1Ev(ptr)
+    declare void @_ZN2ih6GadgetC1ERKS0_(ptr, ptr)
+    declare void @_ZdlPv(ptr)
+    """)
+    reach = RepliBuild.Compiler._unit_reach(RepliBuild.Compiler._ir_symbol_graph(ir), Set(["_ZdlPv"]))
+    rm(ir; force = true)
+    gadget = Dict{String,Any}("id" => 1, "key" => "Gadget")
+    widget = Dict{String,Any}("id" => 2, "key" => "Widget")
+    why = _OU.unreached(reach, gadget)
+    @test why !== nothing && occursin("need `ih::Gadget::~Gadget()`, which nothing the library loads with defines", why)
+    @test occursin("name that header (the library's umbrella header) in [wrap] shim_headers", why)
+    @test _OU.unreached(reach, widget) === nothing
+    # The build hands the unit what the library provides and the late headers.
+    src = read(joinpath(@__DIR__, "..", "src", "Builder", "Compiler.jl"), String)
+    @test occursin("Own.generate(config, u.sources, oplan; provides = own_provides,", src)
+end
+
 @testset "a type's own name, where no function is declared" begin
     (structs, abi, vec, fn) = _ou_tables()
     # The scope a record's facts carry is the one its definition was read in.

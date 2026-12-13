@@ -4870,23 +4870,91 @@ function _inline_ctor_headers_of(decl_files)::Vector{String}
 end
 
 """
-    _record_unit_headers(decl_files, template_headers) -> Vector{String}
+    _record_unit_headers(def, template_headers = String[]) -> Vector{String}
 
 The headers a generated unit's line naming a record includes, for every unit
-that writes one (the forced unit's plans, `OwnershipUnit._record_headers`):
-the headers among its `decl_files` (`_inline_ctor_headers_of`), and `[types]
-template_headers` first where one of them is the templates unit
-(`replibuild_templates.cpp`). An instance only that unit's explicit
-instantiation makes is declared there by the DWARF, and in no header
-(Imath's `Quat<double>`, nlohmann's `basic_json`): the recipe names the
-template's headers for exactly these types, and the templates unit is
-written under them.
+that writes one (the forced unit's plans, `OwnershipUnit._record_headers`),
+in this order:
+
+1. `[types] template_headers` (`template_headers`), where the templates unit
+   (`replibuild_templates.cpp`) is among the record's `decl_files`. An
+   instance only that unit's explicit instantiation makes is declared there
+   by the DWARF, and in no header (Imath's `Quat<double>`, nlohmann's
+   `basic_json`): the recipe names the template's headers for exactly these
+   types, and the templates unit is written under them.
+2. The headers the record is declared in (`_inline_ctor_headers_of` of
+   `decl_files`).
+3. The headers its member functions are defined in, outside the class
+   (`member_definition_files`): yaml-cpp declares `YAML::Node` in
+   `node/node.h` and defines its members, `inline`, in `node/impl.h`. With the
+   declaring header alone a member had no body in the unit, and the ownership
+   unit's row named a destructor defined nowhere. The include block puts such
+   a header last (`_include_block`); `template_headers` are not late.
+
+`def` is the record's `struct_definitions` entry, or its `decl_files` alone.
 """
-function _record_unit_headers(decl_files, template_headers)::Vector{String}
+function _record_unit_headers(def, template_headers = String[])::Vector{String}
+    def isa AbstractDict || return String[]
+    decl_files = get(def, "decl_files", String[])
     hs = _inline_ctor_headers_of(decl_files)
+    for h in get(def, "member_definition_files", String[])
+        String(h) in hs || push!(hs, String(h))
+    end
     (isempty(template_headers) ||
      !any(f -> _is_template_instantiation_tu(String(f)), decl_files)) && return hs
     return unique(vcat(String[String(h) for h in template_headers], hs))
+end
+_record_unit_headers(decl_files::AbstractVector, template_headers = String[]) =
+    _record_unit_headers(Dict{String,Any}("decl_files" => decl_files), template_headers)
+
+"""
+    _late_headers(structs) -> Set{String}
+
+The headers a record's members are defined in (`member_definition_files`)
+that declare no record of `structs`: a unit's include block puts them after
+every other header (`_include_block`). Such a header is often written to be
+included after the class's own (folly's and abseil's `-inl.h`), and the
+block is otherwise sorted, where `node/impl.h` comes before `node/node.h`.
+"""
+function _late_headers(structs::AbstractDict)::Set{String}
+    late = Set{String}()
+    declaring = Set{String}()
+    for (_, def) in structs
+        def isa AbstractDict || continue
+        union!(declaring, String[String(f) for f in get(def, "decl_files", String[])])
+        union!(late, String[String(f) for f in get(def, "member_definition_files", String[])])
+    end
+    return setdiff!(late, declaring)
+end
+
+"""
+    _header_context(h, rows, late) -> Vector{String}
+
+What a header the rows list is checked beside, the umbrella aside, when it is
+judged by itself (does it compile, does it define what the library's own unit
+defines): nothing, unless it is late (`_late_headers`), then the other headers
+of every row that lists it, which are its class's own: a header that defines
+a class's members is often written to follow the class's header, and judged
+alone it failed and left every row, though the unit includes it after them.
+"""
+function _header_context(h::AbstractString, rows, late::AbstractSet{String})::Vector{String}
+    String(h) in late || return String[]
+    return sort!(unique(String[String(x) for f in rows if String(h) in f["headers"]
+                               for x in f["headers"] if !(String(x) in late)]))
+end
+
+"""
+    _include_block(first, hs, late) -> Vector{String}
+
+A unit's include block: `first` (`[wrap] shim_headers`) in its order, then
+the headers `hs` the rows name, sorted, those in `late` last. With no late
+header it is the block as it always was.
+"""
+function _include_block(first::AbstractVector, hs, late::AbstractSet{String})::Vector{String}
+    all = sort!(unique(String[String(h) for h in hs]))
+    isempty(late) && return unique(vcat(String[String(h) for h in first], all))
+    return unique(vcat(String[String(h) for h in first], String[h for h in all if !(h in late)],
+                       String[h for h in all if h in late]))
 end
 
 """
@@ -4922,7 +4990,7 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
         get(def, "toolchain", false) == true && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
         decl_files = get(def, "decl_files", String[])
-        headers = _record_unit_headers(decl_files, template_headers)
+        headers = _record_unit_headers(def, template_headers)
         record_reason = get(def, "conflict", false) == true ?
                         "the name has distinct definitions in this library" :
                         isempty(headers) ?
@@ -5148,7 +5216,7 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
         get(def, "toolchain", false) == true && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
         decl_files = get(def, "decl_files", String[])
-        headers = _record_unit_headers(decl_files, template_headers)
+        headers = _record_unit_headers(def, template_headers)
         record_reason = get(def, "conflict", false) == true ?
                         "the name has distinct definitions in this library" :
                         isempty(headers) ? "declared in no header the unit can include" : nothing
@@ -5525,7 +5593,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
         (methods isa AbstractVector && !isempty(methods)) || continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
-        headers = _record_unit_headers(get(def, "decl_files", String[]), template_headers)
+        headers = _record_unit_headers(def, template_headers)
         isempty(headers) && continue
         # Every member's spelling first: a prefix that IS a sibling's whole
         # parameter list is that sibling's call.
@@ -5654,7 +5722,7 @@ function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractD
         (methods isa AbstractVector && !isempty(methods)) || continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
-        headers = _record_unit_headers(get(def, "decl_files", String[]), template_headers)
+        headers = _record_unit_headers(def, template_headers)
         isempty(headers) && continue
         for m in methods
             m isa AbstractDict || continue
@@ -5724,7 +5792,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
         (ctors isa AbstractVector && !isempty(ctors)) || continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
-        headers = _record_unit_headers(get(def, "decl_files", String[]), template_headers)
+        headers = _record_unit_headers(def, template_headers)
         isempty(headers) && continue
         spelled = Tuple{String,Any,Tuple{String,Vector{String}}}[]
         for c in ctors
@@ -5972,6 +6040,31 @@ function _inline_method_line(i::Integer, f::AbstractDict)::String
     end
     return "RB_FORCE_MEMBER replibuild_member_$(i) = replibuild_force::args<$params>::$sel(" *
            "&$(f["type"])::$(f["name"]));   // $(f["symbol"])"
+end
+
+"""
+    _no_body_reason(headers, late; nowhere = false) -> String
+
+Why a forced row is skipped when the unit only declares its member: the
+headers it is declared in (`headers` less `late`, the headers that only define
+members, `_late_headers`) have no body for it. The body may be in another
+header of the library that no unit of it used: the DWARF then has no
+definition to say where, and the recipe can name it (`_record_unit_headers`).
+`nowhere`: a constructor nothing the library loads with defines either.
+`left_out`: a header the member's class's members are defined in that the
+unit had to leave out (header => why), which is then named instead.
+"""
+function _no_body_reason(headers, late::AbstractSet{String} = Set{String}(); nowhere::Bool = false,
+                         left_out::Union{Nothing,AbstractDict} = nothing)::String
+    decl = String[String(h) for h in headers if !(String(h) in late)]
+    at = isempty(decl) ? "its header" : join(String["`" * h * "`" for h in decl], ", ")
+    head = "declared in $at with no body there" * (nowhere ? ", and defined nowhere the library loads from" : "")
+    if left_out !== nothing && !isempty(left_out)
+        h = first(sort!(collect(String, keys(left_out))))
+        return head * "; its body is in `$h`, which the unit leaves out: $(left_out[h])"
+    end
+    return head * "; if another header of the library defines it, name that header (the library's umbrella " *
+           "header) in [wrap] shim_headers"
 end
 
 """
@@ -6618,7 +6711,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                                      plan::AbstractDict, mplan::AbstractDict,
                                      dplan::AbstractDict = Dict{String,Any}("candidates" => Any[]);
                                      provides::Union{Nothing,AbstractSet{String}} = nothing,
-                                     heap::Union{Nothing,AbstractDict} = nothing)
+                                     heap::Union{Nothing,AbstractDict} = nothing,
+                                     late_headers::AbstractSet{String} = Set{String}())
     copyrows(p, k) = Dict{String,Any}[Dict{String,Any}(f) for f in get(p, k, Any[])]
     forced = copyrows(plan, "forced")
     skipped = copyrows(plan, "skipped")
@@ -6667,7 +6761,17 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # beside every header probed. A local copy, because one of them can turn
     # out to be a header the unit must not include (`drop_defining_headers!`).
     shim_headers = String[String(h) for h in config.wrap.shim_headers]
-    unit_headers(rows) = unique(vcat(shim_headers, sort!(unique(String[String(h) for f in rows for h in f["headers"]]))))
+    # A header that only defines a record's members comes last (`_include_block`).
+    unit_headers(rows) = _include_block(shim_headers, String[String(h) for f in rows for h in f["headers"]], late_headers)
+    # Such a header the unit had to leave out, per class: the header and why,
+    # for the reason a member it defines is then skipped with (`_no_body_reason`).
+    left_out_of = Dict{String,Dict{String,String}}()
+    function note_left_out!(bad, why)
+        for f in vcat(forced, mforced, dforced, hforced), h in f["headers"]
+            (haskey(bad, h) && h in late_headers) || continue
+            get!(() -> Dict{String,String}(), left_out_of, String(get(f, "class", "")))[String(h)] = why(h)
+        end
+    end
     row(f) = Dict{String,Any}("class" => f["class"], "symbol" => f["symbol"])
     # Keep the rows `reason_of` answers `nothing` for; skip the rest, named.
     function drop!(rows, into, reason_of)
@@ -6711,16 +6815,19 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     function check_headers!()
         headers_checked && return
         headers_checked = true
-        hs = sort!(unique(String[h for f in vcat(forced, mforced, dforced, hforced) for h in f["headers"]]))
+        all_rows = vcat(forced, mforced, dforced, hforced)
+        hs = sort!(unique(String[h for f in all_rows for h in f["headers"]]))
         verdict = Vector{Union{Nothing,String}}(nothing, length(hs))
         Threads.@threads for i in eachindex(hs)
             path = joinpath(cache_dir, "replibuild_ctors_probe_h_$(i).cpp")
-            (hok, hout) = _unit_probe(config, path, _inline_ctor_unit_text(vcat(shim_headers, [hs[i]]), Any[]))
+            ctx = _header_context(hs[i], all_rows, late_headers)
+            (hok, hout) = _unit_probe(config, path, _inline_ctor_unit_text(vcat(shim_headers, ctx, [hs[i]]), Any[]))
             hok || (verdict[i] = first_error(hout))
             rm(path; force = true)
         end
         bad_header = Dict{String,String}(hs[i] => verdict[i] for i in eachindex(hs) if verdict[i] !== nothing)
         isempty(bad_header) && return
+        note_left_out!(bad_header, h -> "it does not compile after its class's header: $(bad_header[h])")
         for f in vcat(forced, mforced, dforced, hforced)
             f["was_headers"] = f["headers"]
             f["headers"] = String[h for h in f["headers"] if !haskey(bad_header, h)]
@@ -6772,16 +6879,23 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         end
         empty!(shim_headers)
         append!(shim_headers, kept)
-        hs = sort!(unique(String[h for f in vcat(forced, mforced, dforced, hforced) for h in f["headers"]]))
+        all_rows = vcat(forced, mforced, dforced, hforced)
+        hs = sort!(unique(String[h for f in all_rows for h in f["headers"]]))
         verdict = Vector{Union{Nothing,String}}(nothing, length(hs))
         Threads.@threads for i in eachindex(hs)
-            verdict[i] = defines(vcat(shim_headers, [hs[i]]), "h$(i)")
+            # A late header after its class's headers, and blamed only for
+            # what they do not define by themselves (`_header_context`).
+            ctx = _header_context(hs[i], all_rows, late_headers)
+            verdict[i] = defines(vcat(shim_headers, ctx, [hs[i]]), "h$(i)")
+            (verdict[i] !== nothing && !isempty(ctx) && defines(vcat(shim_headers, ctx), "x$(i)") !== nothing) &&
+                (verdict[i] = nothing)
         end
         for i in eachindex(hs)
             verdict[i] === nothing || (bad[hs[i]] = verdict[i])
         end
         isempty(bad) && return false
         merge!(dropped_defining, bad)
+        note_left_out!(bad, h -> "it defines what the library's own unit defines ($(_demangle(bad[h])))")
         for f in vcat(forced, mforced, dforced, hforced)
             f["was_headers"] = f["headers"]
             f["headers"] = String[h for h in f["headers"] if !haskey(bad, h)]
@@ -6977,11 +7091,12 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # skipped, as before, and the relink is the last check.
     graph = (ok && isfile(probe_ir)) ? _ir_symbol_graph(probe_ir) : nothing
     reach = (graph === nothing || provides === nothing) ? nothing : _unit_reach(graph, provides)
-    function needs(roots, own)
+    function needs(roots, own, f)
         reach === nothing && return nothing
         x = reach(roots)
         x === nothing && return nothing
-        x in own && return "declared in its header with no body there, and defined nowhere the library loads from"
+        x in own && return _no_body_reason(f["headers"], late_headers; nowhere = true,
+                                           left_out = get(left_out_of, String(f["class"]), nothing))
         dm = _demangle(x)
         return "its definition needs $(dm === nothing ? x : dm), which nothing the library loads with defines"
     end
@@ -6989,7 +7104,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         n = length(forced)
         forced = drop!(forced, skipped, (_, f) -> begin
             v = _constructor_variants(String(f["symbol"]))
-            needs(v, v)
+            needs(v, v, f)
         end)
         length(forced) < n && (text = unit_text())
     end
@@ -7005,8 +7120,9 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         n = length(mforced)
         mforced = drop!(mforced, mskipped, (_, f) -> begin
             sym = String(f["symbol"])
-            (sym in declared && !(sym in defined)) && return "declared in its header with no body there"
-            needs([sym], [sym])
+            (sym in declared && !(sym in defined)) &&
+                return _no_body_reason(f["headers"], late_headers; left_out = get(left_out_of, String(f["class"]), nothing))
+            needs([sym], [sym], f)
         end)
         length(mforced) < n && (text = unit_text())
     end
@@ -7111,12 +7227,21 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             push!(kept, h)
         end
         hforced = kept
+        nbad = length(dels_bad)
         for h in hforced
             sym = get(del_of, String(h["type"]), nothing)
-            (sym === nothing || (reach !== nothing && reach([sym]) !== nothing)) && continue
+            sym === nothing && continue
+            # A delete row that reaches a symbol nothing defines (a destructor
+            # declared in the class's header and defined in one the unit did
+            # not include) leaves the unit: its reference alone failed the
+            # relink, and every other row with it.
+            if reach !== nothing && reach([sym]) !== nothing
+                push!(dels_bad, String(h["type"]))
+                continue
+            end
             hdels[String(h["class"])] = sym
         end
-        length(hforced) < n && (text = unit_text())
+        (length(hforced) < n || length(dels_bad) > nbad) && (text = unit_text())
     end
     rm(probe; force = true)
     rm(probe_ir; force = true)
@@ -8829,7 +8954,8 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             println("  forced unit: the libraries $(basename(u.binary_path)) loads with could not all be read: ",
                     "a row's undefined references are left to the link")
         (sources_b, plan, mplan, dplan) = generate_inline_definitions(config, u.sources, plan, mplan, dplan;
-                                                                      provides = provides, heap = hplan)
+                                                                      provides = provides, heap = hplan,
+                                                                      late_headers = _late_headers(get(first_meta, "struct_definitions", Dict{String,Any}())))
         if length(sources_b) > length(u.sources)
             nforced = length(plan["forced"])
             nforced > 0 &&
@@ -8912,7 +9038,13 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
                          template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
-            (sources_o, oplan) = Own.generate(config, u.sources, oplan)
+            # What a row's functions may call (`_library_provides`, as for the
+            # forced unit): a type whose row reaches anything else is refused
+            # alone, before the relink. `nothing` (PE, or a closure that could
+            # not be read) leaves it to the relink, which refuses the unit.
+            own_provides = _library_provides(u.linked_ir, u.binary_path)
+            (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
+                                              late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
                 println("  ownership: $(count(r -> get(r, "fixed_only", false) != true, oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
@@ -11297,6 +11429,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         delete!(type_refs, "_pending_member_offset")
     end
 
+    member_def_scan = _MemberDefScan()
     for line in _dump_lines(output)
         line = strip(line)
 
@@ -11313,6 +11446,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             cm = match(r"DW_AT_comp_dir\s*:\s*(?:\([^)]*\):\s*)?(.*)$", line)
             cm === nothing || (cu_comp_dir = String(strip(cm.captures[1])))
         end
+        # Where a record's members are defined, when not where it is declared.
+        isempty(file_tables) || _member_def_line!(member_def_scan, line, cu_index, cu_comp_dir, file_tables)
 
         # Track ANY tag to avoid attribute pollution
         # Tags have format: <level><offset>: Abbrev Number: N (DW_TAG_*)
@@ -12147,6 +12282,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
 
     # Flush any remaining pending member after the last line
     flush_pending_member()
+    # record offset => the files its members are defined in (`_MemberDefScan`)
+    member_def_files_of_record = _member_definition_files(member_def_scan)
 
     # Debug: Show type refs collected
     base_count = count(k -> haskey(offset_to_kind, k) && offset_to_kind[k] == :base && isa(type_refs[k], String), keys(type_refs))
@@ -13522,6 +13659,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     struct_candidates = Dict{String,Vector{Dict{String,Any}}}()
     toolchain_candidates = Dict{String,Vector{Dict{String,Any}}}()   # dropped by provenance
     decl_files_of = Dict{String,Vector{String}}()                    # headers, per bare name
+    member_files_of = Dict{String,Vector{String}}()                  # where its members are defined
     record_facts = Dict{String,Dict{String,Any}}()   # → record_abi, see below
     destructor_by_name = Dict{String,String}()       # → record_abi's string_layout
     constructors_by_name = Dict{String,Vector{String}}()
@@ -13551,6 +13689,9 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         append!(get!(() -> String[], methods_by_name, String(struct_name)), mk)
                         get!(record_kind_by_name, String(struct_name), String(type_info["kind"]))
                     end
+                end
+                let mf = get(member_def_files_of_record, offset, nothing)
+                    mf === nothing || append!(get!(() -> String[], member_files_of, String(struct_name)), mf)
                 end
                 # Every named DEFINITION (a declaration has no byte_size), before
                 # any provenance or member filter: calling a function that takes
@@ -13807,7 +13948,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     legacy_records = _legacy_picks(struct_candidates, shared_names, "record")
     for (struct_name, defs) in struct_candidates
         struct_defs[struct_name] = _canonical_definition(defs)
-        _record_provenance!(struct_defs[struct_name], defs, get(decl_files_of, struct_name, String[]))
+        _record_provenance!(struct_defs[struct_name], defs, get(decl_files_of, struct_name, String[]);
+                            member_definition_files = get(member_files_of, struct_name, String[]))
     end
     _mark_shared_names!(struct_defs, legacy_records, shared_names, "record")
     toolchain_defs = Dict{String,Dict{String,Any}}(name => _canonical_definition(defs)
@@ -15549,6 +15691,109 @@ function _library_variables(die_order, type_refs::AbstractDict,
 end
 
 """
+Where a record's member functions are DEFINED, read off the type pass's lines
+(`_member_def_line!`). An out-of-line definition is a `DW_TAG_subprogram`
+naming its in-class declaration through `DW_AT_specification`, and carries a
+`DW_AT_decl_file` of its own where it is in another file than the
+declaration: a concrete definition (`DW_AT_low_pc`) at `-O0`, the abstract
+instance (`DW_AT_inline`) a body inlined everywhere leaves at `-O2`. yaml-cpp
+declares `YAML::Node` in `node/node.h` and defines its members in
+`node/impl.h`, which declares no type and so is in no record's `decl_files`.
+`record_of`: an in-class declaration's offset => its record's; `defs`: each
+definition's (specification, file).
+"""
+mutable struct _MemberDefScan
+    tag_at_depth::Dict{Int,Tuple{String,String}}
+    record_of::Dict{String,String}
+    defs::Vector{Tuple{String,String}}
+    cur::Union{Nothing,String}         # the subprogram DIE open, if one is
+    cur_file::String
+    cur_spec::String
+end
+_MemberDefScan() = _MemberDefScan(Dict{Int,Tuple{String,String}}(), Dict{String,String}(),
+                                  Tuple{String,String}[], nothing, "", "")
+
+"Close the subprogram DIE `s` has open: a definition with a file of its own is kept."
+function _member_def_close!(s::_MemberDefScan)
+    (s.cur !== nothing && !isempty(s.cur_spec) && !isempty(s.cur_file)) && push!(s.defs, (s.cur_spec, s.cur_file))
+    s.cur = nothing
+    s.cur_file = ""
+    s.cur_spec = ""
+    return s
+end
+
+"""
+    _member_def_line!(s, line, cu_index, comp_dir, file_tables)
+
+One (stripped) line of the dump. A DIE header closes the open subprogram and
+opens the next one, noting a declaration's record when its parent is a class,
+struct or union; a subprogram's `DW_AT_decl_file` (resolved as the type pass
+resolves it) and `DW_AT_specification` are kept, in either order.
+"""
+function _member_def_line!(s::_MemberDefScan, line::AbstractString, cu_index::Int, comp_dir::AbstractString,
+                           file_tables::Vector{Dict{Int,String}})
+    if startswith(line, "<") && occursin("Abbrev Number", line)
+        _member_def_close!(s)
+        h = match(r"^<(\d+)><([0-9a-fA-F]+)>: Abbrev Number: \d+ \(DW_TAG_(\w+)\)", line)
+        h === nothing && return s
+        d = parse(Int, h.captures[1])
+        off = "0x" * h.captures[2]
+        tag = String(h.captures[3])
+        s.tag_at_depth[d] = (off, tag)
+        if tag == "subprogram"
+            s.cur = off
+            p = get(s.tag_at_depth, d - 1, nothing)
+            (p !== nothing && p[2] in ("class_type", "structure_type", "union_type")) && (s.record_of[off] = p[1])
+        end
+        return s
+    end
+    s.cur === nothing && return s
+    if occursin("DW_AT_specification", line)
+        m = match(r"DW_AT_specification\s*:\s*<(0x[0-9a-fA-F]+)>", line)
+        m === nothing || (s.cur_spec = String(m.captures[1]))
+    elseif occursin("DW_AT_decl_file", line)
+        m = match(r"DW_AT_decl_file\s*:?\s*(\d+)", line)
+        if m !== nothing && 1 <= cu_index <= length(file_tables)
+            path = get(file_tables[cu_index], parse(Int, m.captures[1]), "")
+            (!isempty(path) && !isabspath(path) && !isempty(comp_dir)) && (path = joinpath(comp_dir, path))
+            s.cur_file = replace(path, '\\' => '/')
+        end
+    end
+    return s
+end
+
+"""
+    _member_definition_files(s) -> Dict{String,Vector{String}}
+
+Record offset => the files its members are defined in, from a finished scan
+(`_MemberDefScan`). A definition whose declaration is not a member of a
+record (a free function's) is passed over.
+"""
+function _member_definition_files(s::_MemberDefScan)::Dict{String,Vector{String}}
+    _member_def_close!(s)
+    out = Dict{String,Vector{String}}()
+    for (spec, file) in s.defs
+        rec = get(s.record_of, spec, nothing)
+        rec === nothing || push!(get!(() -> String[], out, rec), file)
+    end
+    return out
+end
+
+"""
+    _member_definition_headers(files, decl_files) -> Vector{String}
+
+The headers among `files` (where a record's members are defined) a generated
+unit may include for the record, sorted: a header by `_inline_ctor_headers_of`'s
+rule (a source file the member is defined in is the library's own unit, which
+has its symbol), not a toolchain header, and not one of the record's own
+`decl_files`.
+"""
+function _member_definition_headers(files, decl_files)::Vector{String}
+    own = Set{String}(String(f) for f in decl_files)
+    return String[h for h in _inline_ctor_headers_of(files) if !(h in own) && !_is_system_decl_file(h)]
+end
+
+"""
     _record_provenance!(def, scopes_or_defs, decl_files) -> def
 
 Where the definitions merged under one bare name were declared, on the kept
@@ -15558,8 +15803,13 @@ distinct `/`-separated header paths. Neither key is written when nothing is
 known, so a reader that needs them fails safe. Graph mode's cross-library
 type identity reads `scopes` (two libraries' `Config` are one type only when
 their scopes meet) and reports `decl_files`; nothing else does.
+`member_definition_files`, where given: the headers the record's members are
+defined in outside it (`_member_definition_headers`), which the generated
+units include after `decl_files` (`_record_unit_headers`); not written when
+there is none.
 """
-function _record_provenance!(def::AbstractDict, scopes_or_defs::AbstractVector, decl_files::AbstractVector)
+function _record_provenance!(def::AbstractDict, scopes_or_defs::AbstractVector, decl_files::AbstractVector;
+                             member_definition_files::AbstractVector = String[])
     scopes = String[]
     for x in scopes_or_defs
         if x isa AbstractDict
@@ -15570,6 +15820,9 @@ function _record_provenance!(def::AbstractDict, scopes_or_defs::AbstractVector, 
     end
     isempty(scopes) || (def["scopes"] = sort!(unique!(scopes)))
     isempty(decl_files) || (def["decl_files"] = sort!(unique!(String[String(f) for f in decl_files])))
+    let defined_in = _member_definition_headers(member_definition_files, decl_files)
+        isempty(defined_in) || (def["member_definition_files"] = defined_in)
+    end
     return def
 end
 
