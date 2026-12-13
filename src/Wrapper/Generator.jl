@@ -1842,6 +1842,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             (text, (needed, renames))
         end
     _check_renames(rename_table, wrapper_content, module_name)
+    _report_uncalled_instances(config, wrapper_content, metadata)
     _assert_module_name_free(wrapper_content, module_name, config.config_file)
     let report = _screen_report(screen)
         isempty(report) ||
@@ -1881,6 +1882,61 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     println("  wrap: $(basename(output_file))")
 
     return output_file
+end
+
+"""
+    _instance_called(text, symbol) -> Bool
+
+Does the wrapper's text call the function `symbol`: a `ccall` target, a
+thunk by its name (JIT, AOT slot or in-place), or a virtual call's thunk?
+"""
+_instance_called(text::AbstractString, symbol::AbstractString) =
+    occursin("(:$(symbol),", text) || occursin("_mlir_ciface_$(symbol)_thunk", text) ||
+    occursin("(:thunk_$(symbol),", text)
+
+"""
+    _uncalled_instances(entries, text, functions) -> Vector{Tuple{String,String}}
+
+The `[types] instantiate` entries (entry => the symbols its row defines,
+`Compiler._instantiated_entries`) whose functions the final wrapper text
+calls under none of their symbols, each with the reason. An entry is the
+recipe's own line: its function is in the wrapper under the name every C++
+function gets, or this says why not.
+"""
+function _uncalled_instances(entries::AbstractDict, text::AbstractString,
+                             functions::AbstractVector)::Vector{Tuple{String,String}}
+    described = Set{String}(String(get(f, "mangled", "")) for f in functions if f isa AbstractDict)
+    out = Tuple{String,String}[]
+    for e in sort!(collect(keys(entries)))
+        syms = String[String(s) for s in entries[e]]
+        isempty(syms) && continue
+        any(s -> _instance_called(text, s), syms) && continue
+        why = if !any(in(described), syms)
+            "the build's metadata has no function for it (the build says why; a build older than this " *
+            "RepliBuild left the standard library's out: build again)"
+        elseif any(s -> occursin("Mangled symbol: `$(s)`", text), syms)
+            "its wrapper function is a refusal, whose message says why"
+        else
+            "no function of the wrapper calls it: another C++ function took its Julia signature"
+        end
+        push!(out, (e, why))
+    end
+    return out
+end
+
+"Say, by entry, which `[types] instantiate` functions the wrapper does not call (`_uncalled_instances`)."
+function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractString, metadata::AbstractDict)
+    (isempty(config.types.instantiate) || config.wrap.language != :cpp) && return Tuple{String,String}[]
+    entries = Compiler._instantiated_entries(config)
+    isempty(entries) && return Tuple{String,String}[]
+    uncalled = _uncalled_instances(entries, text, get(metadata, "functions", Any[]))
+    # One line per reason, naming every entry it holds.
+    for why in sort!(unique!(last.(uncalled)))
+        named = String[e for (e, w) in uncalled if w == why]
+        println("  wrap: [types] instantiate: $(length(named)) entr$(length(named) == 1 ? "y is" : "ies are") ",
+                "not called by the wrapper, $why: ", join(("`$e`" for e in named), ", "))
+    end
+    return uncalled
 end
 
 

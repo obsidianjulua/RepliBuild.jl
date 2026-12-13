@@ -2864,14 +2864,161 @@ function _visible_records_unit_text(headers::AbstractVector, records::AbstractVe
     return String(take!(io))
 end
 
+"The sidecar mapping each `[types] records` entry to the type the compiler says it names (`_record_spellings`)."
+_records_spellings_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_records.json")
+
+"""
+    _record_spelling_text(text, records) -> String
+
+The records unit's text with one more line per entry, for the probe alone
+(never linked): `replibuild_force::spelled<k, T>(T*)` instantiated for entry
+`k` (0-based), whose debug information names the type the entry denotes the
+way the library's own debug information names it (`_record_spellings`). An
+alias (`using IntB = B<int>`) or a template-id spelled otherwise than the
+compiler spells it (`cpp_dec_float<50>`, `Out<In<int>>`) is one type to the
+compiler, and that type is what the metadata is keyed by.
+"""
+function _record_spelling_text(text::AbstractString, records::AbstractVector)::String
+    io = IOBuffer()
+    print(io, text)
+    println(io, "namespace replibuild_force { template <int K, class T> void spelled(T*) {} }")
+    for (k, r) in enumerate(records)
+        println(io, "template void replibuild_force::spelled<$(k - 1), $r>($r*);")
+    end
+    return String(take!(io))
+end
+
+"Text of an LLVM metadata string (`\"…\"`, `\\XX` hex escapes) as the compiler wrote it."
+_ir_md_string(s::AbstractString) =
+    replace(String(s), r"\\([0-9A-Fa-f]{2})" => m -> string(Char(parse(UInt8, m[2:3]; base = 16))))
+
+"""
+    _record_spellings(ir_path) -> Dict{Int,Dict{String,Any}}
+
+What each `replibuild_force::spelled<k, T>` of the probe's IR says `T` is,
+read off its debug information: row `k` => `name` (the type's own name, as
+the debug information names a record: `B<int>`, `Out<rn::In<int> >`),
+`scope` (the enclosing namespaces and classes joined by `::`, `""` at global
+scope, `nothing` where the chain leaves them: a local class), `kind`
+(`"enum"` for an enumeration, else `"record"`) and `file` (where it is
+declared). A row with no subprogram (a type with internal linkage, which
+the compiler emits nothing for) has no answer.
+"""
+function _record_spellings(ir_path::AbstractString)::Dict{Int,Dict{String,Any}}
+    nodes = Dict{Int,String}()
+    for line in eachline(ir_path)
+        m = match(r"^!(\d+) = (.*)$", line)
+        m === nothing || (nodes[parse(Int, m.captures[1])] = String(m.captures[2]))
+    end
+    field(text, key) = (m = match(Regex("\\b$key: !(\\d+)"), text); m === nothing ? nothing : parse(Int, m.captures[1]))
+    strfield(text, key) = (m = match(Regex("\\b$key: \"((?:[^\"\\\\]|\\\\.)*)\""), text);
+                           m === nothing ? nothing : _ir_md_string(m.captures[1]))
+    function scope_of(id)
+        parts = String[]
+        seen = Set{Int}()
+        while id !== nothing
+            id in seen && return nothing
+            push!(seen, id)
+            node = get(nodes, id, "")
+            if occursin("!DINamespace(", node)
+                n = strfield(node, "name")
+                pushfirst!(parts, n === nothing ? "(anonymous namespace)" : n)
+            elseif occursin("!DICompositeType(", node)
+                n = strfield(node, "name")
+                n === nothing && return nothing
+                pushfirst!(parts, n)
+            elseif occursin("!DIFile(", node) || occursin("!DICompileUnit(", node)
+                break
+            else
+                return nothing                       # a function's local class
+            end
+            id = field(node, "scope")
+        end
+        return join(parts, "::")
+    end
+    out = Dict{Int,Dict{String,Any}}()
+    for (_, node) in nodes
+        (occursin("!DISubprogram(", node) &&
+         occursin("linkageName: \"_ZN16replibuild_force7spelled", node)) || continue
+        tp = field(node, "templateParams")
+        tp === nothing && continue
+        k = nothing
+        ty = nothing
+        for pm in eachmatch(r"!(\d+)", get(nodes, tp, ""))
+            p = get(nodes, parse(Int, pm.captures[1]), "")
+            if occursin("!DITemplateValueParameter(", p) && strfield(p, "name") == "K"
+                v = match(r"value: i\d+ (-?\d+)", p)
+                v === nothing || (k = parse(Int, v.captures[1]))
+            elseif occursin("!DITemplateTypeParameter(", p) && strfield(p, "name") == "T"
+                ty = field(p, "type")
+            end
+        end
+        (k === nothing || ty === nothing) && continue
+        # Through `const` and typedefs to the type itself.
+        seen = Set{Int}()
+        while ty !== nothing && !(ty in seen) && occursin("!DIDerivedType(", get(nodes, ty, "")) &&
+              occursin(r"tag: DW_TAG_(const_type|volatile_type|typedef)\b", nodes[ty])
+            push!(seen, ty)
+            ty = field(nodes[ty], "baseType")
+        end
+        node_t = ty === nothing ? "" : get(nodes, ty, "")
+        occursin("!DICompositeType(", node_t) || continue
+        name = strfield(node_t, "name")
+        name === nothing && continue
+        fid = field(node_t, "file")
+        file = ""
+        if fid !== nothing
+            f = get(nodes, fid, "")
+            (fname, fdir) = (something(strfield(f, "filename"), ""), something(strfield(f, "directory"), ""))
+            file = (isempty(fdir) || isabspath(fname)) ? fname : joinpath(fdir, fname)
+        end
+        sid = field(node_t, "scope")
+        out[k] = Dict{String,Any}("name" => name,
+                                  "scope" => sid === nothing ? "" : scope_of(sid),
+                                  "kind" => occursin("tag: DW_TAG_enumeration_type", node_t) ? "enum" : "record",
+                                  "file" => file)
+    end
+    return out
+end
+
+"""
+    _record_spelling_probe(config, probe, text, records) -> Union{Nothing,Dict{String,Any}}
+
+Compile the records unit with its `spelled` lines (`_record_spelling_text`)
+to IR with debug information, and read what type each entry names
+(`_record_spellings`): entry => answer. `nothing` when that compile fails,
+which leaves the caller to the unit's own check.
+"""
+function _record_spelling_probe(config::RepliBuildConfig, probe::String, text::String,
+                                records::AbstractVector)::Union{Nothing,Dict{String,Any}}
+    ir = probe * ".ll"
+    write(probe, _record_spelling_text(text, records))
+    cc = _probe_compiler(:cpp)
+    flags = get_compile_flags(config)
+    incs  = ["-I$dir" for dir in get_include_dirs(config)]
+    defs  = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
+    ok = try
+        run(pipeline(ignorestatus(`$cc $flags $incs $defs -O0 -g -S -emit-llvm -o $ir $probe`),
+                     stdout = devnull, stderr = devnull)).exitcode == 0 && isfile(ir)
+    catch
+        false
+    end
+    answer = ok ? _record_spellings(ir) : nothing
+    rm(ir; force = true)
+    answer === nothing && return nothing
+    return Dict{String,Any}(String(records[k + 1]) => a for (k, a) in answer if 0 <= k < length(records))
+end
+
 """
     generate_visible_records(config, cpp_files) -> cpp_files
 
 Write the `[types] records` unit under the build cache and append it to
-`cpp_files`. The unit is syntax-checked first; when it does not compile, each
-record is checked alone and the build stops with the entries that fail and
-the compiler's first error for each. Nothing listed, or a C project, returns
-`cpp_files` as given.
+`cpp_files`. The unit is compiled first, with one more line per entry that
+asks the compiler which type the entry names (`_record_spelling_probe`,
+written beside the unit for `_report_invisible_records`); when it does not
+compile, each record is checked alone and the build stops with the entries
+that fail and the compiler's first error for each. Nothing listed, or a C
+project, returns `cpp_files` as given.
 """
 function generate_visible_records(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
     records = unique(String[String(strip(r)) for r in config.types.records])
@@ -2879,14 +3026,22 @@ function generate_visible_records(config::RepliBuildConfig, cpp_files::Vector{St
     cache_dir = get_cache_path(config)
     mkpath(cache_dir)
     unit_path = joinpath(cache_dir, "replibuild_records.cpp")
+    spellings_path = _records_spellings_path(config)
+    rm(spellings_path; force = true)
     headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
                           String[String(h) for h in config.types.template_headers]))
     text = _visible_records_unit_text(headers, records)
     probe = joinpath(cache_dir, "replibuild_records_probe.cpp")
     first_error(out) = (lines = split(out, '\n'); k = findfirst(l -> occursin("error", l), lines);
                         k === nothing ? String(strip(first(out, 200))) : String(strip(lines[k])))
-    write(probe, text)
-    (ok, out) = _template_tu_compiles(config, probe)
+    # Which type each entry names, asked of the compiler in the compile that
+    # checks the unit. A unit that does not compile so is checked as before.
+    spellings = _record_spelling_probe(config, probe, text, records)
+    (ok, out) = (true, "")
+    if spellings === nothing
+        write(probe, text)
+        (ok, out) = _template_tu_compiles(config, probe)
+    end
     if !ok
         bad = String[]
         for r in records
@@ -2903,6 +3058,11 @@ function generate_visible_records(config::RepliBuildConfig, cpp_files::Vector{St
     end
     rm(probe; force = true)
     _write_if_changed(unit_path, text)
+    if spellings !== nothing
+        open(spellings_path, "w") do io
+            JSON.print(io, spellings)
+        end
+    end
     return vcat(cpp_files, [unit_path])
 end
 
@@ -2927,25 +3087,106 @@ function _record_bare_name(spelling::AbstractString)::String
 end
 
 """
-    _invisible_records(records, struct_defs) -> Vector{String}
+    _record_defined(struct_defs, spelled) -> Bool
+
+Does the metadata define the type the compiler said an entry names
+(`_record_spellings`)? A record is keyed by its name, or by `scope::name`
+where one bare name was split by scope (`_scope_shared_names!`), an enum the
+same under `__enum__`. A bare key whose definition states its scopes
+(`scope`, `scopes`) counts only when the entry's scope is among them: that
+key is another type of the same name.
+"""
+function _record_defined(struct_defs::AbstractDict, spelled::AbstractDict)::Bool
+    name = String(spelled["name"])
+    scope = get(spelled, "scope", nothing)
+    prefix = get(spelled, "kind", "record") == "enum" ? "__enum__" : ""
+    if scope isa AbstractString && !isempty(scope)
+        haskey(struct_defs, prefix * scope * "::" * name) && return true
+    end
+    def = get(struct_defs, prefix * name, nothing)
+    def isa AbstractDict || return false
+    (scope isa AbstractString) || return true
+    stated = Set{String}(String(s) for s in get(def, "scopes", Any[]) if s isa AbstractString)
+    s0 = get(def, "scope", nothing)
+    s0 isa AbstractString && push!(stated, s0)
+    return isempty(stated) || scope in stated
+end
+
+"""
+    _invisible_records(records, struct_defs; spellings = nothing) -> Vector{String}
 
 The `[types] records` entries the metadata has no definition for, as written.
+An entry is looked up as the type the compiler said it names (`spellings`,
+from `_record_spelling_probe`: an alias, or a template-id spelled otherwise
+than the debug information spells it, is the type it denotes); an entry the
+compiler gave no answer for, by the bare name of its own text.
 """
-_invisible_records(records, struct_defs::AbstractDict) =
-    String[String(r) for r in records if !haskey(struct_defs, _record_bare_name(String(r)))]
+function _invisible_records(records, struct_defs::AbstractDict; spellings = nothing)
+    out = String[]
+    for r in records
+        rs = String(strip(String(r)))
+        spelled = spellings isa AbstractDict ? get(spellings, rs, nothing) : nothing
+        found = spelled isa AbstractDict ? _record_defined(struct_defs, spelled) :
+                                           haskey(struct_defs, _record_bare_name(rs))
+        found || push!(out, String(r))
+    end
+    return out
+end
+
+"The `[types] records` answers `generate_visible_records` wrote beside its unit, or `nothing`."
+function _read_record_spellings(config::RepliBuildConfig)
+    path = _records_spellings_path(config)
+    isfile(path) || return nothing
+    s = try
+        _read_json(path)
+    catch
+        nothing
+    end
+    return s isa AbstractDict ? s : nothing
+end
+
+"Does the project already ask for every class's full definition in its debug info?"
+_full_class_debug_info(config::RepliBuildConfig) =
+    any(f -> f == "-fstandalone-debug" || f == "-fno-use-ctor-homing", get_compile_flags(config))
 
 "Warn, by name, about `[types] records` entries the build compiled and the DWARF still does not define."
 function _report_invisible_records(config::RepliBuildConfig, metadata_path::AbstractString)
     (isempty(config.types.records) || config.wrap.language != :cpp) && return String[]
+    spellings = _read_record_spellings(config)
     missing_defs = _invisible_records(config.types.records,
-                                      get(_read_json(metadata_path), "struct_definitions", Dict{String,Any}()))
-    isempty(missing_defs) || @warn """
-        [types] records: $(length(missing_defs)) class(es) compiled into the build and still have no \
-        definition in its debug info: $(join(missing_defs, ", ")).
-        Under clang's default `-g` a class with a constructor is defined only where a constructor of \
-        it is emitted (constructor homing). Add `-fstandalone-debug` (or `-Xclang -fno-use-ctor-homing`) \
-        to [compile] flags.
+                                      get(_read_json(metadata_path), "struct_definitions", Dict{String,Any}());
+                                      spellings = spellings)
+    isempty(missing_defs) && return missing_defs
+    # What is true of each: a type declared in a system or toolchain header is
+    # kept by the metadata only where the surface crosses it by value, and
+    # constructor homing is the reason only where the build does not ask for
+    # every class's definition already.
+    toolchain = String[]
+    homed = String[]
+    for r in missing_defs
+        a = spellings === nothing ? nothing : get(spellings, String(strip(r)), nothing)
+        (a isa AbstractDict && _is_system_decl_file(String(get(a, "file", "")))) ? push!(toolchain, r) : push!(homed, r)
+    end
+    isempty(toolchain) || @warn """
+        [types] records: $(length(toolchain)) class(es) declared in a system or toolchain header are not in \
+        the metadata: $(join(toolchain, ", ")).
+        The build keeps the layout of such a class only where an exported function or global holds or passes \
+        it by value; listing it in [types] records does not make it the library's own.
         """
+    if !isempty(homed)
+        advice = _full_class_debug_info(config) ?
+            "The build already asks for every class's definition (`-fstandalone-debug` or " *
+            "`-fno-use-ctor-homing` is in [compile] flags), so constructor homing is not the reason: the " *
+            "build's debug information describes the class and the metadata did not keep it." :
+            "Under clang's default `-g` a class with a constructor is defined only where a constructor of " *
+            "it is emitted (constructor homing). Add `-fstandalone-debug` (or `-Xclang -fno-use-ctor-homing`) " *
+            "to [compile] flags."
+        @warn """
+            [types] records: $(length(homed)) class(es) compiled into the build and still have no \
+            definition in its debug info: $(join(homed, ", ")).
+            $advice
+            """
+    end
     return missing_defs
 end
 
@@ -3012,6 +3253,9 @@ _instantiate_unit_path(config::RepliBuildConfig) = joinpath(get_cache_path(confi
 
 "The sidecar naming the symbols the unit's rows define, read at link time (`_instantiated_symbols`)."
 _instantiate_symbols_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_instantiate.json")
+
+"The sidecar naming each entry's symbols, for the reports that name an entry no wrapper function calls (`_instantiated_entries`)."
+_instantiate_entries_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_instantiate_entries.json")
 
 """
     _parse_instance_entry(entry) -> NamedTuple or String
@@ -3402,15 +3646,18 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     unit_path = _instantiate_unit_path(config)
     symbols_path = _instantiate_symbols_path(config)
     entries = unique(String[String(strip(e)) for e in config.types.instantiate])
+    entries_path = _instantiate_entries_path(config)
     if isempty(entries)
         rm(unit_path; force = true)
         rm(symbols_path; force = true)
+        rm(entries_path; force = true)
         return cpp_files
     end
     config.wrap.language == :cpp ||
         error("[types] instantiate names C++ functions, and this project's [wrap] language is " *
               "$(repr(string(config.wrap.language))).")
     rm(symbols_path; force = true)
+    rm(entries_path; force = true)
     cache_dir = get_cache_path(config)
     mkpath(cache_dir)
     headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
@@ -3511,6 +3758,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
               "[types] template_headers.")
     end
     symbols = String[]
+    of_entry = Dict{String,Vector{String}}()
     bad = String[]
     for (k, (e, p)) in enumerate(parsed)
         names = get(held, k - 1, String[])
@@ -3523,6 +3771,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
                        "specialization or an inline function")
         else
             append!(symbols, filter(in(defined), names))
+            of_entry[e] = sort!(unique!(filter(in(defined), names)))
         end
     end
     isempty(bad) || fail(bad)
@@ -3532,8 +3781,71 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     open(symbols_path, "w") do io
         JSON.print(io, symbols)
     end
+    open(entries_path, "w") do io
+        JSON.print(io, of_entry)
+    end
     println("  instantiate: $(length(symbols)) function(s) [types] instantiate names, compiled from the headers")
     return vcat(cpp_files, [unit_path])
+end
+
+"""
+    _instantiated_entries(config) -> Dict{String,Vector{String}}
+
+Each `[types] instantiate` entry of the current build with the symbols its
+row defines, or none.
+"""
+function _instantiated_entries(config::RepliBuildConfig)::Dict{String,Vector{String}}
+    path = _instantiate_entries_path(config)
+    isfile(path) || return Dict{String,Vector{String}}()
+    d = try
+        _read_json(path)
+    catch
+        return Dict{String,Vector{String}}()
+    end
+    d isa AbstractDict || return Dict{String,Vector{String}}()
+    return Dict{String,Vector{String}}(String(k) => String[String(x) for x in v]
+                                       for (k, v) in d if v isa AbstractVector)
+end
+
+"""
+    _unbound_instances(entries, functions) -> Vector{Tuple{String,String}}
+
+The `[types] instantiate` entries (entry => its symbols) none of whose
+symbols the metadata's `functions` describe so that a wrapper can call it,
+each with the reason: no row (a screen between the symbol table and the
+metadata left it out, or the library does not export it), or a row with no
+debug information (the wrapper refuses a call it would have to guess).
+"""
+function _unbound_instances(entries::AbstractDict, functions::AbstractVector)::Vector{Tuple{String,String}}
+    rows = Dict{String,Any}()
+    for f in functions
+        f isa AbstractDict && (rows[String(get(f, "mangled", ""))] = f)
+    end
+    out = Tuple{String,String}[]
+    for e in sort!(collect(keys(entries)))
+        syms = String[String(s) for s in entries[e]]
+        found = [rows[s] for s in syms if haskey(rows, s)]
+        if isempty(found)
+            push!(out, (e, "the build compiled $(join(syms, ", ")) and the metadata has no function for it: " *
+                           "the library's symbol table does not offer it to the wrapper"))
+        elseif all(f -> get(f, "return_type_source", "dwarf") == "inferred", found)
+            push!(out, (e, "no debug information describes $(join(syms, ", ")), and the wrapper refuses to " *
+                           "call a function whose signature it would have to guess"))
+        end
+    end
+    return out
+end
+
+"Say, by entry, which `[types] instantiate` functions the build compiled and the metadata cannot offer to a wrapper."
+function _report_unbound_instances(config::RepliBuildConfig, metadata_path::AbstractString)
+    (isempty(config.types.instantiate) || config.wrap.language != :cpp) && return Tuple{String,String}[]
+    entries = _instantiated_entries(config)
+    isempty(entries) && return Tuple{String,String}[]
+    unbound = _unbound_instances(entries, get(_read_json(metadata_path), "functions", Any[]))
+    isempty(unbound) || @warn "[types] instantiate: $(length(unbound)) entr$(length(unbound) == 1 ? "y is" : "ies are") " *
+                              "compiled into the library and cannot be wrapped:\n" *
+                              join(("  $e: $why" for (e, why) in unbound), "\n")
+    return unbound
 end
 
 "The symbols the current build's `[types] instantiate` unit defines, or none."
@@ -7630,6 +7942,8 @@ function compile_project(config::RepliBuildConfig)
 
     # A `[types] records` entry the DWARF still does not define is named.
     _report_invisible_records(config, metadata_path)
+    # ...and a `[types] instantiate` entry the metadata cannot offer a wrapper.
+    _report_unbound_instances(config, metadata_path)
 
     # Guard: the functions metadata says are wrappable must actually be reachable
     # through the dynamic symbol table the generated wrapper will dlsym against.
@@ -9017,10 +9331,18 @@ function _order_like_listing(pairs::AbstractVector{NTuple{4,String}}, sorted_out
 end
 
 """
+    extract_symbols_from_binary(binary_path; api = Set{String}()) -> Vector{Dict}
+
 Extract symbol information from compiled binary using nm.
 Returns vector of symbol dictionaries with mangled/demangled names.
+
+`api` names symbols that are the library's API whatever namespace they are
+in: the functions a recipe's `[types] instantiate` names (`_instantiated_symbols`),
+which the standard-library screen (`_is_stdlib_internal`) would otherwise
+drop (`std::make_shared<T, A...>`, a member of a library's own
+`std::numeric_limits<T>` specialization). Every other screen still applies.
 """
-function extract_symbols_from_binary(binary_path::String)
+function extract_symbols_from_binary(binary_path::String; api::AbstractSet{String} = Set{String}())
     # Two listings in the symbol table's own order (`-p`), so they pair line
     # by line (`_pair_nm_outputs`), and the sorted demangled listing for the
     # order (`_order_like_listing`): nm's default sort collates the demangled
@@ -9060,7 +9382,9 @@ function extract_symbols_from_binary(binary_path::String)
         # referencing types we never declared (e.g. `std::less<void>`).
         # Deliberate STL container wrapping goes through extract_stl_method_symbols
         # under [types].templates, not this general path.
-        if _is_stdlib_internal(mangled_name, demangled_name)
+        # A function the recipe names in `[types] instantiate` is its own
+        # line, and API whatever namespace it is in.
+        if _stdlib_screened(mangled_name, demangled_name, api)
             continue
         end
 
@@ -9231,6 +9555,20 @@ function _is_stdlib_internal(mangled::AbstractString, demangled::AbstractString)
 
     return false
 end
+
+"""
+    _stdlib_screened(mangled, demangled, api) -> Bool
+
+Is this symbol kept out of the surface as the standard library's own
+(`_is_stdlib_internal`)? Not when `api` names it: the functions a recipe's
+`[types] instantiate` names (`_instantiated_symbols`) are its own lines, and
+API whatever namespace they are in (`std::make_shared<T, A...>`, a member of
+a library's `std::numeric_limits<T>` specialization). Asked by symbol, never
+by a name pattern, everywhere the standard-library screen stands between the
+symbol table and the wrapper.
+"""
+_stdlib_screened(mangled::AbstractString, demangled::AbstractString, api::AbstractSet{String}) =
+    _is_stdlib_internal(mangled, demangled) && !(String(mangled) in api)
 
 """
 Extract mangled symbol name from nm output.
@@ -9955,6 +10293,7 @@ Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi)
 """
 function extract_dwarf_return_types(binary_path::String;
                                     exported::Union{Nothing,AbstractSet{String}} = nothing,
+                                    api::AbstractSet{String} = Set{String}(),
                                     no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
     # GNU binutils format only — `_dwarf_dumper()` picks readelf (ELF) or
     # objdump (PE). Both print from binutils' dwarf.c; llvm-dwarfdump is a
@@ -9993,7 +10332,7 @@ function extract_dwarf_return_types(binary_path::String;
     end
 
     (return_types, struct_defs, global_vars, typedefs, record_abi) = parse_dwarf_dump(output; file_tables=file_tables,
-                                                                                      exported=exported)
+                                                                                      exported=exported, api=api)
 
     # A non-empty dump that yields nothing is a dialect or format mismatch, not
     # a library without debug info — and it is indistinguishable downstream from
@@ -10146,7 +10485,8 @@ does — the filter simply does not run, and parsing behaves exactly as before.
 """
 function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                           file_tables::Vector{Dict{Int,String}}=Vector{Dict{Int,String}}(),
-                          exported::Union{Nothing,AbstractSet{String}}=nothing
+                          exported::Union{Nothing,AbstractSet{String}}=nothing,
+                          api::AbstractSet{String}=Set{String}()
                          )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
     # Which CU we are inside, 1-based; readelf emits line programs and DIEs in the
     # same section order, so the Nth "Compilation Unit @ offset" uses the Nth table.
@@ -12861,8 +13201,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     # (vk::Event, vk::Semaphore, …) that no exported function names (2026-11-08).
     # `exported === nothing` (no binary to ask, as in a parser test) falls back
     # to every function that is not the standard library's own.
+    # A function `[types] instantiate` names (`api`) is the library's own
+    # wherever it is declared, so it seeds like one (`std::make_shared<T>`).
     seed_fn = if exported === nothing
-        Set(String(k) for k in keys(return_types) if !_is_stdlib_internal(String(k), ""))
+        Set(String(k) for k in keys(return_types) if !_stdlib_screened(String(k), "", api))
     else
         # Exported AND not the standard library's own, the two screens the
         # function list passes: libstdc++ gives `namespace std` default
@@ -12870,7 +13212,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         # -fvisibility=hidden build and seeded 55 `_Rb_tree_iterator`s and
         # friends for a llama.cpp no wrapper function returns one from.
         Set{String}(something(haskey(return_types, e) ? e : nothing, _structor_dwarf_key(e, return_types), "")
-                    for e in exported if !_is_stdlib_internal(e, ""))
+                    for e in exported if !_stdlib_screened(e, "", api))
     end
     toolchain_seeds = String[]
     for (fkey, info) in return_types
@@ -14645,7 +14987,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                       ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
     # Extract compilation metadata
-    symbols = extract_symbols_from_binary(binary_path)
+    # The functions the recipe's `[types] instantiate` names are API whatever
+    # namespace they are in (`_instantiated_symbols`, the sidecar the unit
+    # wrote): the standard-library screens let them through by symbol.
+    instantiated = isempty(config.types.instantiate) ? Set{String}() : _instantiated_symbols(config)
+    symbols = extract_symbols_from_binary(binary_path; api = instantiated)
 
     # Extract return types and struct definitions from DWARF debug info (if available)
     # What the loader can resolve: a toolchain record keeps its layout only for an
@@ -14657,7 +15003,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     exported === nothing ||
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
     (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi) =
-        extract_dwarf_return_types(binary_path; exported = exported,
+        extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
     # Whether the wrapper can find the constructor a `std::string` parameter

@@ -35,6 +35,18 @@ struct Outer {
 /* Only declared: listing it cannot work, and the build must say so. */
 struct Incomplete;
 
+/* Classes an entry names in another spelling than the debug information's
+   (2026-12-12, from Boost.Multiprecision, Eigen and simdjson): an alias of a
+   specialization, a template-id written `>>` where the debug information
+   writes `> >`, one whose argument is spelled another way (`signed` for
+   `int`), and two classes of one bare name in two namespaces. Aggregates
+   with no constructor, so plain `-g` defines them too. */
+template <class T> struct Box { T v; };
+using IntBox = Box<int>;
+template <class T> struct Wrap { T w; };
+namespace alpha { struct Parser { int a; }; }
+namespace beta { struct Parser { double b; int c; }; }
+
 int used_value(const Used *u);
 /* Read through `const void*` on purpose: a parameter of type `Unused*` would
    itself put the class in the DWARF. */

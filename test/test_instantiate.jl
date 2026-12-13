@@ -260,6 +260,74 @@ const _INC = RepliBuild.ConfigurationManager
         @test m == "does not compile: no member named 'nosuch' in namespace 'ns'"
     end
 
+    # `std::make_shared<T, A...>` (spdlog) and a member of a library's own
+    # `std::numeric_limits<T>` specialization (Boost.Multiprecision) were
+    # compiled into the library and dropped by the standard-library screen
+    # without a word (2026-12-12). An entry is API whatever its namespace.
+    @testset "a symbol an entry names passes the standard-library screen, by symbol" begin
+        make_shared = "_ZSt11make_sharedIN2sw6WidgetEJiEESt10shared_ptrINSt9enable_ifIXntsr8is_arrayIT_EE5valueES4_E4typeEEDpOT0_"
+        limits_max = "_ZNSt14numeric_limitsIN1n1QEE3maxEv"
+        other_std = "_ZNSt12__shared_ptrIN2sw6WidgetELN9__gnu_cxx12_Lock_policyE2EEC2Ev"
+        api = Set([make_shared, limits_max])
+        for s in (make_shared, limits_max, other_std)
+            @test (s, _IN._is_stdlib_internal(s, "")) == (s, true)     # the screen as it was
+            @test (s, _IN._stdlib_screened(s, "", Set{String}())) == (s, true)
+        end
+        @test !_IN._stdlib_screened(make_shared, "", api)
+        @test !_IN._stdlib_screened(limits_max, "std::numeric_limits<n::Q>::max()", api)
+        # Only the named symbols: the rest of the standard library stays out.
+        @test _IN._stdlib_screened(other_std, "", api)
+        @test !_IN._stdlib_screened("_ZN2sw4readESt10shared_ptrINS_6WidgetEE", "", Set{String}())
+    end
+
+    @testset "an entry the metadata cannot offer a wrapper is named, with the reason" begin
+        entries = Dict("std::make_shared<sw::Widget, int>" => ["_ZSt11make_shared_A"],
+                       "n::ok" => ["_ZN1n2okEv"],
+                       "n::nodebug" => ["_ZN1n7nodebugEv"],
+                       "n::gone" => ["_ZN1n4goneEv"])
+        functions = Any[Dict("mangled" => "_ZSt11make_shared_A", "return_type_source" => "dwarf"),
+                        Dict("mangled" => "_ZN1n2okEv", "return_type_source" => "dwarf"),
+                        Dict("mangled" => "_ZN1n7nodebugEv", "return_type_source" => "inferred")]
+        u = _IN._unbound_instances(entries, functions)
+        @test first.(u) == ["n::gone", "n::nodebug"]
+        @test occursin("the metadata has no function for it", u[1][2]) && occursin("_ZN1n4goneEv", u[1][2])
+        @test occursin("no debug information describes", u[2][2])
+        @test _IN._unbound_instances(Dict{String,Vector{String}}(), functions) == Tuple{String,String}[]
+    end
+
+    @testset "an entry the wrapper does not call is named at wrap, with the reason" begin
+        W = RepliBuild.Wrapper
+        text = """
+        \"\"\"
+        - Mangled symbol: `_ZN1n6refuseEv`
+        \"\"\"
+        function n_refuse()
+            Base.error("refused")
+        end
+        function n_ccall()::Cint
+            ccall((:_ZN1n5ccallEv, LIBRARY_PATH), Cint, (), )
+        end
+        function n_jit()
+            RepliBuild.JITManager.invoke("_mlir_ciface__ZN1n3jitEv_thunk", Cint)
+        end
+        const _THUNK_SLOTS = ((_FPTR__ZN1n3aotEv, "_mlir_ciface__ZN1n3aotEv_thunk"),)
+        f() = ccall((:thunk__ZN1n4virtEv, THUNKS_LIBRARY_PATH), Cvoid, ())
+        """
+        for s in ("_ZN1n5ccallEv", "_ZN1n3jitEv", "_ZN1n3aotEv", "_ZN1n4virtEv")
+            @test (s, W._instance_called(text, s)) == (s, true)
+        end
+        @test !W._instance_called(text, "_ZN1n6refuseEv")
+        @test !W._instance_called(text, "_ZN1n5ccall")         # a prefix of a called symbol is not it
+        entries = Dict("n::ccall" => ["_ZN1n5ccallEv"], "n::refuse" => ["_ZN1n6refuseEv"],
+                       "n::gone" => ["_ZN1n4goneEv"], "n::taken" => ["_ZN1n5takenEv"])
+        functions = Any[Dict("mangled" => m) for m in ("_ZN1n5ccallEv", "_ZN1n6refuseEv", "_ZN1n5takenEv")]
+        u = W._uncalled_instances(entries, text, functions)
+        @test first.(u) == ["n::gone", "n::refuse", "n::taken"]
+        @test occursin("metadata has no function", u[1][2])
+        @test occursin("is a refusal", u[2][2])
+        @test occursin("another C++ function took its Julia signature", u[3][2])
+    end
+
     @testset "the unit is not a force TU: no -fno-inline, the fingerprint unchanged" begin
         @test _IN._is_instantiate_tu("/x/.replibuild_cache/replibuild_instantiate.cpp")
         @test !_IN._is_generated_force_tu("/x/.replibuild_cache/replibuild_instantiate.cpp")
