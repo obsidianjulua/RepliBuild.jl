@@ -2906,7 +2906,10 @@ the test named when you touch the area.
     it (`checked!`): a spelling is never trusted on its own. A class
     DEFINED in a source file has no line at all (no unit can include it,
     and including the source would give its statics a second copy), so it
-    gets no facts.
+    gets no facts. An instance `[types] templates` made is declared, by the
+    DWARF, in `replibuild_templates.cpp` and no header, so its lines take
+    `[types] template_headers` (`_record_headers`, 2026-12-12: nlohmann's
+    `basic_json` returns were byte copies nothing ended).
   - **The unit is written with the include block its rows were judged
     with** (`judged_with`), never the winners' headers alone: a row can
     compile only because another candidate's header declares what it

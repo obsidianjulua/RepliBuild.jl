@@ -8733,7 +8733,8 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                       get(meta_now, "record_abi", Dict{String,Any}()),
                                                       u.linked_records)
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
-        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings)
+        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
+                         template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             (sources_o, oplan) = Own.generate(config, u.sources, oplan)
             if length(sources_o) > length(u.sources)
