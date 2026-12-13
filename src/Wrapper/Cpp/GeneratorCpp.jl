@@ -1238,7 +1238,11 @@ function _report_inline_constructors(plan; what::String = "constructor")
     # `emitted` is written by the build's second extraction; a row without it
     # was planned and never forced (a graph build runs no unit).
     emitted = [f for f in forced if get(f, "emitted", nothing) == true]
-    declined = [f for f in forced if get(f, "emitted", nothing) == false]
+    # An `always_inline` (or trivial) constructor: inlined into every caller,
+    # so no symbol, and made through a function of the unit
+    # (`Compiler._inlined_constructor_rows`).
+    inlined = [f for f in forced if get(f, "emitted", nothing) == false && get(f, "inlined", false) == true]
+    declined = [f for f in forced if get(f, "emitted", nothing) == false && get(f, "inlined", false) != true]
     unforced = [f for f in forced if get(f, "emitted", nothing) === nothing]
     show(xs) = join(first(xs, 8), ", ") * (length(xs) > 8 ? ", …" : "")
     if !isempty(emitted)
@@ -1251,6 +1255,11 @@ function _report_inline_constructors(plan; what::String = "constructor")
         println("  wrap: $(length(unforced)) inline $(what)(s) of $(length(classes)) class(es) ",
                 "declared in headers and defined by no translation unit; this build ran no forced unit: ",
                 show(classes))
+    end
+    if !isempty(inlined)
+        println("  wrap: $(length(inlined)) inline $(what)(s) the forced unit inlined (always_inline, or a trivial one: ",
+                "no symbol of its own), bound through a function of the unit that makes the call: ",
+                show(sort!(unique(String[String(f["class"]) for f in inlined]))))
     end
     if !isempty(declined)
         println("  wrap: $(length(declined)) inline $(what)(s) the forced unit declined ",
@@ -4326,7 +4335,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function")
     _report_vtable_methods(get(metadata, "vtable_methods", nothing))
     let bound = [r for r in get(get(metadata, "default_arguments", Dict{String,Any}()), "bound", Any[])
-                 if r isa AbstractDict && get(r, "emitted", false) == true && get(r, "virtual", false) != true]
+                 if r isa AbstractDict && get(r, "emitted", false) == true && get(r, "virtual", false) != true &&
+                    get(r, "inlined", false) != true]
         isempty(bound) || println("  wrap: $(length(bound)) call(s) with default arguments left out, of ",
                                   "$(length(unique(String[String(r["symbol"]) for r in bound]))) function(s), bound under the functions' own names")
     end

@@ -1049,6 +1049,14 @@ A function matches on any of its three spellings (`name`, `demangled`,
 a C function is all three at once, while a C++ method is legible only demangled
 and addressable only mangled.
 
+A pattern also matches what the build left out for it: a constructor or
+member function defined in a class body is compiled only by the build's
+forced unit, which skips one a pattern names, so it is in neither the library
+nor `functions` (tomlplusplus's `path::begin*`). Those rows of
+`inline_constructors` and `inline_methods` carry the spellings the build
+matched (`excluded`, `Compiler._excluded_spellings`), and each is matched here
+against every pattern, for the count alone.
+
 Returns `(functions_dropped, globals_dropped, unmatched)`. `unmatched` is the
 caller's problem to report — a pattern matching nothing is the stale-filter
 failure and is treated as an error there, not silently tolerated here.
@@ -1085,6 +1093,17 @@ function _apply_symbol_filter!(metadata::Dict{String,Any}, patterns::Vector{Stri
                 delete!(globals, k)
                 gdropped += 1
             end
+        end
+    end
+
+    # What the build's forced unit left out for a pattern: every spelling, so
+    # no pattern's hit hides behind another's.
+    for key in ("inline_constructors", "inline_methods")
+        plan = get(metadata, key, nothing)
+        plan isa AbstractDict || continue
+        for s in get(plan, "skipped", Any[])
+            s isa AbstractDict || continue
+            foreach(_matches, get(s, "excluded", Any[]))
         end
     end
 

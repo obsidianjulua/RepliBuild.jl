@@ -638,7 +638,11 @@ A pattern that matches nothing is an error. It means the library changed or
 the pattern has a typo, and either way the recipe is no longer doing what you
 wrote it to do.
 
-This is applied by `wrap`: changing it needs no rebuild.
+This is applied by `wrap`: changing it needs no rebuild. The one exception is
+a C++ constructor or member function defined in a class body that the
+library's own sources never compile: `build` compiles such functions for the
+wrapper, and leaves out the ones a pattern names. A pattern for one counts as
+matching, and adding or removing it takes effect on the next `build`.
 
 ### `visibility`: use the library's own list of public functions
 

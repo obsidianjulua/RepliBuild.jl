@@ -128,6 +128,63 @@ const CM = RepliBuild.ConfigurationManager
         @test r.globals_dropped == 2
     end
 
+    # A member defined in a class body is compiled only by the build's forced
+    # unit, which skips one a pattern names: it is in neither the library nor
+    # `functions`, and the pattern that dropped it still matched (tomlplusplus's
+    # `path::begin*` was refused as "matched nothing", 2026-12-12). The build
+    # writes what it matched on the plan's skipped row (`excluded`).
+    @testset "what the build left out for a pattern counts as matched" begin
+        C = RepliBuild.Compiler
+        ctor = Dict{String,Any}("class" => "Pt", "symbol" => "_ZN2ex2PtC4Eii", "reason" => "dropped by [wrap] exclude_symbols",
+                                "excluded" => C._excluded_spellings(["_ZN2ex2PtC1Eii", "_ZN2ex2PtC2Eii"], "ex::Pt::Pt(int, int)"))
+        member = Dict{String,Any}("class" => "Bag", "symbol" => "_ZNK2ex3Bag6cbeginEv",
+                                  "reason" => "dropped by [wrap] exclude_symbols",
+                                  "excluded" => C._excluded_spellings(["_ZNK2ex3Bag6cbeginEv"], "ex::Bag::cbegin() const"))
+        @test member["excluded"] == ["_ZNK2ex3Bag6cbeginEv", "ex::Bag::cbegin() const", "cbegin"]
+        other = Dict{String,Any}("class" => "Q", "symbol" => "_ZN2ex1QC4Ev", "reason" => "private")
+        withplans() = merge(_md(), Dict{String,Any}(
+            "inline_constructors" => Dict{String,Any}("forced" => Any[], "skipped" => Any[ctor, other]),
+            "inline_methods" => Dict{String,Any}("forced" => Any[], "skipped" => Any[member])))
+        md = withplans()
+        r = W._apply_symbol_filter!(md, ["ex::Bag::cbegin*", "ex::Pt::Pt*", "_ZN2ex2PtC2Eii", "vk::*"])
+        @test isempty(r.unmatched)
+        # Nothing more is dropped: the rows were never functions.
+        @test r.functions_dropped == 1 && length(md["functions"]) == 2
+        # Every spelling of one row counts, so a second pattern on it is no
+        # stale one (no short-circuit across spellings).
+        r = W._apply_symbol_filter!(withplans(), ["cbegin", "_ZNK2ex3Bag6cbeginEv"])
+        @test isempty(r.unmatched)
+        # A row skipped for another reason, and a pattern matching nothing at
+        # any stage, are still unmatched.
+        r = W._apply_symbol_filter!(withplans(), ["ex::Q::Q*", "ex::Bag::cbegin*", "nowhere_*"])
+        @test sort(r.unmatched) == ["ex::Q::Q*", "nowhere_*"]
+        # Metadata without the plans (C, an older build) counts as before.
+        r = W._apply_symbol_filter!(_md(), ["ex::Bag::cbegin*"])
+        @test r.unmatched == ["ex::Bag::cbegin*"]
+    end
+
+    # The build writes `excluded` on exactly the rows a pattern dropped.
+    @testset "the plans record what a pattern dropped" begin
+        C = RepliBuild.Compiler
+        sd = Dict{String,Any}("Bag" => Dict{String,Any}("kind" => "class", "byte_size" => 8, "members" => Any[],
+                                                        "scope" => "ex", "decl_files" => ["/src/ex/include/ex.h"]))
+        mrow(sym) = Dict{String,Any}("symbol" => sym, "accessibility" => "public", "deleted" => false,
+                                     "artificial" => false, "virtual" => false)
+        ra = Dict{String,Any}("Bag" => Dict{String,Any}(
+            "methods" => [mrow("_ZNK2ex3Bag6cbeginEv"), mrow("_ZNK2ex3Bag4lastEv")],
+            "constructors" => [mrow("_ZN2ex3BagC4Ei"), mrow("_ZN2ex3BagC4Ev")]))
+        mp = C._inline_method_plan(sd, ra, Any[], ["ex::Bag::cbegin*"])
+        @test [f["symbol"] for f in mp["forced"]] == ["_ZNK2ex3Bag4lastEv"]
+        @test [(s["symbol"], s["excluded"]) for s in mp["skipped"]] ==
+              [("_ZNK2ex3Bag6cbeginEv", ["_ZNK2ex3Bag6cbeginEv", "ex::Bag::cbegin() const", "cbegin"])]
+        cp = C._inline_constructor_plan(sd, ra, Any[], ["ex::Bag::Bag(int)"])
+        @test [f["symbol"] for f in cp["forced"]] == ["_ZN2ex3BagC4Ev"]
+        @test [(s["symbol"], s["excluded"]) for s in cp["skipped"]] ==
+              [("_ZN2ex3BagC4Ei", ["_ZN2ex3BagC1Ei", "_ZN2ex3BagC2Ei", "_ZN2ex3BagC3Ei", "ex::Bag::Bag(int)", "Bag"])]
+        # No pattern: no row carries the key.
+        @test !any(s -> haskey(s, "excluded"), C._inline_method_plan(sd, ra, Any[], String[])["skipped"])
+    end
+
     @testset "config parse and round-trip" begin
         mktempdir() do dir
             toml = joinpath(dir, "replibuild.toml")

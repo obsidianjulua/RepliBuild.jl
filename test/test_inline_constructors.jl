@@ -352,4 +352,53 @@ _ic_rows(ra, name) = sort([Dict(r) for r in ra[name]["constructors"]]; by = r ->
         @test plan_after == plan_before
         @test Base.invokelatest(_IC._constructor_variants, "_ZN2ic5PlainC4Eii") == ["_ZN2ic5PlainC1Eii", "_ZN2ic5PlainC2Eii", "_ZN2ic5PlainC3Eii"]
     end
+
+    # `__attribute__((always_inline))` beats `-fno-inline`: the constructor's
+    # body goes into the helper's `go` and no C1/C2 comes out of the unit
+    # (reactphysics3d's RP3D_FORCE_INLINE math types). The row then gets a
+    # whole call of its own, `replibuild_default::d<id>`, which is a symbol.
+    @testset "an always_inline constructor gets a whole-call row; an emitted or declined one does not" begin
+        hdr = ["/src/ai/include/ai.h"]
+        frow(cls, sym, t, ps) = Dict{String,Any}("class" => cls, "symbol" => sym, "type" => t,
+                                                 "parameters" => ps, "headers" => hdr)
+        forced = [frow("V", "_ZN2ai1VC4Efff", "ai::V", ["float", "float", "float"]),   # always_inline
+                  frow("V", "_ZN2ai1VC4Ev", "ai::V", String[]),                        # always_inline, no parameters
+                  frow("W", "_ZN2ai1WC4Eff", "ai::W", ["float", "float"]),             # plain inline: emitted
+                  frow("Abs", "_ZN2ai3AbsC4Ei", "ai::Abs", ["int"]),                   # the guard declined it
+                  # Defined out of line by the library and kept hidden: the
+                  # unit only declares it (graph_units_test's `Hidden`).
+                  frow("H", "_ZN2ai1HC4Ei", "ai::H", ["int"])]
+        ir = tempname() * ".ll"
+        write(ir, """
+        define weak_odr void @_ZN16replibuild_force4ctorIN2ai1VEJfffEEEvPvDpT0_(ptr %0, float %1, float %2, float %3) {
+        define linkonce_odr void @_ZN16replibuild_force9ctor_implILb1EN2ai1VEJfffEE2goEPvfff(ptr %0, float %1, float %2, float %3) {
+        define linkonce_odr void @_ZN16replibuild_force9ctor_implILb1EN2ai1VEJEE2goEPv(ptr %0) {
+        define linkonce_odr void @_ZN16replibuild_force9ctor_implILb1EN2ai1WEJffEE2goEPvff(ptr %0, float %1, float %2) {
+        define linkonce_odr void @_ZN2ai1WC2Eff(ptr %0, float %1, float %2) {
+        define linkonce_odr void @_ZN16replibuild_force9ctor_implILb0EN2ai3AbsEJiEE2goEPvi(ptr %0, i32 %1) {
+        define linkonce_odr void @_ZN16replibuild_force9ctor_implILb1EN2ai1HEJiEE2goEPvi(ptr %0, i32 %1) {
+        declare void @_ZN2ai1HC1Ei(ptr, i32)
+        """)
+        tried = Set{String}()
+        rows = _IC._inlined_constructor_rows(ir, forced, 7, tried)
+        @test [r["symbol"] for r in rows] == ["_ZN2ai1VC4Efff", "_ZN2ai1VC4Ev"]
+        @test [r["id"] for r in rows] == [7, 8]
+        r = rows[1]
+        @test (r["ctor"], r["inlined"], r["omitted"], r["defined"], r["type"], r["name"], r["parameters"]) ==
+              (true, true, 0, false, "ai::V", "V", ["float", "float", "float"])
+        @test r["demangled"] == "ai::V::V(float, float, float)" && r["headers"] == hdr
+        @test tried == Set(["_ZN2ai1VC4Efff", "_ZN2ai1VC4Ev"])
+        # The row's line: a plain function of the unit that makes the call.
+        @test _IC._default_argument_line(r) == "namespace replibuild_default { void d7(ai::V* self, " *
+              "replibuild_force::id<float> a0, replibuild_force::id<float> a1, replibuild_force::id<float> a2) " *
+              "{ ::new (static_cast<void*>(self)) ai::V(static_cast<replibuild_force::id<float>&&>(a0), " *
+              "static_cast<replibuild_force::id<float>&&>(a1), static_cast<replibuild_force::id<float>&&>(a2)); } }" *
+              "   // _ZN2ai1VC4Efff less 0"
+        # Asked once: a row already tried is not given a second.
+        @test isempty(_IC._inlined_constructor_rows(ir, forced, 9, tried))
+        # No IR, nothing forced: nothing.
+        @test isempty(_IC._inlined_constructor_rows(ir * ".missing", forced, 0, Set{String}()))
+        @test isempty(_IC._inlined_constructor_rows(ir, Any[], 0, Set{String}()))
+        rm(ir; force = true)
+    end
 end

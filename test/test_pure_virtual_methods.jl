@@ -287,6 +287,26 @@ _pv_defined(code, name) = occursin(Regex("^function $name\\(", "m"), code)
                      Dict("A" => Any[row("f_A", true)],
                           "B" => Any[merge(row("unreadable", false), Dict{String,Any}("virtual" => false))]))
         @test got["B"] == ["A::f()"]
+        # An override whose DIE carries no `DW_AT_virtuality` (clang leaves it
+        # off a `final` class's member defined through a using-declaration at
+        # -O2: concurrencpp's `manual_executor`) is still the overrider: the
+        # same name, parameters and qualifiers override, marked or not. One of
+        # another signature (`g(int)` without `const`) only hides.
+        plain(sym) = merge(row(sym, false), Dict{String,Any}("virtual" => false, "accessibility" => "private"))
+        got = marked(Dict{String,Any}("A" => rec(), "B" => rec(base("A"))),
+                     Dict("A" => Any[row("f_A", true), row("g_A", true)],
+                          "B" => Any[plain("f_B"), plain("g_B")]))
+        @test got["A"] == ["A::f()", "A::g(int) const"]
+        @test got["B"] == ["A::g(int) const"]
+        names["g_B2"] = "B::g(int) const"
+        got = marked(Dict{String,Any}("A" => rec(), "B" => rec(base("A")), "C" => rec(base("B"))),
+                     Dict("A" => Any[row("f_A", true), row("g_A", true)],
+                          "B" => Any[plain("f_B"), plain("g_B2")], "C" => Any[]))
+        @test got["B"] === nothing && got["C"] === nothing
+        # Behind a virtual base it still says nothing, marked or not.
+        got = marked(Dict{String,Any}("A" => rec(), "B" => rec(base("A"; virtual = true))),
+                     Dict("A" => Any[row("f_A", true)], "B" => Any[plain("x_F")]))
+        @test got["B"] === nothing
         # A bare name two scopes define (`a::N`, `b::N`) holds the rows of both.
         got = marked(Dict{String,Any}("A" => rec(; scopes = Any["a", "b"]), "B" => rec(base("A"))),
                      Dict("A" => Any[row("f_A", true)], "B" => Any[row("x_F", false)]))

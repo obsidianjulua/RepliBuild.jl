@@ -874,7 +874,12 @@ the test named when you touch the area.
   literal), applied at wrap time on both wrap paths. A pattern matching nothing is a
   hard error, and hit counting must not short-circuit. The build reads it once too,
   so a dropped symbol seeds no toolchain record; the glob dialect lives at package
-  level (`_glob_matcher`) so both sides compile a pattern the same way.
+  level (`_glob_matcher`) so both sides compile a pattern the same way. A
+  forced-unit row a pattern drops is in neither the library nor the metadata,
+  so its plan's skipped row carries the spellings matched (`excluded`,
+  `_excluded_spellings`) and `_apply_symbol_filter!` counts them as hits
+  (2026-12-12, tomlplusplus's `path::begin*`; `test_exclude_symbols.jl`,
+  devtests `test_exclude_inline_live.jl`).
 - `[wrap] surface_types_only` is **opt-in and must stay default-off**. The reachability
   walk cannot see types used only through function-pointer members (md4c) or
   constant-only enums (argon2). `surface_types_extra` is the hatch, and an unmatched
@@ -1163,9 +1168,22 @@ the test named when you touch the area.
   them out of the dynamic table, the plan forces them, and the unit's link
   makes them exportable (llama.cpp binds 105 that way; a first version of
   the rule dropped them).
+  **An `always_inline` constructor gets a whole call of its own** (2026-12-12,
+  `_inlined_constructor_rows`): the attribute beats `-fno-inline`, the helper
+  inlines it and no `C1`/`C2` comes out (reactphysics3d's 17
+  `RP3D_FORCE_INLINE` math constructors), so where the unit's IR has the
+  guard's accepted `go` for a row and no variant of its constructor, the row
+  becomes a `replibuild_default::d<id>` row with nothing omitted (`inlined`),
+  bound under the constructor's name like any default-argument row (a
+  trivial constructor, which leaves nothing to call either, takes the same
+  row); one the unit only declares is the library's (defined out of line,
+  kept hidden) and gets none, and one that is emitted keeps its symbol and
+  its row. (An
+  `always_inline` member needs nothing: taking its address emits it.)
   Graph mode runs it for each library (the rule on graph libraries' units,
   below).
-  (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`.)
+  (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`,
+  `test_always_inline_ctors_live.jl`.)
 - **An inline member function the library declares and defines nowhere is
   defined by the same unit** (2026-11-15, `_inline_method_plan`,
   `generate_inline_definitions`). The parser writes every member function a
@@ -2571,8 +2589,14 @@ the test named when you touch the area.
   a library method that calls one ends the process. Abstractness is claimed
   only where the DWARF settles it (not behind a virtual base, which the VTT
   rule refuses already, nor for a declared-only base or a bare name two
-  scopes define). Needs a rebuild. (`test_pure_virtual_methods.jl`, devtests
-  `test_pure_virtual_live.jl`, `test_virtual_classes_live.jl`.)
+  scopes define). An inherited pure virtual is overridden by any member of
+  its name, parameter types and qualifiers, whether or not its DIE says
+  `virtual` (2026-12-12): clang at -O2 can leave `DW_AT_virtuality` off an
+  override's declaration (concurrencpp's `final` `manual_executor`, members
+  defined through a using-declaration), and a member of another signature
+  only hides. Needs a rebuild. (`test_pure_virtual_methods.jl`, devtests
+  `test_pure_virtual_live.jl`, `test_virtual_classes_live.jl`,
+  `test_override_virtuality_live.jl`.)
 - **A C enum is open: any value of its underlying type is a value of the enum**
   (2026-11-08). Never emit `@enum`, which refuses undeclared values: libvterm's
   `VTERM_KEY_FUNCTION(n)` is `VTERM_KEY_FUNCTION_0 + n`, and `VTermKey(257)` was an
@@ -4048,7 +4072,12 @@ the test named when you touch the area.
   `FunctionGen.value_temporary` decide: copy constructor; move constructor
   where C++ has no copy; bytes only where the copy is trivial; else
   `:uncopyable` and a trap. A symbol's absence never means "trivial", and a
-  temporary is ended by D1, or D2 where it takes no VTT, never by D0. Every
+  temporary is ended by D1, or D2 where it takes no VTT, never by D0. A copy
+  or move that is the forced unit's whole call of a constructor it emitted
+  nothing for (`default_arguments.inlined`, `:copy_ctor_of`,
+  `_trivial_whole_call`) is still the bytes where the class copies as its
+  bytes (`= default`), and the call only where it does not (an
+  `always_inline` copy over a member with a copy of its own). Every
   callee a `jlcs.scope` or `ctor_call` names is declared once by
   `generate_function_thunks`, only where nothing else declared it (a second
   `func.func private` kills the module), and pre-flighted

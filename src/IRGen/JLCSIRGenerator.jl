@@ -196,6 +196,16 @@ function _collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{Stri
             (base == key || base in _scope_suffixes(cls)) || continue
             if !haskey(entry, slot) || (occursin("C1E", mangled) && !occursin("C1E", entry[slot]))
                 entry[slot] = mangled
+                # A whole call the forced unit made for a constructor it had
+                # nothing to emit for names that constructor (`:copy_ctor_of`,
+                # `:move_ctor_of`), for `FunctionGen.value_temporary`.
+                d = get(f, "default_arguments", nothing)
+                of_slot = slot === :copy_ctor ? :copy_ctor_of : :move_ctor_of
+                if d isa AbstractDict && get(d, "inlined", false) == true
+                    entry[of_slot] = String(get(d, "of", ""))
+                else
+                    delete!(entry, of_slot)
+                end
             end
         end
         entry[:symbols] = haskey(entry, :symbols) ? entry[:symbols] * " " * mangled : mangled

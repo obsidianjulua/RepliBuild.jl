@@ -332,6 +332,8 @@ const TESTS = TestFile[
     T("test_coroutine_frames_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["coroutine_frame_test"]),
     T("test_declared_enum_members_live.jl", :dev, [:dwarf, :dialect, :cpp], locks = ["declared_enum_test"]),
     T("test_inline_ctors_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_ctor_test"]),
+    # Header constructors declared always_inline (reactphysics3d's RP3D_FORCE_INLINE).
+    T("test_always_inline_ctors_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["always_inline_test"]),
     T("test_simd_union_live.jl", :dev, [:dialect, :cpp], locks = ["simd_union_test"]),
     T("test_narrow_args_live.jl", :dev, [:dialect, :cpp], locks = ["narrow_arg_test"]),
     T("test_char_bitfield_live.jl", :dev, [:c, :cpp, :dialect],
@@ -358,6 +360,8 @@ const TESTS = TestFile[
     # Thread-local globals, read from a second thread.
     T("test_tls_globals_live.jl", :dev, [:build, :dwarf, :c, :cpp], locks = ["tls_global_test"]),
     T("test_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_method_test"]),
+    # [wrap] exclude_symbols naming members only the forced unit defines (tomlplusplus's path::begin*).
+    T("test_exclude_inline_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["exclude_inline_test"]),
     # A class template specialised on an enumerator, a `short`, a `bool`, an `unsigned` (Boost.Multiprecision's number<>).
     T("test_enum_template_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["enum_template_arg_test"]),
     T("test_abi_tagged_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["abi_tag_inline_test"]),
@@ -394,6 +398,8 @@ const TESTS = TestFile[
     T("test_factory_ctor_collisions_live.jl", :dev, [:cpp, :dialect], locks = ["factory_ctor_test"]),
     T("test_virtual_classes_live.jl", :dev, [:dwarf, :cpp, :dialect], locks = ["virtual_class_test"]),
     T("test_pure_virtual_live.jl", :dev, [:build, :dwarf, :cpp, :dialect], locks = ["pure_virtual_test"]),
+    # An override whose declaration carries no DW_AT_virtuality (concurrencpp's manual_executor).
+    T("test_override_virtuality_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["override_virtuality_test"]),
     # A virtual member taking or returning a record by value, called through the base.
     T("test_virtual_record_dispatch_live.jl", :dev, [:build, :dwarf, :cpp, :dialect], locks = ["virtual_record_test"]),
     T("test_toolchain_byvalue_live.jl", :dev, [:dwarf, :cpp], locks = ["toolchain_byvalue_test"]),
