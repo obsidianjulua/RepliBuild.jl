@@ -6,6 +6,7 @@
 #include "dial_config.h"
 #include "dial_impl.h"
 #include "lamp_impl.h"
+#include "gadget.h"
 
 namespace ih {
 
@@ -23,5 +24,6 @@ int cxx_make_get(int v) { return make(v).get(); }
 int knob_turned(int start, int by) { Knob k(start); return k.turn(by); }
 int dial_read(int v) { return Dial(v).read(); }
 int lamp_glow(int w) { return Lamp(w).glow(); }
+Gadget make_gadget(int v) { return Gadget(v); }
 
 }  // namespace ih

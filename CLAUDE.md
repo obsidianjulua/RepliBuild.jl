@@ -1227,8 +1227,9 @@ the test named when you touch the area.
     library uses a member of that header the DWARF has nothing, and the
     skip reason names the declaring header and says to name the umbrella
     header in `[wrap] shim_headers` (`_no_body_reason`); a definition
-    header the unit had to leave out is named there instead. Needs a
-    rebuild.
+    header the unit had to leave out is named there instead. A delete row
+    (`del<T>`) that reaches a destructor defined nowhere leaves the unit
+    (`dels_bad`). Needs a rebuild.
   - A virtual member comes with the vtable and is never forced. A member of
     a class template's specialization is `[types] templates`' to
     instantiate (`_TEMPLATE_MEMBER_SKIP`): forced, Bullet's
@@ -2936,7 +2937,11 @@ the test named when you touch the area.
     The rest is the forced unit's rules: one row per line, the include
     block checked alone, no strong definition but its own helpers, and a
     relink that fails falls back to the library without it (`refused!`).
-    The helpers are not API (`extract_symbols_from_binary`) and are shims
+    Before that, a row whose helpers reach a symbol nothing the library
+    loads with defines (`unreached`: `_unit_reach` over the probe's IR,
+    against `_library_provides`) is refused ALONE, naming the symbol; one
+    such type (yaml-cpp's `Node`, whose destructor is in a header no unit
+    included) used to cost every type the unit described. The helpers are not API (`extract_symbols_from_binary`) and are shims
     to `_pe_export_intent`.
   - **The shared `PREAMBLE` is part of every C++ library**: a change to it
     moves the unit's debug lines, so every library's bytes and every

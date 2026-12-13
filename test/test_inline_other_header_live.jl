@@ -19,6 +19,9 @@
 #           its members skipped naming it.
 #   Lamp    lamp.h + lamp_impl.h, which defines a variable for one unit: left
 #           out, its members skipped naming it.
+#   Gadget  gadget.h + gadget_impl.h, which no unit of the library includes:
+#           the DWARF cannot say where its members are, so they are skipped
+#           with what to do, and the ownership unit refuses Gadget ALONE.
 #
 # Needs libJLCS and clang++.
 # =============================================================================
@@ -98,6 +101,8 @@ if requires("inline members defined in another header, live", :libJLCS, :clangxx
         @test get(sd["Knob"], "member_definition_files", nothing) == [hdr("inl_knob.h")]
         @test get(sd["Dial"], "member_definition_files", nothing) == [hdr("dial_impl.h")]
         @test get(sd["Lamp"], "member_definition_files", nothing) == [hdr("lamp_impl.h")]
+        # No unit of the library uses a member gadget_impl.h defines.
+        @test !haskey(sd["Gadget"], "member_definition_files")
         @test sd["Widget"]["decl_files"] == [hdr("widget.h")]
     end
 
@@ -111,7 +116,7 @@ if requires("inline members defined in another header, live", :libJLCS, :clangxx
         # wherever it sorts.
         @test first(inc("inl_knob.h")) > first(inc("knob.h"))
         @test first(inc("widget_impl.h")) > first(inc("widget.h"))
-        @test inc("dial_impl.h") === nothing && inc("lamp_impl.h") === nothing
+        @test inc("dial_impl.h") === nothing && inc("lamp_impl.h") === nothing && inc("gadget_impl.h") === nothing
         @test occursin("left out 1 header(s) that define functions with external linkage", build_log) &&
               occursin("lamp_impl.h", build_log)
     end
@@ -125,16 +130,28 @@ if requires("inline members defined in another header, live", :libJLCS, :clangxx
                     "_ZN2ih4Knob4turnEi", "_ZNK2ih4Knob8positionEv")
             @test (sym, sym in forced) == (sym, true)
         end
+        g = get(skipped, "_ZNK2ih6Gadget5valueEv", "")
+        @test startswith(g, "declared in `$(hdr("gadget.h"))` with no body there")
+        @test occursin("name that header (the library's umbrella header) in [wrap] shim_headers", g)
+        @test occursin("defined nowhere the library loads from", get(skipped, "_ZN2ih6GadgetC4ERKS0_", ""))
         d = get(skipped, "_ZNK2ih4Dial4readEv", "")
         @test occursin("its body is in `$(hdr("dial_impl.h"))`, which the unit leaves out", d) &&
               occursin("kDialScale", d)
         l = get(skipped, "_ZNK2ih4Lamp4glowEv", "")
         @test occursin("its body is in `$(hdr("lamp_impl.h"))`, which the unit leaves out", l) &&
               occursin("ih::lamps_lit", l)
+        @test occursin("left undefined, declared in its header with no body there (if another header of the library " *
+                       "defines it, name that header", wrap_log)
     end
 
-    @testset "the ownership unit ends Widget" begin
-        @test get(get(md["ownership"]["types"], "Widget", Dict()), "ends", nothing) == true
+    @testset "the ownership unit refuses Gadget alone and keeps Widget" begin
+        own = md["ownership"]
+        @test get(get(own["types"], "Widget", Dict()), "ends", nothing) == true
+        @test !haskey(own["types"], "Gadget")
+        gs = Dict(String(s["key"]) => String(s["reason"]) for s in own["skipped"])
+        @test occursin("need `ih::Gadget::~Gadget()`, which nothing the library loads with defines", get(gs, "Gadget", ""))
+        @test occursin("[wrap] shim_headers", get(gs, "Gadget", ""))
+        @test !occursin("the library did not build with its ownership unit", join(values(gs), "\n"))
     end
 
     @testset "the wrapper binds the members and holds what make() returns" begin
@@ -145,6 +162,7 @@ if requires("inline members defined in another header, live", :libJLCS, :clangxx
         body(f) = (k = findfirst("\nfunction $f(", code); k === nothing ? "" :
                    code[first(k):something(findnext("\nend\n", code, last(k)), last(k):last(k))[end]])
         @test !occursin("nothing ends it", body("ih_make"))
+        @test occursin("nothing ends it", body("ih_make_gadget")) && occursin("ih::Gadget::~Gadget()", body("ih_make_gadget"))
     end
 
     @testset "called through the wrapper, from a child" begin

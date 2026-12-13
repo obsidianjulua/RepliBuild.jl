@@ -2239,6 +2239,7 @@ unit too, since linking it twice is "multiple definition of"
 is returned as given and a stale unit removed.
 """
 function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
+                  provides::Union{Nothing,AbstractSet{String}} = nothing,
                   late_headers::AbstractSet{String} = Set{String}())
     rows = Dict{String,Any}[Dict{String,Any}(r) for r in get(plan, "candidates", Any[])]
     skipped = Dict{String,Any}[Dict{String,Any}(r) for r in get(plan, "skipped", Any[])]
@@ -2374,6 +2375,13 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         isempty(left) ||
             drop!((_, _) -> "the unit would define a function the library's own unit defines ($(Compiler._demangle(first(left))))")
     end
+    # A type whose functions reach a symbol nothing the library loads with
+    # defines is refused alone, before the relink (`unreached`): one such
+    # type cost the library the whole unit.
+    if ok && provides !== nothing && isfile(probe_ir) && !isempty(rows)
+        reach = Compiler._unit_reach(Compiler._ir_symbol_graph(probe_ir), provides)
+        drop!((_, r) -> unreached(reach, r))
+    end
     # The type each `function` row named, before the IR that says so goes.
     types = (ok && isfile(probe_ir)) ? fn_types(probe_ir) : Dict{Int,String}()
     rm(probe; force = true)
@@ -2400,6 +2408,27 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     end
     Compiler._write_if_changed(path, unit_text(judged_with, rows))
     return done(vcat(cpp_files, [path]))
+end
+
+"""
+    unreached(reach, row) -> Union{Nothing,String}
+
+Why the row cannot be linked into the library, or `nothing`: the first name
+its functions (`row_helpers`) reach, through the unit's own definitions, that
+nothing the library loads with defines (`reach`, `Compiler._unit_reach` over
+the probe's IR against `Compiler._library_provides`). A class declared in one
+header whose destructor or copy constructor is defined, `inline`, in another
+the unit did not include (yaml-cpp's `YAML::Node`, `node/impl.h`) is the
+case: its row names a member defined nowhere, and the relink of the whole
+unit failed on that one symbol.
+"""
+function unreached(reach, r::AbstractDict)::Union{Nothing,String}
+    x = reach(String[helper(k, Int(r["id"])) for k in row_helpers(r)])
+    x === nothing && return nothing
+    dm = Compiler._demangle(x)
+    return "its C++ functions (ending, copying or moving one) need `$(dm === nothing ? x : dm)`, which nothing " *
+           "the library loads with defines; if a header of the library defines it, name that header (the " *
+           "library's umbrella header) in [wrap] shim_headers"
 end
 
 "The first row of each key, in the plan's order (best candidate first)."

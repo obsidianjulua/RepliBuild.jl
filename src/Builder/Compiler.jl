@@ -7059,12 +7059,21 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             push!(kept, h)
         end
         hforced = kept
+        nbad = length(dels_bad)
         for h in hforced
             sym = get(del_of, String(h["type"]), nothing)
-            (sym === nothing || (reach !== nothing && reach([sym]) !== nothing)) && continue
+            sym === nothing && continue
+            # A delete row that reaches a symbol nothing defines (a destructor
+            # declared in the class's header and defined in one the unit did
+            # not include) leaves the unit: its reference alone failed the
+            # relink, and every other row with it.
+            if reach !== nothing && reach([sym]) !== nothing
+                push!(dels_bad, String(h["type"]))
+                continue
+            end
             hdels[String(h["class"])] = sym
         end
-        length(hforced) < n && (text = unit_text())
+        (length(hforced) < n || length(dels_bad) > nbad) && (text = unit_text())
     end
     rm(probe; force = true)
     rm(probe_ir; force = true)
@@ -8857,7 +8866,13 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
                          template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
-            (sources_o, oplan) = Own.generate(config, u.sources, oplan; late_headers = _late_headers(own_structs))
+            # What a row's functions may call (`_library_provides`, as for the
+            # forced unit): a type whose row reaches anything else is refused
+            # alone, before the relink. `nothing` (PE, or a closure that could
+            # not be read) leaves it to the relink, which refuses the unit.
+            own_provides = _library_provides(u.linked_ir, u.binary_path)
+            (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
+                                              late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
                 println("  ownership: $(count(r -> get(r, "fixed_only", false) != true, oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")

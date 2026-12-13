@@ -73,10 +73,11 @@ probe("returned_objects_are_ended") do p
     check(p, "Widgets ended, against made", e1 - e0, m1 - m0)
 end
 
-# The two classes whose definition headers the unit left out: unbound, and
-# the functions of the library around them still right.
+# A class whose members no unit of the library defines, and the two whose
+# definition headers the unit left out: unbound, and the functions of the
+# library around them still right.
 probe("unreachable_members_unbound") do p
-    for f in (:ih_Dial_read, :ih_Lamp_glow)
+    for f in (:ih_Gadget_value, :ih_Dial_read, :ih_Lamp_glow)
         check(p, "$f is not bound", isdefined(M, f), false)
     end
     check(p, "dial_read", M.ih_dial_read(2), 6)
