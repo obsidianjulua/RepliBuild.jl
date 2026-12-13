@@ -1141,6 +1141,116 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
     end
 
 
+    # ── A typedef with no DW_AT_type is a typedef of `void` ───────────────
+    #
+    # clang writes `typedef void nothing;`, an alias template of `void`,
+    # `std::void_t<…>` and `enable_if<cond, void>::type` as a DW_TAG_typedef
+    # with no DW_AT_type. `resolve_type` answered such a typedef with its own
+    # name, so a `void` function spelled through one returned an unknown record
+    # (`type`, `nothing`), and the wrapper refused it: 77 functions of
+    # Boost.Multiprecision. Every shape, read with its types before the
+    # functions that use them and after them (a typedef can be defined after
+    # its first use). A record named `type` is in the dump too: the by-value
+    # return repair must not make a `void` return that record.
+    void_typedef_types = """
+     <1><2f0>: Abbrev Number: 20 (DW_TAG_structure_type)
+        <2f1>   DW_AT_name        : (indexed string: 0x10): enable_if<true, void>
+        <2f2>   DW_AT_byte_size   : 1
+     <2><300>: Abbrev Number: 21 (DW_TAG_typedef)
+        <301>   DW_AT_name        : (indexed string: 0x11): type
+     <2><302>: Abbrev Number: 0
+     <1><310>: Abbrev Number: 21 (DW_TAG_typedef)
+        <311>   DW_AT_name        : (indexed string: 0x12): nothing
+     <1><320>: Abbrev Number: 22 (DW_TAG_typedef)
+        <321>   DW_AT_type        : <0x310>
+        <325>   DW_AT_name        : (indexed string: 0x13): nothing2
+     <1><330>: Abbrev Number: 23 (DW_TAG_const_type)
+        <331>   DW_AT_type        : <0x310>
+     <1><340>: Abbrev Number: 22 (DW_TAG_typedef)
+        <341>   DW_AT_type        : <0x350>
+        <345>   DW_AT_name        : (indexed string: 0x14): cnothing
+     <1><350>: Abbrev Number: 24 (DW_TAG_const_type)
+     <1><360>: Abbrev Number: 21 (DW_TAG_typedef)
+        <361>   DW_AT_name        : (indexed string: 0x15): alias_void<int>
+     <1><370>: Abbrev Number: 21 (DW_TAG_typedef)
+        <371>   DW_AT_name        : (indexed string: 0x16): void_t<int, long>
+     <1><380>: Abbrev Number: 25 (DW_TAG_pointer_type)
+        <381>   DW_AT_type        : <0x310>
+     <1><390>: Abbrev Number: 5 (DW_TAG_base_type)
+        <391>   DW_AT_name        : (indexed string: 0x17): int
+        <392>   DW_AT_encoding    : 5	(signed)
+        <393>   DW_AT_byte_size   : 4
+     <1><3a0>: Abbrev Number: 22 (DW_TAG_typedef)
+        <3a1>   DW_AT_type        : <0x390>
+        <3a5>   DW_AT_name        : (indexed string: 0x18): type
+     <1><3b0>: Abbrev Number: 20 (DW_TAG_structure_type)
+        <3b1>   DW_AT_name        : (indexed string: 0x19): type
+        <3b2>   DW_AT_byte_size   : 4
+     <2><3b3>: Abbrev Number: 26 (DW_TAG_member)
+        <3b4>   DW_AT_name        : (indexed string: 0x1a): a
+        <3b5>   DW_AT_type        : <0x390>
+        <3b9>   DW_AT_data_member_location: 0
+     <2><3ba>: Abbrev Number: 0
+    """
+    # One subprogram per shape: (linkage name, return type DIE or nothing).
+    void_typedef_fns = [("_Z9f_enableifPii", "0x300"), ("_Z7f_plainPii", "0x310"),
+                        ("_Z4f_ttPii", "0x320"), ("_Z4f_cqPii", "0x330"), ("_Z4f_cvPii", "0x340"),
+                        ("_Z7f_aliasPii", "0x360"), ("_Z7f_voidtPii", "0x370"),
+                        ("_Z6f_voidPii", nothing), ("_Z5twicei", "0x3a0")]
+    function void_typedef_subprograms()
+        io = IOBuffer()
+        for (i, (sym, ret)) in enumerate(void_typedef_fns)
+            o = 0x1000 + 0x20 * i
+            h(k) = string(o + k; base = 16)
+            println(io, " <1><$(h(0))>: Abbrev Number: 14 (DW_TAG_subprogram)")
+            println(io, "    <$(h(1))>   DW_AT_low_pc      : (index: 0x$(i)): 0x$(string(0x4000 + 16 * i; base = 16))")
+            println(io, "    <$(h(2))>   DW_AT_linkage_name: (indexed string: 0x$(string(0x30 + i; base = 16))): $sym")
+            println(io, "    <$(h(3))>   DW_AT_name        : (indexed string: 0x$(string(0x50 + i; base = 16))): fn$i")
+            ret === nothing || println(io, "    <$(h(4))>   DW_AT_type        : <$ret>")
+            println(io, "    <$(h(8))>   DW_AT_external    : 1")
+            println(io, " <2><$(h(9))>: Abbrev Number: 12 (DW_TAG_formal_parameter)")
+            println(io, "    <$(h(10))>   DW_AT_name        : (indexed string: 0x2): q")
+            println(io, "    <$(h(11))>   DW_AT_type        : <0x380>")
+            println(io, " <2><$(h(15))>: Abbrev Number: 0")
+        end
+        return String(take!(io))
+    end
+    void_typedef_cu = """
+     <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)
+        <c>   DW_AT_producer    : (indexed string: 0x0): clang version 23.1.5
+        <d>   DW_AT_language    : 33	(C++14)
+    """
+
+    @testset "a typedef of nothing is void, in either DIE order" begin
+        checked = 0
+        for order in (:types_first, :functions_first)
+            body = order === :types_first ? void_typedef_types * void_typedef_subprograms() :
+                                            void_typedef_subprograms() * void_typedef_types
+            rt, sd, _, _ = DWARF_COMPILER.parse_dwarf_dump(void_typedef_cu * body)
+            plain = rt["_Z6f_voidPii"]
+            @test (plain["c_type"], plain["julia_type"], plain["size"]) == ("void", "Cvoid", 0)
+            for (sym, _) in void_typedef_fns
+                sym in ("_Z6f_voidPii", "_Z5twicei") && continue
+                @test (order, sym, haskey(rt, sym)) == (order, sym, true)
+                haskey(rt, sym) || continue
+                e = rt[sym]
+                # The entry a function with no DW_AT_type has, the repair
+                # post-pass included (a record named `type` is in the dump).
+                @test (order, sym, e["c_type"], e["julia_type"], e["size"]) ==
+                      (order, sym, plain["c_type"], plain["julia_type"], plain["size"])
+                # A parameter that points at a typedef of nothing is `void*`.
+                @test (order, sym, [(p["c_type"], get(p, "julia_type", "?")) for p in e["parameters"]]) ==
+                      (order, sym, [("void*", "Ptr{Cvoid}")])
+                checked += 1
+            end
+            # The control: the same idiom naming `int` stays `int`.
+            @test (rt["_Z5twicei"]["c_type"], rt["_Z5twicei"]["julia_type"]) == ("int", "Cint")
+            @test haskey(sd, "type")                      # the record is still there
+        end
+        @test checked == 2 * 7
+    end
+
+
     @testset "a later unit's declaration does not erase a definition's fact" begin
         # Two units, linked in both orders (readelf of the two libraries):
         #

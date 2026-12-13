@@ -1428,6 +1428,36 @@ function _thread_local_global_chunk(value_name::Union{Nothing,AbstractString}, p
 end
 
 """
+    _drop_coroutine_frames!(metadata) -> Vector{String}
+
+Remove from `struct_definitions` every C++20 coroutine frame and every record
+declared inside one, and return their keys, sorted. The build leaves them out
+since 2026-12-12 (`Compiler._compiler_made_record`, from the DWARF: the name
+LLVM writes and every member artificial); metadata built before has them, and
+each was an exported Julia struct nothing can construct or pass. Here only the
+name is left to read, and only the compiler's own spelling is taken: a key
+ending in `.coro_frame_ty` (a `.` is in no C or C++ identifier), a key scoped
+under one (`<frame>::struct_…`, the scope split), or one whose every recorded
+scope is a frame (`struct_mini__lazy_int__promise_type`, a copy of the promise:
+the same name at namespace scope stays).
+"""
+function _drop_coroutine_frames!(metadata::Dict{String,Any})::Vector{String}
+    sd = get(metadata, "struct_definitions", nothing)
+    sd isa AbstractDict || return String[]
+    frame(s) = occursin(r"\.coro_frame_ty(::|$)", String(s))
+    dropped = String[]
+    for k in collect(keys(sd))
+        d = sd[k]
+        scopes = d isa AbstractDict ? get(d, "scopes", nothing) : nothing
+        if frame(k) || (scopes isa AbstractVector && !isempty(scopes) && all(frame, scopes))
+            delete!(sd, k)
+            push!(dropped, String(k))
+        end
+    end
+    return sort!(dropped)
+end
+
+"""
     _drop_nonpublic_globals!(metadata) -> Int
 
 Remove every private or protected static data member from `globals` and
@@ -3410,14 +3440,17 @@ only the ones it has a branch for: a member of a type no accessor can load
 said "4 members" and had accessors for three (the audit, 2026-12-05). This
 writes the names that have no accessor on a comment line of their own above
 `struct` in `chunks[at]`. A comment: nothing the module does changes.
+`names` is the name each member's branch tests (`_blob_member_names`), in the
+order of `members`; without it, the member's own.
 """
-function _note_members_left_out!(chunks, at::Integer, members, branches)
+function _note_members_left_out!(chunks, at::Integer, members, branches; names = nothing)
     read = Set{String}(m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b))
     left = String[]
-    for m in members
+    for (i, m) in enumerate(members)
         n = get(m, "name", nothing)
         (n === nothing || isempty(String(n))) && continue
-        String(n) in read || push!(left, String(n))
+        k = names === nothing ? String(n) : names[i]
+        k !== nothing && k in read || push!(left, String(n))
     end
     isempty(left) && return nothing
     chunk = chunks[at]
@@ -4053,7 +4086,8 @@ precisely the templated types whose size a caller cannot compute any other way.
 function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                        aliases::AbstractVector{<:Pair} = Pair{String,String}[],
                        field_name::Union{Nothing,Function} = nothing,
-                       fields::AbstractDict = Dict{String,Set{String}}())::String
+                       fields::AbstractDict = Dict{String,Set{String}}(),
+                       member_keys::AbstractDict = Dict{String,Dict{String,String}}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
 
@@ -4112,6 +4146,14 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             if field_name !== nothing && struct_fields !== nothing
                 f = String(field_name(replace(raw, '$' => '_')))
                 f in struct_fields && !(f in own_keys) && (key = f)
+            end
+            # A byte blob has one field, `_data`: its members are keyed by the
+            # names its accessors answer (`_blob_member_name`), which is the C
+            # spelling wherever that is a symbol, so only a member like
+            # `_vptr$_Base` (`_vptr_Base`; the C spelling `_vptr__Base` stays a
+            # key below) moves.
+            let k = get(get(member_keys, name, Dict{String,String}()), raw, nothing)
+                k === nothing || k in own_keys || (key = k)
             end
             (isempty(key) || !(isletter(key[1]) || key[1] == '_')) && continue
             off = try _num(get(m, "offset", -1)) catch; -1 end
@@ -5427,6 +5469,99 @@ function _unresolved_return_trap_msg(julia_name::AbstractString, demangled::Abst
            "[wrap] exclude_symbols."
 end
 
+"""
+    _thunk_trap_msg(julia_name, demangled, crossings) -> String
+
+The refusal GeneratorCpp's Tier 2 path raises for a function
+`FunctionGen.thunk_crossings` refuses, each cause explained as itself, in this
+order: a `long double` or binary128 scalar by value (`scalar_trap`: Julia has
+no type for it and no call path carries it, so the way around is a shim through
+`double` or a pointer), a record whose layout is missing from DWARF
+(`layout_trap`, which a build flag can recover), the convention's own refusal
+of a record it has the layout of (`abi_trap`), and a name several types share
+(`conflict_trap`). The scalar used to be explained as a record whose layout is
+missing, with the advice to build with `-fstandalone-debug`, which cannot
+change a scalar (imath's `Math<long double>::sqrt`, 2026-12-12).
+"""
+function _thunk_trap_msg(julia_name::AbstractString, demangled::AbstractString, crossings)::String
+    msg = "ABI Safety Trap: cannot call '$julia_name' ($demangled)."
+    if crossings.scalar_trap !== nothing
+        msg *= " It $(crossings.scalar_trap). " *
+               uppercasefirst(JLCSIRGenerator.FunctionGen.unheld_float_note(crossings.scalar_types)) *
+               ", so no call could pass it. " * _UNHELD_FLOAT_ADVICE
+    end
+    if crossings.layout_trap !== nothing
+        msg *= " It $(crossings.layout_trap), and that record's layout is not in this " *
+               "library's DWARF, so no call could pass it correctly. A type " *
+               "only declared here (header-only, constructor homing) is " *
+               "recovered by building with `-Xclang -fno-use-ctor-homing` or " *
+               "`-fstandalone-debug` in [compile] flags; otherwise keep the " *
+               "function out with [wrap] exclude_symbols."
+    end
+    # The convention's own refusal: the record's layout is known, and SysV
+    # still has no register the thunk could read it from, or its class cannot
+    # be told from DWARF.
+    if crossings.abi_trap !== nothing
+        msg *= " It $(crossings.abi_trap), so no thunk could call it. Keep the " *
+               "function out with [wrap] exclude_symbols, or wrap a shim that takes " *
+               "the record by pointer or returns a `double`."
+    end
+    if crossings.conflict_trap !== nothing
+        msg *= " It $(crossings.conflict_trap). " * _CONFLICT_TRAP_NOTE
+    end
+    return msg
+end
+
+# What a caller of a function refused for a `long double` by value can do:
+# docs/src/calling.md, "long double".
+const _UNHELD_FLOAT_ADVICE =
+    "Keep the function out with [wrap] exclude_symbols, or wrap a shim that takes and returns " *
+    "`double` (a [wrap.macros] entry of the same name) or passes the value by pointer."
+
+# The reason a `long double` or binary128 refusal gives, as a clause after
+# "it": the positions, then why (`_refused_doc`'s `why`).
+_unheld_float_reason(crossings) =
+    "$(crossings.scalar_trap). " * uppercasefirst(JLCSIRGenerator.FunctionGen.unheld_float_note(crossings.scalar_types))
+_x87_reason(x87::Vector{String}) =
+    join(x87, " and ") * ". " * uppercasefirst(JLCSIRGenerator.FunctionGen.unheld_float_note(["long double"]))
+
+"""
+    _refused_doc(doc, why) -> String
+
+The docstring `doc` of a function the wrapper defines only to refuse, made to
+say so: its signature line loses the `-> T` it would return, and its
+`# Returns` section becomes `# Refused`, saying the call raises an
+`ABI Safety Trap` because it `why`. Before, a `long double` stub's docstring
+advertised the `NTuple{2, UInt64}` the type map spells the return as, while
+the function raised. `doc` empty (no docs generated) stays empty.
+"""
+function _refused_doc(doc::AbstractString, why::AbstractString)::String
+    isempty(doc) && return String(doc)
+    # The text lands inside a docstring literal: no interpolation, no escapes.
+    why = replace(String(why), "\\" => "\\\\", "\$" => "\\\$")
+    d = replace(String(doc), r"^(    [^\n]*?) -> [^\n]*$"m => s"\1"; count = 1)
+    return replace(d, r"# Returns\n- `[^\n]*`" =>
+                       "# Refused\nCalling it raises an `ABI Safety Trap`: it $why."; count = 1)
+end
+
+"""
+    _report_unheld_floats(refused, final_text)
+
+The `wrap:` line for the functions refused because they cross a `long double`
+or binary128 scalar by value (`refused`: Julia name => the types), counted over
+the functions `final_text` still defines. Nothing when there are none.
+"""
+function _report_unheld_floats(refused::AbstractDict, final_text::AbstractString)
+    names = sort!([String(n) for n in keys(refused) if occursin("\nfunction $(n)(", final_text)])
+    isempty(names) && return nothing
+    types = sort!(unique(vcat((refused[n] for n in names)...)))
+    println("  wrap: $(length(names)) function(s) take or return ", join(("`$t`" for t in types), " or "),
+            " by value and are refusals (", JLCSIRGenerator.FunctionGen.unheld_float_note(types),
+            "; a shim taking `double` or a pointer can be wrapped instead): ",
+            join(first(names, 8), ", "), length(names) > 8 ? ", …" : "")
+    return nothing
+end
+
 # A chunk whose function body only raises one of the generators' refusal
 # errors: GeneratorC's "ABI Safety Trap" / "FFI Safety Trap" stubs and
 # GeneratorCpp's untypable by-value record trap.
@@ -5469,6 +5604,59 @@ end
 # mutating. `Base.setproperty!` is defined too, purely to replace Julia's
 # "immutable struct cannot be modified" with a message naming the alternative,
 # because `x.field = v` is what someone will type first.
+
+"""
+    _blob_member_name(raw, field_name) -> String
+
+The name a byte blob's accessors (`getproperty`, `setproperty`, a C11
+anonymous member's forwarding) answer for the member DWARF calls `raw`, and
+the `:name` literal they are written with. A name that is already a plain
+symbol (`flag`, `end`, `__x`) is the C spelling, as it always was, and is
+what `STRUCT_OFFSETS` keys a blob's member by (`_layout_chunk`). Any other
+goes through the generator's field namer (`field_name`: `make_cpp_identifier`
+or `make_c_identifier`) after `\$` is cut, as a struct of fields names it:
+clang names a polymorphic class's vtable pointer `_vptr\$Base`, and
+`s === :_vptr\$Base` is a call of `\$`, evaluated by the first comparison
+every read and write makes, so every member of such a blob was
+`UndefVarError: \$` (concurrencpp's `manual_executor`, 2026-12-12). It is
+`_vptr_Base` here, as in the struct of fields and the layout table.
+"""
+function _blob_member_name(raw::AbstractString, field_name::Function)::String
+    r = String(raw)
+    occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", r) && !(r in ("true", "false")) && return r
+    return String(field_name(replace(r, '$' => '_')))
+end
+
+"""
+    _blob_member_names(members, field_name) -> Vector{Union{Nothing,String}}
+
+`_blob_member_name` of each member of a byte blob, in order; `nothing` for a
+member with no name, and for one whose derived name is another member's
+(`a\$b` beside a member `a_b`): its accessor would read the other member.
+"""
+function _blob_member_names(members, field_name::Function)::Vector{Union{Nothing,String}}
+    raws = [let n = get(m, "name", nothing); n === nothing ? nothing : String(n) end for m in members]
+    taken = Set{String}(r for r in raws if r !== nothing)
+    out = Union{Nothing,String}[]
+    for r in raws
+        if r === nothing || isempty(r)
+            push!(out, nothing)
+            continue
+        end
+        k = _blob_member_name(r, field_name)
+        push!(out, isempty(k) || (k != r && k in taken) ? nothing : k)
+    end
+    return out
+end
+
+"""
+    _doc_member_name(raw) -> String
+
+A member's C name as it is written inside a generated docstring: `\$` escaped,
+or `_vptr\$Base` interpolates `Base` into the text (or fails the load where the
+name after `\$` is bound to nothing).
+"""
+_doc_member_name(raw) = replace(String(raw), '$' => "\\\$")
 
 """
     _blob_store_expr(m_name, offset, kind; ...) -> String

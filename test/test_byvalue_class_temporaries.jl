@@ -651,4 +651,72 @@ end
         @test !any(s -> occursin(s, replace(ir, r"//[^\n]*" => "")), gone)
         @test _BVT_J.undeclared_callees(ir) == String[]
     end
+
+    # A class whose copy constructor is implicit and that the library never
+    # copies has no copy constructor symbol at -O2 (tinygltf's
+    # `URICallbacks`), and "a missing symbol never means trivial" made every
+    # function taking one a trap. The build's ownership unit compiled the
+    # type's own copy, move and end for it all along: the WRAPPER makes the
+    # temporary with them (`"caller"`), and the thunk passes its address as it
+    # stands (2026-12-12).
+    @testset "a temporary the library cannot make is made by the wrapper, with the build's own functions" begin
+        facts(n; copy = true, move = true, size = 8, align = 8) = Dict{String,Any}(
+            "size" => size, "align" => align, "ends" => true, "copy" => copy, "move" => move, "bitwise" => false,
+            "end_symbol" => "replibuild_own_end_$n", "copy_symbol" => "replibuild_own_copy_$n",
+            "move_symbol" => "replibuild_own_move_$n")
+        md = deepcopy(_BVT_METADATA)
+        md["ownership"] = Dict{String,Any}("version" => 1, "types" => Dict{String,Any}(
+            "Holder" => facts(0),                                   # implicit copy, never emitted
+            "Virt" => facts(1),                                     # only a deleting destructor
+            "Pinned" => facts(2; copy = false, move = false),       # the compiler says: neither
+            "Twin" => facts(3),                                     # two classes, one key
+            "Deep" => facts(4; align = 32),                         # more than a wrapper holds
+            "Res" => facts(5)))                                     # the library's own copy
+        r = _BVT_J._collect_class_raii(md)
+        @test [(k, r[k][:temp]) for k in ("Holder", "Virt", "Pinned", "Twin", "Deep", "Res")] ==
+              [("Holder", "caller"), ("Virt", "caller"), ("Pinned", "none"), ("Twin", "none"), ("Deep", "none"),
+               ("Res", "copy")]
+        # No reason is kept for a temporary that is made.
+        @test !haskey(r["Holder"], :why) && !haskey(r["Holder"], :ctor)
+        # Without the ownership facts, the refusal as before.
+        @test raii["Holder"][:temp] == "none" && raii["Virt"][:temp] == "none"
+
+        # One verdict: no trap, the record by its layout.
+        func(sym) = md["functions"][findfirst(f -> f["mangled"] == sym, md["functions"])]
+        for (sym, key) in (("_Z11take_holder6Holder", "Holder"), ("_Z9take_virt4Virt", "Virt"))
+            c = _BVT_FG.thunk_crossings(func(sym), _BVT_STRUCTS, _BVT_ABI; abi = :sysv, class_raii = r)
+            @test (sym, c.params[1], c.trap) == (sym, (:layout, key), nothing)
+        end
+        @test _BVT_FG.thunk_crossings(func("_Z11take_pinned6Pinned"), _BVT_STRUCTS, _BVT_ABI;
+                                      abi = :sysv, class_raii = r).params[1][1] === :uncopyable
+
+        # The thunk passes the address the slot holds, and makes and ends nothing.
+        ir = _BVT_J.generate_jlcs_ir(_BVT_EMPTY_VT, md; needed_symbols = copy(_BVT_MANIFEST), abi = :sysv)
+        for (sym, cls) in (("_Z11take_holder6Holder", "Holder"), ("_Z9take_virt4Virt", "Virt"))
+            t = _bvt_thunk(ir, sym)
+            @test (sym, isempty(t)) == (sym, false)
+            @test (sym, occursin("raii", t), occursin("jlcs.ctor_call", t), occursin("jlcs.scope", t)) ==
+                  (sym, false, false, false)
+            @test occursin("%val_1 = llvm.load %val_ptr_1 : !llvm.ptr -> !llvm.ptr", t)
+            @test occursin(r"jlcs\.(?:try_call|ffe_call) %val_1 \{ callee = @" * sym * r" \} : \(!llvm\.ptr\) -> i32", t)
+            @test occursin("func.func private @$(sym)(!llvm.ptr) -> i32", ir)
+        end
+        @test _BVT_J.undeclared_callees(ir) == String[]
+        # ...so the JIT pre-flights none of the class's constructors and destructors.
+        life = _BVT_J.lifetime_callees(md, Set(["_Z11take_holder6Holder", "_Z8take_res3Res"]))
+        @test !any(s -> startswith(s, "_ZN6Holder"), life) && "_ZN3ResC1ERKS_" in life
+
+        # The wrapper asks the same table (`_caller_made_class`), and refuses a
+        # position it has nothing to make the temporary from.
+        G = RepliBuild.Wrapper
+        @test G._caller_made_class("Holder", r, _BVT_STRUCTS, _BVT_ABI)
+        @test G._caller_made_class("const Holder", r, _BVT_STRUCTS, _BVT_ABI)
+        @test !G._caller_made_class("Holder&", r, _BVT_STRUCTS, _BVT_ABI)
+        @test !G._caller_made_class("Res", r, _BVT_STRUCTS, _BVT_ABI)
+        @test !G._caller_made_class("Holder", raii, _BVT_STRUCTS, _BVT_ABI)
+        @test G._unmade_class_trap("f", "f(Holder)", Any[nothing], Any[Dict("c_type" => "Holder")]) === nothing
+        msg = G._unmade_class_trap("f", "f(int, Holder)", Any[nothing, (:unmade, nothing)],
+                                   Any[Dict("c_type" => "int"), Dict("c_type" => "Holder")])
+        @test startswith(msg, "ABI Safety Trap: cannot call 'f' (f(int, Holder)). It takes `Holder` by value")
+    end
 end

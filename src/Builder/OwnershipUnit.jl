@@ -381,6 +381,27 @@ function _value_spelling(t::AbstractString)
     return String(strip(s))
 end
 
+"""
+    _record_headers(decl_files, template_headers) -> Vector{String}
+
+The headers a line naming a record includes: the headers among its
+`decl_files` (`Compiler._inline_ctor_headers_of`), and `[types]
+template_headers` where one of them is the templates unit
+(`replibuild_templates.cpp`). An instance that unit's explicit instantiation
+made is declared there, by the DWARF, and nowhere else: `mini::Named<std::string>`
+has the unit as its only `decl_files` entry, so it had no header, its line did
+not compile ("use of undeclared identifier"), and every function returning it
+by value gave back a copy of its bytes that nothing ended (nlohmann's
+`basic_json`). The recipe names the template's headers for exactly these
+types, and the templates unit is written under them.
+"""
+function _record_headers(decl_files, template_headers)::Vector{String}
+    hs = Compiler._inline_ctor_headers_of(decl_files)
+    (isempty(template_headers) ||
+     !any(f -> Compiler._is_template_instantiation_tu(String(f)), decl_files)) && return hs
+    return unique(vcat(String[String(h) for h in template_headers], hs))
+end
+
 "The bytes DWARF gives the record filed under `key`, or `nothing`: what the compiler's `sizeof` is checked against."
 function _dwarf_bytes(key::AbstractString, c_type::AbstractString, structs, record_abi)
     def = get(structs, key, nothing)
@@ -421,7 +442,10 @@ from a by-value parameter. In order of preference a type is named by:
      whose functions no header declares. Always among the candidates, last.
 
 A line that writes a type by name (2 and 4) also gets the standard headers
-its `std::` names are declared in (`std_headers`).
+its `std::` names are declared in (`std_headers`). A record the templates unit
+instantiated (`[types] templates`) is declared there by the DWARF and in no
+header: its lines get `template_headers`, the recipe's `[types]
+template_headers` (`_record_headers`).
 
 Passed over: a pure virtual row (no definition to name), a constructor or
 destructor (no return), and for the return route a default-argument entry
@@ -473,7 +497,8 @@ marked `pointer`: its row also states what `operator->` or `get()` points at
 function returns or takes it by value): a smart pointer nothing hands out is
 never held.
 """
-function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[])
+function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[],
+              template_headers = String[])
     # A declared member's symbol => the record that declares it.
     owner = Dict{String,String}()
     for name in sort!(collect(String, keys(record_abi)))
@@ -487,7 +512,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     end
     headers_of(rec) = begin
         def = rec === nothing ? nothing : get(structs, rec, nothing)
-        def isa AbstractDict ? Compiler._inline_ctor_headers_of(get(def, "decl_files", String[])) : String[]
+        def isa AbstractDict ? _record_headers(get(def, "decl_files", String[]), template_headers) : String[]
     end
 
     # What a line that writes a type by name has to include: the headers of

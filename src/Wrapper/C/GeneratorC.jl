@@ -1769,6 +1769,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     over_aligned = Dict{String,Int}()
     union_accessor_chunks = String[]  # Deferred union accessors (emitted after all struct defs)
     blob_setters_emitted = false  # gates the one module-level `setproperties`
+    # Per byte blob, each member's C name => the name its accessors answer
+    # (`_blob_member_name`): the layout table keys the member by it
+    # (`_layout_chunk`'s `member_keys`).
+    blob_member_keys = Dict{String,Dict{String,String}}()
 
     # Emit forward declarations for:
     # 1. Truly opaque types (no DWARF definition) — as mutable struct
@@ -2165,12 +2169,12 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         # when multiple unions have members with the same name.
                         accessor_prefix = "$(julia_struct_name)_$(safe_m_name)"
                         push!(union_accessor_chunks, """
-                        \"\"\"Get union member `$m_name` as `$m_julia_type` from `$julia_struct_name`.\"\"\"
+                        \"\"\"Get union member `$(_doc_member_name(m_name))` as `$m_julia_type` from `$julia_struct_name`.\"\"\"
                         function get_$(accessor_prefix)(u::$julia_struct_name)::$m_julia_type
                             return unsafe_load(Ptr{$m_julia_type}(pointer_from_objref(u)))
                         end
 
-                        \"\"\"Set union member `$m_name` as `$m_julia_type` in `$julia_struct_name`.\"\"\"
+                        \"\"\"Set union member `$(_doc_member_name(m_name))` as `$m_julia_type` in `$julia_struct_name`.\"\"\"
                         function set_$(accessor_prefix)!(u::$julia_struct_name, v::$m_julia_type)
                             unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(u)), v)
                         end
@@ -2264,13 +2268,13 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                     # Single byte access
                                     getter_raw = "(s._data[$(byte_pos + 1)] >> $bit_within_byte) & $(mask)"
                                     push!(struct_chunks, """
-                                    \"\"\"Get bitfield `$member_name` ($bit_size bits) from `$julia_struct_name`.\"\"\"
+                                    \"\"\"Get bitfield `$(_doc_member_name(member_name))` ($bit_size bits) from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$(something(signed_t, "UInt32"))
                                         return $(signed_t === nothing ? "UInt32($getter_raw)" :
                                                  _bitfield_sign_extend(getter_raw, bit_size, signed_t))
                                     end
 
-                                    \"\"\"Set bitfield `$member_name` ($bit_size bits) in `$julia_struct_name` (returns new instance).\"\"\"
+                                    \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name` (returns new instance).\"\"\"
                                     function set_$(safe_member)(s::$julia_struct_name, v::Integer)::$julia_struct_name
                                     $(signed_store)    data = collect(s._data)
                                         cleared = data[$(byte_pos + 1)] & ~UInt8($(mask) << $bit_within_byte)
@@ -2298,7 +2302,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                     # ($acc_type(1) << 64 == 0, minus 1 wraps to all-ones)
                                     amask = "(($acc_type(1) << $bit_size) - $acc_type(1))"
                                     push!(struct_chunks, """
-                                    \"\"\"Get bitfield `$member_name` ($bit_size bits) from `$julia_struct_name`.\"\"\"
+                                    \"\"\"Get bitfield `$(_doc_member_name(member_name))` ($bit_size bits) from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$(something(signed_t, ret_type))
                                         data = s._data
                                         acc = zero($acc_type)
@@ -2309,7 +2313,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                                  _bitfield_sign_extend("(acc >> $bit_within_byte) & $amask", bit_size, signed_t))
                                     end
 
-                                    \"\"\"Set bitfield `$member_name` ($bit_size bits) in `$julia_struct_name` (returns new instance).\"\"\"
+                                    \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name` (returns new instance).\"\"\"
                                     function set_$(safe_member)(s::$julia_struct_name, v::Integer)::$julia_struct_name
                                     $(signed_store)    data = collect(s._data)
                                         acc = zero($acc_type)
@@ -2344,7 +2348,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                                !isnothing(match(r"^Ptr\{", julia_type))
                                 if julia_type != "Any" && !startswith(julia_type, "NTuple{") && _acc_type_ok
                                     push!(struct_chunks, """
-                                    \"\"\"Get non-bitfield member `$member_name` from `$julia_struct_name`.\"\"\"
+                                    \"\"\"Get non-bitfield member `$(_doc_member_name(member_name))` from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$julia_type
                                         buf = collect(s._data)
                                         GC.@preserve buf begin
@@ -2487,8 +2491,12 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             m_offset_str = get(m, "offset", nothing)
                             push!(_member_offsets, isnothing(m_offset_str) ? -1 : _parse_int_or_hex(m_offset_str))
                         end
+                        # The name each member's branches answer: its C spelling,
+                        # or the field namer's where that is not a symbol
+                        # (`_blob_member_name`).
+                        _blob_names = _blob_member_names(members, make_c_identifier)
                         for (mi, m) in enumerate(members)
-                            m_name = get(m, "name", nothing)
+                            m_name = _blob_names[mi]
                             isnothing(m_name) && continue
                             m_offset = _member_offsets[mi]
                             m_offset < 0 && continue
@@ -2648,14 +2656,15 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         _real_names = Set{String}(String(get(m, "name", ""))
                                                   for m in members if !isnothing(get(m, "name", nothing)))
                         _injected = Set{String}()
-                        for m in members
+                        for (mi, m) in enumerate(members)
                             get(m, "anonymous_member", false) == true || continue
-                            _fname = get(m, "name", nothing)
+                            _fname = _blob_names[mi]
                             isnothing(_fname) && continue
                             _inner = _sanitize_c_type_name(String(get(m, "julia_type", "")))
-                            for _nm in _exposed_member_names(_inner, dwarf_structs, best_dwarf_key)
-                                (_nm in _real_names || _nm in _injected) && continue
-                                push!(_injected, _nm)
+                            for _raw in _exposed_member_names(_inner, dwarf_structs, best_dwarf_key)
+                                (_raw in _real_names || _raw in _injected) && continue
+                                push!(_injected, _raw)
+                                _nm = _blob_member_name(_raw, make_c_identifier)
                                 push!(_accessor_branches, """
                                     if s === :$_nm
                                         return getproperty(getproperty(x, :$_fname), :$_nm)
@@ -2671,7 +2680,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             end
                         end
 
-                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches)
+                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches;
+                                                names = _blob_names)
+                        blob_member_keys[julia_struct_name] = Dict{String,String}(
+                            String(m["name"]) => n for (m, n) in zip(members, _blob_names) if n !== nothing)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
@@ -2859,10 +2871,11 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         isnothing(_fname) && continue
                         _fname = make_c_identifier(replace(String(_fname), '$' => '_'))
                         _inner = _sanitize_c_type_name(String(get(member, "julia_type", "")))
-                        for _nm in _exposed_member_names(_inner, dwarf_structs, best_dwarf_key)
+                        for _raw in _exposed_member_names(_inner, dwarf_structs, best_dwarf_key)
                             # A declared field of this struct always wins.
-                            (_nm in _real_names || _nm in _injected) && continue
-                            push!(_injected, _nm)
+                            (_raw in _real_names || _raw in _injected) && continue
+                            push!(_injected, _raw)
+                            _nm = _blob_member_name(_raw, make_c_identifier)
                             push!(_inject_branches, """
                                 s === :$_nm && return getproperty(getfield(x, :$_fname), :$_nm)""")
                         end
@@ -4709,7 +4722,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                           imported_jl_names),
                                   _sanitize_c_type_name;
                                   field_name = make_c_identifier,
-                                  fields = _emitted_struct_fields(_structs * _unions))
+                                  fields = _emitted_struct_fields(_structs * _unions),
+                                  member_keys = blob_member_keys)
 
     # The enum section last, against every other top-level name the module
     # binds, read off the text it will be written with (minus the enums and

@@ -224,6 +224,11 @@ M.mx_half(3.0)    # long double mx_half(long double x);
 # and returns `long double`. …
 ```
 
+The message names each place the function has one (the parameter, or the
+return). A C++ function that takes or returns `__float128` is refused the same
+way. Building the library with other flags does not change this: `long double`
+is a type, not a missing declaration.
+
 A pointer to a `long double` is not affected: it is a `Ptr{Cvoid}`.
 
 To call the function anyway, give it a version that takes and returns
@@ -495,6 +500,19 @@ method is checked before the C++ function runs. Each accepts:
 | A string | `const char*`, and byte pointers such as `const unsigned char*` |
 | A byte buffer (`Vector{UInt8}`) | `char*`, `const char*`, and byte pointers |
 | A `@cfunction` pointer | A function pointer |
+
+A reference to a class that other classes of the library derive from
+(`const Shape&`, `Shape&`) takes an object of that class or of any class
+derived from it, in each of the forms above: a `Ptr{Circle}`, `Ref(circle)`,
+a `Circle` a function returned, a `Managed` or factory `Circle`, a smart
+pointer to a `Circle`. An untyped `Ptr{Cvoid}` passes there too, as your word
+that it points at a `Shape`. Where the base is not at the start of the derived
+object (the second base of a class with two), the address passed is the
+base's part of the object, so `count_of(item)` for
+`int count_of(const Counted&)` reads the item's `Counted`. A virtual base is
+the one exception: its place is read from the object, so pass
+`Derived_as_Base(x)` ([Inheritance](@ref)), and the error says so. An object of
+a class that is not derived from it is a `MethodError`.
 
 Anything else is a `MethodError`, before any C++ runs: a bare struct where the
 object goes, a Julia function where a function pointer goes, a
@@ -1393,8 +1411,21 @@ b = Derived_as_Base2(d)
 Base2_method(b)
 ```
 
-If the wrapper has such a function for a pair of classes, use it. If it has
-none, pass the pointer directly.
+`Derived_as_Base2` takes the derived object in any form you hold it: a
+`Ptr`, a `Ref`, an object a function returned by value, a `Managed` object, a
+factory object, a smart pointer to one. It returns a `Ptr{Base2}` into that
+object, so keep the object alive while you use the pointer:
+
+```julia
+it = make_item(3)                          # returned by value: held by Julia
+GC.@preserve it count_of(Item_as_Counted(it))
+```
+
+If the wrapper has such a function for a pair of classes, use it for a
+method's object. If it has none, pass the pointer directly. A function that
+takes a reference to the base (`const Base2&`) takes the derived object
+itself and finds the base's part, except for a virtual base
+([What a pointer argument accepts](@ref)).
 
 ## Small objects returned by value
 

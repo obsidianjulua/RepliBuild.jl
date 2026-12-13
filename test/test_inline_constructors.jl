@@ -80,6 +80,82 @@ _ic_rows(ra, name) = sort([Dict(r) for r in ra[name]["constructors"]]; by = r ->
         @test _IC._constructor_variants("_ZN3Foo3barEv") == String[]
     end
 
+    # A class template specialised on an enumerator, a `short`, a `char`, ...
+    # demangles with the argument as a cast, `Box<(e::Kind)1>`. The cast is
+    # C++ the unit can write, and names the same specialization (an integer
+    # literal cast to the parameter's type is that value of that type; for a
+    # `template <auto>` the cast keeps the type, which is part of the
+    # specialization). test_enum_template_args_live.jl compiles each spelling
+    # against the source's own with the build's compiler. Every `(` before
+    # this was refused, and with it every constructor of
+    # Boost.Multiprecision's `number<…, (expression_template_option)0>`.
+    @testset "a template argument written as a cast is spelled as the demangler printed it" begin
+        cs(sym) = (dm = _IC._demangle(sym); dm === nothing ? nothing : _IC._constructor_spelling(_IC._without_abi_tags(dm)))
+        # Symbol => the class the unit writes.
+        for (sym, want) in (
+                "_ZN3eta5PaintILNS_5ColorE1EEC4Ev"                   => "eta::Paint<(eta::Color)1>",          # enumerator
+                "_ZN3eta4GearILNS_4ModeEn3EEC4Ev"                    => "eta::Gear<(eta::Mode)-3>",           # scoped, negative
+                "_ZN3eta5NotchILsn16382EEC4Ei"                       => "eta::Notch<(short)-16382>",          # short
+                "_ZN2ChILc1EEC4Ev"                                   => "Ch<(char)1>",                        # '\x01'
+                "_ZN2UCILh200EEC4Ev"                                 => "UC<(unsigned char)200>",
+                "_ZN2SCILan1EEC4Ev"                                  => "SC<(signed char)-1>",
+                "_ZN3eta4FlagILb1EEC4Ev"                            => "eta::Flag<true>",                    # bool: a literal
+                "_ZN3eta5CountILj7EEC4Ev"                            => "eta::Count<7u>",                     # unsigned: a literal
+                "_ZN3eta6HolderINS_5NotchILsn2EEELNS_5ColorE2EEC4Ev" => "eta::Holder<eta::Notch<(short)-2>, (eta::Color)2>",
+                "_ZN2TTILN2ns2TOIiE2TEE1EEC4Ev"                      => "TT<(ns::TO<int>::TE)1>")             # an enum of a template
+            sp = cs(sym)
+            @test (sym, sp === nothing ? nothing : sp[1]) == (sym, want)
+        end
+        sp = _IC._constructor_spelling
+        # The parameters are as before, a cast among them included.
+        @test sp("eta::Paint<(eta::Color)1>::Paint(int)") == ("eta::Paint<(eta::Color)1>", ["int"])
+        @test sp("W<S<(short)-2>, (ns::E)1>::W(S<(short)-2> const&)") ==
+              ("W<S<(short)-2>, (ns::E)1>", ["S<(short)-2> const&"])
+        # `template <auto>`: the cast is kept, so `AU<(short)-2>` never becomes `AU<-2>`, another specialization.
+        @test sp("AU<(short)-2>::AU()") == ("AU<(short)-2>", String[])
+        @test sp("AU<(char)65>::AU()") == ("AU<(char)65>", String[])
+        # A cast no unit can write: a type local to a function, in an anonymous
+        # namespace, `decltype(nullptr)`, a floating-point argument's bits, a
+        # function type as an argument.
+        for bad in ("G<loc()::LE, (loc()::LE)1>::G()",
+                    "G<(anonymous namespace)::AE, ((anonymous namespace)::AE)1>::G()",
+                    "N<(decltype(nullptr))0>::N()",
+                    "D20<(double)[3ff0000000000000]>::D20()",
+                    "F<void (int)>::F()",
+                    "X<(e::Kind)1>::Y<(f()::E)2>::Y()")
+            @test (bad, sp(bad)) == (bad, nothing)
+        end
+        @test _IC._local_template_argument("G<loc()::LE, (loc()::LE)1>")
+        @test _IC._local_template_argument("G<(anonymous namespace)::AE, ((anonymous namespace)::AE)1>")
+        @test !_IC._local_template_argument("eta::Paint<(eta::Color)1>")
+        @test !_IC._local_template_argument("G<Priv::PE, (Priv::PE)1>")   # private: the compile says so
+    end
+
+    @testset "the plan forces such a specialization's constructors, and names a local argument's" begin
+        hdr = ["/src/eta/include/eta/eta.hpp"]
+        rd(; kw...) = merge(Dict{String,Any}("kind" => "struct", "byte_size" => 4, "members" => Any[],
+                                             "scope" => "eta", "decl_files" => hdr),
+                            Dict{String,Any}(String(k) => v for (k, v) in kw))
+        crow(sym) = Dict{String,Any}("symbol" => sym, "accessibility" => "public", "deleted" => false, "artificial" => false)
+        sd = Dict{String,Any}("Paint<(eta::Color)1>" => rd(), "Notch<(short)-16382>" => rd(),
+                              "G<loc()::LE, (loc()::LE)1>" => rd())
+        ra = Dict{String,Any}(
+            "Paint<(eta::Color)1>" => Dict{String,Any}("constructors" => [crow("_ZN3eta5PaintILNS_5ColorE1EEC4Ev"),
+                                                                          crow("_ZN3eta5PaintILNS_5ColorE1EEC4Ei")]),
+            "Notch<(short)-16382>" => Dict{String,Any}("constructors" => [crow("_ZN3eta5NotchILsn16382EEC4Ei")]),
+            "G<loc()::LE, (loc()::LE)1>" => Dict{String,Any}("constructors" => [crow("_ZN1GIZ3locvE2LELS0_1EEC4Ev")]))
+        plan = _IC._inline_constructor_plan(sd, ra, Any[], String[])
+        @test [(f["class"], f["type"], f["parameters"]) for f in plan["forced"]] == [
+            ("Notch<(short)-16382>", "eta::Notch<(short)-16382>", ["int"]),
+            ("Paint<(eta::Color)1>", "eta::Paint<(eta::Color)1>", String[]),
+            ("Paint<(eta::Color)1>", "eta::Paint<(eta::Color)1>", ["int"])]
+        @test [(s["class"], s["reason"]) for s in plan["skipped"]] ==
+              [("G<loc()::LE, (loc()::LE)1>", "$(_IC._LOCAL_TEMPLATE_ARGUMENT_SKIP): G<loc()::LE, (loc()::LE)1>::G()")]
+        # The heap rows read the same spelling.
+        heap = _IC._heap_constructor_plan(sd, ra, Any[], String[])
+        @test sort(unique([r["type"] for r in heap["candidates"]])) == ["eta::Notch<(short)-16382>", "eta::Paint<(eta::Color)1>"]
+    end
+
     # Hand-made metadata: library records with declared constructors, a symbol
     # table defining some of them.
     row(sym; acc = "public", deleted = false, artificial = false) =

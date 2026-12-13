@@ -78,7 +78,9 @@ the class as the demangler spells it only when it has no entry there. Keyed
 by that spelling alone, a class in a namespace was never found for a
 parameter. `:class` keeps the spelling; two classes on one key are
 `:ambiguous`. Each entry also says how a by-value parameter's temporary is
-made (`:temp`, with `:ctor` or `:why`: `FunctionGen.value_temporary`), and
+made (`:temp`, with `:ctor` or `:why`: `FunctionGen.value_temporary`; or
+`"caller"` where the wrapper makes it with the build's own functions,
+`_caller_temporary`), and
 `:symbols` lists every constructor and destructor it was chosen from, for the
 JIT's pre-flight (`lifetime_callees`).
 """
@@ -218,6 +220,8 @@ function _collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{Stri
     # thunk generator and GeneratorCpp read one answer.
     record_abi = get(metadata, "record_abi", Dict{String,Any}())
     unemitted = _unemitted_constructors(metadata)
+    own = get(metadata, "ownership", nothing)
+    own_types = own isa AbstractDict ? get(own, "types", nothing) : nothing
     for key in sort!(collect(keys(raii)))
         entry = raii[key]
         # A class whose facts cannot be read is one class without a
@@ -228,11 +232,51 @@ function _collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{Stri
         catch err
             ("none", "", "how to copy it could not be read from the metadata ($(first(sprint(showerror, err), 200)))")
         end
+        # No temporary the thunk can make: where the build's compiler made
+        # the functions that copy, move and end one, the WRAPPER makes it
+        # (`_caller_temporary`).
+        how == "none" && _caller_temporary(entry, key, structs, own_types) && ((how, ctor, why) = ("caller", "", ""))
         entry[:temp] = how
         isempty(ctor) || (entry[:ctor] = ctor)
         isempty(why) || (entry[:why] = why)
     end
     return raii
+end
+
+"""
+    _caller_temporary(entry, key, structs, own_types) -> Bool
+
+Whether the temporary of a by-value parameter of class `key`, which the thunk
+cannot make (`FunctionGen.value_temporary` said `"none"`), is made by the
+wrapper instead: `entry[:temp]` is then `"caller"`. The library defines no
+copy or move constructor a caller may use (an implicit or inline one nothing
+in it called, tinygltf's `URICallbacks`), or no destructor that ends a
+temporary where it stands; but the build's ownership unit compiled the type's
+own copy, move and end (`OwnershipUnit`, the metadata's `ownership.types`).
+The wrapper then makes the temporary with them (`CxxObjects.byvalue`), passes
+its address, and ends it after the call (`settle!`); the thunk passes that
+address as it stands and makes nothing.
+
+Only where the compiler said the type can be copied or moved, at a size and
+alignment the wrapper can hold (the conditions GeneratorCpp's ownership plan
+asks), and never for a key two classes share (`:ambiguous`, several
+`scopes`): the facts are filed under the name, and could be the other's.
+Metadata without `ownership` keeps the refusal.
+"""
+function _caller_temporary(entry::AbstractDict, key::AbstractString, structs, own_types)::Bool
+    (own_types isa AbstractDict && !isempty(own_types)) || return false
+    haskey(entry, :ambiguous) && return false
+    info = get(structs, key, nothing)
+    (info isa AbstractDict && length(get(info, "scopes", ())) > 1) && return false
+    facts = get(own_types, key, nothing)
+    facts isa AbstractDict || return false
+    haskey(facts, "same_as") && return false
+    (get(facts, "copy", false) == true || get(facts, "move", false) == true) || return false
+    size = get(facts, "size", 0)
+    align = get(facts, "align", 0)
+    (size isa Integer && size > 0 && align isa Integer && 0 < align <= 16) || return false
+    return all(s -> get(facts, s, nothing) isa AbstractString && !isempty(facts[s]),
+               ("end_symbol", "copy_symbol", "move_symbol"))
 end
 
 # Which destructor a symbol is: `:d1` the complete-object one, `:d2` the
@@ -348,6 +392,9 @@ function lifetime_callees(metadata, needed_symbols)::Set{String}
             (kind, key) = FunctionGen._table_entry(t, structs)
             life = kind === :layout ? get(class_raii, key, nothing) : nothing
             life === nothing && continue
+            # A temporary the wrapper makes (`_caller_temporary`) names no
+            # constructor or destructor in the thunk.
+            get(life, :temp, "") == "caller" && continue
             union!(out, String.(split(get(life, :symbols, ""), ' '; keepempty = false)))
         end
     end

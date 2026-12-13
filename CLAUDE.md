@@ -854,7 +854,12 @@ the test named when you touch the area.
   (`wrap_library`'s `aot_compile` stage), and `_assert_aot_thunks_present` checks
   the library's exports. Build ran before the set existed and had to guess it, so
   a new AOT package took two build-and-wrap passes. A stage that writes no library
-  (`AOTStageFailed`) gives a JIT wrapper. (`test_thunk_manifest.jl`,
+  (`AOTStageFailed`) gives a JIT wrapper. **A failed stage is the wrap's, not a
+  generation's**: the stage runs in the first generation only, so what it logs
+  is kept beside the name screen's held logs (`_recorded_aot_stage`) and said
+  once after them, with its reason, in `wrap`'s last lines and the JIT
+  wrapper's header (`_report_aot_failure`); held in the generation, it was
+  dropped whenever the screen generated again (yamlcpp). (`test_thunk_manifest.jl`,
   `test_aot_thunks.jl`.)
 - **`-fvisibility=hidden` erases the API of a library that does not annotate its
   exports**, or whose export macro is conditional and inactive. cJSON's `CJSON_PUBLIC`
@@ -1101,8 +1106,12 @@ the test named when you touch the area.
   target-less pointer is `void*`, a target-less `const` is `const void` (clang's
   `const void *`), and the transparent qualifiers (`volatile`, `restrict`,
   `_Atomic`) give `void`. `resolve_type` never answers `unknown` for one; that
-  spelling once reached 1257 parameters in llama.cpp's metadata.
-  (`test_dwarf_attribution.jl`.)
+  spelling once reached 1257 parameters in llama.cpp's metadata. A target-less
+  typedef is `void` too (`enable_if<c, void>::type`, `std::void_t`, an alias
+  template), and a return that resolves to a qualified `void` is a plain
+  `void` return: answered with the typedef's name, 77 of Boost.Multiprecision's
+  `void` functions were refused as returning a record `type` (2026-12-12).
+  (`test_dwarf_attribution.jl`, devtests `test_void_typedef_live.jl`.)
 - **Every defined library record has a `struct_definitions` entry, members or
   not** (2026-11-14, `_memberless_record_entry`): `kind`, `byte_size`,
   `members = []` and its `base_classes`. A derived class adding only methods
@@ -1270,10 +1279,27 @@ the test named when you touch the area.
     all carry one. A new row kind is read through them, never a regex
     ending in `E`. `_constructor_spelling` itself still refuses a tag: the
     thunk generator's copy/move reading asks it.
+  - **A template argument the demangler writes as a cast is spelled as
+    printed** (2026-12-12, `_class_spellable`, `_NTTP_CAST`): an
+    enumerator, a `short`, a `char` demangles as `(ns::E)1`,
+    `(short)-16382`, `(char)65`, and a C-style cast of an integer literal
+    names the same specialization, its type included (`template <auto>`).
+    Both spellers refused every `(` in a class name, so Boost.Multiprecision's
+    `number<…, (expression_template_option)0>` had none of its 360 inline
+    constructors, and its 1,866 members were "cannot be named", constructors
+    among them, where the template rule above is what applies. A `(` anywhere
+    else (a local type, an anonymous namespace, `decltype(nullptr)`, a
+    floating-point argument's bits, a function type) is refused as before;
+    a local or anonymous argument says so (`_LOCAL_TEMPLATE_ARGUMENT_SKIP`),
+    a private one fails its row's compile. A demangled spelling read back
+    and matched against a row's is cut of GNU's `> >` space: `del<T>`'s was
+    not, and no class template's specialization made with `new` had a
+    deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
   `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
-  `test_abi_tagged_inline_methods_live.jl`.)
+  `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
+  the cast spellings in `test_inline_constructors.jl`.)
 - **The forced unit includes headers, and a header can define things**
   (2026-11-21). An implementation header defines functions or variables with
   external linkage and is meant for ONE translation unit: fmt's
@@ -1550,7 +1576,13 @@ the test named when you touch the area.
   opaque regions; C11 anonymous members are injected as fields. One named after a
   parent the provenance gate drops is dropped with it (`drops_type`): that is a
   lambda's closure, declared in the project but named after libc++'s
-  `__func<(lambda at <path>:<line>:<col>)>`.
+  `__func<(lambda at <path>:<line>:<col>)>`. **A C++20 coroutine's frame is
+  dropped there too, with every record declared inside it**
+  (`_compiler_made_record`: the name LLVM writes, `<linkage name>.coro_frame_ty`,
+  AND every member `DW_AT_artificial`; 2026-12-12), and is never a toolchain
+  record a by-value crossing could bring back; a wrap of metadata built before
+  drops them by that spelling (`_drop_coroutine_frames!`).
+  (`test_coroutine_frames.jl`, devtests `test_coroutine_frames_live.jl`.)
 - **A type is keyed by its name, with its scope where one bare name is defined
   differently in two scopes** (2026-12-10, `_scope_shared_names!`). DWARF names a
   type by its bare name. Before any name is read, every record and enum whose bare
@@ -1627,8 +1659,14 @@ the test named when you touch the area.
   trap stub naming the C type (`_unmapped_crossings`), on every ccall-emitting
   path of both generators. An enum defined with no enumerators has an entry
   (`std::byte`), a toolchain one only where the exported surface names it, and
-  such enums skip the member-set dedup. (`test_type_mapping.jl`, devtests
-  `test_type_mapping_live.jl`.)
+  such enums skip the member-set dedup. An enum only DECLARED, and defined by
+  no unit (Abseil's `enum class FormatConversionChar : uint8_t;`), has none: a
+  record member of one is spelled as the integer of the declaration's
+  `DW_AT_byte_size` (its `DW_AT_type` where written, else unsigned) and marked
+  `declared_enum` (`_declared_enum_member!`, 2026-12-12, needs a rebuild), and
+  without a size it stays a refusal saying so. (`test_type_mapping.jl`,
+  `test_by_value_crossing.jl`, devtests `test_type_mapping_live.jl`,
+  `test_declared_enum_members_live.jl`.)
 - **A reference to a pointer is the address of a pointer** (2026-12-12):
   `X*&`, `X* const&` (DWARF: `const X*&`) and `const X* const&` are
   `Ref{Ptr{X}}`, on both call paths. The mapper strips the reference before
@@ -1791,6 +1829,27 @@ the test named when you touch the area.
     `_crossings_differ` still never compares two receivers (a base's
     destructor symbol under a derived class's entry).
     (`test_member_receivers.jl`, devtests `test_member_receivers_live.jl`.)
+  - **A reference to a class others derive from takes their objects at the
+    base's part** (2026-12-12, `_class_ref_name`, `JITManager.ClassRef`). A
+    `T&` or `const T&` (never `T&&`) to a class the module derives others
+    from (`_ancestor_offsets`, through `_base_struct_key`) is `::Any`, or
+    where a set disagrees `_strict_param_spelling` with `derived` (here the
+    classes at a STATIC offset, `_sig_ref_derived`; a receiver's stays
+    `_primary_bases`), in the prediction (`class_ref`) and the loop
+    (`_object_param_spelling`) alike. Both paths check with
+    `pointer_arg(ClassRef{T}, x)`: the thunk's body, and the plain call's
+    conversion (`<p>_c`), which `ccall` passes at `Ref{T}`. It moves the
+    address by `base_offset(T, X)`, which the wrapper writes for the bases
+    its text names (`_base_offset_chunk`); a virtual or ambiguous base is an
+    `ArgumentError` naming `<D>_as_<B>`, an unrelated object a `MethodError`
+    as the old `Ref{T}` signature gave, an untyped `Ptr{Cvoid}` passes (the
+    caller's word, as at `T*`). **Never an unadjusted address at a base not
+    at offset 0.** Not where a sibling takes a pointer to `T` or a derived
+    class there (`_class_ref_overlaps`): both unions would hold `Ref{T}`, an
+    ambiguity where the reference was the method before. `T*` positions are
+    unchanged (any `Ptr` as is). The upcast helpers take what a caller
+    holds through `JITManager.object_address` and return the typed base
+    pointer. (`test_derived_refs.jl`, devtests `test_derived_refs_live.jl`.)
 
   Reaches a package on a re-wrap. (`test_member_static.jl`,
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
@@ -2608,8 +2667,14 @@ the test named when you touch the area.
   spelling stays a second key of the same offset (it worked up to 4.6.1) and
   `STRUCT_MEMBER_C_NAMES` says which, so the error lists the struct's own
   names; with no such member the text is what it was. A byte blob or union is
-  read by `getproperty` at the C spelling and keeps it.
-  (`test_member_offset_names.jl`, devtests `test_member_offset_names_live.jl`.)
+  read by `getproperty` at the C spelling and keeps it. **Every name a blob's
+  accessors, setters or docstrings write goes through `_blob_member_name`**
+  (2026-12-12): the C spelling where it is a plain symbol, else the field
+  namer's (`_vptr$Base` is `_vptr_Base`; `s === :_vptr$Base` was a call of `$`,
+  and every member of concurrencpp's polymorphic blobs was `UndefVarError: $`),
+  and `_assert_wrapper_parses` refuses a `$` outside a string or a quote.
+  (`test_member_offset_names.jl`, `test_blob_member_names.jl`, devtests
+  `test_member_offset_names_live.jl`, `test_vptr_blob_live.jl`.)
 - Build identity: wrappers carry `LIBRARY_SHA` (sha256 of the file — not a build ID,
   which an ELF link carries only when asked) and `BUILD_GENERATOR`, and warn on drift.
   **Links are reproducible**, so the same IR gives the same `LIBRARY_SHA`: every link
@@ -2930,7 +2995,10 @@ the test named when you touch the area.
     it (`checked!`): a spelling is never trusted on its own. A class
     DEFINED in a source file has no line at all (no unit can include it,
     and including the source would give its statics a second copy), so it
-    gets no facts.
+    gets no facts. An instance `[types] templates` made is declared, by the
+    DWARF, in `replibuild_templates.cpp` and no header, so its lines take
+    `[types] template_headers` (`_record_headers`, 2026-12-12: nlohmann's
+    `basic_json` returns were byte copies nothing ended).
   - **The unit is written with the include block its rows were judged
     with** (`judged_with`), never the winners' headers alone: a row can
     compile only because another candidate's header declares what it
@@ -2968,7 +3036,13 @@ the test named when you touch the area.
     call took (a type C++ cannot copy, or `RepliBuild.move(x)`) is ended and
     marked spent, after which every use is an `ArgumentError`. Never lend
     the caller's object to a by-value parameter of a copyable type: the
-    callee may move out of it.
+    callee may move out of it. A library class whose temporary the thunk
+    cannot make (no copy or move constructor symbol a caller may use: an
+    implicit one nothing in an `-O2` library called) is `byvalue`'s too
+    where the facts say it copies or moves (`_caller_temporary`,
+    `class_raii`'s `"caller"`, GeneratorCpp's `:made`): the thunk passes the
+    address it is given, and makes and ends nothing (2026-12-12, tinygltf's
+    `SetURICallbacks`).
   - **One spelling for the signature**: `_by_address_ctype` (`owned_value`,
     `owned_ref`, `owned_class_ref`) in the loop and in
     `_integer_width_overloads`' prediction, and `_sig_owners` at a strict
@@ -3179,7 +3253,20 @@ the test named when you touch the area.
   leaf: the reader takes that leaf, of that type and spanning exactly a
   pointer (a declaration has no byte_size, so the span is the distance to the
   next leaf), as `_M_p`, and refuses any other span. Never decode by hardcoded
-  offsets or sizes. **A `std::string` PARAMETER (`const&` or by value) takes
+  offsets or sizes. **Without constructor homing the string is described two
+  more ways, and both read** (2026-12-12, `-Xclang -fno-use-ctor-homing`; the
+  runtime declares the instantiation `extern`). `std::allocator<char>` can be
+  only declared, so an allocator of a library's own over it (`Arena<char>`)
+  has a base with no definition, and every string's `_Alloc_hider` is one bare
+  name, so that one can be the definition another string's walk reads: a
+  record its members cover whole is not walked into its bases
+  (`_string_layout`). Optimized, the
+  class is only declared: a `basic_string` an exported function or a library
+  record names gets a `declaration_only` entry, and
+  `_describe_declared_strings!` takes the whole entry from a probe unit of the
+  same compiler and flags with `-fstandalone-debug`, linked into nothing
+  (`_string_probe`), and says in one line when it cannot.
+  **A `std::string` PARAMETER (`const&` or by value) takes
   a Julia string** (2026-11-15): the build records on `string_layout` the
   declared constructor that builds from `(const char*, size_type[, const
   allocator&])` (`_string_constructor`, from the record's `C4` declarations,
@@ -3662,8 +3749,17 @@ the test named when you touch the area.
   statement. A `long double` record returned by value is refused on SysV
   (`sysv_trap_reason`: st0), so is a record of 16 bytes or less whose
   member kinds DWARF does not settle; `thunk_crossings` reports both as
-  `abi_trap`, which GeneratorCpp explains apart from a missing layout.
-  (`test_sysv_record_abi.jl`, `test_sysv_live.jl`.)
+  `abi_trap`, which GeneratorCpp explains apart from a missing layout. A
+  `long double` or `__float128` scalar by value is `:opaque` like an untypable
+  record, and `thunk_crossings` keeps it apart as `scalar_trap`, by position
+  (`UNHELD_FLOAT_SCALARS`, `_thunk_trap_msg`): explained as a missing layout,
+  it sent users to `-fstandalone-debug` (`test_unheld_float_traps.jl`).
+  A member's or base's spelling loses only the qualifiers of the type itself
+  (`_sysv_norm`): a `const` inside template arguments is part of the name
+  (`Ptr<const double>`, Eigen's `TransposeImpl<const M, Dense>`), and cut
+  there it named no record and refused the holder (2026-12-12; a re-wrap).
+  (`test_sysv_record_abi.jl`, `test_sysv_live.jl`, devtests
+  `test_const_tmplarg_records_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`
   and `jlcs_abi_oracle_sysv` are test seams: nothing on the JIT or wrap path
@@ -5160,7 +5256,10 @@ DWARF-resolved destructors — **is** built.)
   Narrowed 2026-11-15: once the definition is in the DWARF the build defines
   the class's inline constructors itself, so the flag's whole payoff is the
   definition, and a package that wants such a class built from Julia sets
-  one of the two flags today (Bullet and box2d already do).
+  one of the two flags today (Bullet and box2d already do). Since 2026-12-12
+  a `std::string` crosses as text under the flag as without it (the
+  `std::basic_string<char>` invariant), so what stands in the way is the
+  Hub-wide measurement alone.
 - `[wrap] exclude_symbols` does not reach enums or records (2026-11-16): it
   filters functions and globals. An enum or type a recipe wants out has no
   key (Jolt tried it on `EIterationStatus`: "matched nothing").
