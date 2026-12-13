@@ -26,6 +26,10 @@ depends on (libstdc++ defines `basic_string<char>`'s members when the library
 does not), and on PE, where a handle sees only its own DLL, the C++ runtime
 by name. A destructor that cannot be found keeps the stand-in and says so once:
 a string is never left unended silently.
+
+The same constructor and destructor make a `StdString` (2026-12-12): a
+`std::string` from Julia text that lasts as long as Julia holds it, for a
+function that keeps a reference to the string it is given (`kept_string`).
 """
 module StdStrings
 
@@ -170,14 +174,21 @@ Copy the characters of the string object at `p` into a `String`. The caller
 keeps the object where it is and ends it after this (`take_string!`).
 """
 function read_string(p::Ptr, r::Reader)::String
+    (d, n) = _characters(p, r)
+    return unsafe_string(d, n)
+end
+
+# Where the characters of the string object at `p` are, and how many: read
+# from the object each time, since C++ may have changed it.
+function _characters(p::Ptr, r::Reader)::Tuple{Ptr{UInt8},Int}
     q = Ptr{UInt8}(p)
     if r.kind === :pointer_length
-        return unsafe_string(unsafe_load(Ptr{Ptr{UInt8}}(q + r.ptr)), unsafe_load(Ptr{Csize_t}(q + r.len)))
+        return (unsafe_load(Ptr{Ptr{UInt8}}(q + r.ptr)), Int(unsafe_load(Ptr{Csize_t}(q + r.len))))
     elseif r.kind === :short_long
         if _bits(q, r.flag_bit, 1) == 1
-            return unsafe_string(unsafe_load(Ptr{Ptr{UInt8}}(q + r.ptr)), unsafe_load(Ptr{Csize_t}(q + r.len)))
+            return (unsafe_load(Ptr{Ptr{UInt8}}(q + r.ptr)), Int(unsafe_load(Ptr{Csize_t}(q + r.len))))
         end
-        return unsafe_string(q + r.short_data, Int(_bits(q, r.short_len_bit, r.short_len_bits)))
+        return (q + r.short_data, Int(_bits(q, r.short_len_bit, r.short_len_bits)))
     end
     throw(ArgumentError("StdStrings.read_string: unknown reader kind $(r.kind)"))
 end
@@ -402,6 +413,171 @@ function release!(a::StringArg)
     RELEASES[] += 1
     return nothing
 end
+
+# ── A std::string that lasts (2026-12-12) ────────────────────────────────────
+
+"""
+    StdString <: AbstractString
+
+A `std::basic_string<char, …>` made from Julia text that lasts as long as
+Julia holds it: built by the same constructor a parameter's temporary is
+(`string_arg`), in storage of its own that never moves, and ended once, by its
+destructor, when Julia collects it or at `RepliBuild.release!(s)`.
+
+It is what a caller passes where a function keeps a reference to the string it
+is given (`kept_string`): the function is given this object, never a copy, so
+what it keeps points at characters that live as long as `s`. It passes at
+`const std::string&` and at `std::string&` (the function may change it, and
+`s` reads what it wrote) as the object itself. By value it is copied, as C++
+copies a named string (`by_value`): the function gets a temporary, and `s` is
+left as it was whatever the function does with its parameter. It is an `AbstractString` whose characters are read from the C++ object each
+time: `String(s)` copies them out.
+
+Made by the `std_string` function of a generated module (`lasting`), which
+knows the type's constructor, destructor and layout.
+"""
+mutable struct StdString <: AbstractString
+    const slot::Vector{UInt8}
+    ptr::Ptr{Cvoid}             # the object; C_NULL once ended
+    const dtor::Ptr{Cvoid}
+    const reader::Reader
+end
+
+"Lasting strings ended (by `release!` or the collector), for tests: each is ended once."
+const LASTING_ENDED = Threads.Atomic{Int}(0)
+
+# The finalizer, and `release!`: one check and one C call, never a throw or a
+# task switch.
+function _end_lasting!(s::StdString)
+    p = s.ptr
+    p == C_NULL && return nothing
+    s.ptr = C_NULL
+    ccall(s.dtor, Cvoid, (Ptr{Cvoid},), p)
+    Threads.atomic_add!(LASTING_ENDED, 1)
+    return nothing
+end
+
+function _lasting(a::StringArg, r::Reader)
+    s = StdString(a.slot, a.ptr, a.dtor, r)
+    return finalizer(_end_lasting!, s)
+end
+
+"""
+    lasting(text, bytes, lib, ctor, takes_allocator, dtor, reader) -> StdString
+    lasting(text, bytes, lib, builder::Builder, dtor, reader) -> StdString
+
+A `StdString` holding a copy of `text`, built as `string_arg` builds a
+parameter's temporary (the constructor `ctor` found through `lib`, or the
+function `builder` the build compiled into it) and ended by `dtor`; `reader`
+is how its characters are read. What a generated module's `std_string` calls.
+"""
+lasting(text::AbstractString, bytes::Int, lib::AbstractString, ctor::AbstractString,
+        takes_allocator::Bool, dtor::AbstractString, r::Reader) =
+    _lasting(string_arg(String(text), bytes, lib, ctor, takes_allocator, dtor, "std_string"), r)
+lasting(text::AbstractString, bytes::Int, lib::AbstractString, builder::Builder,
+        dtor::AbstractString, r::Reader) =
+    _lasting(string_arg(String(text), bytes, lib, builder, dtor, "std_string"), r)
+
+@noinline _refuse_ended() = throw(ArgumentError(
+    "this std::string was released with RepliBuild.release!, and is no longer an object"))
+
+"The address of the C++ object `s` holds. Valid while `s` is reachable; keep it so with `GC.@preserve`."
+@inline address(s::StdString) = (p = s.ptr; p == C_NULL && _refuse_ended(); p)
+
+"Whether `s` is still an object: not released."
+isalive(s::StdString) = s.ptr != C_NULL
+
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, s::StdString) = address(s)
+
+@inline _characters(s::StdString) = _characters(address(s), s.reader)
+
+Base.String(s::StdString) = GC.@preserve s ((d, n) = _characters(s); unsafe_string(d, n))
+Base.ncodeunits(s::StdString) = GC.@preserve s _characters(s)[2]
+Base.codeunit(::StdString) = UInt8
+function Base.codeunit(s::StdString, i::Int)
+    GC.@preserve s begin
+        (d, n) = _characters(s)
+        1 <= i <= n || throw(BoundsError(s, i))
+        return unsafe_load(d, i)
+    end
+end
+# UTF-8 as `String` reads it, over the few bytes around `i` that decide it: a
+# character is at most four bytes, and whether `i` starts one depends on at
+# most the three before it.
+function Base.isvalid(s::StdString, i::Int)
+    GC.@preserve s begin
+        (d, n) = _characters(s)
+        1 <= i <= n || return false
+        k = max(1, i - 3)
+        return isvalid(unsafe_string(d + (k - 1), min(n, i + 3) - k + 1), i - k + 1)
+    end
+end
+function Base.iterate(s::StdString, i::Int = 1)
+    GC.@preserve s begin
+        (d, n) = _characters(s)
+        i > n && return nothing
+        (c, j) = iterate(unsafe_string(d + (i - 1), min(4, n - i + 1)))
+        return (c, i + j - 1)
+    end
+end
+Base.show(io::IO, s::StdString) =
+    isalive(s) ? print(io, "StdString(", repr(String(s)), ")") : print(io, "StdString(<released>)")
+
+# A lasting string where a parameter's temporary would be built: the object
+# itself, never a copy and never ended by the call. Only where it is of the
+# position's type: the destructor that ends it is the one the position would
+# end a temporary with.
+string_arg(x::StdString, bytes::Int, lib::AbstractString, ctor::AbstractString, takes_allocator::Bool,
+           dtor::AbstractString, fname::AbstractString) = _held_arg(x, lib, dtor, fname)
+string_arg(x::StdString, bytes::Int, lib::AbstractString, builder::Builder, dtor::AbstractString,
+           fname::AbstractString) = _held_arg(x, lib, dtor, fname)
+function _held_arg(x::StdString, lib::AbstractString, dtor::AbstractString, fname::AbstractString)
+    p = address(x)
+    destructor(lib, dtor) == x.dtor ||
+        throw(ArgumentError("$fname: this std::string is of another string type than the function takes " *
+                            "(another allocator); make one with the `std_string` of the module that wraps " *
+                            "the function."))
+    return StringArg(nothing, p, C_NULL, x)
+end
+
+"""
+    by_value(x)
+
+What a wrapper hands `string_arg` where C++ takes a `std::string` BY VALUE: a
+`StdString` as its text, so the call gets a temporary copy built and ended as
+a Julia string's is, and the caller's string is left as it was whatever the
+callee does with its parameter (moves out of it, changes it). C++ copies a
+named string there too. Anything else is returned as it is, inlined, so the
+argument path of a `String`, a `Ptr` or a `CppString` holds nothing new.
+"""
+@inline by_value(x) = x
+by_value(x::StdString) = String(x)
+
+"""
+    kept_string(x, fname, maker) -> x
+
+What a wrapper does first with an argument where the function keeps a
+reference to the `std::string` it is given: C++ says so by deleting the
+overload that takes a temporary (`f(const std::string&&) = delete`). A Julia
+string would be built into a temporary the wrapper ends when the call
+returns, which is the call C++ refuses, and what the function kept would point
+at freed memory: so it is an `ArgumentError` naming `maker`, the function that
+makes a string that lasts. A `StdString` (what `maker` returns), a pointer to
+an existing object and anything else pass as they always did.
+
+The refusal is out of line, so the argument path holds nothing new for a
+`Ptr` or a `StdString` (`JITManager.cstring_arg`'s docstring).
+"""
+@inline kept_string(x, fname::AbstractString, maker::AbstractString) = x
+@inline kept_string(x::StdString, fname::AbstractString, maker::AbstractString) = x
+@inline kept_string(x::AbstractString, fname::AbstractString, maker::AbstractString) =
+    _refuse_temporary(x, fname, maker)
+
+@noinline _refuse_temporary(x, fname, maker) = throw(ArgumentError(
+    "$fname keeps a reference to the std::string it is given (C++ deletes its overload for a temporary, " *
+    "so that one cannot be passed), and a `$(nameof(typeof(x)))` would become a std::string that ends " *
+    "when the call returns. Make one that lasts, `s = $maker(text)`, keep `s` for as long as the " *
+    "object uses it, and pass `s`."))
 
 # ── A view of characters built from a Julia string (2026-12-05) ──────────────
 

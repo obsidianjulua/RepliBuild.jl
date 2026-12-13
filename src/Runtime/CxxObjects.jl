@@ -466,6 +466,21 @@ function JITManager._pointer_arg(::Type{P}, r::Base.RefValue{<:Owned}) where {P}
     return JITManager.PointerArg(_position_address(eltype(P), r[]), r)
 end
 
+# A lasting `std::string` (`StdStrings.StdString`) is an object: at a pointer
+# or reference position (`std::string&`, which the function may write) it is
+# passed by its address and stays the caller's. It is also text, and where C
+# takes characters (`const char*`, bytes) it is passed as any Julia string is,
+# a copy of its characters.
+function JITManager._pointer_arg(::Type{P}, s::StdStrings.StdString) where {P}
+    (P === Cstring || P === JITManager.CharBuffer || P === Ptr{UInt8} || P === Ptr{Int8}) &&
+        return Base.invoke(JITManager._pointer_arg, Tuple{Type{P}, AbstractString}, P, s)
+    P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, s)
+    return JITManager.PointerArg(StdStrings.address(s), s)
+end
+
+release!(s::StdStrings.StdString) = StdStrings._end_lasting!(s)
+isalive(s::StdStrings.StdString) = StdStrings.isalive(s)
+
 # A plain call's `Ptr{X}` (a `noexcept` method's `this`): the object a smart
 # pointer points at, where `X` is that type or a base it begins with. Any
 # other held object of another type is refused, as it was (no method).

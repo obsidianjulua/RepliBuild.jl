@@ -380,12 +380,14 @@ end
         @test allunique(_SW._method_sig_keys(code))
         # The body: built before the call, its address the argument, ended in a finally.
         c = chunk("str_size_v")
-        @test occursin("_rb_s1 = RepliBuild.StdStrings.string_arg(s, 32, LIBRARY_PATH, \"$c1\", true, \"$d1\", \"str_size_v\")", c)
+        # By value (2026-12-12): a lasting string is copied there (`by_value`).
+        @test occursin("_rb_s1 = RepliBuild.StdStrings.string_arg(RepliBuild.StdStrings.by_value(s), 32, LIBRARY_PATH, \"$c1\", true, \"$d1\", \"str_size_v\")", c)
         @test occursin("(try GC.@preserve _rb_s1 RepliBuild.JITManager.invoke(", c)
         @test occursin("RepliBuild.StdStrings.address(_rb_s1)) finally RepliBuild.StdStrings.release!(_rb_s1) end)", c)
         @test occursin("[Tier 2]", c)                     # noexcept, and still the thunk
         c2 = chunk("two")
-        @test occursin("_rb_s1 = RepliBuild.StdStrings.string_arg(a, ", c2) && occursin("_rb_s2 = RepliBuild.StdStrings.string_arg(b, ", c2)
+        @test occursin("_rb_s1 = RepliBuild.StdStrings.string_arg(a, ", c2) &&
+              occursin("_rb_s2 = RepliBuild.StdStrings.string_arg(RepliBuild.StdStrings.by_value(b), ", c2)
         @test occursin("GC.@preserve _rb_s1 _rb_s2 ", c2)
         @test occursin("finally RepliBuild.StdStrings.release!(_rb_s1); RepliBuild.StdStrings.release!(_rb_s2) end)", c2)
         # Old metadata: today's spelling, the reason beside the call.
@@ -405,7 +407,7 @@ end
                                                              "StrParams", _SW.create_type_registry(cfg), true);
                  res isa Tuple ? String(first(res)) : String(res))
         @test occursin("function kind_of(s::$(_SW._STD_STRING_PARAM))", codeb)
-        @test occursin("_rb_s1 = RepliBuild.StdStrings.string_arg(s, 32, LIBRARY_PATH, " *
+        @test occursin("_rb_s1 = RepliBuild.StdStrings.string_arg(RepliBuild.StdStrings.by_value(s), 32, LIBRARY_PATH, " *
                        "RepliBuild.StdStrings.Builder(\"replibuild_own_string_1\"), \"$d1\", \"str_size_v\")", codeb)
         @test !occursin(c1, codeb)
         # ...and without one, the reason beside the call, the old spelling.
