@@ -3602,7 +3602,11 @@ the test named when you touch the area.
   statement. A `long double` record returned by value is refused on SysV
   (`sysv_trap_reason`: st0), so is a record of 16 bytes or less whose
   member kinds DWARF does not settle; `thunk_crossings` reports both as
-  `abi_trap`, which GeneratorCpp explains apart from a missing layout.
+  `abi_trap`, which GeneratorCpp explains apart from a missing layout. A
+  `long double` or `__float128` scalar by value is `:opaque` like an untypable
+  record, and `thunk_crossings` keeps it apart as `scalar_trap`, by position
+  (`UNHELD_FLOAT_SCALARS`, `_thunk_trap_msg`): explained as a missing layout,
+  it sent users to `-fstandalone-debug` (`test_unheld_float_traps.jl`).
   (`test_sysv_record_abi.jl`, `test_sysv_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`

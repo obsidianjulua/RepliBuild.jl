@@ -224,6 +224,11 @@ M.mx_half(3.0)    # long double mx_half(long double x);
 # and returns `long double`. …
 ```
 
+The message names each place the function has one (the parameter, or the
+return). A C++ function that takes or returns `__float128` is refused the same
+way. Building the library with other flags does not change this: `long double`
+is a type, not a missing declaration.
+
 A pointer to a `long double` is not affected: it is a `Ptr{Cvoid}`.
 
 To call the function anyway, give it a version that takes and returns
