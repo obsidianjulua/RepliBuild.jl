@@ -393,14 +393,11 @@ has the unit as its only `decl_files` entry, so it had no header, its line did
 not compile ("use of undeclared identifier"), and every function returning it
 by value gave back a copy of its bytes that nothing ended (nlohmann's
 `basic_json`). The recipe names the template's headers for exactly these
-types, and the templates unit is written under them.
+types, and the templates unit is written under them. The rule is
+`Compiler._record_unit_headers`, which the forced unit's plans ask too.
 """
-function _record_headers(decl_files, template_headers)::Vector{String}
-    hs = Compiler._inline_ctor_headers_of(decl_files)
-    (isempty(template_headers) ||
-     !any(f -> Compiler._is_template_instantiation_tu(String(f)), decl_files)) && return hs
-    return unique(vcat(String[String(h) for h in template_headers], hs))
-end
+_record_headers(decl_files, template_headers)::Vector{String} =
+    Compiler._record_unit_headers(decl_files, template_headers)
 
 "The bytes DWARF gives the record filed under `key`, or `nothing`: what the compiler's `sizeof` is checked against."
 function _dwarf_bytes(key::AbstractString, c_type::AbstractString, structs, record_abi)

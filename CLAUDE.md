@@ -1493,7 +1493,13 @@ the test named when you touch the area.
   under libstdc++); a reader of the unit's names allows for them
   (2026-12-11: read without, every such entry was refused as a virtual
   member). A new link site unions
-  them the same way. Everything wrong with an entry is a BUILD ERROR naming
+  them the same way, and the templates unit's too (2026-12-13,
+  `record_template_instance_symbols!`): its `weak_odr hidden` definitions,
+  read off its IR (an explicit instantiation; what it instantiates on the
+  way is `linkonce_odr` and stays local), less `replibuild_force::` and the
+  standard library's, which are `_stl_exportable_ir`'s; under hidden
+  visibility no listed specialization's member reached the dynamic table.
+  Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
   An entry's symbols are API in ANY namespace (2026-12-12): every
@@ -2974,7 +2980,10 @@ the test named when you touch the area.
     gets no facts. An instance `[types] templates` made is declared, by the
     DWARF, in `replibuild_templates.cpp` and no header, so its lines take
     `[types] template_headers` (`_record_headers`, 2026-12-12: nlohmann's
-    `basic_json` returns were byte copies nothing ended).
+    `basic_json` returns were byte copies nothing ended). The rule is
+    `Compiler._record_unit_headers`, which the forced unit's five plans ask
+    too (2026-12-13): every generated unit that names a record by its
+    headers asks it, never `_inline_ctor_headers_of` alone.
   - **The unit is written with the include block its rows were judged
     with** (`judged_with`), never the winners' headers alone: a row can
     compile only because another candidate's header declares what it
