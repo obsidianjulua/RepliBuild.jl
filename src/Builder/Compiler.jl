@@ -3579,17 +3579,21 @@ pointer to a virtual one is a vtable offset and names nothing.
 
 The constant's own name carries the ABI tags of its type after the row
 number: a function whose type names `std::string` is held in
-`_ZL21replibuild_instance_0B5cxx11` under libstdc++. Read without the tag,
-such a row had no symbols and was refused as a virtual member.
+`_ZL21replibuild_instance_0B5cxx11` under libstdc++ (`_forced_row_constant`).
+Read without the tag, such a row had no symbols and was refused as a virtual
+member.
 """
 function _instance_symbols(ir_path::AbstractString)::Dict{Int,Vector{String}}
     out = Dict{Int,Vector{String}}()
     sym = r"@((?:[\w\.\$]|\\[0-9a-fA-F]{2})+|\"[^\"]*\")"
     for line in eachline(ir_path)
-        m = match(r"^@_ZL\d+replibuild_instance_(\d+)(?:B\d+\w+)* = [^=]*?(?:constant|global) (.*)$", line)
+        startswith(line, "@_ZL") || continue
+        m = match(r"^@([\w\.\$]+) = [^=]*?(?:constant|global) (.*)$", line)
         m === nothing && continue
+        k = _forced_row_constant(m.captures[1], "replibuild_instance_")
+        k === nothing && continue
         names = String[String(strip(x.captures[1], '"')) for x in eachmatch(sym, m.captures[2])]
-        out[parse(Int, m.captures[1])] = unique!(names)
+        out[k] = unique!(names)
     end
     return out
 end
@@ -4198,6 +4202,95 @@ function _after_abi_tags(sym::AbstractString, i::Int)::Int
     return i
 end
 
+# =============================================================================
+# ABI TAGS, READ ONE WAY
+# -----------------------------------------------------------------------------
+# A tag (`[[gnu::abi_tag("x")]]`, or one a function inherits from its return
+# type: on libstdc++ `std::string` is `std::__cxx11::basic_string`, tagged
+# `cxx11`, so `const std::string& text() const` is `text[abi:cxx11]() const`,
+# `_ZNK2tg5Label4textB5cxx11Ev`) is part of a name's mangling and of its
+# demangling, never of what a source file writes. Everything the generated
+# units spell from a demangled name, and everything read back from their IR
+# by a mangled name, goes through these helpers: `_without_abi_tags` for the
+# spelling, `_source_name_at` (over `_after_abi_tags`) for a mangled name the
+# unit made. The forced unit's member rows, the default-argument, virtual-call
+# and heap rows, and `[types] instantiate`'s constants all read the tag here.
+# =============================================================================
+
+"A demangled name without its ABI tags (`name[abi:cxx11]`): source spells the member `name`, and the tag is part of its mangled name only."
+_without_abi_tags(dm::AbstractString) = replace(String(dm), r"\[abi:[^\]]*\]" => "")
+
+"""
+    _source_name_at(sym, i) -> Union{Nothing,Tuple{String,Int}}
+
+The `<source-name>` of the mangled name `sym` that starts at `i` (a length and
+that many characters: `4text`), and the index just past it and the ABI tags
+that follow it (`_after_abi_tags`): `("text", k)` for `4textB5cxx11Ev` at the
+`4`, `k` at the `E`. `nothing` when no source name starts there.
+"""
+function _source_name_at(sym::AbstractString, i::Int)
+    s = String(sym)
+    n = ncodeunits(s)
+    j = i
+    len = 0
+    while j <= n && UInt8('0') <= codeunit(s, j) <= UInt8('9')
+        len = 10len + Int(codeunit(s, j) - UInt8('0'))
+        j += 1
+    end
+    (j == i || len == 0 || j + len - 1 > n) && return nothing
+    return (s[j:j+len-1], _after_abi_tags(s, j + len))
+end
+
+"""
+    _forced_row_function(sym) -> Union{Nothing,Tuple{String,Char,Int}}
+
+The namespace, kind and row of a function a generated unit writes in a
+namespace of its own, one function per row (`replibuild_default::d<id>`,
+`s<id>`, `replibuild_virtual::v<id>`, `replibuild_new::n<id>`,
+`replibuild_check::c<id>`): `("replibuild_default", 's', 3)` for
+`_ZN18replibuild_default2s3B5cxx11Ed`. A function returning a type with an
+ABI tag its parameters do not carry has the tag after its name (`s3B5cxx11E`:
+a static member's short call returning `std::string`), and an internal one an
+`L` before it (`replibuild_check::c<id>`). `nothing` for any other name.
+"""
+function _forced_row_function(sym::AbstractString)
+    s = String(sym)
+    startswith(s, "_ZN") || return nothing
+    a = _source_name_at(s, 4)
+    a === nothing && return nothing
+    (ns, k) = a
+    startswith(ns, "replibuild_") || return nothing
+    (k <= ncodeunits(s) && codeunit(s, k) == UInt8('L')) && (k += 1)
+    b = _source_name_at(s, k)
+    b === nothing && return nothing
+    (fn, k) = b
+    (k <= ncodeunits(s) && codeunit(s, k) == UInt8('E')) || return nothing
+    m = match(r"^([a-z])(\d+)$", fn)
+    m === nothing && return nothing
+    return (ns, only(m.captures[1]), parse(Int, m.captures[2]))
+end
+
+"""
+    _forced_row_constant(name, stem) -> Union{Nothing,Int}
+
+The row of a `static` constant a generated unit holds a row's address in
+(`RB_INSTANCE replibuild_instance_<k>`), from its mangled name: `_ZL`, the
+source name `<stem><k>`, and the ABI tags of the constant's type, which hold
+a function whose type names `std::string` (`_ZL21replibuild_instance_0B5cxx11`
+under libstdc++). `nothing` for any other name.
+"""
+function _forced_row_constant(name::AbstractString, stem::AbstractString)
+    s = String(name)
+    startswith(s, "_ZL") || return nothing
+    a = _source_name_at(s, 4)
+    a === nothing && return nothing
+    (id, k) = a
+    (k == ncodeunits(s) + 1 && startswith(id, stem)) || return nothing
+    rest = id[ncodeunits(stem)+1:end]
+    occursin(r"^\d+$", rest) || return nothing
+    return parse(Int, rest)
+end
+
 """
     _structor_marker(sym, markers; follow = ('E',)) -> Union{Nothing,UnitRange{Int}}
 
@@ -4274,7 +4367,9 @@ The qualified class and the parameter spellings of a demangled constructor,
 `("ic::Plain", ["int", "int"])` for `ic::Plain::Plain(int, int)`, or `nothing`
 when the unit could not name it in C++: an anonymous namespace, a lambda or a
 local class (an enclosing `(`), an ABI tag (`[abi:cxx11]`), a variadic list,
-or a name with no class part at all.
+or a name with no class part at all. The forced unit's plans ask it of the
+name without its tags (`_without_abi_tags`): a tag is no part of the C++
+spelling.
 """
 function _constructor_spelling(demangled::AbstractString)
     s = String(demangled)
@@ -4383,7 +4478,7 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
                         continue
                     end
                 end
-                spelled = _constructor_spelling(dm)
+                spelled = _constructor_spelling(_without_abi_tags(dm))
                 if spelled === nothing
                     skip(name, sym, "cannot be spelled in C++: $dm")
                     continue
@@ -4411,17 +4506,21 @@ class's own or starts with `~`.
 `nothing` when the unit cannot take its address by that spelling: a member
 function template or anything else whose demangling opens with a return type
 (a depth-0 space before the name), a `volatile` or ref-qualified member, a
-variadic list, an anonymous namespace, a lambda or local class, an ABI tag,
-or a name with no class part.
+variadic list, an anonymous namespace, a lambda or local class, or a name with
+no class part.
+
+An ABI tag is no part of the spelling (`_without_abi_tags`): on libstdc++ a
+member returning `std::string` demangles as `C::text[abi:cxx11]() const`, and
+`&C::text` names it; clang puts the tag back into the symbol it emits.
 """
 function _method_spelling(demangled::AbstractString)
-    s = String(strip(demangled))
+    s = String(strip(_without_abi_tags(demangled)))
     isconst = false
     if endswith(s, " const")
         isconst = true
         s = String(strip(s[1:end-6]))
     end
-    endswith(s, ")") || return nothing              # volatile, `&`, `&&`, `[abi:…]`
+    endswith(s, ")") || return nothing              # volatile, `&`, `&&`
     # The opening paren of the last group.
     depth = 0
     open = 0
@@ -4444,7 +4543,7 @@ function _method_spelling(demangled::AbstractString)
     inner = strip(s[nextind(s, open):prevind(s, lastindex(s))])
     params = isempty(inner) ? String[] : _split_depth0_commas(inner)
     unspellable(t) = occursin("(anonymous namespace)", t) || occursin("lambda", t) ||
-                     occursin("[abi:", t) || occursin("...", t) || occursin("{", t) ||
+                     occursin("...", t) || occursin("{", t) ||
                      occursin("unnamed", t) || isempty(t)
     any(unspellable, params) && return nothing
     # Depth-0 positions of `::` and of spaces in the prefix (`<>` and `()` nest).
@@ -4477,7 +4576,7 @@ function _method_spelling(demangled::AbstractString)
         occursin('<', name) && return nothing       # a member function template
     end
     (isempty(type) || isempty(name)) && return nothing
-    (unspellable(type) || occursin('(', type) || occursin("[abi:", name)) && return nothing
+    (unspellable(type) || occursin('(', type)) && return nothing
     isempty(depth0(type, (str, j) -> str[j] == ' ')) || return nothing   # a return type
     last_part = let c = depth0(type, (str, j) -> str[j] == ':' && j < lastindex(str) && str[nextind(str, j)] == ':')
         isempty(c) ? type : type[last(c)+2:end]
@@ -4516,6 +4615,38 @@ unit's IR. Sorted by class, then symbol.
 # `btAlignedObjectArray<T>` and `btAlignedAllocator<T, 16>` over 216
 # specializations, against 2,009 members of its classes.
 const _TEMPLATE_MEMBER_SKIP = "a member of a class template's specialization (list the specialization in [types] templates to instantiate its members)"
+
+"""
+    _short_call_demangled(dm, sp, k) -> String
+
+The demangled name a function calling the member `dm` (spelled `sp` by
+`_method_spelling`) with its first `k` arguments takes as its identity:
+`Class::f(prefix)`, `const` kept. A member whose name carries ABI tags keeps
+them (`tg::Label::pad[abi:cxx11](int) const`), so the short call is named as
+the member is (`tg_Label_pad_abi_cxx11`); every other is built from the
+spelling, as it always was.
+"""
+function _short_call_demangled(dm::AbstractString, sp, k::Integer)::String
+    if !occursin("[abi:", dm)
+        return "$(sp.type)::$(sp.name)($(join(sp.parameters[1:k], ", ")))" * (sp.isconst ? " const" : "")
+    end
+    s = String(strip(dm))
+    endswith(s, " const") && (s = String(strip(s[1:end-6])))
+    # The opening paren of the last group: tags hold no parentheses.
+    depth = 0
+    open = 0
+    for i in reverse(collect(eachindex(s)))
+        c = s[i]
+        c == ')' && (depth += 1)
+        if c == '('
+            depth -= 1
+            depth == 0 && (open = i; break)
+        end
+    end
+    inner = strip(s[nextind(s, open):prevind(s, lastindex(s))])
+    params = isempty(inner) ? String[] : _split_depth0_commas(inner)
+    return s[1:prevind(s, open)] * "(" * join(params[1:k], ", ") * ")" * (sp.isconst ? " const" : "")
+end
 
 function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
                              exclude_patterns::Vector{String}; demangle = _demangle)
@@ -4914,6 +5045,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
         # Every member's spelling first: a prefix that IS a sibling's whole
         # parameter list is that sibling's call.
         spelled = Tuple{String,Any,Any}[]
+        demangled_of = Dict{String,String}()
         for m in methods
             m isa AbstractDict || continue
             sym = String(get(m, "symbol", ""))
@@ -4923,6 +5055,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
             sp = _method_spelling(dm)
             sp === nothing && continue
             push!(spelled, (sym, m, sp))
+            demangled_of[sym] = String(dm)
         end
         full = Set{Any}((sp.type, sp.name, sp.isconst, sp.parameters) for (_, _, sp) in spelled)
         seen = Set{Any}()
@@ -4954,7 +5087,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
                     "const" => sp.isconst, "parameters" => prefix, "full" => sp.parameters,
                     "omitted" => length(sp.parameters) - k,
                     "headers" => headers, "defined" => is_defined,
-                    "demangled" => "$(sp.type)::$(sp.name)($(join(prefix, ", ")))" * (sp.isconst ? " const" : ""))
+                    "demangled" => _short_call_demangled(demangled_of[sym], sp, k))
                 push!(rows, row)
                 # ...and the same call of a static member, with no object: of
                 # the two rows exactly one compiles (`plainfn`, `nonstatic`).
@@ -4994,10 +5127,6 @@ end
 
 "The mangled-name prefix of virtual-call function `id`: `_ZN18replibuild_virtual2v7E`."
 _virtual_shim_prefix(id::Integer) = (n = "v" * string(id); "_ZN18replibuild_virtual$(length(n))$(n)E")
-
-# A demangled name without its ABI tags (`name[abi:cxx11]`): source spells
-# the member `name`, and the tag is part of its mangled name only.
-_without_abi_tags(dm::AbstractString) = replace(String(dm), r"\[abi:[^\]]*\]" => "")
 
 """
     _virtual_dispatch_plan(struct_defs, record_abi, functions, exclude_patterns;
@@ -5054,7 +5183,7 @@ function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractD
             get(f, "is_vararg", false) == true && continue
             dm = demangle(sym)
             dm === nothing && continue
-            sp = _method_spelling(_without_abi_tags(dm))
+            sp = _method_spelling(dm)
             (sp === nothing || sp.structor || occursin('<', sp.type)) && continue
             if !isempty(exclude_patterns)
                 kept = _without_excluded_symbols(Set{String}([sym]),
@@ -5118,7 +5247,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
             (isempty(sym) || occursin(r"C4I", sym)) && continue
             dm = demangle(sym)
             dm === nothing && continue
-            sp = _constructor_spelling(dm)
+            sp = _constructor_spelling(_without_abi_tags(dm))
             sp === nothing && continue
             push!(spelled, (sym, c, (String(sp[1]), String[String(p) for p in sp[2]])))
         end
@@ -5278,11 +5407,14 @@ and row id: `'d'` and `'s'` the default-argument functions
 function _row_bodies(defined::AbstractDict)::Dict{Tuple{Char,Int},Vector{String}}
     out = Dict{Tuple{Char,Int},Vector{String}}()
     for (n, refs) in defined
-        m = match(r"^_ZN18replibuild_default\d+([ds])(\d+)E", n)
-        m === nothing && (m = match(r"^_ZN14replibuild_new\d+(n)(\d+)E", n))
-        m === nothing && (m = match(r"^_ZN16replibuild_checkL?\d+(c)(\d+)E", n))
-        m === nothing && continue
-        out[(only(m.captures[1]), parse(Int, m.captures[2]))] = String[String(r) for r in refs]
+        # ABI tags read by `_forced_row_function`: `s3B5cxx11E`, a static
+        # member's short call returning `std::string`.
+        r = _forced_row_function(n)
+        r === nothing && continue
+        (ns, kind, id) = r
+        ((ns == "replibuild_default" && kind in ('d', 's')) || (ns == "replibuild_new" && kind == 'n') ||
+         (ns == "replibuild_check" && kind == 'c')) || continue
+        out[(kind, id)] = String[String(x) for x in refs]
     end
     return out
 end
@@ -6407,9 +6539,12 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         for d in defined
             # A function returning a type with an ABI tag carries the tag
             # after its name (`v0B5cxx11E`: a virtual member returning
-            # `std::string`).
-            m = match(r"^_ZN18replibuild_(?:default\d+[ds]|virtual\d+v)(\d+)[BE]", d)
-            m === nothing || (shim_of[String(m.captures[1])] = d)
+            # `std::string`), read by `_forced_row_function`.
+            r = _forced_row_function(d)
+            r === nothing && continue
+            (ns, kind, id) = r
+            ((ns == "replibuild_default" && kind in ('d', 's')) || (ns == "replibuild_virtual" && kind == 'v')) &&
+                (shim_of[string(id)] = d)
         end
         bodies = graph === nothing ? Dict{Tuple{Char,Int},Vector{String}}() : _row_bodies(graph[1])
         # What the unit defines whatever the probe's twins call: a member
@@ -6450,13 +6585,15 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         shim_of = Dict{String,String}()
         del_of = Dict{String,String}()
         for d in defined
-            m = match(r"^_ZN14replibuild_new\d+n(\d+)E", d)
-            if m !== nothing
-                shim_of[String(m.captures[1])] = d
+            r = _forced_row_function(d)       # `n<id>`, tagged where the class is
+            if r !== nothing && r[1] == "replibuild_new" && r[2] == 'n'
+                shim_of[string(r[3])] = d
             elseif startswith(d, "_ZN16replibuild_force3delI")
                 dm = _demangle(d)
                 mm = dm === nothing ? nothing : match(r"^void replibuild_force::del<(.*)>\(", dm)
-                mm === nothing || (del_of[String(mm.captures[1])] = d)
+                # The row spells the type without its ABI tags (`at::Tagged`),
+                # the demangler with them (`at::Tagged[abi:t1]`).
+                mm === nothing || (del_of[_without_abi_tags(mm.captures[1])] = d)
             end
         end
         # A shorter call is kept only when it is this constructor's

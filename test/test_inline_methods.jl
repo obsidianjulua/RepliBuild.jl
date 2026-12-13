@@ -78,14 +78,14 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test sp("ic::Plain::~Plain()").structor
         @test sp("Arr<int>::Arr(int)").structor
         @test !sp("ic::Plain::plain(int)").structor
-        # What the unit cannot name.
+        # What the unit cannot name. (An ABI tag it can: the tag is no part
+        # of the spelling, test_abi_tagged_inline_methods.jl.)
         for bad in ("int im::Body::as<int>() const",              # a member template: a return type
                     "bool ns::C::operator==<int>(int const&) const",
                     "C::f() volatile", "C::f() &", "C::f() &&", "C::f() const &",
                     "C::log(char const*, ...)",
                     "(anonymous namespace)::C::f(int)",
                     "f(int)::Local::g()",
-                    "C::f[abi:cxx11](int)",
                     "free_function(int)", "")
             @test (bad, sp(bad)) == (bad, nothing)
         end

@@ -1232,9 +1232,27 @@ the test named when you touch the area.
     `nonstatic`/`plainfn` deduce the same way and are not changed.
   - A skipped row's reason says what is true (`_method_skip_reason`): never
     a helper's name the reader cannot know.
+  - **An ABI tag is part of a symbol, never of a spelling** (2026-12-12).
+    On libstdc++ every function returning `std::string` whose parameters do
+    not name one is tagged (`text[abi:cxx11]() const`,
+    `_ZNK2tg5Label4textB5cxx11Ev`), and an explicit `abi_tag` tags a member
+    or a class. The plans spell members and constructors without the tags
+    (`_method_spelling`, `_without_abi_tags`) and clang puts them back into
+    the symbol a row is keyed by; refused, every inline getter returning a
+    string was skipped (yaml-cpp's `Node::Scalar()`, 73 members of POCO). A
+    short call keeps the member's tagged name (`_short_call_demangled`), so
+    it is bound under the member's Julia name. Every function or constant a
+    generated unit names by row and the build reads back from IR is read
+    with the tags after its name (`_forced_row_function`,
+    `_forced_row_constant`, over `_source_name_at`): a static member's
+    short call, a heap row of a tagged class and an `instantiate` constant
+    all carry one. A new row kind is read through them, never a regex
+    ending in `E`. `_constructor_spelling` itself still refuses a tag: the
+    thunk generator's copy/move reading asks it.
 
-  (`test_inline_methods.jl`, devtests `test_inline_methods_live.jl`,
-  `test_overload_template_live.jl`.)
+  (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
+  `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
+  `test_abi_tagged_inline_methods_live.jl`.)
 - **The forced unit includes headers, and a header can define things**
   (2026-11-21). An implementation header defines functions or variables with
   external linkage and is meant for ONE translation unit: fmt's

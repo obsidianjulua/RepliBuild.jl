@@ -120,6 +120,7 @@ const TESTS = TestFile[
     T("test_inline_constructors.jl", :unit, [:build, :dwarf, :cpp]),
     T("test_nested_type_aliases.jl", :unit, [:cpp]),
     T("test_inline_methods.jl", :unit, [:build, :dwarf, :cpp]),
+    T("test_abi_tagged_inline_methods.jl", :unit, [:build, :cpp]),
     T("test_forced_unit_definitions.jl", :unit, [:build, :cpp]),
     T("test_default_args.jl", :unit, [:build, :cpp]),
     T("test_default_arg_overloads.jl", :unit, [:build, :cpp]),
@@ -343,6 +344,7 @@ const TESTS = TestFile[
     # Thread-local globals, read from a second thread.
     T("test_tls_globals_live.jl", :dev, [:build, :dwarf, :c, :cpp], locks = ["tls_global_test"]),
     T("test_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_method_test"]),
+    T("test_abi_tagged_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["abi_tag_inline_test"]),
     # A header that defines functions (fmt's format-inl.h, clipper2's clipper.export.h) and the forced unit.
     T("test_defining_headers_live.jl", :dev, [:build, :cpp], locks = ["defining_header_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp], locks = ["fragment_header_test"]),
