@@ -1413,9 +1413,7 @@ the test named when you touch the area.
     or the build's `replibuild_force::del<X>` for a class with no virtual
     destructor, `heap_constructors.deleters`); a class whose library has a
     deleter function of its own gets none, since that frees what the
-    library allocated its way. The `del<X>` row is matched to its class with the
-    demangler's space before a closing `>` cut (`del<th::Box<double> >`):
-    kept, no class template's instance had a `Managed` type (2026-12-13).
+    library allocated its way.
   - **The export list leaves the `_rb_` names out when it is first copied**
     (`generate_introspective_module_cpp`): the enum exports go in at a
     position taken then, and only appends follow. Filtered after it, ROOT's
