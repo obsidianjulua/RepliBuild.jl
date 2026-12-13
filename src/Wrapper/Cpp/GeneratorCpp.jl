@@ -672,11 +672,19 @@ what callers pass today through `::Any`.
     overload, `Union{E, Integer}` would take the integers meant for it;
   * anything else: `t` as the loop already spells it.
 
+`derived(T)` names the emitted classes that begin with `T` (a chain of
+non-virtual bases at offset 0, `_primary_bases`), whose objects are a `T`
+at the same address; each adds its own `Ptr`, `Ref`, `AbstractVector` and
+owning types. Only a member's receiver is spelled with it
+(`_receiver_collision_groups`): the object of a derived class reaches its
+base's member there as it reaches it at `::Any`. A parameter is spelled
+without it, as it always was.
+
 The overload prediction (`_integer_width_overloads`) and the function loop
 both spell a strict position through this, so they agree by construction.
 """
 function _strict_param_spelling(t::AbstractString; bound = _ -> true, owners = _ -> String[],
-                                is_enum = _ -> false)::String
+                                is_enum = _ -> false, derived = _ -> String[])::String
     t = String(t)
     t in _INTEGER_CTYPES && return t
     t == "Ptr{Cvoid}" && return "Any"
@@ -687,6 +695,11 @@ function _strict_param_spelling(t::AbstractString; bound = _ -> true, owners = _
         (bound(inner) || is_enum(inner)) || return "Any"
         parts = ["Ptr{$inner}", "Ref{$inner}", "AbstractVector{$inner}"]
         append!(parts, owners(inner))
+        for d in derived(inner)
+            bound(d) || continue
+            append!(parts, ["Ptr{$d}", "Ref{$d}", "AbstractVector{$d}"])
+            append!(parts, owners(d))
+        end
         return "Union{" * join(unique(parts), ", ") * "}"
     end
     is_enum(t) && return t
@@ -721,6 +734,49 @@ function _overload_receiver(func, struct_types; name::Bool = true)
                (_cpp_this_param(class_name, func_name, struct_types) !== nothing || hop === true)
     return (jname, listed, injected)
 end
+
+"""
+    _injected_receiver(func, struct_types) -> Union{Dict,Nothing}
+
+The `this` parameter the function loop puts in front of a member whose
+metadata lists none (`_overload_receiver`'s `injected`): the class's typed
+pointer where `_cpp_this_param` knows the class, else, when the definition
+says there is a receiver, an untyped one (`Ptr{Cvoid}`, the same width).
+`nothing` where the loop injects nothing. The loop and the overload
+prediction both take it from here.
+"""
+function _injected_receiver(func, struct_types; params = get(func, "parameters", Any[]))
+    class_name = String(get(func, "class", ""))
+    func_name = String(get(func, "name", ""))
+    hop = get(func, "has_object_pointer", nothing)
+    (get(func, "is_method", false) == true && !isempty(class_name) && hop !== false) || return nothing
+    (!isempty(params) && get(params[1], "name", "") == "this") && return nothing
+    this_param = _cpp_this_param(class_name, func_name, struct_types)
+    if this_param === nothing && hop === true
+        # The definition DIE says there is a receiver, and the class has no
+        # emitted Julia type. `Ptr{Cvoid}` is the same width; leaving it off
+        # would disagree with the thunk.
+        this_param = Dict{String,Any}(
+            "name" => "this",
+            "c_type" => String(class_name) * "*",
+            "julia_type" => "Ptr{Cvoid}",
+            "position" => 0,
+            "is_synthesized" => true,
+        )
+    end
+    return this_param
+end
+
+"""
+    _receiver_class(func) -> String
+
+The class a member function's receiver is an object of, as
+`_crossing_identities` reads it: the demangler's `class`, with `const`,
+`volatile` and spaces cut. Two members of one name are members of
+different classes when these differ.
+"""
+_receiver_class(func) =
+    replace(replace(String(get(func, "class", "")), r"\b(?:const|volatile)\b" => ""), r"\s+" => "")
 
 """
     _receiver_overload_positions(functions, struct_types) -> Dict{String,Set{Int}}
@@ -881,7 +937,10 @@ C++ types (`_crossing_identities`): a position where they are not the same
 type, neither is a `void*`, and they are not both receivers. Two receivers
 are never compared: a member's entries can name a base and a derived class
 (tinyxml2's two `~XMLComment` entries), and the receiver is the object either
-way. A receiver beside a parameter is: the object, or what the static
+way. Members of different classes under one name are told apart before this,
+by their receivers' types (`_receiver_collision_groups`), and those the types
+cannot tell apart are refused by symbol (`_dedup_method_chunks`' `refuse`).
+A receiver beside a parameter is compared: the object, or what the static
 function takes.
 """
 function _crossings_differ(a, b)::Bool
@@ -982,6 +1041,46 @@ function _report_inline_constructors(plan; what::String = "constructor")
 end
 
 """
+    _receiver_collision_groups(groups, recv_of, spell) -> Vector{Tuple{Vector{String},Vector{String}}}
+
+The overload prediction's sets of member functions of DIFFERENT classes that
+share one Julia name and relaxed signature (`groups`, keyed as
+`_integer_width_overloads` keys them): `(members, untold)` per set, each a
+sorted list of mangled symbols. `recv_of[symbol]` is `(class, position,
+receiver type)` for every function with a receiver, and `spell` spells a
+receiver type strictly (`_strict_param_spelling` with the classes deriving
+from it).
+
+Every receiver of `members` is strict: each member takes its own class's
+object, and the members are as many methods. A receiver is `::Any`
+otherwise, and two members' receivers are one position to Julia: one was
+kept and ran on the other class's objects (a `[wrap.rename]` of `A::get`
+and `B::get` to one name gave `get_value(A(1)) == 101`, `B::get`'s answer).
+Only members of different classes: entries of one class (its destructor
+variants, a base's symbol for a derived class's destructor) keep `::Any`.
+
+`untold` is the members whose receiver the strict spelling cannot tell from
+another's: `Any` (a class the module emits no type for, or a receiver the
+loop types `Ptr{Cvoid}`), or the same spelling as a member of another class.
+None of those is bound under the signature (`_dedup_method_chunks`'
+`refuse`). A receiver spelled with a derived class's types is no overlap:
+the derived class's own member is the more specific method, as in C++.
+"""
+function _receiver_collision_groups(groups, recv_of, spell)
+    out = Tuple{Vector{String},Vector{String}}[]
+    for key in sort!(collect(keys(groups)))
+        syms = sort!(unique(String[m[1] for m in groups[key] if haskey(recv_of, m[1])]))
+        length(unique(recv_of[s][1] for s in syms)) >= 2 || continue
+        spelled = Dict{String,String}(s => spell(recv_of[s][3]) for s in syms)
+        untold = String[s for s in syms
+                        if spelled[s] == "Any" ||
+                           any(o -> recv_of[o][1] != recv_of[s][1] && spelled[o] == spelled[s], syms)]
+        push!(out, (syms, untold))
+    end
+    return out
+end
+
+"""
     _integer_width_overloads(functions, struct_types, ccall_param_type; concrete, bound, owners, is_enum)
         -> Dict{String,Set{Int}}
 
@@ -1005,6 +1104,14 @@ and enum positions joined it when 52 of the Hub's 89 dropped C++ functions
 were overloads that differed in a pointer's target or in an enum against a
 pointer (pugixml's `append_child(xml_node_type)` beside `(const char*)`,
 imgui's `GetID(const char*)` beside `(const void*)`, 2026-11-13).
+
+Members of different classes in one set have their receivers strict too
+(`_receiver_collision_groups`, 2026-12-12): the receiver's position is in the
+result, `1` where the metadata lists `this` and `0` where the loop injects it,
+and it is spelled with `derived` (the emitted classes that begin with the
+receiver's class), so a derived object still reaches its base's member. The
+members whose receivers that cannot tell apart are written into `refused`
+(symbol => every member of the set), when a `Dict` is passed.
 """
 function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   concrete = _concrete_ctype, bound = _ -> true,
@@ -1015,15 +1122,26 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   managed_ref = _ -> nothing,
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
                                   array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing,
-                                  receiver_facing = Dict{String,Set{Int}}())
+                                  receiver_facing = Dict{String,Set{Int}}(),
+                                  derived = _ -> String[], refused = nothing)
     # name and relaxed signature => (symbol, each parameter's type, what a receiver points at)
     groups = Dict{String,Vector{Tuple{String,Vector{String},String}}}()
+    # symbol => (its class, where its receiver is in `func["parameters"]`:
+    # 1 when listed, 0 when the loop injects it, and its type as the loop
+    # spells it), for every function with a receiver
+    recv_of = Dict{String,Tuple{String,Int,String}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
         raw = get(func, "parameters", Any[])
         func_name = String(get(func, "name", ""))
         mangled = String(get(func, "mangled", func_name))
         (jname, has_this, injects) = _overload_receiver(func, struct_types)
+        if injects
+            ip = _injected_receiver(func, struct_types)
+            ip === nothing ||
+                (recv_of[mangled] = (_receiver_class(func), 0,
+                                       ccall_param_type(String(get(ip, "julia_type", "Any")), String(get(ip, "c_type", "")))))
+        end
         # A container taken by value crosses by address and is spelled as a
         # pointer, here as in the loop (`_by_address_ctype`).
         ctypes = String[(ct = ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")));
@@ -1086,6 +1204,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         # strict position (below), so it is recorded as such, and what it
         # points at is kept beside it.
         receiver = has_this ? ctypes[1] : ""
+        has_this && (recv_of[mangled] = (_receiver_class(func), 1, receiver))
         has_this && (ctypes[1] = "this")
         push!(get!(() -> Tuple{String,Vector{String},String}[], groups, jname * "(" * join(kinds, ",") * ")"),
               (mangled, ctypes, receiver))
@@ -1096,6 +1215,19 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
     spellat(m, i) = (s = spell(m[2][i]);
                      i in get(receiver_facing, m[1], _NO_POSITIONS) ? _untyped_pointer_dropped(s) : s)
     strict = Dict{String,Set{Int}}()
+    # Members of DIFFERENT classes under one name and signature
+    # (`_receiver_collision_groups`): each receiver takes its class's object.
+    for (syms, untold) in _receiver_collision_groups(groups, recv_of, ct -> _concrete_sig_type(
+            _strict_param_spelling(ct; bound, owners, is_enum, derived)))
+        for s in syms
+            push!(get!(() -> Set{Int}(), strict, s), recv_of[s][2])
+        end
+        if refused !== nothing
+            for s in untold
+                refused[s] = syms
+            end
+        end
+    end
     for (_, members) in groups
         length(unique(first.(members))) >= 2 || continue
         n = length(members[1][2])
@@ -6018,6 +6150,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     #   method_name(obj::ClassName, other_args...) = GC.@preserve obj ClassName_method_name(obj.handle, ...)
     # This gives multi-dispatch semantics: the same method name works for multiple
     # classes (e.g. area(c::Circle) and area(r::Rectangle) dispatch independently).
+    # Each proxy written: (its chunk, the raw function it calls, the C++
+    # members behind it). A raw function whose receiver the overload
+    # prediction makes strict takes the owning object, never its untyped
+    # handle; the proxies are patched once the prediction has run.
+    proxy_slots = Tuple{Int,String,Set{String}}[]
     if !isempty(idiomatic_classes)
         for cls_nm in sort(collect(keys(idiomatic_classes)))
             methods = get(class_methods, cls_nm, Any[])
@@ -6035,6 +6172,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # dispatches); calling different ones (a `[wrap.rename]` of one
             # overload) is no proxy at all, named, never a pick.
             proxies = Tuple{String,String,String,String}[]   # (key, raw_jl, text, proxy_nm)
+            proxy_symbols = Dict{String,Set{String}}()          # key => the C++ members behind it
             seen_proxy_sigs = Set{String}()
 
             for meth in methods
@@ -6094,6 +6232,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 push!(proxies, (proxy_key, raw_jl, """
                 $proxy_nm($full_sig) = GC.@preserve obj $raw_jl($call_sig_str)
                 """, proxy_nm))
+                push!(get!(() -> Set{String}(), proxy_symbols, proxy_key), String(get(meth, "mangled", "")))
             end
 
             targets = Dict{String,Set{String}}()
@@ -6105,10 +6244,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 println("  wrap: no method proxy of $cls_nm for $(length(split_keys)) signature(s) its overloads ",
                         "share under different Julia names (call those directly): ",
                         join(("$k → " * join(sort!(collect(targets[k])), ", ") for k in split_keys), "; "))
-            for (k, _, text, proxy_nm) in proxies
+            for (k, raw, text, proxy_nm) in proxies
                 (k in seen_proxy_sigs || length(targets[k]) > 1) && continue
                 push!(seen_proxy_sigs, k)
                 push!(struct_chunks, text)
+                push!(proxy_slots, (length(struct_chunks), raw, proxy_symbols[k]))
                 push!(exports, proxy_nm)
             end
 
@@ -6327,6 +6467,26 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # where its pointer or reference is taken.
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
         out
+    end
+    # The emitted classes that begin with a class (`_primary_bases`): their
+    # objects are one of it at the same address. A member's receiver made
+    # strict takes them too (`_receiver_collision_groups`). Asked only there,
+    # so built on first use.
+    _derived_index = Ref{Union{Nothing,Dict{String,Vector{String}}}}(nothing)
+    _sig_derived(t) = begin
+        if _derived_index[] === nothing
+            idx = Dict{String,Vector{String}}()
+            for key in sort!(collect(keys(dwarf_structs)))
+                jn = _sanitize_cpp_type_name(key)
+                jn in defined_struct_names || continue
+                for b in _primary_bases(key)
+                    (b != jn && b in defined_struct_names) && push!(get!(() -> String[], idx, b), jn)
+                end
+            end
+            foreach(v -> unique!(sort!(v)), values(idx))
+            _derived_index[] = idx
+        end
+        get(_derived_index[], String(t), String[])
     end
     # A `std::function` parameter a Julia function is taken for: by value, by
     # `const&` or by `&&`, of a type whose call the build described and the
@@ -6565,8 +6725,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # Where another overload of a name takes its receiver, a parameter takes
     # no untyped pointer: that is the object (`_receiver_overload_positions`).
     receiver_facing = _receiver_overload_positions(dispatch_functions, struct_types)
+    # Members of different classes under one name and signature take their
+    # own class's object (`_receiver_collision_groups`); those whose objects
+    # the strict spelling cannot tell apart are refused in the dedup, by
+    # symbol, naming every member of the set.
+    receiver_refused = Dict{String,Vector{String}}()
     strict_int_positions = _integer_width_overloads(
         dispatch_functions, struct_types, _ccall_param_type; receiver_facing,
+        derived = _sig_derived, refused = receiver_refused,
         bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
         string_param = c -> _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple,
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
@@ -6579,6 +6745,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         array_param = (m, i, c) -> (ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing));
                                     ap === nothing ? nothing : _array_strict(ap, _array_pointer_type(ap))),
         fixed_param = (m, i, c) -> _fixed_param(m, i, c))
+    # A method proxy hands the raw function `obj.handle`, an untyped pointer,
+    # which a strict receiver does not take: there it hands over `obj`, the
+    # owning object, which the receiver's spelling names (`_sig_owners`).
+    if !isempty(proxy_slots)
+        listed_this = Set{String}(String(get(f, "mangled", "")) for f in dispatch_functions
+                                  if !isempty(get(f, "parameters", Any[])) &&
+                                     get(f["parameters"][1], "name", "") == "this")
+        receiver_strict(s) = (ps = get(strict_int_positions, s, _NO_POSITIONS);
+                              0 in ps || (1 in ps && s in listed_this))
+        for (idx, raw, syms) in proxy_slots
+            any(receiver_strict, syms) || continue
+            struct_chunks[idx] = replace(struct_chunks[idx], "GC.@preserve obj $raw(obj.handle" =>
+                                                             "GC.@preserve obj $raw(obj"; count = 1)
+        end
+    end
 
     # What a pointer or reference return may be typed with (`_typed_pointer_return`).
     typed_return_names = _typed_return_names(join(struct_chunks))
@@ -6704,28 +6885,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # would invent a `this` and the first real argument would be read as
         # the receiver. Declaration DIEs omit the attribute, so a missing key
         # must not take this branch.
-        hop = get(func, "has_object_pointer", nothing)
+        # (`_injected_receiver`, which the overload prediction asks too.)
         this_injected = false
-        if is_method && !isempty(class_name) && hop !== false
-            # Check if 'this' is already present (it should be first)
-            has_this = !isempty(params) && (params[1]["name"] == "this")
-            
-            if !has_this
-                this_param = _cpp_this_param(class_name, func_name, struct_types)
-                if this_param === nothing && hop === true
-                    # The definition DIE says there is a receiver, and the
-                    # class has no emitted Julia type. `Ptr{Cvoid}` is the
-                    # same width; leaving it off would disagree with the thunk.
-                    this_param = Dict{String,Any}(
-                        "name" => "this",
-                        "c_type" => String(class_name) * "*",
-                        "julia_type" => "Ptr{Cvoid}",
-                        "position" => 0,
-                        "is_synthesized" => true,
-                    )
-                end
-                this_param === nothing || (pushfirst!(params, this_param); this_injected = true)
-            end
+        let this_param = _injected_receiver(func, struct_types; params)
+            this_param === nothing || (pushfirst!(params, this_param); this_injected = true)
         end
 
         # Replace blocklisted internal types in return type (e.g. _IO_FILE -> Cvoid)
@@ -6895,6 +7058,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # the C width, the pointer's target, the enum.
             raw_i = i - (this_injected ? 1 : 0)
             strict = raw_i in get(strict_int_positions, mangled, _NO_POSITIONS)
+            # The object (`this`, injected or listed): strict only where
+            # members of other classes share the name and signature
+            # (`_receiver_collision_groups`), and then a derived class's
+            # object passes too.
+            is_receiver = i == 1 && (this_injected || get(param, "name", "") == "this")
             # A `std::string` taken by `const&` or by value: a Julia string, or
             # the address of an existing object (`_STD_STRING_PARAM`), the
             # spelling the prediction above used for this position.
@@ -6966,7 +7134,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                           (aplan !== nothing && strict) ? _array_strict(aplan, _array_pointer_type(aplan)) :
                           strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
-                                                          owners = _sig_owners, is_enum = _sig_is_enum) :
+                                                          owners = _sig_owners, is_enum = _sig_is_enum,
+                                                          derived = is_receiver ? _sig_derived : (_ -> String[])) :
                                    _relaxed_param_kind(sig_c_type, _sig_type_bound)
                 final = vplan !== nothing ? _view_param_spelling(spelled) :
                         (aplan !== nothing && !strict) ? _array_param_spelling(spelled) :
@@ -8587,8 +8756,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # shared, where that is not ambiguous (`_underscore_legacy_aliases`).
     (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
-    # Inside the dedup, different C++ names under one Julia name are decided
-    # first (`_refuse_shared_names!`); then, of the chunks left, two C++
+    # Inside the dedup, members of different classes whose objects the
+    # prediction could not tell apart are refused first (`refuse`); then
+    # different C++ names under one Julia name are decided
+    # (`_refuse_shared_names!`); then, of the chunks left, two C++
     # functions that read an argument as different types are never one method:
     # neither is bound there (`_crossings_differ`). A forwarder names no symbol
     # and is never asked.
@@ -8596,7 +8767,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         spelled = Dict{String,String}(String(get(f, "mangled", "")) => String(get(f, "demangled", "")) for f in functions)
         func_chunks = _dedup_method_chunks(func_chunks;
             distinct = (a, b) -> haskey(ids, a) && haskey(ids, b) && _crossings_differ(ids[a], ids[b]),
-            describe = s -> (d = get(spelled, s, ""); isempty(d) ? s : d))
+            describe = s -> (d = get(spelled, s, ""); isempty(d) ? s : d),
+            refuse = receiver_refused)
     end
 
     # Each section is joined ONCE and reused for both the export filter and the
