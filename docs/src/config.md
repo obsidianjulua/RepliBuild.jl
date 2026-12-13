@@ -128,7 +128,7 @@ be a Julia type.
 | Key | Default | Meaning |
 |:----|:--------|:--------|
 | `templates` | none | C++ template instantiations to compile in: `"std::vector<double>"`. A library template's member functions are wrapped, under `[compile] visibility = "hidden"` too. |
-| `template_headers` | none | Headers those need, beyond the standard ones found automatically. `"<fmt/format.h>"` for a system-style include, `"mylib.h"` for a quoted one. |
+| `template_headers` | none | Headers those need, beyond the standard ones found automatically. `"<fmt/format.h>"` for a system-style include, `"mylib.h"` for a quoted one. A library template's instance that only this list makes gets its constructors from these headers. |
 | `records` | none | C++ classes that no source file of the library uses, to make them appear in the wrapper. Spelled as in C++ (`ns::Class`). Not for templates. |
 | `instantiate` | none | C++ functions to compile from the headers into the library, so that they are in the wrapper: an instance of a function template (`"ns::f<double>"`), a member of a class template's instance (`"ns::Box<int>::size"`), an inline function nothing in the library calls (`"ns::init"`). Spelled as in C++, without the return type. Where the name is several overloads, add the parameter list of the one meant, as declared: `"ns::f<double>(double)"`, `"ns::C::get() const"`. The headers are `[wrap] shim_headers`, then `template_headers`. An entry that cannot be compiled from them is an error naming it. C++ only, and not in graph mode: either is an error. |
 | `custom` | none | A table mapping a C type name to a Julia type, for a type the wrapper cannot map: `MyHandle = "Ptr{Cvoid}"`. |

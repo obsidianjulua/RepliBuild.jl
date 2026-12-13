@@ -4827,6 +4827,26 @@ function _inline_ctor_headers_of(decl_files)::Vector{String}
 end
 
 """
+    _record_unit_headers(decl_files, template_headers) -> Vector{String}
+
+The headers a generated unit's line naming a record includes, for every unit
+that writes one (the forced unit's plans, `OwnershipUnit._record_headers`):
+the headers among its `decl_files` (`_inline_ctor_headers_of`), and `[types]
+template_headers` first where one of them is the templates unit
+(`replibuild_templates.cpp`). An instance only that unit's explicit
+instantiation makes is declared there by the DWARF, and in no header
+(Imath's `Quat<double>`, nlohmann's `basic_json`): the recipe names the
+template's headers for exactly these types, and the templates unit is
+written under them.
+"""
+function _record_unit_headers(decl_files, template_headers)::Vector{String}
+    hs = _inline_ctor_headers_of(decl_files)
+    (isempty(template_headers) ||
+     !any(f -> _is_template_instantiation_tu(String(f)), decl_files)) && return hs
+    return unique(vcat(String[String(h) for h in template_headers], hs))
+end
+
+"""
     _inline_constructor_plan(struct_defs, record_abi, symbols, exclude_patterns;
                              demangle = _demangle) -> Dict
 
@@ -4842,7 +4862,8 @@ constructor template (`C4I…`), dropped by `[wrap] exclude_symbols`, or not
 spellable (`_constructor_spelling`). Sorted by class, then symbol.
 """
 function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
-                                  exclude_patterns::Vector{String}; demangle = _demangle)
+                                  exclude_patterns::Vector{String}; demangle = _demangle,
+                                  template_headers = String[])
     defined = Set{String}(String(get(s, "mangled", "")) for s in symbols if s isa AbstractDict)
     forced = Dict{String,Any}[]
     skipped = Dict{String,Any}[]
@@ -4858,7 +4879,7 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
         get(def, "toolchain", false) == true && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
         decl_files = get(def, "decl_files", String[])
-        headers = _inline_ctor_headers_of(decl_files)
+        headers = _record_unit_headers(decl_files, template_headers)
         record_reason = get(def, "conflict", false) == true ?
                         "the name has distinct definitions in this library" :
                         isempty(headers) ?
@@ -5066,7 +5087,8 @@ function _short_call_demangled(dm::AbstractString, sp, k::Integer)::String
 end
 
 function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
-                             exclude_patterns::Vector{String}; demangle = _demangle)
+                             exclude_patterns::Vector{String}; demangle = _demangle,
+                             template_headers = String[])
     defined = Set{String}(String(get(s, "mangled", "")) for s in symbols if s isa AbstractDict)
     forced = Dict{String,Any}[]
     skipped = Dict{String,Any}[]
@@ -5082,7 +5104,7 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
         get(def, "toolchain", false) == true && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
         decl_files = get(def, "decl_files", String[])
-        headers = _inline_ctor_headers_of(decl_files)
+        headers = _record_unit_headers(decl_files, template_headers)
         record_reason = get(def, "conflict", false) == true ?
                         "the name has distinct definitions in this library" :
                         isempty(headers) ? "declared in no header the unit can include" : nothing
@@ -5444,7 +5466,8 @@ variants); the unit keeps an undefined member's rows only when it defines the
 member itself. Sorted by class, then symbol, then longest prefix first.
 """
 function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
-                                exclude_patterns::Vector{String}; demangle = _demangle)
+                                exclude_patterns::Vector{String}; demangle = _demangle,
+                                template_headers = String[])
     defined = Set{String}(String(get(s, "mangled", "")) for s in symbols if s isa AbstractDict)
     rows = Dict{String,Any}[]
     for name in sort!(collect(String, keys(struct_defs)))
@@ -5457,7 +5480,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
         (methods isa AbstractVector && !isempty(methods)) || continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
-        headers = _inline_ctor_headers_of(get(def, "decl_files", String[]))
+        headers = _record_unit_headers(get(def, "decl_files", String[]), template_headers)
         isempty(headers) && continue
         # Every member's spelling first: a prefix that IS a sibling's whole
         # parameter list is that sibling's call.
@@ -5568,7 +5591,7 @@ by class, then symbol.
 """
 function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractDict, functions::AbstractVector,
                                 exclude_patterns::Vector{String}; static_call, first_id::Integer = 0,
-                                demangle = _demangle)
+                                demangle = _demangle, template_headers = String[])
     by_symbol = Dict{String,Any}()
     for f in functions
         f isa AbstractDict || continue
@@ -5586,7 +5609,7 @@ function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractD
         (methods isa AbstractVector && !isempty(methods)) || continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
-        headers = _inline_ctor_headers_of(get(def, "decl_files", String[]))
+        headers = _record_unit_headers(get(def, "decl_files", String[]), template_headers)
         isempty(headers) && continue
         for m in methods
             m isa AbstractDict || continue
@@ -5643,7 +5666,8 @@ deleted, private or protected constructor, a constructor template, one
 full. Sorted by class, then symbol, longest prefix first.
 """
 function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
-                                exclude_patterns::Vector{String}; demangle = _demangle)
+                                exclude_patterns::Vector{String}; demangle = _demangle,
+                                template_headers = String[])
     rows = Dict{String,Any}[]
     for name in sort!(collect(String, keys(struct_defs)))
         startswith(name, "__enum__") && continue
@@ -5655,7 +5679,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
         (ctors isa AbstractVector && !isempty(ctors)) || continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
-        headers = _inline_ctor_headers_of(get(def, "decl_files", String[]))
+        headers = _record_unit_headers(get(def, "decl_files", String[]), template_headers)
         isempty(headers) && continue
         spelled = Tuple{String,Any,Tuple{String,Vector{String}}}[]
         for c in ctors
@@ -7009,8 +7033,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 dm = _demangle(d)
                 mm = dm === nothing ? nothing : match(r"^void replibuild_force::del<(.*)>\(", dm)
                 # The row spells the type without its ABI tags (`at::Tagged`),
-                # the demangler with them (`at::Tagged[abi:t1]`).
-                mm === nothing || (del_of[_without_abi_tags(mm.captures[1])] = d)
+                # the demangler with them (`at::Tagged[abi:t1]`), and closes
+                # a template's arguments before its own `>` with a space
+                # (`del<th::Box<double> >`), which is not the type's.
+                mm === nothing || (del_of[String(strip(_without_abi_tags(mm.captures[1])))] = d)
             end
         end
         # A shorter call is kept only when it is this constructor's
@@ -15746,7 +15772,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                            r) for f in get(p, "forced", Any[])]
         p
     elseif config.wrap.language == :cpp
-        _inline_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+        _inline_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
+                                 template_headers = config.types.template_headers)
     else
         Dict{String,Any}("forced" => Any[], "skipped" => Any[])
     end
@@ -15759,7 +15786,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                           for f in get(p, "forced", Any[])]
         p
     elseif config.wrap.language == :cpp
-        _inline_method_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+        _inline_method_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
+                            template_headers = config.types.template_headers)
     else
         Dict{String,Any}("forced" => Any[], "skipped" => Any[])
     end
@@ -15774,7 +15802,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                          "bound" => Any[(r = Dict{String,Any}(f); r["emitted"] = String(get(r, "shim", "")) in bound_now; r)
                                         for f in get(default_arguments, "bound", Any[])])
     elseif config.wrap.language == :cpp
-        p = _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+        p = _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
+                                   template_headers = config.types.template_headers)
         # ...and, after them, the virtual members whose call through the
         # vtable the thunk generator cannot make (`_virtual_dispatch_plan`).
         # Asked of the generator itself, with the by-value temporaries it
@@ -15786,6 +15815,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                                           "record_abi" => record_abi))
             _virtual_dispatch_plan(struct_defs, record_abi, functions, config.wrap.exclude_symbols;
                                    first_id = length(p["candidates"]),
+                                   template_headers = config.types.template_headers,
                                    static_call = f -> try
                                        G.static_virtual_call(f, struct_defs, record_abi; class_raii = raii)
                                    catch
@@ -15810,7 +15840,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                          "skipped" => Any[x for x in get(heap_constructors, "skipped", Any[])],
                          "deleters" => Dict{String,Any}(get(heap_constructors, "deleters", Dict{String,Any}())))
     elseif config.wrap.language == :cpp
-        _heap_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols)
+        _heap_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
+                               template_headers = config.types.template_headers)
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
     end

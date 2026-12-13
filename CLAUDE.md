@@ -1387,7 +1387,9 @@ the test named when you touch the area.
     or the build's `replibuild_force::del<X>` for a class with no virtual
     destructor, `heap_constructors.deleters`); a class whose library has a
     deleter function of its own gets none, since that frees what the
-    library allocated its way.
+    library allocated its way. The `del<X>` row is matched to its class with the
+    demangler's space before a closing `>` cut (`del<th::Box<double> >`):
+    kept, no class template's instance had a `Managed` type (2026-12-13).
   - **The export list leaves the `_rb_` names out when it is first copied**
     (`generate_introspective_module_cpp`): the enum exports go in at a
     position taken then, and only appends follow. Filtered after it, ROOT's
@@ -2915,7 +2917,10 @@ the test named when you touch the area.
     gets no facts. An instance `[types] templates` made is declared, by the
     DWARF, in `replibuild_templates.cpp` and no header, so its lines take
     `[types] template_headers` (`_record_headers`, 2026-12-12: nlohmann's
-    `basic_json` returns were byte copies nothing ended).
+    `basic_json` returns were byte copies nothing ended). The rule is
+    `Compiler._record_unit_headers`, which the forced unit's five plans ask
+    too (2026-12-13): every generated unit that names a record by its
+    headers asks it, never `_inline_ctor_headers_of` alone.
   - **The unit is written with the include block its rows were judged
     with** (`judged_with`), never the winners' headers alone: a row can
     compile only because another candidate's header declares what it

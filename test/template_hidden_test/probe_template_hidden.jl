@@ -29,4 +29,15 @@ probe(() -> M.th_Acc_double_get(a), "acc_get")
 probe(() -> M.th_Acc_double_twice(a), "acc_twice")
 probe(() -> M.th_Acc_double_scaled(a, 3.0), "acc_scaled")
 
+# Box<double> only the templates unit names: made with C++ new by its
+# Managed type, its constructor's default argument included.
+const b = M.ManagedBox_double(1.0, 4.0)
+probe(() -> M.th_Box_double_width(b), "box_width")
+probe(() -> M.th_Box_double_clamp(b, 0.0, 0.5), "box_clamp_low")
+probe(() -> M.th_Box_double_clamp(b, 9.0, 0.0), "box_clamp_high")
+const d = M.ManagedBox_double(2.0)
+probe(() -> M.th_Box_double_width(d), "box_default_width")
+RepliBuild.release!(b)
+RepliBuild.release!(d)
+
 println("PROBE_DONE")

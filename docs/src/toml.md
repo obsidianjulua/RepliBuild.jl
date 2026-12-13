@@ -531,7 +531,10 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   `std::vector<bool>` is one of those: it stores bits, not `bool`s.
 - A template of the library itself (`Imath::Vec3<double>`) is compiled with
   all of its member functions, and they are in the wrapper like any class's,
-  with `visibility = "hidden"` too.
+  with `visibility = "hidden"` too. One that nothing in the library uses is
+  declared by no header the build can find on its own: name its headers in
+  `template_headers`, and it gets its constructors and its `Managed` type as
+  well.
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
 

@@ -4,15 +4,19 @@
 #
 # test/template_hidden_test: a header of class templates (`th::Acc<T>`, which
 # the library's source names as a type and calls nothing of; `th::Box<T>`,
-# which no source names at all) and
+# which no source names at all, with a destructor and default arguments) and
 # a function template a member calls (`th::add_self<T>`). The recipe lists
 # `th::Acc<double>` and `th::Box<double>` under `[types] templates`, with
 # `[compile] visibility = "hidden"`.
 #
 # Before: the templates unit's explicit instantiations defined every member,
 # and the compile hid them all, so none reached the dynamic table or the
-# wrapper. Now the unit's `weak_odr hidden` definitions are made exportable
-# at link (Compiler.record_template_instance_symbols!).
+# wrapper; and `Box<double>`, declared by the DWARF in the templates unit
+# alone, had no header for the forced unit, so nothing made one with `new`.
+# Now the unit's `weak_odr hidden` definitions are made exportable at link
+# (Compiler.record_template_instance_symbols!), and every generated unit
+# names such a record under `[types] template_headers`
+# (Compiler._record_unit_headers).
 #
 # Built (hidden, then default visibility), wrapped, the dynamic table read,
 # and the members called from Julia in a child (probe_template_hidden.jl)
@@ -110,11 +114,21 @@ if requires("[types] templates members under hidden visibility, live", :libJLCS,
         @test sort!(String.(RepliBuild._read_json(sidecar))) == sort(TH_MEMBERS)
     end
 
-    @testset "the wrapper binds them" begin
+    @testset "the wrapper binds them, and Box<double> is made with new" begin
         for f in ("th_Acc_double_get", "th_Acc_double_twice", "th_Acc_double_scaled",
                   "th_Box_double_width", "th_Box_double_clamp")
             @test (f, occursin("function $f(", code)) == (f, true)
         end
+        # Declared, by the DWARF, in the templates unit alone: the case
+        # `[types] template_headers` names the headers for.
+        box = md["struct_definitions"]["Box<double>"]
+        @test all(f -> basename(String(f)) == "replibuild_templates.cpp", box["decl_files"])
+        @test !any(s -> occursin("declared in no header", String(s["reason"])),
+                   vcat(md["inline_constructors"]["skipped"], md["inline_methods"]["skipped"]))
+        heap = md["heap_constructors"]
+        @test sort!([Int(r["omitted"]) for r in heap["bound"] if r["class"] == "Box<double>"]) == [0, 1]
+        @test haskey(heap["deleters"], "Box<double>")
+        @test occursin("mutable struct ManagedBox_double", code)
         # No member is reported as one to list in [types] templates.
         @test !any(s -> occursin("list the specialization in [types] templates", String(s["reason"])),
                    md["inline_methods"]["skipped"])
@@ -129,7 +143,8 @@ if requires("[types] templates members under hidden visibility, live", :libJLCS,
         v = probe_verdicts(r.output)
         @test r.ok
         @test haskey(v, "PROBE_DONE")
-        names = ["acc_get", "acc_twice", "acc_scaled"]
+        names = ["acc_get", "acc_twice", "acc_scaled", "box_width", "box_clamp_low", "box_clamp_high",
+                 "box_default_width"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

@@ -14,6 +14,12 @@
 # (Compiler._hidden_explicit_instantiations,
 # record_template_instance_symbols!, _template_instance_symbols).
 #
+# And an instance only that unit names is declared, by the DWARF, in that
+# unit and no header, so the forced unit had no header for its rows; every
+# generated unit now asks one function for a record's headers
+# (Compiler._record_unit_headers): `[types] template_headers` where the
+# templates unit is among them.
+#
 # Toolchain-free. test_template_members_hidden_live.jl builds
 # test/template_hidden_test.
 # =============================================================================
@@ -109,4 +115,42 @@ declare double @_ZN2th3otherEd(double)
         @test occursin("union!(forced, _template_instance_symbols(config))", src)
     end
 
+    @testset "one rule for a record's headers, asked by every generated unit" begin
+        tu = "/p/.replibuild_cache/replibuild_templates.cpp"
+        hdr = "/p/include/th/th.hpp"
+        @test _TH._record_unit_headers([tu], ["th/th.hpp", "<vector>"]) == ["th/th.hpp", "<vector>"]
+        @test _TH._record_unit_headers([tu, hdr], ["th/th.hpp"]) == ["th/th.hpp", hdr]
+        # A record a header declares, and a recipe with no template_headers: as before.
+        @test _TH._record_unit_headers([hdr], ["th/th.hpp"]) == [hdr]
+        @test _TH._record_unit_headers([tu], String[]) == String[]
+        # The ownership unit's answer is the same function's.
+        OU = RepliBuild.OwnershipUnit
+        for (d, t) in (([tu], ["a.h"]), ([tu, hdr], ["a.h"]), ([hdr], ["a.h"]), ([tu], String[]))
+            @test OU._record_headers(d, t) == _TH._record_unit_headers(d, t)
+        end
+
+        # The forced unit's plans, for a record only the templates unit declares.
+        sd = Dict{String,Any}("Q" => Dict{String,Any}("kind" => "class", "byte_size" => 16, "decl_files" => [tu]))
+        row(sym) = Dict{String,Any}("symbol" => sym, "accessibility" => "public", "artificial" => false,
+                                    "deleted" => false, "virtual" => false, "pure" => false)
+        ra = Dict{String,Any}("Q" => Dict{String,Any}(
+            "constructors" => [row("_ZN2th1QC4Edd")],
+            "methods" => [row("_ZN2th1QC4Edd"), row("_ZNK2th1Q5clampEdd")]))
+        dm = Dict("_ZN2th1QC4Edd" => "th::Q::Q(double, double)",
+                  "_ZNK2th1Q5clampEdd" => "th::Q::clamp(double, double) const")
+        demangle = s -> get(dm, s, nothing)
+        th = ["th/th.hpp"]
+        c0 = _TH._inline_constructor_plan(sd, ra, Any[], String[]; demangle = demangle)
+        @test isempty(c0["forced"]) && occursin("declared in no header", only(c0["skipped"])["reason"])
+        c1 = _TH._inline_constructor_plan(sd, ra, Any[], String[]; demangle = demangle, template_headers = th)
+        @test [f["headers"] for f in c1["forced"]] == [th] && isempty(c1["skipped"])
+        m1 = _TH._inline_method_plan(sd, ra, Any[], String[]; demangle = demangle, template_headers = th)
+        @test [(f["symbol"], f["headers"]) for f in m1["forced"]] == [("_ZNK2th1Q5clampEdd", th)]
+        @test isempty(_TH._default_argument_plan(sd, ra, Any[], String[]; demangle = demangle)["candidates"])
+        d1 = _TH._default_argument_plan(sd, ra, Any[], String[]; demangle = demangle, template_headers = th)
+        @test !isempty(d1["candidates"]) && all(r -> r["headers"] == th, d1["candidates"])
+        @test isempty(_TH._heap_constructor_plan(sd, ra, Any[], String[]; demangle = demangle)["candidates"])
+        h1 = _TH._heap_constructor_plan(sd, ra, Any[], String[]; demangle = demangle, template_headers = th)
+        @test !isempty(h1["candidates"]) && all(r -> r["headers"] == th, h1["candidates"])
+    end
 end
