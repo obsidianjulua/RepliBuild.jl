@@ -18,6 +18,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const NXC = RepliBuild.Compiler
 
 # Verbatim shapes from clang 22 -O2 output of the audit fixture
@@ -130,7 +134,7 @@ attributes #1 = { mustprogress uwtable "frame-pointer"="none" "target-cpu"="x86-
     end
 
     @testset "wired into metadata extraction" begin
-        src = read(joinpath(@__DIR__, "..", "src", "Builder", "Compiler.jl"), String)
+        src = compiler_source()
         body = match(r"function extract_compilation_metadata\(.*?\nend\n"s, src)
         @test body !== nothing
         @test occursin("_mark_noexcept!(functions, candidates, nounwind)", body.match)

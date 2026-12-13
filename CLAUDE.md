@@ -408,7 +408,17 @@ If you are asked to work on it:
 - `Builder/Compiler.jl` — build engine: per-file IR, caches, link/opt, promotion,
   DWARF parse (`parse_dwarf_dump`, text-only seam), symbol extraction, the facts
   read off the linked IR's `define` lines (`_nounwind_definitions`,
-  `_byval_definitions`), metadata, `verify_wrap_surface`. `link_optimize_ir` does
+  `_byval_definitions`), metadata, `verify_wrap_surface`. The file is
+  `module Compiler`'s header and one `include` per file of `Builder/Compiler/`,
+  by build step: `Cache`, `CompileIR`, `LinkIR`, `Tier1IR`, `Library`,
+  `Symbols`, `Demangle`, `TypeMap`, `MacroShims`, `UnitTools`,
+  `FirstPassUnits`, `ForcedUnitPlans`, `ForcedUnit`, `TlsUnit`,
+  `GeneratedUnits` (`run_generated_units!`), `IRFacts`, `StlMethods`,
+  `DwarfDump`, `ParseDwarfDump`, `DwarfRecords`, `StringLayout`, `Metadata`,
+  `Project` (`compile_project`), `Ingest`. It is one module: no file depends
+  on another at include time. A test that reads the module's source reads
+  `TestSupport.compiler_source()`, which refuses a file of the folder the
+  module does not include. `link_optimize_ir` does
   not create the build directory (`compile_to_ir` does); any other caller must, or
   llvm-link has nowhere to write and the link falls back to per-TU clang with only
   a warning.
@@ -1674,8 +1684,9 @@ the test named when you touch the area.
   of a `-gdwarf-4` build came out as `0\t0\t<name>`), and `parse_dwarf_dump`
   resolves a relative name against the unit's `DW_AT_comp_dir`, which DWARF 4's
   table does not carry. (devtests `test_libdw_dwarf_live.jl`.)
-- **Two parsers, two dialects.** `Compiler.jl` parses **GNU binutils** output only
-  (readelf on Linux, GNU objdump on Windows; byte-identical). `DWARFParser.jl` parses
+- **Two parsers, two dialects.** `Compiler/ParseDwarfDump.jl` parses **GNU
+  binutils** output only (readelf on Linux, GNU objdump on Windows;
+  byte-identical). `DWARFParser.jl` parses
   llvm-dwarfdump. Never copy a regex between them, and never route the readelf
   parser to llvm-dwarfdump.
   The two dumpers also spell tags differently: binutils writes
@@ -4246,7 +4257,7 @@ evidence for it is a run on plain calls.
 ### Rust front end (in progress)
 
 - **A Rust project never enters the C/C++ pipeline.** `compile_project`, the
-  generators and ~30 sites in `Compiler.jl` take any language that is not C
+  generators and ~30 sites in `module Compiler` take any language that is not C
   for C++ (`language == :c ? a : b`). `[rust]` selects the front end
   (`config.rust`, like `config.graph`), `build` branches on it, and
   `compile_project` and `wrap_library` refuse a Rust config. Anything that

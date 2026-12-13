@@ -10,6 +10,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _CG_CM = RepliBuild.ConfigurationManager
 const _CG_C  = RepliBuild.Compiler
 
@@ -33,7 +37,7 @@ end
 
     # Both IR -> machine code sites use it: the merged-module link and the per-TU
     # fallback. Read from the source, the way the config-surface guard does.
-    src = read(joinpath(pkgdir(RepliBuild), "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     @test occursin("_codegen_opt_flags(config)...,", src)                       # create_library
     @test occursin(r"vcat\(\[\"-c\", \"-fPIC\"\], _codegen_opt_flags\(config\)", src)  # per-TU fallback
 end
@@ -48,8 +52,9 @@ end
     @test _CG_C._reproducible_link_flags() == _CG_C._reproducible_link_flags(windows=Sys.iswindows())
 
     # A function's text runs to the first `end` in column 0.
-    body(file, name) = something(match(Regex("\\nfunction $name\\(.*?\\nend\\n", "s"),
-                                       read(joinpath(pkgdir(RepliBuild), "src", "Builder", file), String)),
+    source_of(file) = file == "Compiler.jl" ? compiler_source() :
+                      read(joinpath(pkgdir(RepliBuild), "src", "Builder", file), String)
+    body(file, name) = something(match(Regex("\\nfunction $name\\(.*?\\nend\\n", "s"), source_of(file)),
                                  (; match = "")).match
     @test occursin("_reproducible_link_flags()", body("Compiler.jl", "create_library"))
     @test occursin("_reproducible_link_flags()", body("Compiler.jl", "create_executable"))
@@ -89,7 +94,7 @@ end
     @test occursin("ggml.c-4b130895.ll", err.msg) && occursin("quants.c-1.ll", err.msg)
 
     # The C bucket is chosen per package, not per file extension.
-    src = read(joinpath(pkgdir(RepliBuild), "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     @test occursin("(output, exitcode) = config.wrap.language == :c ?\n        _clang_for_c_bucket(compiler, cmd_args) :\n        BuildBridge.execute(compiler, cmd_args)", src)
 
     # A C++ package's IR cache is keyed on the system compiler too.

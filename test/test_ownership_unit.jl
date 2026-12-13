@@ -18,6 +18,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _OU = RepliBuild.OwnershipUnit
 const _OU_FG = RepliBuild.JLCSIRGenerator.FunctionGen
 
@@ -205,7 +209,7 @@ end
     @test _OU._record_headers(["/src/a.hpp"], ["t.hpp"]) == ["/src/a.hpp"]
     @test _OU._record_headers([tu], String[]) == String[]
     # The build passes the recipe's list.
-    src = read(joinpath(@__DIR__, "..", "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     @test occursin("strings = strings,\n                         template_headers = String[String(h) for h in config.types.template_headers])", src)
 end
 
@@ -263,7 +267,7 @@ end
     @test occursin("name that header (the library's umbrella header) in [wrap] shim_headers", why)
     @test _OU.unreached(reach, widget) === nothing
     # The build hands the unit what the library provides and the late headers.
-    src = read(joinpath(@__DIR__, "..", "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     @test occursin("Own.generate(config, u.sources, oplan; provides = own_provides,", src)
 end
 
@@ -752,7 +756,7 @@ end
 end
 
 @testset "the build keeps the unit's functions out of the library's API" begin
-    src = read(joinpath(RepliBuild.SRC_DIR, "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     # Its three functions per row are never wrapped as functions...
     @test occursin("startswith(mangled_name, \"replibuild_own_\") && continue", src)
     # ...count as ours where a DLL's export intent is read...

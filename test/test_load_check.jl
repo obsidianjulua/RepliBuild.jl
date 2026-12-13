@@ -19,13 +19,17 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _LC = RepliBuild.Compiler
 const _LCDL = Base.Libc.Libdl
 
 # Every call of `dlopen` inside the named function of Compiler.jl, as the
 # expression it opens.
 function _lc_opens(name::Symbol)
-    src = read(joinpath(pkgdir(RepliBuild), "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     opened = Any[]; found = Ref(false)
     isopen(f) = f === :dlopen || (f isa Expr && f.head === :. && f.args[end] == QuoteNode(:dlopen))
     function calls(ex)

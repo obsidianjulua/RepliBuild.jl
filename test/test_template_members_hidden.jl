@@ -27,6 +27,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _TH = RepliBuild.Compiler
 const _THC = RepliBuild.ConfigurationManager
 
@@ -111,7 +115,7 @@ declare double @_ZN2th3otherEd(double)
         # What is not in the set stays hidden.
         @test _TH._export_global_line(lines[4], syms; pe = false) == lines[4]
         # create_library unions the sidecar with the forced and instantiated sets.
-        src = read(joinpath(pkgdir(RepliBuild), "src", "Builder", "Compiler.jl"), String)
+        src = compiler_source()
         @test occursin("union!(forced, _template_instance_symbols(config))", src)
     end
 

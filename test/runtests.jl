@@ -232,6 +232,13 @@ end
     @test areas_of_path("src/Wrapper/C/GeneratorC.jl") == [:c]
     @test areas_of_path("src/Wrapper/Utils.jl") == [:c, :cpp]
     @test areas_of_path("src/Builder/Compiler.jl") == [:dwarf, :build, :c, :cpp]
+    # Compiler.jl's code is in src/Builder/Compiler/: every file there answers
+    # as Compiler.jl does, never by the folder rule of src/Builder/ (`:build`).
+    compiler_files = readdir(joinpath(dirname(@__DIR__), "src", "Builder", "Compiler"))
+    @test length(compiler_files) >= 20
+    for file in compiler_files
+        @test (file, areas_of_path("src/Builder/Compiler/" * file)) == (file, areas_of_path("src/Builder/Compiler.jl"))
+    end
     @test areas_of_path("src/Runtime/CxxObjects.jl") == [:c, :cpp]
     @test areas_of_path("src/Runtime/RustRuntime.jl") == [:rust]
     # A file the map names one by one is a file: moved without its entry, it

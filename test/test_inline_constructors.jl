@@ -18,13 +18,17 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _IC = RepliBuild.Compiler
 const IC_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), String)
 
 # The function's source text from Compiler.jl, so a neutered definition can be
 # put back exactly as it was.
 function _ic_source(name::String)
-    src = read(joinpath(@__DIR__, "..", "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     start = findfirst("function $name(", src)
     start === nothing && error("no $name in Compiler.jl")
     stop = findnext("\nend\n", src, start.stop)

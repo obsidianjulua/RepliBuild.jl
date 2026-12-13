@@ -91,7 +91,7 @@ const _RSP_BB = RepliBuild.BuildBridge
 
     # Every link that names a list of inputs goes through the writer. Read from the
     # source, the way test_codegen_flags.jl pins the codegen call sites.
-    src = read(joinpath(pkgdir(RepliBuild), "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     @test occursin("_args_with_response_file([\"-S\"], ir_files, [\"-o\", linked_ir],", src)  # llvm-link
     @test occursin("_args_with_response_file(cmd_head, files, cmd_tail, rsp_path)", src)      # create_library
     @test occursin("_args_with_response_file(cmd_head, objs, cmd_tail, rsp_path)", src)       # per-TU objects

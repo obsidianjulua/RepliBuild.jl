@@ -492,6 +492,8 @@ function areas_of_path(path::AbstractString)
     p in GRAPH_FILES && return [:graph]
     p in RUST_FILES && return [:rust]
     p in DWARF_FILES && return [:dwarf, :build, :c, :cpp]
+    # `module Compiler`'s files: what Compiler.jl was before it was split.
+    startswith(p, "src/Builder/Compiler/") && return [:dwarf, :build, :c, :cpp]
     startswith(p, "src/Builder/") && return [:build]
     startswith(p, "src/Wrapper/C/") && return [:c]
     startswith(p, "src/Wrapper/Cpp/") && return [:cpp]
