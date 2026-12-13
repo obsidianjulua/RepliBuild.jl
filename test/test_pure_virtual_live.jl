@@ -12,9 +12,10 @@
 #   * An override that throws arrives as `JITManager.CxxException`.
 #   * A private or protected pure virtual, a variadic one, one of a class in
 #     an unnamed namespace and a pure virtual destructor get no wrapper; one
-#     that takes or returns a record by value is
-#     a refusal that says so; so is the constructor of every abstract class,
-#     which leaves its storage untouched.
+#     that takes or returns a record by value, which no vtable call in a thunk
+#     carries, is called through a function the build compiled for it
+#     (`replibuild_virtual`); the constructor of every abstract class is a
+#     refusal, which leaves its storage untouched.
 #   * The build's surface guard does not look for a pure virtual's name, and
 #     does not count one as a surface.
 #
@@ -41,6 +42,8 @@ const PV_LIVE_BOUND = ["_ZNK6Animal4nameEv", "_ZNK6Animal5speedEd", "_ZNK6Animal
                        "_ZNK6Animal5riskyEi", "_ZN8Listener8on_eventEi", "_ZNK8Listener8priorityEv",
                        "_ZNK6Logger5linesEv", "_ZNK5Shape4areaEv", "_ZNK5Shape5sidesEv",
                        "_ZNK3zoo6Keeper5feedsERK6Animal", "_ZNK3zoo6Keeper9favouriteEv"]
+# ...the ones a function of the forced unit calls through the vtable, which
+# were refusals before the build compiled one (2026-12-12).
 const PV_LIVE_REFUSED = ["_ZNK6Animal4spanEv", "_ZNK6Animal5weighE4Span", "_ZNK6Animal4blobEv"]
 const PV_LIVE_SKIPPED = ["_ZNK6Animal6secretEv" => "protected", "_ZNK6Animal6hiddenEv" => "private",
                          "_ZN6Logger3logEPKcz" => "variadic", "_ZN5TokenD4Ev" => "a destructor",
@@ -50,7 +53,7 @@ const PV_LIVE_PROBES = ["name_through_the_base", "scalar_in_scalar_out", "intege
                         "void_return_and_pointer_argument", "exception_from_the_override",
                         "defined_members_unchanged", "factory_struct_proxies",
                         "private_protected_variadic_and_internal_have_no_wrapper",
-                        "pure_virtual_destructor_is_bound_by_symbol_only", "record_by_value_is_refused",
+                        "pure_virtual_destructor_is_bound_by_symbol_only", "record_by_value_through_the_vtable",
                         "abstract_class_is_not_constructed", "concrete_subclass_built_in_place",
                         "interface_with_no_symbol_at_all", "pure_virtual_with_a_definition",
                         "namespace_reference_bool_and_typed_pointer", "nothing_leaked"]
@@ -205,7 +208,7 @@ if requires("pure virtual member functions, live", :libJLCS, :clangxx)
         end
     end
 
-    @testset "the wrapper: a thunk for each, a refusal where there is none" begin
+    @testset "the wrapper: a thunk for each, the build's function where there is none" begin
         for sym in PV_LIVE_BOUND
             @test (sym, sym in thunks) == (sym, true)
             @test (sym, occursin("\"_mlir_ciface_$(sym)_thunk\"", code)) == (sym, true)
@@ -213,11 +216,15 @@ if requires("pure virtual member functions, live", :libJLCS, :clangxx)
         for sym in vcat(PV_LIVE_BOUND, PV_LIVE_REFUSED, first.(PV_LIVE_SKIPPED))
             @test (sym, occursin(":$sym,", code)) == (sym, false)       # no ccall names one
         end
+        dispatcher = Dict{String,String}(String(f["virtual_dispatch"]["of"]) => String(f["mangled"])
+                                         for f in md["functions"] if haskey(f, "virtual_dispatch"))
         for (name, sym) in (("Animal_span", "_ZNK6Animal4spanEv"), ("Animal_weigh", "_ZNK6Animal5weighE4Span"),
                             ("Animal_blob", "_ZNK6Animal4blobEv"))
-            @test (name, occursin("ABI Safety Trap: cannot call '$name'", body(name))) == (name, true)
-            @test (name, occursin("It is pure virtual and", body(name))) == (name, true)
-            @test (sym, sym in thunks) == (sym, false)
+            @test (name, occursin("ABI Safety Trap", body(name))) == (name, false)
+            d = get(dispatcher, sym, "")
+            @test (sym, startswith(d, "_ZN18replibuild_virtual")) == (sym, true)
+            @test (name, !isempty(d) && occursin(d, body(name))) == (name, true)
+            @test (sym, sym in thunks, d in thunks) == (sym, false, true)
         end
         for name in ("Animal_secret", "Animal_hidden", "Logger_log")
             @test (name, defined(name)) == (name, false)
