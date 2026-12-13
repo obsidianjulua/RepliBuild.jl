@@ -1038,6 +1038,42 @@ const _WIN64_INT128_PHRASE = "a 128-bit integer, which Win64 passes by reference
                              "where a thunk would pass its two halves in registers"
 _is_int128(c_type) = map_cpp_type(_strip_top_cv(String(c_type))) == "i128"
 
+# The floating scalars wider than `double`: `long double` (x87's 80 bits on
+# x86-64, binary128 on AArch64) and the binary128 types. No Julia type holds
+# one, so `by_value_crossing` answers `:opaque` for them as for a record it
+# cannot type, and `thunk_crossings` must not explain them as a record whose
+# layout is missing: that sent a reader to `-fstandalone-debug`, which cannot
+# change a scalar (imath, boostmultiprecision, yamlcpp).
+const UNHELD_FLOAT_SCALARS = ("long double", "__float128", "_Float128")
+
+"""
+    unheld_float_scalar(c_type) -> Union{String,Nothing}
+
+The spelling in `UNHELD_FLOAT_SCALARS` that `c_type` is with its top-level
+`const`/`volatile` removed, or `nothing`. A pointer or reference to one is an
+address and gives `nothing`.
+"""
+function unheld_float_scalar(c_type)
+    t = _strip_top_cv(String(c_type))
+    return t in UNHELD_FLOAT_SCALARS ? t : nothing
+end
+
+"""
+    unheld_float_note(types) -> String
+
+Why a by-value crossing of the scalars `types` (`UNHELD_FLOAT_SCALARS`) is
+refused, as a clause: "Julia has no type for `long double`, and neither a
+`ccall` nor a thunk carries one by value".
+"""
+unheld_float_note(types) =
+    "Julia has no type for " * join(("`$t`" for t in types), " or ") *
+    ", and neither a `ccall` nor a thunk carries one by value"
+
+# "takes `long double` x by value", naming the parameter; an unnamed one by its
+# place ("takes `long double` by value as parameter 2").
+_unheld_param_phrase(t::AbstractString, name::AbstractString, i::Integer) =
+    isempty(name) ? "takes `$t` by value as parameter $i" : "takes `$t` $name by value"
+
 """
     thunk_crossings(func, structs, record_abi) -> NamedTuple
 
@@ -1049,8 +1085,11 @@ the return is `:indirect` (an sret the thunk does not model), or when a
 a SysV class DWARF does not settle or no statement states, or a `long double`
 record returned in st0), or when a bare SIMD vector crosses by value
 (`_BARE_VECTOR_PHRASE`, on every host) or a 128-bit integer does under Win64
-(`_WIN64_INT128_PHRASE`), else `nothing`. `layout_trap`, `abi_trap` and `conflict_trap` split
-`trap` by cause, because the Julia stub explains them differently:
+(`_WIN64_INT128_PHRASE`), else `nothing`. `scalar_trap`, `layout_trap`, `abi_trap` and
+`conflict_trap` split `trap` by cause, because the Julia stub explains them differently:
+`scalar_trap` names each position (a parameter by name, or the return) where a
+`long double` or binary128 scalar crosses by value (`UNHELD_FLOAT_SCALARS`, and
+`scalar_types` which ones), which no call path carries and no flag changes;
 `layout_trap` holds the reasons it has always explained as a layout missing
 from DWARF, which a build flag can recover; `abi_trap` the convention's own
 refusals, which a shim taking a pointer or returning a `double` gets around;
@@ -1070,13 +1109,25 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
     ret = by_value_crossing(ret_c, structs, record_abi; abi, ret = true)
     reasons = String[]
     abi_reasons = String[]
+    # A `long double` or binary128 scalar by value, by position: it is no
+    # record, and its reason is its own (`unheld_float_note`).
+    scalars = String[]
+    scalar_types = String[]
     # A record C++ passes by invisible reference (`DW_CC_pass_by_reference`)
     # crosses as a pointer on every convention, so it needs no class: asked
     # anyway, AAPCS64 refused a memberless class with a virtual base (`VB`)
     # that it passed by address until the record gained an entry (2026-11-14).
     by_ref(c, key) = record_passes_by_reference(c, key, record_abi)
-    for (p, (k, key)) in zip(get(func, "parameters", []), params)
-        k === :opaque && push!(reasons, "takes `$(get(p, "c_type", "?"))` by value")
+    for (i, (p, (k, key))) in enumerate(zip(get(func, "parameters", []), params))
+        if k === :opaque
+            s = unheld_float_scalar(get(p, "c_type", ""))
+            if s === nothing
+                push!(reasons, "takes `$(get(p, "c_type", "?"))` by value")
+            else
+                push!(scalars, _unheld_param_phrase(s, String(get(p, "name", "")), i))
+                push!(scalar_types, s)
+            end
+        end
         k === :uncopyable && push!(abi_reasons, "takes `$(get(p, "c_type", "?"))` by value, and `$key` " *
                                                 "cannot be passed by value: $(get(class_raii[key], :why, "no temporary of it can be made"))")
         if k === :layout && !by_ref(String(get(p, "c_type", "")), key)
@@ -1090,7 +1141,11 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
     end
     abi === :win64 && _is_int128(ret_c) &&
         push!(abi_reasons, "returns `$ret_c` by value, $(_WIN64_INT128_PHRASE)")
-    ret[1] === :opaque && push!(reasons, "returns `$ret_c` by value")
+    if ret[1] === :opaque
+        s = unheld_float_scalar(ret_c)
+        s === nothing ? push!(reasons, "returns `$ret_c` by value") :
+                        (push!(scalars, "returns `$s` by value"); push!(scalar_types, s))
+    end
     if ret[1] === :layout && !by_ref(ret_c, ret[2])
         why = sysv_trap_reason(ret[2], structs; ret = true, abi)
         why === nothing || push!(abi_reasons, "returns `$ret_c` by value, $why")
@@ -1103,9 +1158,13 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
     (ret[1] === :indirect && returned_std_function_bytes(ret_c, record_abi) == 0) && push!(reasons,
         "returns `$ret_c` by value, which C++ returns through a hidden pointer the thunk does not pass")
     conflicts = conflict_crossings(func, structs)
-    all_reasons = vcat(reasons, abi_reasons, conflicts)
+    unique!(scalar_types)
+    scalar_trap = isempty(scalars) ? nothing : join(scalars, " and ")
+    all_reasons = vcat(scalar_trap === nothing ? String[] : ["$scalar_trap: $(unheld_float_note(scalar_types))"],
+                       reasons, abi_reasons, conflicts)
     return (params = params, ret = ret,
             trap = isempty(all_reasons) ? nothing : join(all_reasons, "; "),
+            scalar_trap = scalar_trap, scalar_types = scalar_types,
             layout_trap = isempty(reasons) ? nothing : join(reasons, "; "),
             abi_trap = isempty(abi_reasons) ? nothing : join(abi_reasons, "; "),
             conflict_trap = isempty(conflicts) ? nothing : join(conflicts, "; "))

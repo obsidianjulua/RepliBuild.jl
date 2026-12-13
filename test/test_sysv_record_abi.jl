@@ -85,6 +85,21 @@ const _SR = Dict{String,Any}(
     "c_big_mystery" => _srrec(24, _srm("m", "mystery_t", "0x0", 8), _srm("a", "long long", "0x8", 8),
                               _srm("b", "long long", "0x10", 8)),
     "c_flex"   => _srrec(8, _srm("n", "int", "0x0", 4), _srm("tail", "int[]", "0x4", 0)),
+    # a `const` inside template arguments is part of the name (Eigen's
+    # `TransposeImpl<const Matrix<…>, Dense>`, `Ref<const …>`)
+    "Ptr<const double>"  => _srrec(8, _srm("p", "const double *", "0x0", 8; jt = "Ptr{Cdouble}")),
+    "Base<const double>" => _srrec(1),
+    "Head<const double>" => _srrec(8, _srm("h", "const double", "0x0", 8; jt = "Cdouble")),
+    "Pair2<const float>" => _srrec(8, _srm("a", "const float", "0x0", 4), _srm("b", "const float", "0x4", 4)),
+    "View<double>"   => _srrec(16, _srm("data", "Ptr<const double>", "0x0", 8), _srm("n", "long", "0x8", 8);
+                               base_classes = Any[Dict{String,Any}("type" => "Base<const double>", "offset" => 0,
+                                                                   "empty" => true)]),
+    "Tagged<double>" => _srrec(16, _srm("t", "double", "0x8", 8);
+                               base_classes = Any[Dict{String,Any}("type" => "Head<const double>", "offset" => 0)]),
+    "c_mixed"  => _srrec(12, _srm("f", "const Pair2<const float>", "0x0", 8), _srm("k", "int", "0x8", 4)),
+    # an enum only declared, which the build spells as its integer (`declared_enum`)
+    "c_decl_e" => _srrec(8, _srm("e", "unsigned char", "0x0", 1; jt = "UInt8", declared_enum = "E"),
+                         _srm("w", "int", "0x4", 4)),
 )
 
 @testset "SysV record classes from DWARF facts" begin
@@ -145,6 +160,22 @@ const _SR = Dict{String,Any}(
         @test abi("c_empty").kind === :ignore
         @test fact("c_e_f") == "regs:int"
         @test fact("c_real2") == "regs:sse"           # a typedef'd float, read through julia_type
+    end
+
+    @testset "a const inside template arguments, and an enum only declared" begin
+        # Only a qualifier of the type itself is cut.
+        norm = _SRFG._sysv_norm
+        @test norm("const Ptr<const double>") == "Ptr<const double>"
+        @test norm("Foo<const A<volatile B>> const") == "Foo<const A<volatile B>>"
+        @test norm("const  unsigned   int") == "unsigned int"
+        @test norm("constant_t") == "constant_t"
+        @test fact("View<double>") == "regs:int,int"      # a member, and an empty base, named with `const T`
+        @test fact("Tagged<double>") == "regs:sse,sse"    # the first double is the base's
+        @test fact("c_mixed") == "regs:sse,int"           # `const Pair2<const float>`: both qualifiers
+        for k in ("View<double>", "Tagged<double>", "c_mixed")
+            @test (k, _SRFG.sysv_trap_reason(k, _SR; ret = true, abi = :sysv)) == (k, nothing)
+        end
+        @test fact("c_decl_e") == "regs:int"
     end
 
     @testset "what cannot be read" begin

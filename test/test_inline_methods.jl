@@ -170,6 +170,39 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
               Dict{String,Any}("forced" => Any[], "skipped" => Any[])
     end
 
+    # A specialization on an enumerator or a `short` demangles with the
+    # argument as a cast (`Paint<(eta::Color)1>`). Its members were "cannot
+    # be named in C++", and its constructors were counted among them because
+    # an unnamed member is no structor. Named now, a member falls under the
+    # standing rule (`[types] templates` instantiates a specialization's
+    # members), a constructor is the constructor plan's, and only an argument
+    # no unit can name keeps a refusal, which says so.
+    @testset "a specialization on a cast-spelled argument: the template rule, not a refusal" begin
+        s = _IM._method_spelling("eta::Paint<(eta::Color)1>::plus(int) const")
+        @test (s.type, s.name, s.parameters, s.isconst, s.structor) ==
+              ("eta::Paint<(eta::Color)1>", "plus", ["int"], true, false)
+        @test _IM._method_spelling("eta::Notch<(short)-16382>::get() const").type == "eta::Notch<(short)-16382>"
+        @test _IM._method_spelling("eta::Holder<eta::Notch<(short)-2>, (eta::Color)2>::get() const").type ==
+              "eta::Holder<eta::Notch<(short)-2>, (eta::Color)2>"
+        @test _IM._method_spelling("eta::Paint<(eta::Color)1>::Paint(int)").structor
+        @test _IM._method_spelling("eta::Gear<(eta::Mode)-3>::~Gear()").structor
+        @test _IM._method_spelling("G<loc()::LE, (loc()::LE)1>::get() const") === nothing
+        @test _IM._method_spelling("N<(decltype(nullptr))0>::get() const") === nothing
+
+        d2 = Dict{String,Any}("Paint<(eta::Color)1>" => def(), "G<loc()::LE, (loc()::LE)1>" => def())
+        r2 = Dict{String,Any}(
+            "Paint<(eta::Color)1>" => Dict{String,Any}("methods" => [
+                row("_ZNK3eta5PaintILNS_5ColorE1EE3getEv"), row("_ZNK3eta5PaintILNS_5ColorE1EE4plusEi"),
+                row("_ZN3eta5PaintILNS_5ColorE1EEC4Ei")]),
+            "G<loc()::LE, (loc()::LE)1>" => Dict{String,Any}("methods" => [row("_ZNK1GIZ3locvE2LELS0_1EE3getEv")]))
+        p = _IM._inline_method_plan(d2, r2, Any[], String[])
+        @test isempty(p["forced"])
+        @test Dict(s["symbol"] => s["reason"] for s in p["skipped"]) == Dict(
+            "_ZNK3eta5PaintILNS_5ColorE1EE3getEv" => _IM._TEMPLATE_MEMBER_SKIP,
+            "_ZNK3eta5PaintILNS_5ColorE1EE4plusEi" => _IM._TEMPLATE_MEMBER_SKIP,
+            "_ZNK1GIZ3locvE2LELS0_1EE3getEv" => _IM._LOCAL_TEMPLATE_ARGUMENT_SKIP)
+    end
+
     plan = _IM._inline_method_plan(sd, ra, symbols, ["*hidden*"])
     ctor = Dict{String,Any}("class" => "Body", "symbol" => "_ZN2im4BodyC4Ef", "type" => "im::Body",
                             "parameters" => ["float"], "headers" => hdr)
@@ -388,6 +421,22 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test _IM._record_unit_headers(nothing) == String[]
         # The ownership unit asks the same function.
         @test RepliBuild.OwnershipUnit._record_headers(node, String[]) == ["/y/node/node.h", "/y/node/impl.h"]
+        # A record declared only in the templates unit, whose members are also
+        # defined in another header: [types] template_headers, then where it
+        # is declared, then where its members are defined (2026-12-13).
+        tu = "/b/.replibuild_cache/replibuild_templates.cpp"
+        both = Dict{String,Any}("decl_files" => [tu, "/y/node/node.h"],
+                                "member_definition_files" => ["/y/node/impl.h"])
+        @test _IM._record_unit_headers(both, ["yaml-cpp/yaml.h", "<vector>"]) ==
+              ["yaml-cpp/yaml.h", "<vector>", "/y/node/node.h", "/y/node/impl.h"]
+        @test RepliBuild.OwnershipUnit._record_headers(both, ["yaml-cpp/yaml.h"]) ==
+              _IM._record_unit_headers(both, ["yaml-cpp/yaml.h"])
+        # template_headers only where the templates unit declares the record.
+        @test _IM._record_unit_headers(node, ["yaml-cpp/yaml.h"]) == ["/y/node/node.h", "/y/node/impl.h"]
+        # The decl_files form is the entry with no definition files.
+        @test _IM._record_unit_headers([tu, "/y/a.h"], ["t.hpp"]) == ["t.hpp", "/y/a.h"]
+        # template_headers are never late: only definition-only headers are.
+        @test _IM._late_headers(Dict{String,Any}("Both" => both)) == Set(["/y/node/impl.h"])
 
         # Which files count: a header, not the class's own, not the toolchain's.
         @test _IM._member_definition_headers(

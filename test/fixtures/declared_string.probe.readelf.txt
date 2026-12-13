@@ -1,0 +1,693 @@
+Contents of the .debug_info section:
+
+  Compilation Unit @ offset 0:
+   Length:        0x2dfa (32-bit)
+   Version:       5
+   Unit Type:     DW_UT_compile (1)
+   Abbrev Offset: 0
+   Pointer Size:  8
+ <0><c>: Abbrev Number: 1 (DW_TAG_compile_unit)
+    <d>   DW_AT_producer    : (indexed string: 0): clang version 23.1.5
+    <e>   DW_AT_language    : 26	(C++11)
+    <10>   DW_AT_name        : (indexed string: 0x1): probe.cpp
+    <11>   DW_AT_str_offsets_base: 0x8
+    <15>   DW_AT_stmt_list   : 0
+    <19>   DW_AT_comp_dir    : (indexed string: 0x2): /src/ds
+    <1a>   DW_AT_low_pc      : (index: 0): 0x10ec
+    <1b>   DW_AT_high_pc     : 0x1
+    <1f>   DW_AT_addr_base   : 0x8
+ <1><23>: Abbrev Number: 2 (DW_TAG_subprogram)
+    <24>   DW_AT_low_pc      : (index: 0): 0x10ec
+    <25>   DW_AT_high_pc     : 0x1
+    <29>   DW_AT_frame_base  : 1 byte block: 57 	(DW_OP_reg7 (rsp))
+    <2b>   DW_AT_call_all_calls: 1
+    <2b>   DW_AT_linkage_name: (indexed string: 0x125): _Z25replibuild_string_probe_0NSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE
+    <2d>   DW_AT_name        : (indexed string: 0x126): replibuild_string_probe_0
+    <2f>   DW_AT_decl_file   : 0
+    <30>   DW_AT_decl_line   : 2
+    <31>   DW_AT_external    : 1
+ <2><31>: Abbrev Number: 3 (DW_TAG_formal_parameter)
+    <32>   DW_AT_location    : 2 byte block: 75 0 	(DW_OP_breg5 (rdi): 0)
+    <35>   DW_AT_decl_file   : 0
+    <36>   DW_AT_decl_line   : 2
+    <37>   DW_AT_type        : <0x51e>
+ <2><3b>: Abbrev Number: 0
+ <1><3c>: Abbrev Number: 4 (DW_TAG_namespace)
+    <3d>   DW_AT_name        : (indexed string: 0x3): std
+ <2><51b>: Abbrev Number: 8 (DW_TAG_namespace)
+    <51c>   DW_AT_name        : (indexed string: 0x127): __cxx11
+    <51e>   DW_AT_export_symbols: 1
+ <3><51e>: Abbrev Number: 9 (DW_TAG_class_type)
+    <51f>   DW_AT_calling_convention: 4	(pass by ref)
+    <520>   DW_AT_name        : (indexed string: 0x289): basic_string<char, std::char_traits<char>, std::allocator<char> >
+    <522>   DW_AT_byte_size   : 32
+    <523>   DW_AT_decl_file   : 34
+    <524>   DW_AT_decl_line   : 1041
+ <4><526>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <527>   DW_AT_type        : <0x1b4b>
+    <52b>   DW_AT_name        : (indexed string: 0x128): _CharT
+ <4><52d>: Abbrev Number: 11 (DW_TAG_template_type_param)
+    <52e>   DW_AT_type        : <0x16c4>
+    <532>   DW_AT_name        : (indexed string: 0x148): _Traits
+    <534>   DW_AT_default_value: 1
+ <4><534>: Abbrev Number: 11 (DW_TAG_template_type_param)
+    <535>   DW_AT_type        : <0x1829>
+    <539>   DW_AT_name        : (indexed string: 0x16a): _Alloc
+    <53b>   DW_AT_default_value: 1
+ <4><54f>: Abbrev Number: 13 (DW_TAG_typedef)
+    <550>   DW_AT_type        : <0x2369>
+    <554>   DW_AT_name        : (indexed string: 0x15a): size_type
+    <556>   DW_AT_accessibility: 1	(public)
+    <557>   DW_AT_decl_file   : 32
+    <558>   DW_AT_decl_line   : 114
+ <4><559>: Abbrev Number: 14 (DW_TAG_member)
+    <55a>   DW_AT_name        : (indexed string: 0x184): _M_dataplus
+    <55c>   DW_AT_type        : <0x563>
+    <560>   DW_AT_decl_file   : 32
+    <561>   DW_AT_decl_line   : 214
+    <562>   DW_AT_data_member_location: 0
+ <4><563>: Abbrev Number: 15 (DW_TAG_structure_type)
+    <564>   DW_AT_calling_convention: 4	(pass by ref)
+    <565>   DW_AT_name        : (indexed string: 0x18b): _Alloc_hider
+    <567>   DW_AT_byte_size   : 8
+    <568>   DW_AT_decl_file   : 32
+    <569>   DW_AT_decl_line   : 196
+ <5><56a>: Abbrev Number: 16 (DW_TAG_inheritance)
+    <56b>   DW_AT_type        : <0x5a9>
+    <56f>   DW_AT_data_member_location: 0
+ <5><570>: Abbrev Number: 14 (DW_TAG_member)
+    <571>   DW_AT_name        : (indexed string: 0x189): _M_p
+    <573>   DW_AT_type        : <0x5bc>
+    <577>   DW_AT_decl_file   : 32
+    <578>   DW_AT_decl_line   : 211
+    <579>   DW_AT_data_member_location: 0
+ <5><57a>: Abbrev Number: 17 (DW_TAG_subprogram)
+    <57b>   DW_AT_linkage_name: (indexed string: 0x18a): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderC4EPcRKS3_
+    <57d>   DW_AT_name        : (indexed string: 0x18b): _Alloc_hider
+    <57f>   DW_AT_decl_file   : 32
+    <580>   DW_AT_decl_line   : 203
+    <581>   DW_AT_declaration : 1
+    <581>   DW_AT_external    : 1
+ <6><581>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <582>   DW_AT_type        : <0x2d92>
+    <586>   DW_AT_artificial  : 1
+ <6><586>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <587>   DW_AT_type        : <0x5bc>
+ <6><58b>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <58c>   DW_AT_type        : <0x2d5b>
+ <6><590>: Abbrev Number: 0
+ <5><591>: Abbrev Number: 17 (DW_TAG_subprogram)
+    <592>   DW_AT_linkage_name: (indexed string: 0x18c): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderC4EPcOS3_
+    <594>   DW_AT_name        : (indexed string: 0x18b): _Alloc_hider
+    <596>   DW_AT_decl_file   : 32
+    <597>   DW_AT_decl_line   : 207
+    <598>   DW_AT_declaration : 1
+    <598>   DW_AT_external    : 1
+ <6><598>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <599>   DW_AT_type        : <0x2d92>
+    <59d>   DW_AT_artificial  : 1
+ <6><59d>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <59e>   DW_AT_type        : <0x5bc>
+ <6><5a2>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <5a3>   DW_AT_type        : <0x2d97>
+ <6><5a7>: Abbrev Number: 0
+ <5><5a8>: Abbrev Number: 0
+ <4><5a9>: Abbrev Number: 13 (DW_TAG_typedef)
+    <5aa>   DW_AT_type        : <0x5b3>
+    <5ae>   DW_AT_name        : (indexed string: 0x16d): allocator_type
+    <5b0>   DW_AT_accessibility: 1	(public)
+    <5b1>   DW_AT_decl_file   : 32
+    <5b2>   DW_AT_decl_line   : 113
+ <4><5b3>: Abbrev Number: 20 (DW_TAG_typedef)
+    <5b4>   DW_AT_type        : <0x2380>
+    <5b8>   DW_AT_name        : (indexed string: 0x188): _Char_alloc_type
+    <5ba>   DW_AT_decl_file   : 32
+    <5bb>   DW_AT_decl_line   : 104
+ <4><5bc>: Abbrev Number: 13 (DW_TAG_typedef)
+    <5bd>   DW_AT_type        : <0x238a>
+    <5c1>   DW_AT_name        : (indexed string: 0x153): pointer
+    <5c3>   DW_AT_accessibility: 1	(public)
+    <5c4>   DW_AT_decl_file   : 32
+    <5c5>   DW_AT_decl_line   : 118
+ <4><5c6>: Abbrev Number: 14 (DW_TAG_member)
+    <5c7>   DW_AT_name        : (indexed string: 0x18d): _M_string_length
+    <5c9>   DW_AT_type        : <0x54f>
+    <5cd>   DW_AT_decl_file   : 32
+    <5ce>   DW_AT_decl_line   : 215
+    <5cf>   DW_AT_data_member_location: 8
+ <4><5d0>: Abbrev Number: 21 (DW_TAG_member)
+    <5d1>   DW_AT_type        : <0x5d8>
+    <5d5>   DW_AT_decl_file   : 32
+    <5d6>   DW_AT_decl_line   : 219
+    <5d7>   DW_AT_data_member_location: 16
+ <4><5d8>: Abbrev Number: 22 (DW_TAG_union_type)
+    <5d9>   DW_AT_export_symbols: 1
+    <5d9>   DW_AT_calling_convention: 5	(pass by value)
+    <5da>   DW_AT_byte_size   : 16
+    <5db>   DW_AT_decl_file   : 32
+    <5dc>   DW_AT_decl_line   : 219
+ <5><5dd>: Abbrev Number: 14 (DW_TAG_member)
+    <5de>   DW_AT_name        : (indexed string: 0x18e): _M_local_buf
+    <5e0>   DW_AT_type        : <0x2d9c>
+    <5e4>   DW_AT_decl_file   : 32
+    <5e5>   DW_AT_decl_line   : 221
+    <5e6>   DW_AT_data_member_location: 0
+ <5><5e7>: Abbrev Number: 14 (DW_TAG_member)
+    <5e8>   DW_AT_name        : (indexed string: 0x18f): _M_allocated_capacity
+    <5ea>   DW_AT_type        : <0x54f>
+    <5ee>   DW_AT_decl_file   : 32
+    <5ef>   DW_AT_decl_line   : 222
+    <5f0>   DW_AT_data_member_location: 0
+ <5><5f1>: Abbrev Number: 0
+ <4><852>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <853>   DW_AT_linkage_name: (indexed string: 0x1c5): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4Ev
+    <855>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <857>   DW_AT_decl_file   : 32
+    <858>   DW_AT_decl_line   : 589
+    <85a>   DW_AT_declaration : 1
+    <85a>   DW_AT_external    : 1
+    <85a>   DW_AT_accessibility: 1	(public)
+ <5><85b>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <85c>   DW_AT_type        : <0x2dad>
+    <860>   DW_AT_artificial  : 1
+ <5><860>: Abbrev Number: 0
+ <4><861>: Abbrev Number: 27 (DW_TAG_subprogram)
+    <862>   DW_AT_linkage_name: (indexed string: 0x1c7): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ERKS3_
+    <864>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <866>   DW_AT_decl_file   : 32
+    <867>   DW_AT_decl_line   : 605
+    <869>   DW_AT_declaration : 1
+    <869>   DW_AT_external    : 1
+    <869>   DW_AT_accessibility: 1	(public)
+    <86a>   DW_AT_explicit    : 1
+ <5><86a>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <86b>   DW_AT_type        : <0x2dad>
+    <86f>   DW_AT_artificial  : 1
+ <5><86f>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <870>   DW_AT_type        : <0x2d5b>
+ <5><874>: Abbrev Number: 0
+ <4><875>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <876>   DW_AT_linkage_name: (indexed string: 0x1c8): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ERKS4_
+    <878>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <87a>   DW_AT_decl_file   : 32
+    <87b>   DW_AT_decl_line   : 617
+    <87d>   DW_AT_declaration : 1
+    <87d>   DW_AT_external    : 1
+    <87d>   DW_AT_accessibility: 1	(public)
+ <5><87e>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <87f>   DW_AT_type        : <0x2dad>
+    <883>   DW_AT_artificial  : 1
+ <5><883>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <884>   DW_AT_type        : <0x2dd0>
+ <5><888>: Abbrev Number: 0
+ <4><889>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <88a>   DW_AT_linkage_name: (indexed string: 0x1c9): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ERKS4_mRKS3_
+    <88c>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <88e>   DW_AT_decl_file   : 32
+    <88f>   DW_AT_decl_line   : 633
+    <891>   DW_AT_declaration : 1
+    <891>   DW_AT_external    : 1
+    <891>   DW_AT_accessibility: 1	(public)
+ <5><892>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <893>   DW_AT_type        : <0x2dad>
+    <897>   DW_AT_artificial  : 1
+ <5><897>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <898>   DW_AT_type        : <0x2dd0>
+ <5><89c>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <89d>   DW_AT_type        : <0x54f>
+ <5><8a1>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8a2>   DW_AT_type        : <0x2d5b>
+ <5><8a6>: Abbrev Number: 0
+ <4><8a7>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <8a8>   DW_AT_linkage_name: (indexed string: 0x1ca): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ERKS4_mm
+    <8aa>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <8ac>   DW_AT_decl_file   : 32
+    <8ad>   DW_AT_decl_line   : 650
+    <8af>   DW_AT_declaration : 1
+    <8af>   DW_AT_external    : 1
+    <8af>   DW_AT_accessibility: 1	(public)
+ <5><8b0>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <8b1>   DW_AT_type        : <0x2dad>
+    <8b5>   DW_AT_artificial  : 1
+ <5><8b5>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8b6>   DW_AT_type        : <0x2dd0>
+ <5><8ba>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8bb>   DW_AT_type        : <0x54f>
+ <5><8bf>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8c0>   DW_AT_type        : <0x54f>
+ <5><8c4>: Abbrev Number: 0
+ <4><8c5>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <8c6>   DW_AT_linkage_name: (indexed string: 0x1cb): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ERKS4_mmRKS3_
+    <8c8>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <8ca>   DW_AT_decl_file   : 32
+    <8cb>   DW_AT_decl_line   : 668
+    <8cd>   DW_AT_declaration : 1
+    <8cd>   DW_AT_external    : 1
+    <8cd>   DW_AT_accessibility: 1	(public)
+ <5><8ce>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <8cf>   DW_AT_type        : <0x2dad>
+    <8d3>   DW_AT_artificial  : 1
+ <5><8d3>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8d4>   DW_AT_type        : <0x2dd0>
+ <5><8d8>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8d9>   DW_AT_type        : <0x54f>
+ <5><8dd>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8de>   DW_AT_type        : <0x54f>
+ <5><8e2>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8e3>   DW_AT_type        : <0x2d5b>
+ <5><8e7>: Abbrev Number: 0
+ <4><8e8>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <8e9>   DW_AT_linkage_name: (indexed string: 0x1cc): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4EPKcmRKS3_
+    <8eb>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <8ed>   DW_AT_decl_file   : 32
+    <8ee>   DW_AT_decl_line   : 708
+    <8f0>   DW_AT_declaration : 1
+    <8f0>   DW_AT_external    : 1
+    <8f0>   DW_AT_accessibility: 1	(public)
+ <5><8f1>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <8f2>   DW_AT_type        : <0x2dad>
+    <8f6>   DW_AT_artificial  : 1
+ <5><8f6>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8f7>   DW_AT_type        : <0x1dfd>
+ <5><8fb>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <8fc>   DW_AT_type        : <0x54f>
+ <5><900>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <901>   DW_AT_type        : <0x2d5b>
+ <5><905>: Abbrev Number: 0
+ <4><906>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <907>   DW_AT_linkage_name: (indexed string: 0x1cd): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4EPKcRKS3_
+    <909>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <90b>   DW_AT_decl_file   : 32
+    <90c>   DW_AT_decl_line   : 730
+    <90e>   DW_AT_declaration : 1
+    <90e>   DW_AT_external    : 1
+    <90e>   DW_AT_accessibility: 1	(public)
+ <5><90f>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <910>   DW_AT_type        : <0x2dad>
+    <914>   DW_AT_artificial  : 1
+ <5><914>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <915>   DW_AT_type        : <0x1dfd>
+ <5><919>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <91a>   DW_AT_type        : <0x2d5b>
+ <5><91e>: Abbrev Number: 0
+ <4><91f>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <920>   DW_AT_linkage_name: (indexed string: 0x1ce): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4EmcRKS3_
+    <922>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <924>   DW_AT_decl_file   : 32
+    <925>   DW_AT_decl_line   : 753
+    <927>   DW_AT_declaration : 1
+    <927>   DW_AT_external    : 1
+    <927>   DW_AT_accessibility: 1	(public)
+ <5><928>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <929>   DW_AT_type        : <0x2dad>
+    <92d>   DW_AT_artificial  : 1
+ <5><92d>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <92e>   DW_AT_type        : <0x54f>
+ <5><932>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <933>   DW_AT_type        : <0x1b4b>
+ <5><937>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <938>   DW_AT_type        : <0x2d5b>
+ <5><93c>: Abbrev Number: 0
+ <4><93d>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <93e>   DW_AT_linkage_name: (indexed string: 0x1cf): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4EOS4_
+    <940>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <942>   DW_AT_decl_file   : 32
+    <943>   DW_AT_decl_line   : 766
+    <945>   DW_AT_declaration : 1
+    <945>   DW_AT_external    : 1
+    <945>   DW_AT_accessibility: 1	(public)
+ <5><946>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <947>   DW_AT_type        : <0x2dad>
+    <94b>   DW_AT_artificial  : 1
+ <5><94b>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <94c>   DW_AT_type        : <0x2dd5>
+ <5><950>: Abbrev Number: 0
+ <4><951>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <952>   DW_AT_linkage_name: (indexed string: 0x1d0): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ESt16initializer_listIcERKS3_
+    <954>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <956>   DW_AT_decl_file   : 32
+    <957>   DW_AT_decl_line   : 822
+    <959>   DW_AT_declaration : 1
+    <959>   DW_AT_external    : 1
+    <959>   DW_AT_accessibility: 1	(public)
+ <5><95a>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <95b>   DW_AT_type        : <0x2dad>
+    <95f>   DW_AT_artificial  : 1
+ <5><95f>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <960>   DW_AT_type        : <0x1a54>
+ <5><964>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <965>   DW_AT_type        : <0x2d5b>
+ <5><969>: Abbrev Number: 0
+ <4><96a>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <96b>   DW_AT_linkage_name: (indexed string: 0x1e0): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4ERKS4_RKS3_
+    <96d>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <96f>   DW_AT_decl_file   : 32
+    <970>   DW_AT_decl_line   : 827
+    <972>   DW_AT_declaration : 1
+    <972>   DW_AT_external    : 1
+    <972>   DW_AT_accessibility: 1	(public)
+ <5><973>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <974>   DW_AT_type        : <0x2dad>
+    <978>   DW_AT_artificial  : 1
+ <5><978>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <979>   DW_AT_type        : <0x2dd0>
+ <5><97d>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <97e>   DW_AT_type        : <0x2d5b>
+ <5><982>: Abbrev Number: 0
+ <4><983>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <984>   DW_AT_linkage_name: (indexed string: 0x1e1): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC4EOS4_RKS3_
+    <986>   DW_AT_name        : (indexed string: 0x1c6): basic_string
+    <988>   DW_AT_decl_file   : 32
+    <989>   DW_AT_decl_line   : 832
+    <98b>   DW_AT_declaration : 1
+    <98b>   DW_AT_external    : 1
+    <98b>   DW_AT_accessibility: 1	(public)
+ <5><98c>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <98d>   DW_AT_type        : <0x2dad>
+    <991>   DW_AT_artificial  : 1
+ <5><991>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <992>   DW_AT_type        : <0x2dd5>
+ <5><996>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <997>   DW_AT_type        : <0x2d5b>
+ <5><99b>: Abbrev Number: 0
+ <4><99c>: Abbrev Number: 26 (DW_TAG_subprogram)
+    <99d>   DW_AT_linkage_name: (indexed string: 0x1e2): _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED4Ev
+    <99f>   DW_AT_name        : (indexed string: 0x1e3): ~basic_string
+    <9a1>   DW_AT_decl_file   : 32
+    <9a2>   DW_AT_decl_line   : 919
+    <9a4>   DW_AT_declaration : 1
+    <9a4>   DW_AT_external    : 1
+    <9a4>   DW_AT_accessibility: 1	(public)
+ <5><9a5>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <9a6>   DW_AT_type        : <0x2dad>
+    <9aa>   DW_AT_artificial  : 1
+ <5><9aa>: Abbrev Number: 0
+ <4><16c2>: Abbrev Number: 0
+ <3><16c3>: Abbrev Number: 0
+ <2><16c4>: Abbrev Number: 29 (DW_TAG_structure_type)
+    <16c5>   DW_AT_calling_convention: 5	(pass by value)
+    <16c6>   DW_AT_name        : (indexed string: 0x147): char_traits<char>
+    <16c8>   DW_AT_byte_size   : 1
+    <16c9>   DW_AT_decl_file   : 25
+    <16ca>   DW_AT_decl_line   : 334
+ <3><16cc>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <16cd>   DW_AT_type        : <0x1b4b>
+    <16d1>   DW_AT_name        : (indexed string: 0x128): _CharT
+ <3><181f>: Abbrev Number: 0
+ <2><1820>: Abbrev Number: 32 (DW_TAG_typedef)
+    <1821>   DW_AT_type        : <0x1d0d>
+    <1825>   DW_AT_name        : (indexed string: 0x49): size_t
+    <1826>   DW_AT_decl_file   : 26
+    <1827>   DW_AT_decl_line   : 344
+ <2><1829>: Abbrev Number: 9 (DW_TAG_class_type)
+    <182a>   DW_AT_calling_convention: 4	(pass by ref)
+    <182b>   DW_AT_name        : (indexed string: 0x169): allocator<char>
+    <182d>   DW_AT_byte_size   : 1
+    <182e>   DW_AT_decl_file   : 29
+    <182f>   DW_AT_decl_line   : 301
+ <3><1831>: Abbrev Number: 33 (DW_TAG_template_type_param)
+    <1832>   DW_AT_type        : <0x1b4b>
+ <3><1836>: Abbrev Number: 34 (DW_TAG_inheritance)
+    <1837>   DW_AT_type        : <0x1884>
+    <183b>   DW_AT_data_member_location: 0
+    <183c>   DW_AT_accessibility: 1	(public)
+ <3><183d>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <183e>   DW_AT_linkage_name: (indexed string: 0x163): _ZNSaIcEC4Ev
+    <1840>   DW_AT_name        : (indexed string: 0x164): allocator
+    <1842>   DW_AT_decl_file   : 29
+    <1843>   DW_AT_decl_line   : 168
+    <1844>   DW_AT_declaration : 1
+    <1844>   DW_AT_external    : 1
+    <1844>   DW_AT_accessibility: 1	(public)
+ <4><1845>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <1846>   DW_AT_type        : <0x2d56>
+    <184a>   DW_AT_artificial  : 1
+ <4><184a>: Abbrev Number: 0
+ <3><184b>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <184c>   DW_AT_linkage_name: (indexed string: 0x165): _ZNSaIcEC4ERKS_
+    <184e>   DW_AT_name        : (indexed string: 0x164): allocator
+    <1850>   DW_AT_decl_file   : 29
+    <1851>   DW_AT_decl_line   : 172
+    <1852>   DW_AT_declaration : 1
+    <1852>   DW_AT_external    : 1
+    <1852>   DW_AT_accessibility: 1	(public)
+ <4><1853>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <1854>   DW_AT_type        : <0x2d56>
+    <1858>   DW_AT_artificial  : 1
+ <4><1858>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <1859>   DW_AT_type        : <0x2d5b>
+ <4><185d>: Abbrev Number: 0
+ <3><1875>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <1876>   DW_AT_linkage_name: (indexed string: 0x167): _ZNSaIcED4Ev
+    <1878>   DW_AT_name        : (indexed string: 0x168): ~allocator
+    <187a>   DW_AT_decl_file   : 29
+    <187b>   DW_AT_decl_line   : 189
+    <187c>   DW_AT_declaration : 1
+    <187c>   DW_AT_external    : 1
+    <187c>   DW_AT_accessibility: 1	(public)
+ <4><187d>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <187e>   DW_AT_type        : <0x2d56>
+    <1882>   DW_AT_artificial  : 1
+ <4><1882>: Abbrev Number: 0
+ <3><1883>: Abbrev Number: 0
+ <2><1884>: Abbrev Number: 20 (DW_TAG_typedef)
+    <1885>   DW_AT_type        : <0x188d>
+    <1889>   DW_AT_name        : (indexed string: 0x162): __allocator_base<char>
+    <188b>   DW_AT_decl_file   : 28
+    <188c>   DW_AT_decl_line   : 47
+ <2><188d>: Abbrev Number: 37 (DW_TAG_class_type)
+    <188e>   DW_AT_calling_convention: 4	(pass by ref)
+    <188f>   DW_AT_name        : (indexed string: 0x161): __new_allocator<char>
+    <1891>   DW_AT_byte_size   : 1
+    <1892>   DW_AT_decl_file   : 27
+    <1893>   DW_AT_decl_line   : 63
+ <3><1894>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <1895>   DW_AT_type        : <0x1b4b>
+    <1899>   DW_AT_name        : (indexed string: 0x149): _Tp
+ <3><189b>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <189c>   DW_AT_linkage_name: (indexed string: 0x14a): _ZNSt15__new_allocatorIcEC4Ev
+    <189e>   DW_AT_name        : (indexed string: 0x14b): __new_allocator
+    <18a0>   DW_AT_decl_file   : 27
+    <18a1>   DW_AT_decl_line   : 88
+    <18a2>   DW_AT_declaration : 1
+    <18a2>   DW_AT_external    : 1
+    <18a2>   DW_AT_accessibility: 1	(public)
+ <4><18a3>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <18a4>   DW_AT_type        : <0x2d33>
+    <18a8>   DW_AT_artificial  : 1
+ <4><18a8>: Abbrev Number: 0
+ <3><18a9>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <18aa>   DW_AT_linkage_name: (indexed string: 0x14c): _ZNSt15__new_allocatorIcEC4ERKS0_
+    <18ac>   DW_AT_name        : (indexed string: 0x14b): __new_allocator
+    <18ae>   DW_AT_decl_file   : 27
+    <18af>   DW_AT_decl_line   : 92
+    <18b0>   DW_AT_declaration : 1
+    <18b0>   DW_AT_external    : 1
+    <18b0>   DW_AT_accessibility: 1	(public)
+ <4><18b1>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <18b2>   DW_AT_type        : <0x2d33>
+    <18b6>   DW_AT_artificial  : 1
+ <4><18b6>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <18b7>   DW_AT_type        : <0x2d38>
+ <4><18bb>: Abbrev Number: 0
+ <3><18d3>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <18d4>   DW_AT_linkage_name: (indexed string: 0x14f): _ZNSt15__new_allocatorIcED4Ev
+    <18d6>   DW_AT_name        : (indexed string: 0x150): ~__new_allocator
+    <18d8>   DW_AT_decl_file   : 27
+    <18d9>   DW_AT_decl_line   : 104
+    <18da>   DW_AT_declaration : 1
+    <18da>   DW_AT_external    : 1
+    <18da>   DW_AT_accessibility: 1	(public)
+ <4><18db>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <18dc>   DW_AT_type        : <0x2d33>
+    <18e0>   DW_AT_artificial  : 1
+ <4><18e0>: Abbrev Number: 0
+ <3><1998>: Abbrev Number: 0
+ <2><1999>: Abbrev Number: 29 (DW_TAG_structure_type)
+    <199a>   DW_AT_calling_convention: 5	(pass by value)
+    <199b>   DW_AT_name        : (indexed string: 0x174): allocator_traits<std::allocator<char> >
+    <199d>   DW_AT_byte_size   : 1
+    <199e>   DW_AT_decl_file   : 30
+    <199f>   DW_AT_decl_line   : 584
+ <3><19a1>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <19a2>   DW_AT_type        : <0x1829>
+    <19a6>   DW_AT_name        : (indexed string: 0x16a): _Alloc
+ <3><19bf>: Abbrev Number: 30 (DW_TAG_typedef)
+    <19c0>   DW_AT_type        : <0x1caf>
+    <19c4>   DW_AT_name        : (indexed string: 0x153): pointer
+    <19c6>   DW_AT_decl_file   : 30
+    <19c7>   DW_AT_decl_line   : 593
+ <3><1a19>: Abbrev Number: 30 (DW_TAG_typedef)
+    <1a1a>   DW_AT_type        : <0x1820>
+    <1a1e>   DW_AT_name        : (indexed string: 0x15a): size_type
+    <1a20>   DW_AT_decl_file   : 30
+    <1a21>   DW_AT_decl_line   : 608
+ <3><1a35>: Abbrev Number: 30 (DW_TAG_typedef)
+    <1a36>   DW_AT_type        : <0x1829>
+    <1a3a>   DW_AT_name        : (indexed string: 0x186): rebind_alloc<char>
+    <1a3c>   DW_AT_decl_file   : 30
+    <1a3d>   DW_AT_decl_line   : 623
+ <3><1a53>: Abbrev Number: 0
+ <2><1a54>: Abbrev Number: 37 (DW_TAG_class_type)
+    <1a55>   DW_AT_calling_convention: 5	(pass by value)
+    <1a56>   DW_AT_name        : (indexed string: 0x1df): initializer_list<char>
+    <1a58>   DW_AT_byte_size   : 16
+    <1a59>   DW_AT_decl_file   : 33
+    <1a5a>   DW_AT_decl_line   : 47
+ <3><1a5b>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <1a5c>   DW_AT_type        : <0x1b4b>
+    <1a60>   DW_AT_name        : (indexed string: 0x1d1): _E
+ <3><1a62>: Abbrev Number: 14 (DW_TAG_member)
+    <1a63>   DW_AT_name        : (indexed string: 0x1d2): _M_array
+    <1a65>   DW_AT_type        : <0x1a6c>
+    <1a69>   DW_AT_decl_file   : 33
+    <1a6a>   DW_AT_decl_line   : 58
+    <1a6b>   DW_AT_data_member_location: 0
+ <3><1a6c>: Abbrev Number: 13 (DW_TAG_typedef)
+    <1a6d>   DW_AT_type        : <0x1dfd>
+    <1a71>   DW_AT_name        : (indexed string: 0x1d3): iterator
+    <1a73>   DW_AT_accessibility: 1	(public)
+    <1a74>   DW_AT_decl_file   : 33
+    <1a75>   DW_AT_decl_line   : 54
+ <3><1a76>: Abbrev Number: 14 (DW_TAG_member)
+    <1a77>   DW_AT_name        : (indexed string: 0x1d4): _M_len
+    <1a79>   DW_AT_type        : <0x1a80>
+    <1a7d>   DW_AT_decl_file   : 33
+    <1a7e>   DW_AT_decl_line   : 59
+    <1a7f>   DW_AT_data_member_location: 8
+ <3><1a80>: Abbrev Number: 13 (DW_TAG_typedef)
+    <1a81>   DW_AT_type        : <0x1820>
+    <1a85>   DW_AT_name        : (indexed string: 0x15a): size_type
+    <1a87>   DW_AT_accessibility: 1	(public)
+    <1a88>   DW_AT_decl_file   : 33
+    <1a89>   DW_AT_decl_line   : 53
+ <3><1a8a>: Abbrev Number: 17 (DW_TAG_subprogram)
+    <1a8b>   DW_AT_linkage_name: (indexed string: 0x1d5): _ZNSt16initializer_listIcEC4EPKcm
+    <1a8d>   DW_AT_name        : (indexed string: 0x1d6): initializer_list
+    <1a8f>   DW_AT_decl_file   : 33
+    <1a90>   DW_AT_decl_line   : 62
+    <1a91>   DW_AT_declaration : 1
+    <1a91>   DW_AT_external    : 1
+ <4><1a91>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <1a92>   DW_AT_type        : <0x2dda>
+    <1a96>   DW_AT_artificial  : 1
+ <4><1a96>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <1a97>   DW_AT_type        : <0x1aa1>
+ <4><1a9b>: Abbrev Number: 19 (DW_TAG_formal_parameter)
+    <1a9c>   DW_AT_type        : <0x1a80>
+ <4><1aa0>: Abbrev Number: 0
+ <3><1aa1>: Abbrev Number: 13 (DW_TAG_typedef)
+    <1aa2>   DW_AT_type        : <0x1dfd>
+    <1aa6>   DW_AT_name        : (indexed string: 0x1d7): const_iterator
+    <1aa8>   DW_AT_accessibility: 1	(public)
+    <1aa9>   DW_AT_decl_file   : 33
+    <1aaa>   DW_AT_decl_line   : 55
+ <3><1aab>: Abbrev Number: 35 (DW_TAG_subprogram)
+    <1aac>   DW_AT_linkage_name: (indexed string: 0x1d8): _ZNSt16initializer_listIcEC4Ev
+    <1aae>   DW_AT_name        : (indexed string: 0x1d6): initializer_list
+    <1ab0>   DW_AT_decl_file   : 33
+    <1ab1>   DW_AT_decl_line   : 66
+    <1ab2>   DW_AT_declaration : 1
+    <1ab2>   DW_AT_external    : 1
+    <1ab2>   DW_AT_accessibility: 1	(public)
+ <4><1ab3>: Abbrev Number: 18 (DW_TAG_formal_parameter)
+    <1ab4>   DW_AT_type        : <0x2dda>
+    <1ab8>   DW_AT_artificial  : 1
+ <4><1ab8>: Abbrev Number: 0
+ <3><1aef>: Abbrev Number: 0
+ <2><1af6>: Abbrev Number: 0
+ <1><1b4b>: Abbrev Number: 43 (DW_TAG_base_type)
+    <1b4c>   DW_AT_name        : (indexed string: 0xa): char
+    <1b4d>   DW_AT_encoding    : 6	(signed char)
+    <1b4e>   DW_AT_byte_size   : 1
+ <1><1b4f>: Abbrev Number: 46 (DW_TAG_base_type)
+    <1b50>   DW_AT_name        : (indexed string: 0xb): __ARRAY_SIZE_TYPE__
+    <1b51>   DW_AT_byte_size   : 8
+    <1b52>   DW_AT_encoding    : 7	(unsigned)
+ <1><1caf>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <1cb0>   DW_AT_type        : <0x1b4b>
+ <1><1d0d>: Abbrev Number: 43 (DW_TAG_base_type)
+    <1d0e>   DW_AT_name        : (indexed string: 0x39): unsigned long
+    <1d0f>   DW_AT_encoding    : 7	(unsigned)
+    <1d10>   DW_AT_byte_size   : 8
+ <1><1dfd>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <1dfe>   DW_AT_type        : <0x1e02>
+ <1><1e02>: Abbrev Number: 55 (DW_TAG_const_type)
+    <1e03>   DW_AT_type        : <0x1b4b>
+ <1><2267>: Abbrev Number: 4 (DW_TAG_namespace)
+    <2268>   DW_AT_name        : (indexed string: 0x86): __gnu_cxx
+ <2><22f6>: Abbrev Number: 15 (DW_TAG_structure_type)
+    <22f7>   DW_AT_calling_convention: 5	(pass by value)
+    <22f8>   DW_AT_name        : (indexed string: 0x183): __alloc_traits<std::allocator<char>, char>
+    <22fa>   DW_AT_byte_size   : 1
+    <22fb>   DW_AT_decl_file   : 31
+    <22fc>   DW_AT_decl_line   : 47
+ <3><22fd>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <22fe>   DW_AT_type        : <0x1829>
+    <2302>   DW_AT_name        : (indexed string: 0x16a): _Alloc
+ <3><2304>: Abbrev Number: 63 (DW_TAG_template_type_param)
+    <2305>   DW_AT_type        : <0x1b4b>
+    <2309>   DW_AT_default_value: 1
+ <3><2309>: Abbrev Number: 16 (DW_TAG_inheritance)
+    <230a>   DW_AT_type        : <0x1999>
+    <230e>   DW_AT_data_member_location: 0
+ <3><2369>: Abbrev Number: 20 (DW_TAG_typedef)
+    <236a>   DW_AT_type        : <0x1a19>
+    <236e>   DW_AT_name        : (indexed string: 0x15a): size_type
+    <2370>   DW_AT_decl_file   : 31
+    <2371>   DW_AT_decl_line   : 58
+ <3><2372>: Abbrev Number: 15 (DW_TAG_structure_type)
+    <2373>   DW_AT_calling_convention: 5	(pass by value)
+    <2374>   DW_AT_name        : (indexed string: 0x185): rebind<char>
+    <2376>   DW_AT_byte_size   : 1
+    <2377>   DW_AT_decl_file   : 31
+    <2378>   DW_AT_decl_line   : 127
+ <4><2379>: Abbrev Number: 10 (DW_TAG_template_type_param)
+    <237a>   DW_AT_type        : <0x1b4b>
+    <237e>   DW_AT_name        : (indexed string: 0x149): _Tp
+ <4><2380>: Abbrev Number: 20 (DW_TAG_typedef)
+    <2381>   DW_AT_type        : <0x1a35>
+    <2385>   DW_AT_name        : (indexed string: 0x187): other
+    <2387>   DW_AT_decl_file   : 31
+    <2388>   DW_AT_decl_line   : 128
+ <4><2389>: Abbrev Number: 0
+ <3><238a>: Abbrev Number: 20 (DW_TAG_typedef)
+    <238b>   DW_AT_type        : <0x19bf>
+    <238f>   DW_AT_name        : (indexed string: 0x153): pointer
+    <2391>   DW_AT_decl_file   : 31
+    <2392>   DW_AT_decl_line   : 56
+ <3><23b7>: Abbrev Number: 0
+ <2><23be>: Abbrev Number: 0
+ <1><2d33>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <2d34>   DW_AT_type        : <0x188d>
+ <1><2d38>: Abbrev Number: 78 (DW_TAG_reference_type)
+    <2d39>   DW_AT_type        : <0x2d3d>
+ <1><2d3d>: Abbrev Number: 55 (DW_TAG_const_type)
+    <2d3e>   DW_AT_type        : <0x188d>
+ <1><2d56>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <2d57>   DW_AT_type        : <0x1829>
+ <1><2d5b>: Abbrev Number: 78 (DW_TAG_reference_type)
+    <2d5c>   DW_AT_type        : <0x2d60>
+ <1><2d60>: Abbrev Number: 55 (DW_TAG_const_type)
+    <2d61>   DW_AT_type        : <0x1829>
+ <1><2d92>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <2d93>   DW_AT_type        : <0x563>
+ <1><2d97>: Abbrev Number: 80 (DW_TAG_rvalue_reference_type)
+    <2d98>   DW_AT_type        : <0x1829>
+ <1><2d9c>: Abbrev Number: 44 (DW_TAG_array_type)
+    <2d9d>   DW_AT_type        : <0x1b4b>
+ <2><2da1>: Abbrev Number: 45 (DW_TAG_subrange_type)
+    <2da2>   DW_AT_type        : <0x1b4f>
+    <2da6>   DW_AT_count       : 16
+ <2><2da7>: Abbrev Number: 0
+ <1><2dad>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <2dae>   DW_AT_type        : <0x51e>
+ <1><2db7>: Abbrev Number: 55 (DW_TAG_const_type)
+    <2db8>   DW_AT_type        : <0x51e>
+ <1><2dd0>: Abbrev Number: 78 (DW_TAG_reference_type)
+    <2dd1>   DW_AT_type        : <0x2db7>
+ <1><2dd5>: Abbrev Number: 80 (DW_TAG_rvalue_reference_type)
+    <2dd6>   DW_AT_type        : <0x51e>
+ <1><2dda>: Abbrev Number: 48 (DW_TAG_pointer_type)
+    <2ddb>   DW_AT_type        : <0x1a54>
+ <1><2dfd>: Abbrev Number: 0

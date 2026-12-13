@@ -1045,10 +1045,23 @@ function _assert_wrapper_parses(wrapper_content::AbstractString, module_name::Ab
     end
 
     # Older/alternative parsers embed the failure instead of raising it.
-    stack = Any[parsed]
+    stack = Any[(parsed, false)]
     while !isempty(stack)
-        node = pop!(stack)
+        (node, quoted) = pop!(stack)
         node isa Expr || continue
+        # A `$` the generator did not mean: a C name with a `$` in it spelled
+        # as a symbol (`s === :_vptr$Base`, clang's vtable pointer) parses as
+        # a call of `$`, and nothing binds `$`, so the first call that reaches
+        # it is `UndefVarError: $` (concurrencpp's byte-blob accessors,
+        # 2026-12-12). No wrapper calls `$`, and a `$` outside a quote is
+        # never meant. Inside a string it interpolates, which generated
+        # messages do on purpose (`"no field \$s"`): not this check's.
+        if (node.head === :call && !isempty(node.args) && node.args[1] === :$) ||
+           (node.head === :$ && !quoted)
+            fail("a `\$` outside a string: `$(first(string(node), 200))`. A C name with " *
+                 "a `\$` reached a symbol or identifier without the field namer " *
+                 "(`_blob_member_name`, `make_cpp_identifier`).")
+        end
         if node.head === :error || node.head === :incomplete
             # args[1] is the ParseError / message; the node itself carries the
             # whole surrounding expression and is useless in a log line.
@@ -1059,7 +1072,11 @@ function _assert_wrapper_parses(wrapper_content::AbstractString, module_name::Ab
         if node.head === :module && length(node.args) >= 2 && !(node.args[2] isa Symbol)
             fail("the module name is not an identifier: `module $(node.args[2]) …`")
         end
-        append!(stack, node.args)
+        # A quote interpolates with `$`, and so may a macro's argument (`@eval`).
+        inner = quoted || node.head === :quote || node.head === :macrocall
+        for a in node.args
+            push!(stack, (a, inner))
+        end
     end
     return nothing
 end
@@ -1483,6 +1500,16 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # the build mapped it so still says `Cstring` (`_signed_char_returns!`).
     _signed_char_returns!(metadata)
 
+    # A coroutine's frame, and the copies declared in it, are the compiler's:
+    # metadata built before the build left them out still has them
+    # (`_drop_coroutine_frames!`).
+    let frames = _drop_coroutine_frames!(metadata)
+        isempty(frames) ||
+            println("  wrap: $(length(frames)) coroutine frame type(s) and the records declared in them ",
+                    "are the compiler's and get no struct (metadata from before the build left them out; ",
+                    "rebuild): ", join(first(frames, 4), ", "), length(frames) > 4 ? ", …" : "")
+    end
+
     # What the loader can actually resolve in this library. Shared by the two
     # filters below; `nothing` means "could not look" and both fail safe on it.
     runtime_defined = _runtime_defined_names(library_path)
@@ -1796,12 +1823,12 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # such name, or with only names the wrapper's text does use, is generated
     # once; otherwise a second run puts the unused ones back. The generator
     # does not modify its metadata, the AOT stage runs once per thunk set, and
-    # what a run logs is held until its text stands.
-    if aot_stage !== nothing
-        stage = aot_stage
-        staged = Dict{Vector{String},Bool}()
-        aot_stage = needed -> get!(() -> stage(needed), staged, sort!(String[String(n) for n in needed]))
-    end
+    # what a run logs is held until its text stands. A failed AOT stage is the
+    # wrap's, not one generation's: what it logged is kept in `aot_failure`
+    # and said once, after the generations (`_report_aot_failure`), since the
+    # generation that ran it need not be the one that stands.
+    aot_failure = Ref{Any}(nothing)
+    aot_stage === nothing || (aot_stage = _recorded_aot_stage(aot_stage, aot_failure, thunks_lib_path))
     type_sanitize = _type_sanitizer(registry.language == :c ? :c : :cpp)
     ((wrapper_content, (needed_thunks, rename_table)), screen, wrap_metadata) =
         _screened_generations(metadata, type_sanitize; what = module_name) do generation_metadata
@@ -1826,9 +1853,9 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
                                                           aot_stage = aot_stage, emitted_facts = emitted_facts)
                     catch e
                         e isa AOTStageFailed || rethrow()
-                        # The stage logged why. JIT dispatch needs no companion library, and
-                        # the generator does not modify `metadata`, so it can run again.
-                        @warn "AOT thunks were not compiled, so $(basename(e.thunks_lib)) is absent; emitting JIT dispatch"
+                        # Why is in `aot_failure`, said after the generations. JIT
+                        # dispatch needs no companion library, and the generator
+                        # does not modify `metadata`, so it can run again.
                         config = with_aot_thunks(config, false)
                         thunks_lib_path = ""            # a later generation is a JIT one too
                         aot_stage = nothing
@@ -1841,6 +1868,10 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             end
             (text, (needed, renames))
         end
+    # A failed AOT stage, said once whichever generation ran it, and written
+    # into the JIT wrapper it left.
+    aot_failure[] === nothing ||
+        (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
     _report_uncalled_instances(config, wrapper_content, metadata)
     _assert_module_name_free(wrapper_content, module_name, config.config_file)
@@ -1879,6 +1910,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # the set it derived on disk. Nothing to do on the C path: it derives no
     # thunk set (`needed_thunks === nothing`) and never had a manifest.
 
+    aot_failure[] === nothing ||
+        println("  aot: ", _aot_failure_line(aot_failure[], basename(output_file)))
     println("  wrap: $(basename(output_file))")
 
     return output_file
@@ -1938,6 +1971,97 @@ function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractStri
     end
     return uncalled
 end
+
+# ── A failed AOT stage ───────────────────────────────────────────────────────
+#
+# The stage runs inside a generation, whose logs the name screen holds and
+# releases only if that generation's text stands (`_screened_generations`).
+# The stage runs once per thunk set, so when the screen generates the wrapper
+# again it is not run again, and a failure in the first generation used to be
+# dropped with that generation's logs: `wrap` wrote a JIT wrapper and said
+# nothing (yamlcpp, whose `YAML::Exception` makes every wrap generate twice).
+
+"""
+    _recorded_aot_stage(stage, failure, thunks_lib) -> Function
+
+`stage` (`needed -> Bool`), run once per thunk set. What it logs while it
+succeeds goes where it always went, to the generation that ran it. When it
+writes no library, what it logged is held in `failure[]` with the reason it
+gives (`_aot_failure_reason`), for `_report_aot_failure` to say after the
+generations. A stage that throws says what it said and the error propagates.
+"""
+function _recorded_aot_stage(stage, failure::Ref{Any}, thunks_lib::AbstractString)
+    staged = Dict{Vector{String},Bool}()
+    return function (needed)
+        key = sort!(String[String(n) for n in needed])
+        haskey(staged, key) && return staged[key]
+        (ok, held) = _holding_logs(() -> stage(needed))
+        ok = ok === true
+        if ok
+            _release_logs(held)
+        else
+            failure[] = (thunks_lib = String(thunks_lib), records = held.records,
+                         reason = _aot_failure_reason(held.records))
+        end
+        staged[key] = ok
+        return ok
+    end
+end
+
+"""
+    _aot_failure_reason(records) -> String
+
+One line saying why the AOT stage wrote no library, from what it logged: the
+first line of the message of the first warning or error, or of the exception it
+carries (`ThunkBuilder` logs `exception = e`), followed by the first `error:`
+line of that text when there is one after it (MLIR's verifier and parser, a
+linker), which is the line that names the thunk. `loc(…)` prefixes are cut.
+"""
+function _aot_failure_reason(records)::String
+    for (args, kwargs) in records
+        level = args[1]
+        level >= CoreLogging.Warn || continue
+        kw = Dict{Symbol,Any}(kwargs)
+        ex = get(kw, :exception, nothing)
+        ex isa Tuple && (ex = first(ex))
+        text = ex === nothing ? string(args[2]) : sprint(showerror, ex)
+        lines = String[strip(l) for l in split(text, '\n') if !isempty(strip(l))]
+        isempty(lines) && continue
+        first_line = lines[1]
+        err = findfirst(l -> occursin(r"\berror:"i, l), lines)
+        reason = first_line
+        if err !== nothing && err > 1
+            e = replace(lines[err], r"loc\((?:\"[^\"]*\"|[^()])*\):\s*" => "")
+            reason = rstrip(first_line, ['.', ':']) * ": " * e
+        end
+        length(reason) > 400 && (reason = first(reason, 400) * " …")
+        return reason
+    end
+    return "the stage wrote no thunks library and logged no reason"
+end
+
+"""
+    _report_aot_failure(failure, text) -> String
+
+Say once that the AOT stage failed: what the stage logged, then that the
+wrapper dispatches through the JIT and why. Returns `text`, the JIT wrapper,
+with that said in its header too.
+"""
+function _report_aot_failure(failure, text::AbstractString)::String
+    _release_logs(_HeldLogs(CoreLogging.current_logger(), failure.records))
+    @warn "AOT thunks were not compiled, so $(basename(failure.thunks_lib)) is absent; emitting JIT " *
+          "dispatch. The AOT stage failed: $(failure.reason)"
+    note = "# Dispatch: JIT. [compile] aot_thunks asked for $(basename(failure.thunks_lib)), and the AOT " *
+           "stage failed: " * replace(failure.reason, r"[\r\n]+" => " ") * "\n"
+    anchor = "\n# Metadata: compilation_metadata.json\n"
+    i = findfirst(anchor, text)
+    i === nothing && return note * text
+    return text[1:last(i)] * note * text[nextind(text, last(i)):end]
+end
+
+_aot_failure_line(failure, wrapper::AbstractString) =
+    "no $(basename(failure.thunks_lib)), the AOT stage failed ($(failure.reason)); $wrapper " *
+    "dispatches through the JIT"
 
 
 """

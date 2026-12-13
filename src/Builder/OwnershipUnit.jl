@@ -393,24 +393,13 @@ has the unit as its only `decl_files` entry, so it had no header, its line did
 not compile ("use of undeclared identifier"), and every function returning it
 by value gave back a copy of its bytes that nothing ended (nlohmann's
 `basic_json`). The recipe names the template's headers for exactly these
-types, and the templates unit is written under them.
-
-Given the record's `struct_definitions` entry, the headers its members are
-defined in outside the class follow its declaring ones
-(`Compiler._record_unit_headers`, which the forced unit asks too): yaml-cpp's
-`YAML::Node` is declared in `node/node.h` and its destructor defined in
-`node/impl.h`, and its row named a destructor defined nowhere.
+types, and the templates unit is written under them. The rule is
+`Compiler._record_unit_headers`, which the forced unit's plans ask too; given
+the record's `struct_definitions` entry, it also takes the headers its members
+are defined in outside the class (yaml-cpp's `YAML::Node`: `node/node.h`, its
+destructor in `node/impl.h`).
 """
-_record_headers(decl_files, template_headers)::Vector{String} =
-    _record_headers(Dict{String,Any}("decl_files" => decl_files), template_headers)
-
-function _record_headers(def::AbstractDict, template_headers)::Vector{String}
-    decl_files = get(def, "decl_files", String[])
-    hs = Compiler._record_unit_headers(def)
-    (isempty(template_headers) ||
-     !any(f -> Compiler._is_template_instantiation_tu(String(f)), decl_files)) && return hs
-    return unique(vcat(String[String(h) for h in template_headers], hs))
-end
+_record_headers(def, template_headers)::Vector{String} = Compiler._record_unit_headers(def, template_headers)
 
 "The bytes DWARF gives the record filed under `key`, or `nothing`: what the compiler's `sizeof` is checked against."
 function _dwarf_bytes(key::AbstractString, c_type::AbstractString, structs, record_abi)
