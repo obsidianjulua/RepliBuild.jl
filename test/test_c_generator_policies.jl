@@ -370,6 +370,17 @@ end
         @test _bf(Signed[1, 2, 4, big(typemax(UInt64))]) == false                   # all-ones is not in declared bits
         @test !_bf(Signed[big(1) << 200, 1, 2, 4])                                  # beyond any C type: no, not an error
         @test !_bf([1, 2])                       # too few
+        # A run with one reserved value past a gap (abseil's `StatusCode`,
+        # 0..16 and 20) is no run and passes every bit test; it names twelve
+        # values that are several bits against five single bits.
+        @test !_bf(vcat(0:16, 20))
+        @test !_bf(vcat(1:10, 64))
+        # Masks that name some unions of their bits are still masks (imgui's
+        # ImGuiFocusedFlags_ {0,1,2,3,4,8}; its ImGuiTableFlags_ names seven
+        # unions of 28 flags).
+        @test _bf([0, 1, 2, 3, 4, 8])
+        @test _bf([1, 2, 4, 8, 3, 12])           # as many unions as flags
+        @test !_bf([1, 2, 4, 8, 3, 5, 6, 9, 10]) # more unions than flags
 
         # The C++ generator must reach the SAME decision. It has its own copy of
         # the emission site, and two generators diverging on one rule is the

@@ -2537,7 +2537,10 @@ the test named when you touch the area.
   values `Int64` cannot (Jolt's `EIterationStatus : uint64`,
   `0xffff000000000000`), and `Int64(v)` on one threw and ended the whole
   wrap. An enum screen answers `false` for what it cannot judge, never an
-  exception: one enum is not worth the module.
+  exception: one enum is not worth the module. An enum with more values of
+  several bits than of one is no mask (2026-12-12): abseil's `StatusCode`,
+  0..16 and a reserved 20, passed every other test; over the Hub this flips
+  only enumerations (POCO's `Facility`, oneDNN's `Opcode`, `ConditionModifier`).
   (`test_c_generator_policies.jl`, devtests `test_wide_enums_live.jl`.)
 - **An enumerator's value is read through `_enumerator_value`** (2026-11-17,
   both generators). `Project.toml` allows two JSON majors and they read an
