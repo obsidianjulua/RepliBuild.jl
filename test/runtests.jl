@@ -205,7 +205,11 @@ end
     @test count(t -> t.suite === :unit, TESTS) > 5
     @test count(t -> t.suite === :dev, TESTS) > 5
     @test all(t -> t.suite in (:unit, :dev), TESTS)
-    known_areas = Set([:build, :dwarf, :c, :cpp, :dialect, :graph, :rust])
+    # Each file of `module Compiler` is an area named as the file is.
+    compiler_areas = Set(Symbol(first(splitext(f)))
+                         for f in readdir(joinpath(dirname(@__DIR__), "src", "Builder", "Compiler")) if endswith(f, ".jl"))
+    @test length(compiler_areas) >= 20
+    known_areas = union(Set([:build, :dwarf, :c, :cpp, :dialect, :graph, :rust, :pipeline]), compiler_areas)
     @test all(t -> !isempty(t.areas) && issubset(Set(t.areas), known_areas), TESTS)
     @test all(f -> issubset(Set(f.areas), known_areas), FIXTURES)
     jobs = Set(vcat(["fixture:" * f.name for f in FIXTURES], [t.file for t in TESTS]))
@@ -232,13 +236,18 @@ end
     @test areas_of_path("src/Wrapper/C/GeneratorC.jl") == [:c]
     @test areas_of_path("src/Wrapper/Utils.jl") == [:c, :cpp]
     @test areas_of_path("src/Builder/Compiler.jl") == [:dwarf, :build, :c, :cpp]
-    # Compiler.jl's code is in src/Builder/Compiler/: every file there answers
-    # as Compiler.jl does, never by the folder rule of src/Builder/ (`:build`).
-    compiler_files = readdir(joinpath(dirname(@__DIR__), "src", "Builder", "Compiler"))
-    @test length(compiler_files) >= 20
-    for file in compiler_files
-        @test (file, areas_of_path("src/Builder/Compiler/" * file)) == (file, areas_of_path("src/Builder/Compiler.jl"))
+    # A file of `module Compiler` is its own area and `:pipeline` (the three
+    # parser files `:dwarf` too), never the folder rule of src/Builder/
+    # (`:build`) and never every area, as the one file was.
+    @test areas_of_path("src/Builder/Compiler/ForcedUnit.jl") == [:ForcedUnit, :pipeline]
+    @test areas_of_path("src/Builder/Compiler/ParseDwarfDump.jl") == [:ParseDwarfDump, :dwarf, :pipeline]
+    for area in compiler_areas
+        a = areas_of_path("src/Builder/Compiler/$area.jl")
+        @test (area, a[1], :pipeline in a, issubset(a, known_areas)) == (area, area, true, true)
+        # A change to the file selects a test of its own, not the fixtures alone.
+        @test (area, any(t -> area in t.areas, TESTS)) == (area, true)
     end
+    @test all(f -> :pipeline in f.areas, FIXTURES)
     @test areas_of_path("src/Runtime/CxxObjects.jl") == [:c, :cpp]
     @test areas_of_path("src/Runtime/RustRuntime.jl") == [:rust]
     # A file the map names one by one is a file: moved without its entry, it
@@ -253,6 +262,109 @@ end
         rel = replace(relpath(joinpath(root, f), dirname(@__DIR__)), '\\' => '/')
         a = areas_of_path(rel)
         @test (rel, a === :all || (a isa Vector && !isempty(a))) == (rel, true)
+    end
+end
+
+# ── The files of `module Compiler` a test can reach ──────────────────────────
+# Each file of src/Builder/Compiler/ is an area (test/suites.jl), and a change
+# to one selects the tests that list it. Which files a test's own calls can
+# reach is a fact of the sources: the functions of the module the test names
+# (through `RepliBuild.Compiler` or a name bound to it), and everything those
+# reference in the module, by name. An entry that leaves such a file out is
+# not selected when that file changes, and nothing else would say so.
+@testset "A test lists the Compiler files its calls can reach" begin
+    dir = joinpath(dirname(@__DIR__), "src", "Builder", "Compiler")
+    signame(ex) = ex isa Symbol ? ex :
+                  ex isa Expr && ex.head in (:call, :where, :(::), :curly) ? signame(ex.args[1]) : nothing
+    function defined(ex)                      # the name a top-level form defines
+        ex isa Expr || return nothing
+        ex.head in (:function, :(=)) && return signame(ex.args[1])
+        ex.head === :macrocall && return defined(ex.args[end])
+        ex.head === :const && return defined(ex.args[1])
+        ex.head === :struct || return nothing
+        n = ex.args[2]
+        return signame(n isa Expr && n.head === :(<:) ? n.args[1] : n)
+    end
+    symbols!(s, ex) = (ex isa Symbol ? push!(s, ex) : ex isa Expr ? foreach(a -> symbols!(s, a), ex.args) :
+                       ex isa QuoteNode ? symbols!(s, ex.value) : nothing; s)
+    area_of = Dict{Symbol,Symbol}()           # a name of the module => its file's area
+    refs = Dict{Symbol,Set{Symbol}}()         # a name => the names its definitions mention
+    for f in readdir(dir)
+        endswith(f, ".jl") || continue
+        for ex in Meta.parseall(read(joinpath(dir, f), String)).args
+            n = defined(ex)
+            n === nothing && continue
+            area_of[n] = Symbol(first(splitext(f)))
+            symbols!(get!(refs, n, Set{Symbol}()), ex)
+        end
+    end
+    @test length(area_of) > 300
+    function reached(names)                   # the areas of everything `names` can reach
+        seen = Set{Symbol}(); todo = collect(names)
+        while !isempty(todo)
+            n = pop!(todo)
+            (n in seen || !haskey(area_of, n)) && continue
+            push!(seen, n)
+            append!(todo, refs[n])
+        end
+        return Set(area_of[n] for n in seen)
+    end
+    function named(path)                      # the module's names a test file reaches for
+        ast = Meta.parseall(read(path, String))
+        aliases = Set{Symbol}([:Compiler])
+        function bind(ex)
+            ex isa Expr || return
+            ex.head === :(=) && ex.args[1] isa Symbol && ex.args[2] isa Expr && ex.args[2].head === :. &&
+                ex.args[2].args[end] == QuoteNode(:Compiler) && push!(aliases, ex.args[1])
+            foreach(bind, ex.args)
+        end
+        bind(ast)
+        names = Set{Symbol}()
+        function walk(ex)
+            ex isa Expr || return
+            if ex.head === :. && length(ex.args) == 2 && ex.args[2] isa QuoteNode && ex.args[2].value isa Symbol
+                base = ex.args[1]
+                ((base isa Symbol && base in aliases) ||
+                 (base isa Expr && base.head === :. && base.args[end] == QuoteNode(:Compiler))) &&
+                    haskey(area_of, ex.args[2].value) && push!(names, ex.args[2].value)
+            end
+            foreach(walk, ex.args)
+        end
+        walk(ast)
+        return names
+    end
+
+    # The two groups the list names are what they say.
+    @test Set(PARSER) == reached([:parse_dwarf_dump])
+    @test Set(PIPELINE) == reached([:compile_project])
+
+    naming = 0
+    for t in TESTS
+        names = named(joinpath(@__DIR__, t.file))
+        isempty(names) && continue
+        naming += 1
+        left_out = sort!(collect(setdiff(reached(names), t.areas)))
+        @test (t.file, left_out) == (t.file, Symbol[])
+    end
+    # The loop ran: about a third of the files name a function of the module.
+    @test naming >= 100
+
+    # What it is for: a change to one file of the module selects the files that
+    # list it and the fixtures, where a change to the one file selected nearly
+    # every job that builds anything.
+    for suite in (:unit, :dev)
+        jobs = RUNNER.suite_jobs(suite)
+        picked(path) = Set(j.id for j in first(RUNNER.select_changed(jobs, [path])))
+        forced = picked("src/Builder/Compiler/ForcedUnit.jl")
+        header = picked("src/Builder/Compiler.jl")
+        @test (suite, !isempty(forced), length(forced) < length(header) ÷ 3) == (suite, true, true)
+        @test (suite, issubset(forced, header)) == (suite, true)
+        suite === :dev || continue
+        @test "test_inline_ctors_live.jl" in forced && "test_default_args_live.jl" in forced
+        @test all(f -> "fixture:" * f.name in forced, FIXTURES)
+        @test !("test_registry_local_first.jl" in forced) && !("test_cstring_params_live.jl" in forced)
+        @test picked("src/Builder/Compiler/DwarfRecords.jl") ⊇
+              Set(j.id for j in jobs if :dwarf in j.areas || :DwarfRecords in j.areas)
     end
 end
 
