@@ -170,17 +170,22 @@ end
 
 # ── What is refused ─────────────────────────────────────────────────────────
 
-probe("record_by_value_is_refused") do p
-    with_animal(0) do a
-        for (what, call) in (("returns a record by value", () -> M.Animal_span(a)),
-                             ("takes a record by value", () -> M.Animal_weigh(a, M.Span(1.0, 2.0))),
-                             ("returns a record by value", () -> M.Animal_blob(a)))
-            msg = refusal(call)
-            msg === nothing && (push!(p, "a call that $what returned"); continue)
-            (occursin("ABI Safety Trap", msg) && occursin("pure virtual", msg) && occursin(what, msg)) ||
-                push!(p, "message: $(first(msg, 160))")
+# A record by value, either way, is no vtable call a thunk makes: the build
+# compiled a function per member that makes the call in C++
+# (`replibuild_virtual`), and the override of the object's own class runs.
+probe("record_by_value_through_the_vtable") do p
+    for (kind, span, weigh, blob) in ((0, (1.0, 4.0), 3, (1.0, 2.0, 3.0, 4.0)), (1, (1.0, 4.0), 3, (1.0, 2.0, 3.0, 4.0)),
+                                      (2, (2.0, 8.0), 1, (5.0, 6.0, 7.0, 8.0)), (3, (2.0, 8.0), 1, (5.0, 6.0, 7.0, 8.0)))
+        with_animal(kind) do a
+            s = M.Animal_span(a)
+            (s.lo, s.hi) == span || push!(p, "Animal_span(kind $kind) = $s")
+            (got = M.Animal_weigh(a, M.Span(1.0, 2.0))) == weigh || push!(p, "Animal_weigh(kind $kind) = $got")
+            b = M.Animal_blob(a)
+            Tuple(b.v) == blob || push!(p, "Animal_blob(kind $kind) = $b")
         end
-        # The override is a function of its own class, with a symbol.
+    end
+    # The override is a function of its own class too.
+    with_animal(0) do a
         s = M.Dog_span(a)
         (s.lo, s.hi) == (1.0, 4.0) || push!(p, "Dog_span = $s")
         (got = M.Dog_weigh(a, M.Span(1.0, 2.0))) == 3 || push!(p, "Dog_weigh = $got")

@@ -1512,6 +1512,16 @@ end
 const _PURE_VIRTUAL_DOC = "\n\n**Pure virtual.** The class declares this function and defines no body for it: " *
     "the call goes through the vtable of the object `this` points at, to the override of that object's own class."
 
+"The sentences a virtual member's docstring carries when the build's function makes its call (`virtual_dispatch`)."
+const _VIRTUAL_DISPATCH_DOC = "\n\n**Virtual.** Called through the vtable of the object `this` points at, by a " *
+    "function the build compiled for it, so the override of that object's own class runs."
+
+"The sentences a virtual member's docstring carries when its thunk calls its symbol (`static_virtual_call`)."
+const _STATIC_VIRTUAL_DOC = "\n\n**Virtual, called statically.** This calls this class's own version of the " *
+    "function, not the override of the object's class: a call through the vtable does not carry this signature, " *
+    "and the build compiled no function making it. Right when the object's class is this class; for an object " *
+    "of a class that overrides the function, call that class's wrapper."
+
 """
     _report_vtable_methods(plan)
 
@@ -3134,6 +3144,22 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
     # Extract metadata
     functions = metadata["functions"]
+    # A virtual member whose call the vtable op does not carry has a function
+    # of the build's forced unit making that call (`virtual_dispatch`,
+    # `Compiler._virtual_dispatch_plan`): the wrapper binds the member's name
+    # to it, so it is named by the member's symbol (`_NAME_SYMBOL_OF`), and
+    # the member's own row, which calls its symbol and so runs the class's
+    # own version whatever the object is, is left out (`virtual_shadowed`).
+    empty!(_NAME_SYMBOL_OF)
+    virtual_shadowed = Set{String}()
+    for f in functions
+        vd = get(f, "virtual_dispatch", nothing)
+        vd isa AbstractDict || continue
+        of = String(get(vd, "of", ""))
+        isempty(of) && continue
+        _NAME_SYMBOL_OF[String(get(f, "mangled", ""))] = of
+        push!(virtual_shadowed, of)
+    end
     dwarf_structs = get(metadata, "struct_definitions", Dict())
     # By-value record facts the thunk generator reads too (see the Tier-2
     # branch below). Absent from metadata built before it existed: every
@@ -3507,7 +3533,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function")
     _report_vtable_methods(get(metadata, "vtable_methods", nothing))
     let bound = [r for r in get(get(metadata, "default_arguments", Dict{String,Any}()), "bound", Any[])
-                 if r isa AbstractDict && get(r, "emitted", false) == true]
+                 if r isa AbstractDict && get(r, "emitted", false) == true && get(r, "virtual", false) != true]
         isempty(bound) || println("  wrap: $(length(bound)) call(s) with default arguments left out, of ",
                                   "$(length(unique(String[String(r["symbol"]) for r in bound]))) function(s), bound under the functions' own names")
     end
@@ -6314,6 +6340,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # The pure virtual member functions refused at emission, for the report.
     vtable_refusals = String[]
+    # The virtual member functions still called by their symbol: no function
+    # of the forced unit makes their call through the vtable, and the thunk's
+    # call runs the class's own version whatever the object is
+    # (`JLCSIRGenerator.static_virtual_call`). Named in the report and in
+    # each one's docstring, never silent.
+    static_virtuals = String[]
+    isempty(virtual_shadowed) ||
+        println("  wrap: $(length(virtual_shadowed)) virtual member function(s) whose call a vtable call in a thunk ",
+                "does not carry (a record by value) are bound to a function the build compiled, which makes the ",
+                "call through the object's vtable")
     # Every name a function of the library is wrapped under, as the loop
     # derives it: a `<name>_ptr` sibling the generator adds must not be one
     # (`_string_ref_wrapper_pair`).
@@ -6330,6 +6366,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                              if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
                                 !(String(get(f, "mangled", "")) in array_const_shadowed) &&
                                 !(String(get(f, "mangled", "")) in const_shadowed) &&
+                                !(String(get(f, "mangled", "")) in virtual_shadowed) &&
                                 !(String(get(f, "mangled", "")) in structor_skipped)]
     # Where another overload of a name takes text at the same position, a
     # view takes no string there (`_text_overload_positions`).
@@ -6422,6 +6459,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # A `const` member beside its twin that is not `const`
         # (`_const_shadowed`).
         mangled in const_shadowed && continue
+        # A virtual member whose call the build's forced unit makes through
+        # the vtable: that function is bound under the member's name.
+        mangled in virtual_shadowed && continue
         # The base-object constructor or destructor beside the complete-object
         # one: the same Julia name, and never the one a caller means.
         mangled in structor_skipped && continue
@@ -6849,6 +6889,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
         param_sig = join(param_sig_parts, ", ")
 
+        # A virtual member the thunk calls by its symbol: `Class::f`, whatever
+        # the object `this` points at is. Asked only of a virtual member with
+        # a symbol; a pure one with no vtable call is a refusal below.
+        static_virtual = !vtable_only && mangled in virtual_symbols &&
+            JLCSIRGenerator.static_virtual_call(func, dwarf_structs, record_abi; class_raii)
+        static_virtual && push!(static_virtuals, String(demangled))
+
         # Documentation
         doc_comment = ""
         if generate_docs
@@ -6881,7 +6928,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             \"\"\"
                 $julia_name($param_sig) -> $doc_ret
 
-            Wrapper for `$demangled`$(_deleting_destructor_doc(mangled, julia_name, class_name in d0_only_classes))$(vtable_only ? _PURE_VIRTUAL_DOC : "")
+            Wrapper for `$demangled`$(_deleting_destructor_doc(mangled, julia_name, class_name in d0_only_classes))$(vtable_only ? _PURE_VIRTUAL_DOC : "")$(haskey(func, "virtual_dispatch") ? _VIRTUAL_DISPATCH_DOC : "")$(static_virtual ? _STATIC_VIRTUAL_DOC : "")
 
             $(_arguments_doc(arg_docs))# Returns
             - `$doc_ret`"""
@@ -8029,6 +8076,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             push!(func_chunks, convenience_func)
         end
     end
+    isempty(static_virtuals) ||
+        println("  wrap: $(length(static_virtuals)) virtual member function(s) are called by symbol, not through the ",
+                "object's vtable (a record by value, and the build compiled no function making the virtual call: ",
+                "a class template's member, a class no header declares, a call that did not compile, or metadata ",
+                "to rebuild), so an override in the object's class does not run: ",
+                join(first(sort!(static_virtuals), 6), ", "), length(static_virtuals) > 6 ? ", …" : "")
     isempty(vtable_refusals) ||
         println("  wrap: $(length(vtable_refusals)) pure virtual member function(s) are refusals (a record by value: ",
                 "a call through the vtable carries scalars and pointers only): ",

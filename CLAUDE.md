@@ -3796,6 +3796,33 @@ the test named when you touch the area.
   keeps a class's definition when a later unit only declares it, and
   GeneratorCpp sends every `virtual` row of `record_abi[...]["methods"]` to
   Tier 2, `noexcept` or not: a `ccall` is a static call. (`test_virtual_dispatch.jl`.)
+- **A virtual member whose signature the vcall does not carry is called by a
+  function the forced unit compiles** (2026-12-12, `_virtual_dispatch_plan`).
+  `jlcs.vcall` carries scalars and pointers; with a record by value either
+  way the thunk called the member's symbol, `p->Class::f()`, which runs the
+  class's own version whatever the object is (simdjson's
+  `get_active_implementation()->name()` gave the base's name, no error), and
+  a pure one was a refusal. Which members is the thunk generator's own answer
+  (`JLCSIRGenerator.static_virtual_call`: given a slot, does it still call
+  by symbol), asked at the first extraction. Each gets a row of the
+  default-argument list that leaves nothing out, marked `virtual`, written as
+  `replibuild_virtual::v<id>(Class* self, params…) { return self->f(…); }`
+  (ids after the default rows', so theirs do not move); it follows every
+  rule of those rows (one line, the qualified twin, compile or drop, the
+  reach rule), except that the member need not be defined. An ABI tag is cut
+  from the member's spelling (`_without_abi_tags`) and stays on the
+  function's symbol (`v0B5cxx11E`): a reader of the unit's names allows for
+  it. The second extraction marks the function `virtual_dispatch` (`of`: the
+  member); GeneratorCpp names it by the member's symbol (`_NAME_SYMBOL_OF`,
+  read first in `_julia_function_name`, so operator words and
+  `[wrap.rename]` keys on the member's symbol still apply), binds it, and
+  leaves the member's own row out of the loop and the overload questions
+  (`virtual_shadowed`). A member the unit cannot reach (a class template's
+  member, a class no header declares, a row that did not compile, metadata
+  to rebuild) keeps the call by symbol, and the wrap says so: a `wrap:` line
+  naming each, and `_STATIC_VIRTUAL_DOC` in its docstring. Never silent.
+  Needs a rebuild. (`test_virtual_record_dispatch.jl`, devtests
+  `test_virtual_record_dispatch_live.jl`, `test_pure_virtual_live.jl`.)
 - **`ccall` passes `Int128`/`UInt128` as two halves**, which is C's placement
   only while both get registers (2026-11-18). `_c_int128_misplaced` traps in
   the C generator, `is_ccall_safe` sends C++ to the thunk (`i128`), and
@@ -4958,11 +4985,15 @@ DWARF-resolved destructors — **is** built.)
 - Op verifiers for `ffe_call`, `try_call`, `load/store_array_element`, `ctor_call`,
   `yield`, `marshal_ret`. A computed verifier-coverage guard would also help.
 - In-IR virtual-base upcast op (no producer needs one yet).
-- vcall for struct-shaped virtual signatures (these keep static dispatch; a
-  PURE virtual with one has no symbol to call instead and is a refusal).
-  Carrying it needs `VirtualCallOp`'s lowering to go through
-  `buildCallShape` with the `sysv_args`/`sysv_ret` statements, as `try_call`
-  does: a dialect and ABI change.
+- vcall for struct-shaped virtual signatures in the op itself (2026-12-12:
+  the forced unit's `replibuild_virtual` functions make these calls, the
+  JLCS invariant above). Left calling the member's symbol, and named by the
+  wrap: a member of a class template's specialization, a class no header
+  declares, a row that does not compile, and an ingested library (no
+  forced unit). Carrying
+  it in the op needs `VirtualCallOp`'s lowering to go through
+  `buildCallShape` with the `sysv_args`/`sysv_ret` statements, as
+  `try_call` does: a dialect and ABI change.
 - A non-pure inline virtual no translation unit emitted has no function row
   (2026-11-18): only pure virtuals get a `vtable_only` row.
 - A value for a `constexpr` or in-class `static const` member with no symbol
