@@ -1995,6 +1995,265 @@ end
 const _NO_STRING_OWN = Dict{String,Any}()
 
 """
+    _demangled_signature(sym) -> Union{Nothing,Tuple{String,Vector{String},String}}
+
+The demangled `sym` cut into what precedes its own parameter list (the
+qualified name), the parameters as the demangler spells them, and what follows
+the list (`const`, a ref-qualifier). `nothing` when it does not demangle or
+has no parameter list.
+"""
+function _demangled_signature(sym::AbstractString)
+    d = _demangle(sym)
+    d === nothing && return nothing
+    (open, _) = _param_list_paren(d)
+    open == 0 && return nothing
+    close = _matching_paren(d, open)
+    close == 0 && return nothing
+    inner = strip(d[nextind(d, open):prevind(d, close)])
+    params = (isempty(inner) || inner == "void") ? String[] : _split_depth0_commas(inner)
+    return (String(d[1:prevind(d, open)]), params, String(strip(d[nextind(d, close):end])))
+end
+
+# The class part of a demangled qualified name (`sk::Keep::hold` → `sk::Keep`,
+# `ns::C::operator<` → `ns::C`), cut at the last `::` outside template
+# arguments; `nothing` for a name with no scope.
+function _demangled_scope(name::AbstractString)
+    n = String(name)
+    # An operator's own token may hold `<` or `>`: the scope ends before it.
+    k = findfirst("::operator", n)
+    k === nothing || (n = n[1:prevind(n, first(k))] * "::op")
+    depth = 0
+    start = firstindex(n)          # after a return type (a member template's), if any
+    cut = 0
+    for i in eachindex(n)
+        c = n[i]
+        if c in ('<', '(')
+            depth += 1
+        elseif c in ('>', ')')
+            depth = max(0, depth - 1)
+        elseif depth == 0 && c == ' '
+            start = nextind(n, i)
+            cut = 0
+        elseif depth == 0 && c == ':' && i < lastindex(n) && n[nextind(n, i)] == ':'
+            cut = i
+        end
+    end
+    return cut <= start ? nothing : n[start:prevind(n, cut)]
+end
+
+"""
+    _kept_string_positions(func, record_abi, cache) -> Set{Int}
+
+The written parameters (1-based, the receiver not counted) where the function
+keeps a reference to the `std::string` it is given, as C++ says it: its class
+declares a DELETED twin, the same name, qualifiers and parameters but for
+`T&&` or `const T&&` at a position where it takes `const T&`
+(`void hold(const std::string&&) = delete;`), so a temporary does not compile
+there. The rows are `record_abi[class]["methods"]` (constructors included),
+whose `deleted` is the declaration's `DW_AT_deleted`.
+
+Only that sign is read, never a name or what the class looks like. A free
+function's deleted overload leaves nothing in the debug info, and a function
+that keeps a view with no deleted twin says nothing: both are empty. A
+default-argument entry point, a `new` row and a function standing for a
+virtual member ask about the member they call (`default_arguments`,
+`heap_constructor`, `virtual_dispatch`: `of`); their parameters are that
+member's first ones. Only a `const T&` position can have such a twin: a
+by-value one beside `T&&` is no overload pair C++ can call. `cache` holds
+each class's deleted rows, demangled once.
+"""
+function _kept_string_positions(func, record_abi, cache::AbstractDict)
+    target = String(get(func, "mangled", ""))
+    for k in ("default_arguments", "heap_constructor", "virtual_dispatch")
+        h = get(func, k, nothing)
+        h isa AbstractDict && haskey(h, "of") && (target = String(h["of"]))
+    end
+    sig = _demangled_signature(target)
+    sig === nothing && return Set{Int}()
+    (name, params, quals) = sig
+    scope = _demangled_scope(name)
+    scope === nothing && return Set{Int}()
+    key = nothing
+    for cand in JLCSIRGenerator.FunctionGen._scope_suffixes(scope)
+        e = get(record_abi, cand, nothing)
+        if e isa AbstractDict && haskey(e, "methods")
+            key = cand
+            break
+        end
+    end
+    key === nothing && return Set{Int}()
+    deleted = get!(cache, key) do
+        rows = Any[]
+        for r in record_abi[key]["methods"]
+            (r isa AbstractDict && get(r, "deleted", false) == true) || continue
+            s = _demangled_signature(String(get(r, "symbol", "")))
+            s === nothing || push!(rows, s)
+        end
+        rows
+    end
+    kept = Set{Int}()
+    for (dname, dparams, dquals) in deleted
+        (dname == name && dquals == quals && length(dparams) == length(params)) || continue
+        marks = Int[]
+        twin = true
+        for (i, (p, q)) in enumerate(zip(params, dparams))
+            p == q && continue
+            base = endswith(p, " const&") ? p[1:end-length(" const&")] : nothing
+            if base !== nothing && (q == base * " const&&" || q == base * "&&")
+                push!(marks, i)
+            else
+                twin = false
+                break
+            end
+        end
+        twin && union!(kept, marks)
+    end
+    return kept
+end
+
+"""
+    _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
+                       module_name, julia_name) -> (setup, syms, addresses, kept)
+
+The lines a Tier 2 body runs before the call for its `std::string`
+parameters (`string_plans`, one entry per entry of `params`): a reason beside
+the call where the plan is one; else `_rb_sN = StdStrings.string_arg(...)`,
+whose address (`addresses[N]`) is the argument and which the `finally` ends.
+
+Where the function keeps the string (`kept_positions`, written parameters
+counted without the receiver, `_kept_string_positions`) the first line is
+`StdStrings.kept_string(...)`, naming the module's maker; `kept` says one was
+written. Where C++ takes the string BY VALUE the argument is wrapped in
+`StdStrings.by_value`: a lasting string is copied there, as C++ copies a
+named string, and is never lent to a callee that may move out of it. A
+`const&` line is the argument as it is.
+
+The parameter indices are found by walking `params` once into sets, never by
+indexing a vector built beside `string_plans` (on Julia 1.13.4 an inference
+change in the generator made such a lookup fail at an index the vector had).
+Never inlined into the generator's loop, so its code is compiled by itself.
+"""
+@noinline function _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
+                            module_name, julia_name)
+    kept_si = Set{Int}()
+    if !isempty(kept_positions)
+        written = 0
+        for (pi, p) in enumerate(params)
+            (String(get(p, "name", "")) != "this" && get(p, "artificial", false) != true) || continue
+            written += 1
+            written in kept_positions && push!(kept_si, pi)
+        end
+    end
+    byvalue_si = Set{Int}()
+    for (pi, p) in enumerate(params)
+        c = strip(String(get(p, "c_type", "")))
+        (!isempty(c) && !endswith(c, "&") && !occursin('*', c)) && push!(byvalue_si, pi)
+    end
+    setup = ""
+    syms = String[]
+    addresses = Pair{Int,String}[]
+    kept = false
+    for (si, splan) in enumerate(string_plans)
+        if splan isa String
+            setup *= "# $(splan)\n    "
+        elseif splan isa Tuple
+            if si in kept_si
+                kept = true
+                maker = get(string_makers, splan[1], nothing)
+                maker_name = maker === nothing ? "std_string" : "$(module_name).$(maker.name)"
+                setup *= "RepliBuild.StdStrings.kept_string($(param_names[si]), " *
+                         "$(repr(julia_name)), $(repr(maker_name)))\n    "
+            end
+            sym = "_rb_s$(si)"
+            push!(syms, sym)
+            arg = si in byvalue_si ? "RepliBuild.StdStrings.by_value($(param_names[si]))" : param_names[si]
+            setup *= splan[4] === nothing ?
+                "$sym = RepliBuild.StdStrings.string_arg($arg, $(splan[2]), LIBRARY_PATH, " *
+                "RepliBuild.StdStrings.Builder($(repr(splan[3]))), $(repr(splan[5])), $(repr(julia_name)))\n    " :
+                "$sym = RepliBuild.StdStrings.string_arg($arg, $(splan[2]), LIBRARY_PATH, " *
+                "$(repr(splan[3])), $(splan[4]), $(repr(splan[5])), $(repr(julia_name)))\n    "
+            push!(addresses, si => "RepliBuild.StdStrings.address($sym)")
+        end
+    end
+    return (setup, syms, addresses, kept)
+end
+
+"""
+    _string_maker_plans(functions, record_abi; own_types, own_skipped, taken) -> Dict
+
+The `std::string` types a module makes a lasting string of
+(`StdStrings.StdString`), by `record_abi` key: `(name, plan, reader)`, the
+maker function's name, the plan the wrapper builds a temporary with
+(`_string_param_plan`) and how its characters are read. A type gets a maker
+when a parameter of some function names it (by value or through any
+reference or pointer) and the module can both build it from text and read it
+back. The standard string's maker is `std_string`; another string type (an
+allocator of its own) is `std_string_<its Julia name>`; a name in `taken` (a
+function of the library) is passed over for `make_<name>`.
+"""
+function _string_maker_plans(functions, record_abi; own_types = _NO_STRING_OWN,
+                             own_skipped = _NO_STRING_OWN, taken = Set{String}())
+    FG = JLCSIRGenerator.FunctionGen
+    keys_seen = Set{String}()
+    for f in functions
+        for p in get(f, "parameters", Any[])
+            # The type the parameter names, its declarators and qualifiers cut.
+            c = replace(String(get(p, "c_type", "")), r"(?:\s*(?:\*|&|\bconst\b|\bvolatile\b))+\s*$" => "")
+            c = FG._strip_top_cv(String(strip(c)))
+            for cand in FG._scope_suffixes(c)
+                if startswith(cand, "basic_string<") && haskey(record_abi, cand)
+                    push!(keys_seen, cand)
+                    break
+                end
+            end
+        end
+    end
+    out = Dict{String,Any}()
+    for key in sort!(collect(keys_seen))
+        plan = _string_param_plan(key, record_abi; own_types, own_skipped)
+        plan isa Tuple || continue
+        layout = get(record_abi[key], "string_layout", nothing)
+        layout isa AbstractDict || continue
+        reader = StdStrings.string_reader(layout)
+        reader isa StdStrings.Reader || continue
+        standard = occursin(r"^basic_string<char, std::(?:__\w+::)?char_traits<char>, std::(?:__\w+::)?allocator<char> ?>$", key)
+        name = standard ? "std_string" : "std_string_" * _sanitize_cpp_type_name(key)
+        while name in taken
+            name = "make_" * name
+        end
+        push!(taken, name)
+        out[key] = (name = name, plan = plan, reader = reader)
+    end
+    return out
+end
+
+"""
+    _string_maker_chunk(maker, key) -> String
+
+The function a module makes a lasting `std::string` with (`_string_maker_plans`).
+"""
+function _string_maker_chunk(maker, key::AbstractString)
+    (k, bytes, ctor, alloc, dtor) = maker.plan
+    built = alloc === nothing ?
+        "RepliBuild.StdStrings.Builder($(repr(ctor))), $(repr(dtor))" :
+        "$(repr(ctor)), $(alloc), $(repr(dtor))"
+    return """
+    \"\"\"
+        $(maker.name)(text) -> RepliBuild.StdStrings.StdString
+
+    A C++ `std::$key` holding a copy of `text`, which lasts until Julia collects it or
+    `RepliBuild.release!(s)` ends it. Pass it where a function keeps a reference to
+    the string it is given; it is passed as the object itself (copied only where a
+    function takes a `std::string` by value), and reads what C++ writes into it.
+    `String(s)` copies its text out.
+    \"\"\"
+    $(maker.name)(text::AbstractString) =
+        RepliBuild.StdStrings.lasting(text, $bytes, LIBRARY_PATH, $built, $(_reader_literal(maker.reader)))
+
+    """
+end
+
+"""
     _view_param_plan(c_type, ctype, structs, record_abi; own_views, bound) -> nothing | NamedTuple
 
 What a parameter of C type `c_type` does with a Julia string where C++ takes
@@ -6662,6 +6921,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
               _julia_function_name(get(f, "is_method", false) == true && !isempty(c) ? "$(c)_$(n)" : n,
                                    String(get(f, "mangled", n))))
     end
+    # The `std::string` types this module makes a lasting string of
+    # (`std_string`, `_string_maker_plans`), and each class's deleted rows,
+    # read once (`_kept_string_positions`).
+    string_makers = _string_maker_plans(functions, record_abi; own_types, own_skipped,
+                                        taken = union(library_function_names, Set{String}(String.(defined_struct_names))))
+    kept_rows_cache = Dict{String,Any}()
+    kept_string_functions = Set{String}()
     # The functions the loop emits, as the overload questions see them.
     dispatch_functions = Any[_declared_structor(f) for f in functions
                              if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
@@ -7382,22 +7648,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # Where no image exports the constructor, the object is built by
             # the function the build compiled for the type
             # (`StdStrings.Builder`, `nothing` in the plan's allocator place).
-            string_setup = ""
-            string_syms = String[]
             invoke_names = copy(param_names)
-            for (si, splan) in enumerate(string_plans)
-                if splan isa String
-                    string_setup *= "# $(splan)\n    "
-                elseif splan isa Tuple
-                    sym = "_rb_s$(si)"
-                    push!(string_syms, sym)
-                    string_setup *= splan[4] === nothing ?
-                        "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
-                        "RepliBuild.StdStrings.Builder($(repr(splan[3]))), $(repr(splan[5])), $(repr(julia_name)))\n    " :
-                        "$sym = RepliBuild.StdStrings.string_arg($(param_names[si]), $(splan[2]), LIBRARY_PATH, " *
-                        "$(repr(splan[3])), $(splan[4]), $(repr(splan[5])), $(repr(julia_name)))\n    "
-                    invoke_names[si] = "RepliBuild.StdStrings.address($sym)"
-                end
+            # Where the function keeps a reference to the string it is given
+            # (a deleted `&&` twin, `_kept_string_positions`), a Julia string
+            # is refused before anything is built (`StdStrings.kept_string`).
+            # The text is written by a function of its own
+            # (`_string_setup_text`), never in this loop body.
+            kept_positions = any(p -> p isa Tuple, string_plans) ?
+                _kept_string_positions(func, record_abi, kept_rows_cache) : Set{Int}()
+            (string_setup, string_syms, string_addresses, string_kept) =
+                _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
+                                   module_name, julia_name)
+            string_kept && push!(kept_string_functions, julia_name)
+            for (si, a) in string_addresses
+                invoke_names[si] = a
             end
             # A by-value object the build asked its compiler about
             # (`own_plans`): `_rb_vN` is what the call is given, made before
@@ -8392,6 +8656,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "a class template's member, a class no header declares, a call that did not compile, or metadata ",
                 "to rebuild), so an override in the object's class does not run: ",
                 join(first(sort!(static_virtuals), 6), ", "), length(static_virtuals) > 6 ? ", …" : "")
+    # A `std::string` made from Julia text that lasts (`StdStrings.StdString`),
+    # one maker per string type a parameter names, in key order.
+    for key in sort!(collect(keys(string_makers)))
+        push!(func_chunks, _string_maker_chunk(string_makers[key], key))
+    end
+    isempty(kept_string_functions) ||
+        println("  wrap: $(length(kept_string_functions)) function(s) keep a reference to the std::string they ",
+                "are given (C++ deletes the overload for a temporary), and take no Julia string there: ",
+                join(first(sort!(collect(kept_string_functions)), 6), ", "),
+                length(kept_string_functions) > 6 ? ", …" : "")
     isempty(vtable_refusals) ||
         println("  wrap: $(length(vtable_refusals)) pure virtual member function(s) are refusals (a record by value: ",
                 "a call through the vtable carries scalars and pointers only): ",

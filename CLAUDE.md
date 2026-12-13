@@ -3152,6 +3152,58 @@ the test named when you touch the area.
   the DWARF's `D1` as before. A constructor that is found is never replaced:
   libstdc++ exports its own, so Linux calls it by symbol and its wrappers do
   not move. (`test_std_strings.jl`, devtests `test_sret_in_caller_buffer.jl`.)
+- **Where C++ deletes the overload for a temporary, a Julia string is
+  refused, and a lasting `std::string` is what passes** (2026-12-12). The
+  temporary `string_arg` builds is ended in the `finally`, so a function
+  that keeps `s.data()` keeps freed memory. The sign is the class's DELETED
+  twin (`f(const std::string&&) = delete`, or `std::string&&`), the same
+  name, qualifiers and other parameters, read from
+  `record_abi[class]["methods"]`'s `deleted` by demangling both symbols
+  (`_kept_string_positions`; a default-argument or `new` row asks about the
+  member its `of` names). There, the body's first line is
+  `StdStrings.kept_string(x, fname, "<Module>.std_string")`, whose refusal
+  of an `AbstractString` is an `ArgumentError` out of line (no GC frame on
+  the argument path); the signature does not move, so a pointer, a
+  `CppString` and a `StdString` still pass.
+  - **Only that sign, never a name or a class's shape.** A free function's
+    deleted overload leaves no DIE, a DWARF 4 build has no `DW_AT_deleted`,
+    and a function that keeps a view with no twin (simdjson's
+    `padded_string_view(const std::string&)`) says nothing: all three still
+    take a Julia string, and `calling.md` says so.
+  - `StdStrings.StdString <: AbstractString` is the lasting string: built
+    by `lasting` through `string_arg` (the same constructor or `Builder`),
+    ended once by `_end_lasting!` (finalizer and `RepliBuild.release!`),
+    its characters read from the object on every use (`_characters`). At a
+    string position it passes as itself (`string_arg(::StdString, …)`, only
+    where the position's destructor is its own), at a pointer position by
+    its address (`CxxObjects`' `_pointer_arg`), at `const char*` as a copy
+    of its text. **It is copied at a by-value position**, as C++ copies a
+    named string there: the body wraps only that argument in
+    `StdStrings.by_value` (its text, so `string_arg` builds and ends a
+    temporary as for a Julia string), and a callee that moves out of its
+    parameter leaves the caller's string as it was. `const&` lines are not
+    touched. Never lend the object by value.
+  - The setup lines are written by `_string_setup_text`, a function of
+    its own, which finds the kept and by-value parameters by walking
+    `params` once into sets, never by indexing a vector pushed beside
+    `string_plans`. Written inside the generator's loop body, a neutered
+    `_kept_string_positions` made Julia 1.13.4 compile the generator wrong:
+    a BoundsError at an index the vector had, then, without the vector, a
+    wrapper whose string parameters passed the raw argument with no error.
+    Keep new per-parameter logic of that loop in small functions.
+  - **It is an `AbstractString` so that no signature moves**: the position
+    keeps `_STD_STRING_PARAM`, and the more specific methods take it before
+    the `AbstractString` ones. A new runtime arm that takes `AbstractString`
+    and builds a copy must not catch it where the object is wanted.
+  - Each module with a parameter naming a buildable, readable string type
+    gets `std_string(text)` (`_string_maker_plans`, `_string_maker_chunk`;
+    another allocator's type `std_string_<type>`, a library name
+    `make_<name>`), not exported: that is the only text every such wrapper
+    gains. Metadata without `string_layout` gets neither. Reaches a package
+    on a re-wrap.
+
+  (`test_string_keep.jl`, devtests `test_string_keep_live.jl` on
+  `test/string_keep_test`.)
 - **A `std::string` member is read from the object in place, never from a
   copied struct** (2026-12-04, `CxxObjects.text_members`, `member`). The
   struct keeps the member as a field of bytes. GeneratorCpp finds the reader
@@ -4922,7 +4974,9 @@ and no case kills the process. Still open:
   smart pointer takes `Ref` of its bytes, and a `std::function*` return is
   typed, since 2026-11-24: the Generators invariants.)
 - **`create_std_basic_string_char()` is zeroed memory** (its method table has
-  no constructor), so `String(s)` on a new one is an error; and
+  no constructor), so `String(s)` on a new one is an error (a module's
+  `std_string(text)` makes a working one since 2026-12-12, the JLCS
+  invariants; the factory itself is unchanged); and
   **`create_std_map_std_string_int()` is a `CppMap{Ptr{Cvoid}, Cint}`**, so a
   `String` key is a `MethodError`.
 - **The refusal for a toolchain record with no layout advises
@@ -5279,9 +5333,12 @@ DWARF-resolved destructors — **is** built.)
   read. (The elements of a `std::vector<std::string>` are a `Vector{String}`
   since 2026-12-07, the JLCS invariants on arrays.) A
   `std::string*` return is an address nothing reads (it may be null or an
-  array). A `std::string&` the function writes takes only a `CppString`
-  from `create_std_basic_string_char()`, which is zeroed memory until the
-  library fills it. A `std::map<std::string, int>` made from Julia takes no
+  array). A `std::string&` the function writes takes a module's
+  `std_string(text)` since 2026-12-12 (read back as text), and a function
+  that keeps the string it is given is refused a Julia string only where
+  its class deletes the overload for a temporary; one with no such twin, or
+  a free function, still takes one and keeps freed memory. A
+  `std::map<std::string, int>` made from Julia takes no
   `String` key. A global `std::string` has only its pointer accessor. A
   view a function RETURNS is still its struct (a pointer and a length the
   caller reads by hand), and a view that is a member of a record is two
