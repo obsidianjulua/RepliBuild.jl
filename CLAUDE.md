@@ -1211,6 +1211,24 @@ the test named when you touch the area.
     library defines is provided, and the unit's link exports it, which is
     how llama.cpp's classes are built (as on `main`). The probe compiles to
     IR for this, not `-fsyntax-only`.
+  - **A member defined `inline` outside its class, in another header, is
+    found from the DWARF's definition** (2026-12-13,
+    `member_definition_files`; yaml-cpp's `YAML::Node` in `node/node.h`,
+    its members in `node/impl.h`, which declares no type). The definition
+    DIE names its declaration (`DW_AT_specification`) and carries a
+    `DW_AT_decl_file` of its own, concrete at `-O0` and an abstract
+    instance (`DW_AT_inline`) at `-O2`; the type pass collects them
+    (`_MemberDefScan`) beside `decl_files`, headers only, toolchain and
+    the class's own left out. Both units ask `_record_unit_headers` (the
+    ownership unit through `_record_headers`); the include block puts a
+    header that only defines members last (`_include_block`, `_late_headers`:
+    `impl.h` sorts before `node.h`), and such a header is judged by itself
+    after its class's headers (`_header_context`). Where no unit of the
+    library uses a member of that header the DWARF has nothing, and the
+    skip reason names the declaring header and says to name the umbrella
+    header in `[wrap] shim_headers` (`_no_body_reason`); a definition
+    header the unit had to leave out is named there instead. Needs a
+    rebuild.
   - A virtual member comes with the vtable and is never forced. A member of
     a class template's specialization is `[types] templates`' to
     instantiate (`_TEMPLATE_MEMBER_SKIP`): forced, Bullet's

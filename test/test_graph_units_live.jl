@@ -27,6 +27,12 @@ using RepliBuild
 isdefined(@__MODULE__, :TestSupport) || include(joinpath(@__DIR__, "support", "TestSupport.jl"))
 using .TestSupport
 
+# A member skipped because its header has no body for it (`Compiler._no_body_reason`):
+# the reason names the header and what to do.
+_gu_no_body(r; nowhere = false) =
+    occursin(Regex("^declared in `[^`]+` with no body there" *
+                   (nowhere ? ", and defined nowhere the library loads from" : "") * "; if another header "), r)
+
 const GU_FIXTURE = joinpath(@__DIR__, "graph_units_test")
 
 _gu_posix(p) = replace(String(p), '\\' => '/')
@@ -91,8 +97,8 @@ else
         @test any(r -> r["class"] == "Node" && r["emitted"] == true, hc["bound"])
         @test haskey(hc["deleters"], "Label")
         # A member the library defines and keeps hidden is not its API.
-        @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu6Hidden7doubledEv"] ==
-              ["declared in its header with no body there"]
+        @test _gu_no_body.([String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu6Hidden7doubledEv"]) ==
+              [true]
         @test !("_ZNK2gu6Hidden7doubledEv" in dynamic("shapes"))
         # twice() calls read_impl(), declared and defined nowhere: its row is
         # skipped before the relink, and nothing else is lost.
@@ -110,8 +116,8 @@ else
         # note.h compiles only after <string>: what only it declares is
         # skipped with the compiler's message, which has no colour codes in
         # it although the library is built with -fdiagnostics-color=always.
-        @test [String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"] ==
-              ["declared in its header with no body there, and defined nowhere the library loads from"]
+        @test _gu_no_body.([String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"];
+                           nowhere = true) == [true]
         note = [String(s["reason"]) for s in ctors["skipped"] if s["class"] == "Note"]
         @test length(note) == 2
         @test all(r -> startswith(r, "its header does not compile on its own (note.h: "), note)
@@ -225,8 +231,8 @@ end
         @test ("_ZNK2gu5Gauge4readEv", true) in [(f["symbol"], f["emitted"]) for f in methods["forced"]]
         @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu5Gauge5twiceEv"] ==
               ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
-        @test [String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"] ==
-              ["declared in its header with no body there, and defined nowhere the library loads from"]
+        @test _gu_no_body.([String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"];
+                           nowhere = true) == [true]
         @test ("Hidden", true) in [(f["class"], f["emitted"]) for f in ctors["forced"]]
         @test !occursin("did not build with RepliBuild's forced unit", log)
         wrapper = RepliBuild.wrap(toml)

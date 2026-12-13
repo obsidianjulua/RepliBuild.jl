@@ -362,7 +362,19 @@ implementation is compiled more than once, and the link fails.
 
 **C++ functions defined inside a class** need nothing. RepliBuild compiles them
 in itself, provided the class is fully described
-([Types declared only in headers](#Types-declared-only-in-headers)).
+([Types declared only in headers](#Types-declared-only-in-headers)). Nor do
+member functions defined `inline` outside the class in another header (a
+class declared in `node.h` whose members are in `impl.h` or `node-inl.h`),
+as long as one of the library's own files uses one of them: the build then
+knows that header and includes it after the class's own. If the build output
+says a member is "declared in `<header>` with no body there" and the body is
+in another header of the library, name that header, usually the library's
+umbrella header, in `[wrap] shim_headers`:
+
+```toml
+[wrap]
+shim_headers = ["yaml-cpp/yaml.h"]   # includes node/node.h and node/impl.h
+```
 
 **A header that defines functions**, not `inline`, and that none of the
 library's own files includes: an API written in a header, meant to be

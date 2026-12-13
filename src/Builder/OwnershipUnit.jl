@@ -394,9 +394,19 @@ not compile ("use of undeclared identifier"), and every function returning it
 by value gave back a copy of its bytes that nothing ended (nlohmann's
 `basic_json`). The recipe names the template's headers for exactly these
 types, and the templates unit is written under them.
+
+Given the record's `struct_definitions` entry, the headers its members are
+defined in outside the class follow its declaring ones
+(`Compiler._record_unit_headers`, which the forced unit asks too): yaml-cpp's
+`YAML::Node` is declared in `node/node.h` and its destructor defined in
+`node/impl.h`, and its row named a destructor defined nowhere.
 """
-function _record_headers(decl_files, template_headers)::Vector{String}
-    hs = Compiler._inline_ctor_headers_of(decl_files)
+_record_headers(decl_files, template_headers)::Vector{String} =
+    _record_headers(Dict{String,Any}("decl_files" => decl_files), template_headers)
+
+function _record_headers(def::AbstractDict, template_headers)::Vector{String}
+    decl_files = get(def, "decl_files", String[])
+    hs = Compiler._record_unit_headers(def)
     (isempty(template_headers) ||
      !any(f -> Compiler._is_template_instantiation_tu(String(f)), decl_files)) && return hs
     return unique(vcat(String[String(h) for h in template_headers], hs))
@@ -512,7 +522,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     end
     headers_of(rec) = begin
         def = rec === nothing ? nothing : get(structs, rec, nothing)
-        def isa AbstractDict ? _record_headers(get(def, "decl_files", String[]), template_headers) : String[]
+        def isa AbstractDict ? _record_headers(def, template_headers) : String[]
     end
 
     # What a line that writes a type by name has to include: the headers of
@@ -2228,7 +2238,8 @@ unit too, since linking it twice is "multiple definition of"
 (`Compiler._strong_definitions`). With no candidate, or none left, `cpp_files`
 is returned as given and a stale unit removed.
 """
-function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
+function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
+                  late_headers::AbstractSet{String} = Set{String}())
     rows = Dict{String,Any}[Dict{String,Any}(r) for r in get(plan, "candidates", Any[])]
     skipped = Dict{String,Any}[Dict{String,Any}(r) for r in get(plan, "skipped", Any[])]
     cache_dir = Compiler.get_cache_path(config)
@@ -2252,7 +2263,8 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
     probe_ir = joinpath(cache_dir, "replibuild_own_probe.ll")
     shim_headers = String[String(h) for h in config.wrap.shim_headers]
     row_headers() = sort!(unique(String[String(h) for r in rows for h in r["headers"]]))
-    headers() = unique(vcat(shim_headers, row_headers()))
+    # A header that only defines a record's members comes last (`Compiler._include_block`).
+    headers() = Compiler._include_block(shim_headers, row_headers(), late_headers)
     why = Dict{String,String}()          # key => the last reason one of its rows was dropped
     function drop!(reason_of)
         keep = Dict{String,Any}[]
@@ -2265,7 +2277,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
     end
     # Each header alone beside the umbrella; `judge` says what is wrong with
     # one, or `nothing`. A bad header leaves the umbrella and every row.
-    function drop_headers!(judge, tag)
+    # A late header (one that only defines a class's members) is judged after
+    # its class's headers (`Compiler._header_context`); for what it defines,
+    # only for what they do not define by themselves (`excuse`).
+    function drop_headers!(judge, tag; excuse::Bool = false)
         bad = Dict{String,String}()
         kept = String[]
         for (i, h) in enumerate(copy(shim_headers))
@@ -2277,7 +2292,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
         hs = row_headers()
         verdict = Vector{Union{Nothing,String}}(nothing, length(hs))
         Threads.@threads for i in eachindex(hs)
-            verdict[i] = judge(vcat(shim_headers, [hs[i]]), "$(tag)h$(i)")
+            ctx = Compiler._header_context(hs[i], rows, late_headers)
+            verdict[i] = judge(vcat(shim_headers, ctx, [hs[i]]), "$(tag)h$(i)")
+            (excuse && verdict[i] !== nothing && !isempty(ctx) &&
+             judge(vcat(shim_headers, ctx), "$(tag)x$(i)") !== nothing) && (verdict[i] = nothing)
         end
         for i in eachindex(hs)
             verdict[i] === nothing || (bad[hs[i]] = verdict[i])
@@ -2345,7 +2363,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict)
             end
         end
         (ok && pass == 1 && isfile(probe_ir) && !isempty(_foreign_definitions(probe_ir))) || break
-        drop_headers!(defines, "d") || break
+        drop_headers!(defines, "d"; excuse = true) || break
         ok = false
     end
     if !ok && !isempty(rows)
