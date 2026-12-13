@@ -18,7 +18,7 @@ using Test
 import Libdl
 import RepliBuild
 
-export have, requires, run_isolated, probe_verdicts, pe_link_times
+export have, requires, run_isolated, probe_verdicts, pe_link_times, compiler_source
 
 const REPO_ROOT = dirname(dirname(@__DIR__))
 
@@ -204,6 +204,35 @@ function pe_link_times(path::AbstractString)
         end
         return (; header, debug)
     end
+end
+
+# ── Source text ──────────────────────────────────────────────────────────────
+
+"""
+    compiler_source() -> String
+
+The source of `module Compiler` as one text: `src/Builder/Compiler.jl` with
+each `include("Compiler/<File>.jl")` line replaced by that file's text, in
+include order. For a test that pins a call site by reading the source, or
+takes a function's text to put a neutered definition back: which file of
+`src/Builder/Compiler/` holds the function is not what such a test is about.
+A file of that folder the module does not include is an error, since the text
+would silently lack it.
+"""
+function compiler_source()
+    dir = joinpath(REPO_ROOT, "src", "Builder")
+    spliced = String[]
+    text = replace(read(joinpath(dir, "Compiler.jl"), String),
+                   r"^include\(\"Compiler/[A-Za-z0-9_]+\.jl\"\)$"m => function (line)
+                       file = String(match(r"\"(.*)\"", line).captures[1])
+                       push!(spliced, basename(file))
+                       rstrip(read(joinpath(dir, file), String), '\n')
+                   end)
+    on_disk = filter(endswith(".jl"), readdir(joinpath(dir, "Compiler")))
+    sort(spliced) == sort(on_disk) ||
+        error("compiler_source: Compiler.jl includes $(length(spliced)) file(s) of Compiler/, the folder has " *
+              "$(length(on_disk)): $(join(symdiff(spliced, on_disk), ", "))")
+    return text
 end
 
 end # module TestSupport

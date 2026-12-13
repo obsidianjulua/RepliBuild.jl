@@ -12,6 +12,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _SS = RepliBuild.StdStrings
 const _SW = RepliBuild.Wrapper
 const _SC = RepliBuild.Compiler
@@ -75,7 +79,8 @@ const _LIBCXX23_D1 = "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocator
 # A function's source text from a file of src/, so a neutered definition can
 # be put back exactly as it was.
 function _src_function(file::String, name::String)
-    src = read(joinpath(pkgdir(RepliBuild), "src", file), String)
+    src = file == joinpath("Builder", "Compiler.jl") ? compiler_source() :
+          read(joinpath(pkgdir(RepliBuild), "src", file), String)
     i = findfirst("function $name(", src)
     i === nothing && error("no function $name in $file")
     j = findnext("\nend\n", src, last(i))

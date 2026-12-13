@@ -10,6 +10,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _LD = RepliBuild.LibDW
 const _LD_C = RepliBuild.Compiler
 
@@ -57,7 +61,7 @@ end
 @testset "the tag and attribute names are the parser's" begin
     # Every name the readelf parser matches must be one this module can print:
     # a spelling missing here is a DIE or an attribute the parser never sees.
-    src = read(joinpath(dirname(@__DIR__), "src", "Builder", "Compiler.jl"), String)
+    src = compiler_source()
     lo = findfirst("function parse_dwarf_dump(", src)
     hi = findnext("\nend\n", src, last(lo))
     # Code only: the parser's comments name spellings it does not match

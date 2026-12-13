@@ -14,6 +14,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _LX_C  = RepliBuild.Compiler
 const _LX_CM = RepliBuild.ConfigurationManager
 
@@ -115,7 +119,7 @@ const _LX_CASES = [
     # Both IR -> machine code sites in create_library: the merged module and the
     # per-TU fallback. Read from the source, the way test_codegen_flags does.
     @testset "create_library rewrites before both codegen paths" begin
-        src = read(joinpath(pkgdir(RepliBuild), "src", "Builder", "Compiler.jl"), String)
+        src = compiler_source()
         @test occursin("files = _stl_exportable_ir(config, files)", src)
         @test occursin("split_inputs = _stl_exportable_ir(config, ", src)
     end
