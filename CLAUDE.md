@@ -1009,7 +1009,11 @@ the test named when you touch the area.
   enclosing `f(…)::`), strip the return type (template functions mangle it in;
   bail on `operator`), then split on `::` at depth 0 (template args contain `::`).
   A lambda's class therefore carries its enclosing signature, and its name is
-  `operator`, like every `operator()`. (`test_local_entity_names.jl`.)
+  `operator`, like every `operator()`. A vector type's `__vector(N)` is
+  stepped over like an operator's token (`_vector_token_end`, 2026-12-12): a
+  function template returning one prints it first, and cut there each was
+  named `__vector` with no class (eigen's packet math, one Julia `_vector`).
+  (`test_local_entity_names.jl`, devtests `test_vector_return_names_live.jl`.)
 - Readelf DIE context must close on depth (`Abbrev Number: 0`). Signatures are snapshot
   with `copy`. Parameters must be **direct children** of the subprogram.
   `check_param_arity!` hard-errors on an over-count, since that would emit a wrong

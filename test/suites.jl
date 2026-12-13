@@ -301,6 +301,7 @@ const TESTS = TestFile[
     T("test_sysv_live.jl", :dev, [:dialect, :cpp], locks = ["sysv_live_test"]),
     T("test_register_slot_live.jl", :dev, [:dialect, :cpp]),
     T("test_simd_vectors_live.jl", :dev, [:dwarf, :c, :cpp], locks = ["simd_live_test"]),
+    T("test_vector_return_names_live.jl", :dev, [:dwarf, :cpp], locks = ["vector_return_test"]),
     T("test_multilib_jit.jl", :dev, [:cpp], locks = ["mi_test", "vi_test"],
       after = ["fixture:mi_test", "fixture:vi_test"]),
     T("test_debug_inspection.jl", :dev, [:cpp], locks = ["mi_test", "vi_test"],
