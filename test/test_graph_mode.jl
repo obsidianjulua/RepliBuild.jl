@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# test/test_graph_mode.jl — graph mode's planning half (`Builder/GraphMode.jl`):
+# test/test_graph_mode.jl — graph mode's planning half (`Builder/MultiLib/GraphMode.jl`):
 # the [graph] section, the library module names, the graph module's text, the
 # link and metadata cache keys, what the build asks the generators for, the
 # registry's view of a graph (inputs, vendored files), and the Windows preload

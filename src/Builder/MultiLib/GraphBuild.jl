@@ -1,4 +1,4 @@
-# Builder/GraphBuild.jl — compile and link every target of a build graph with
+# Builder/MultiLib/GraphBuild.jl — compile and link every target of a build graph with
 # RepliBuild's own toolchain.
 #
 # The graph (`BuildGraph.TargetGraph`) is what the project's build system

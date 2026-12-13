@@ -189,7 +189,7 @@ skill drives adding a package.
   Hub consumers is evidence of a missing generator feature. When a policy moves into
   the generator, grep the consumers for the workaround.
 
-### SysConfigGen — generated headers (`src/Builder/SysConfigGen.jl`)
+### SysConfigGen — generated headers (`src/Builder/MultiLib/SysConfigGen.jl`)
 
 Unblocks libraries whose headers come from cmake's configure step (`config.h`,
 `configure_file`'d public headers, generated `.c`). `cmake_probe` (configure only,
@@ -585,14 +585,14 @@ If you are asked to work on it:
   `byvalue`, `lend`, `settle!`, `move`, `release!`); it loads after
   `JITManager`, whose `_pointer_arg` it extends. The rule is under JLCS
   dialect and ABI.
-- `Builder/SysConfigGen.jl`, `Builder/VisibilityProbe.jl` — probes, run once per
+- `Builder/MultiLib/SysConfigGen.jl`, `Builder/VisibilityProbe.jl` — probes, run once per
   package or version bump, not on the build path.
-- `Builder/BuildGraph.jl` — the build-graph contract: a `TargetGraph` of targets
+- `Builder/MultiLib/BuildGraph.jl` — the build-graph contract: a `TargetGraph` of targets
   with their sources, compile groups, dependencies, link inputs and artifacts, as
   the project's own build system resolved them. It runs no tool.
   `topological_order` breaks ties by sorted id. CMakeGraph fills it;
   GraphGenerators and GraphBuild consume it. (`test_build_graph.jl`.)
-- `Builder/CMakeGraph.jl` — `cmake_graph`/`read_cmake_graph`: a configure-only
+- `Builder/MultiLib/CMakeGraph.jl` — `cmake_graph`/`read_cmake_graph`: a configure-only
   CMake File API `codemodel-v2` reply → `TargetGraph`. **A File API command
   fragment is not an argument** (`-O3 -DNDEBUG` is one fragment, MinGW's standard
   libraries one more); `_split_fragment` splits each by the shell that runs the
@@ -601,7 +601,7 @@ If you are asked to work on it:
   sources do not. A target's `dependencies` are stored sorted: the reply's order
   moves between two configures. Fixtures come from
   `test/tools/gen_cmake_graph_fixtures.jl` (`--curl` adds libcurl).
-- `Builder/GraphGenerators.jl` — makes a graph's `generated` sources exist by
+- `Builder/MultiLib/GraphGenerators.jl` — makes a graph's `generated` sources exist by
   running the build's own custom-command steps from a narrowed ninja manifest.
   **Never `ninja <output>` or `cmake --build --target`**: cmake orders every
   custom command of a target after the artifacts of every target it depends on
@@ -655,7 +655,7 @@ If you are asked to work on it:
   is no target of the configured graph is refused before anything runs. The
   build cannot say what a library reads, so the recipe does.
   (`test_graph_project_targets.jl`, devtests `test_graph_project_targets_live.jl`.)
-- `Builder/GraphBuild.jl` — the build-graph executor. `build_graph` compiles each
+- `Builder/MultiLib/GraphBuild.jl` — the build-graph executor. `build_graph` compiles each
   translation unit under its own compile group and links one library per
   `:shared`/`:module` target (and per static target nothing folds) into
   `<out>/<name>/`, with `graph_target.toml` beside it. Object and static targets
@@ -664,7 +664,7 @@ If you are asked to work on it:
   transitively (`_reach`). A library relinks only when its link key moves
   (`link.key`: IR by content, compile keys, link arguments, dependencies'
   keys). (`test_graph_build.jl`, devtests `test_graph_build_live.jl`.)
-- `Builder/GraphMode.jl` — a `[graph]` project end to end. `build`: configure
+- `Builder/MultiLib/GraphMode.jl` — a `[graph]` project end to end. `build`: configure
   (`cmake_graph`), `run_generators` over the selection's scope
   (`GraphBuild.scope_ids`), `build_graph`, then per library, in load order,
   what `compile_project` does after a link (nounwind/byval, metadata, the
@@ -691,7 +691,7 @@ If you are asked to work on it:
   no `wrapper`, so a reader of the manifest asks `haskey`.
   (`test_graph_mode.jl`, devtests `test_graph_mode_live.jl`,
   `test_graph_names_live.jl`.)
-- `Builder/GraphRunTree.jl` — **a graph library is loaded from where the
+- `Builder/MultiLib/GraphRunTree.jl` — **a graph library is loaded from where the
   project's own build puts it** (2026-12-10, Linux only, silent elsewhere). A
   library may find files by its own location (dladdr, realpath): CERN ROOT
   finds `lib/*.pcm`, `../etc`, `../include` and libCling from where libCore

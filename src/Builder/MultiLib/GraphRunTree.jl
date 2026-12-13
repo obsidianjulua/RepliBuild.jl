@@ -1,4 +1,4 @@
-# Builder/GraphRunTree.jl — a run tree: the project's build tree, with the
+# Builder/MultiLib/GraphRunTree.jl — a run tree: the project's build tree, with the
 # libraries RepliBuild built in place of the project's own.
 #
 # A library may find files by its own location at run time: dladdr, then

@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# test/test_cmake_graph.jl — the CMake File API reader (`Builder/CMakeGraph.jl`)
+# test/test_cmake_graph.jl — the CMake File API reader (`Builder/MultiLib/CMakeGraph.jl`)
 # that fills the build-graph contract. Needs no toolchain: it reads vendored
 # codemodel-v2 replies (test/fixtures/cmake_graph/, written by
 # test/tools/gen_cmake_graph_fixtures.jl), laid out under a fresh build

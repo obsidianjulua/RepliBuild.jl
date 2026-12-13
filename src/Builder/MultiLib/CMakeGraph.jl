@@ -1,4 +1,4 @@
-# Builder/CMakeGraph.jl — read the build graph a configured CMake project resolved.
+# Builder/MultiLib/CMakeGraph.jl — read the build graph a configured CMake project resolved.
 #
 # CMake's configure step resolves everything RepliBuild needs to compile a
 # multi-library project: which targets exist, what each compiles with which

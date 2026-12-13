@@ -1,4 +1,4 @@
-# Builder/BuildGraph.jl — the build graph RepliBuild compiles from.
+# Builder/MultiLib/BuildGraph.jl — the build graph RepliBuild compiles from.
 #
 # A project's own build system (CMake, through its File API) has already
 # resolved which targets exist, which sources each compiles, with which flags,

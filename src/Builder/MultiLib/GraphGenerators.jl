@@ -1,4 +1,4 @@
-# Builder/GraphGenerators.jl — make a graph's generated sources exist.
+# Builder/MultiLib/GraphGenerators.jl — make a graph's generated sources exist.
 #
 # A target may list sources that a step of the build writes: a dictionary
 # from rootcling, a moc file, protoc output, a header an awk script prints.
