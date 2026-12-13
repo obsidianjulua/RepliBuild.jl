@@ -95,6 +95,8 @@ if requires("a reference to a base class takes a derived object, live", :libJLCS
         @test occursin("RepliBuild.JITManager.base_offset(::Type{Counted}, ::Type{Item}) = 32\n", code)
         @test occursin("RepliBuild.JITManager.base_offset(::Type{Shape}, ::Type{Circle}) = 0\n", code)
         @test occursin("RepliBuild.JITManager.base_offset(::Type{VBase}, ::Type{Left}) = RepliBuild.JITManager.NotStatic(:virtual, :Left_as_VBase)\n", code)
+        # the upcast helpers take what a caller holds and return the typed pointer
+        @test occursin(r"function Item_as_Counted\(obj\)::Ptr\{Counted\}\n\s*p = RepliBuild\.JITManager\.object_address\(Item, obj\)", code)
         @test allunique(RepliBuild.Wrapper._method_sig_keys(code))
     end
 
@@ -104,7 +106,7 @@ if requires("a reference to a base class takes a derived object, live", :libJLCS
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["a_typed_pointer_to_a_derived_class", "a_ref_of_a_derived_struct", "a_managed_derived_object",
                  "a_factory_object", "a_held_smart_pointer", "the_plain_call", "a_reference_that_is_not_const",
-                 "a_second_base_at_its_offset", "an_overload_set_on_the_reference",
+                 "a_second_base_at_its_offset", "the_upcast_helper", "an_overload_set_on_the_reference",
                  "a_virtual_base_is_the_helpers", "an_ambiguous_base_is_refused", "an_unrelated_object_is_refused"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")

@@ -109,6 +109,28 @@ probe("a_second_base_at_its_offset") do p
     check(p, "count_of(ManagedItem())", count_of(m), Cint(0))
 end
 
+@noinline function upcast_held(p)
+    it = M.dr_make_item(3)
+    up = M.Item_as_Counted(it)
+    check(p, "typeof(Item_as_Counted(held))", typeof(up), Ptr{M.Counted})
+    check(p, "count_of(Item_as_Counted(make_item(3)))", GC.@preserve(it, count_of(M.Item_as_Counted(it))), Cint(3))
+    check(p, "Item_as_Counted(Ref(held))", GC.@preserve(it, count_of(M.Item_as_Counted(Ref(it)))), Cint(3))
+    return nothing
+end
+
+probe("the_upcast_helper") do p
+    upcast_held(p)
+    q = M.dr_new_item(4)
+    check(p, "count_of(Item_as_Counted(Ptr{Item}))", count_of(M.Item_as_Counted(q)), Cint(4))
+    check(p, "Item_as_Counted(Ptr{Cvoid}) is the pointer moved", M.Item_as_Counted(Ptr{Cvoid}(q)), Ptr{M.Counted}(Ptr{Cvoid}(q) + 32))
+    m = M.ManagedItem()
+    check(p, "Item_as_Counted(ManagedItem)", GC.@preserve(m, count_of(M.Item_as_Counted(m))), Cint(0))
+    l = M.dr_make_left()
+    check(p, "vvalue(Left_as_VBase(make_left()))", M.dr_vvalue(M.Left_as_VBase(l)), Cint(9))
+    ml = M.ManagedLeft()
+    check(p, "vvalue(Left_as_VBase(ManagedLeft()))", GC.@preserve(ml, M.dr_vvalue(M.Left_as_VBase(ml))), Cint(7))
+end
+
 probe("an_overload_set_on_the_reference") do p
     check(p, "kind(Ptr{Circle})", M.dr_kind(M.dr_make_circle(1)), Cint(1))
     check(p, "kind(Gizmo)", M.dr_kind(M.Gizmo(Cint(1))), Cint(1))

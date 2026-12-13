@@ -955,6 +955,34 @@ Base.unsafe_convert(::Type{Ref{T}}, a::PointerArg) where {T} = Ptr{T}(a.ptr)
 Base.unsafe_convert(::Type{Ptr{T}}, a::PointerArg) where {T} = Ptr{T}(a.ptr)
 
 """
+    object_address(D, x) -> Ptr{Cvoid}
+
+The address of the object of class `D` that `x` holds, for a wrapper's
+`<D>_as_<Base>` upcast helper: a `Ptr` as it is (moved to its `D` part where
+its pointee is a class derived from `D` at a static offset), and every other
+way a caller holds an object as `pointer_arg(ClassRef{D}, x)` takes it: a
+`Ref`, an object a call returned (`Owned`), a smart pointer by the object it
+points at, a `Managed` object, a factory struct. Any other object with a
+`handle` field gives that handle, as the helper always took it. The address
+is valid while `x` is: the caller keeps `x` alive while it uses it.
+"""
+function object_address(::Type{D}, x::Ptr{X}) where {D, X}
+    p = Ptr{Cvoid}(x)
+    (X === Cvoid || p == C_NULL) && return p
+    off = base_offset(D, X)
+    off isa Int && return p + off
+    off isa NotStatic && _refuse_not_static(D, X, off)
+    return p
+end
+function object_address(::Type{D}, x) where {D}
+    if !(x isa Ref) && base_offset(D, held_class(typeof(x))) === nothing &&
+       isstructtype(typeof(x)) && hasfield(typeof(x), :handle)
+        return Ptr{Cvoid}(getfield(x, :handle))
+    end
+    return pointer_arg(ClassRef{D}, x).ptr
+end
+
+"""
     _arg_marshal_plan(argtypes) -> (setup, ptr_exprs, preserve_syms)
 
 Build the argument-packing prologue shared by both `invoke` methods.

@@ -883,7 +883,8 @@ end
 
 One `RepliBuild.JITManager.base_offset(::Type{B}, ::Type{D}) = …` line per
 class `D` deriving from a class `B` the FINAL text names at a reference
-position (`JITManager.ClassRef{B}`): `index(B)` lists `(D, where)` with
+position (`JITManager.ClassRef{B}`) or in an upcast helper
+(`JITManager.object_address(B, …)`): `index(B)` lists `(D, where)` with
 `where` an offset, `(:virtual, helper)` or `(:ambiguous, helper)`. In sorted
 order, after the types it names. Derived from the text, so a chunk the dedup
 dropped names nothing here.
@@ -891,6 +892,9 @@ dropped names nothing here.
 function _base_offset_chunk(text::AbstractString, index)
     named = Set{String}()
     for m in eachmatch(r"JITManager\.ClassRef\{([A-Za-z_][A-Za-z0-9_]*)\}", text)
+        push!(named, String(m.captures[1]))
+    end
+    for m in eachmatch(r"JITManager\.object_address\(([A-Za-z_][A-Za-z0-9_]*),", text)
         push!(named, String(m.captures[1]))
     end
     io = IOBuffer()
@@ -6024,25 +6028,42 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             any(t -> (t[2] == :static && t[3] != 0) || t[2] == :virtual, acc) || continue
 
             d_name = replace(_sanitize_cpp_type_name(s_name), r"[^a-zA-Z0-9_]" => "_")
+            # The address of the object `obj` holds: every way a caller holds
+            # one when the class has a Julia type (`JITManager.object_address`:
+            # a `Ptr`, a `Ref`, an object a call returned, a smart pointer by
+            # what it points at, a `Managed` object, a factory struct), else a
+            # `Ptr` or a `.handle`, as the helper always took it.
+            d_typed = _sanitize_cpp_type_name(s_name) in defined_struct_names
+            address = d_typed ? "RepliBuild.JITManager.object_address($(_sanitize_cpp_type_name(s_name)), obj)" :
+                                "(obj isa Ptr ? Ptr{Cvoid}(obj) : Ptr{Cvoid}(obj.handle))"
+            accepts = d_typed ?
+                "Accepts a `Ptr`, a `Ref` of the struct, an object a call returned, a\n" *
+                "smart pointer (by the object it points at), a `Managed` object or a\n" *
+                "factory struct. The pointer is into `obj`: keep `obj` alive while you use\n" *
+                "it (`GC.@preserve obj`)." :
+                "Accepts a raw `Ptr` or any wrapper with a `.handle` field."
             for (base_type, kind, static_off, vboff) in acc
                 b_name = replace(_sanitize_cpp_type_name(base_type), r"[^a-zA-Z0-9_]" => "_")
                 fn = "$(d_name)_as_$(b_name)"
                 fn in upcast_seen && continue
                 push!(upcast_seen, fn)
                 push!(upcast_pairs, (fn, String(s_name), String(base_type)))
+                # The base's typed pointer where the module has a type for it.
+                b_jn = _sanitize_cpp_type_name(base_type)
+                ret = b_jn in defined_struct_names ? "Ptr{$(b_jn)}" : "Ptr{Cvoid}"
 
                 if kind == :static
                     push!(upcast_chunks, """
                     \"\"\"
-                        $(fn)(obj) -> Ptr{Cvoid}
+                        $(fn)(obj) -> $(ret)
 
                     Upcast a `$(s_name)` to its `$(base_type)` base subobject
-                    (+$(static_off) bytes, static Itanium layout). Accepts a raw `Ptr` or
-                    any wrapper with a `.handle` field. Pass the result as `this`
-                    when calling `$(base_type)` methods on a `$(s_name)` object.
+                    (+$(static_off) bytes, static Itanium layout). $(accepts)
+                    Pass the result as `this` when calling `$(base_type)` methods on a
+                    `$(s_name)` object, or where a `$(base_type)` is taken.
                     \"\"\"
-                    function $(fn)(obj)::Ptr{Cvoid}
-                        p = obj isa Ptr ? Ptr{Cvoid}(obj) : Ptr{Cvoid}(obj.handle)
+                    function $(fn)(obj)::$(ret)
+                        p = $(address)
                         return p + $(static_off)
                     end
                     export $(fn)
@@ -6052,7 +6073,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     prefix = static_off == 0 ? "" : " + $(static_off)"
                     push!(upcast_chunks, """
                     \"\"\"
-                        $(fn)(obj) -> Ptr{Cvoid}
+                        $(fn)(obj) -> $(ret)
 
                     Upcast a `$(s_name)` to its VIRTUAL base `$(base_type)`. The
                     subobject's offset is dynamic (it depends on the most-derived
@@ -6060,11 +6081,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     vbase-offset entry lives $(vboff) bytes from the vtable
                     address point. Correct for every dynamic type — a standalone
                     `$(s_name)` and one embedded in a more-derived object resolve
-                    different offsets through the same code. Accepts a raw `Ptr`
-                    or any wrapper with a `.handle` field.
+                    different offsets through the same code. $(accepts)
                     \"\"\"
-                    function $(fn)(obj)::Ptr{Cvoid}
-                        p = (obj isa Ptr ? Ptr{Cvoid}(obj) : Ptr{Cvoid}(obj.handle))$(prefix)
+                    function $(fn)(obj)::$(ret)
+                        p = $(address)$(prefix)
                         vptr = unsafe_load(Ptr{Ptr{Int64}}(p))
                         return p + unsafe_load(vptr + $(vboff))
                     end
@@ -9165,7 +9185,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
     # ...and where each class's part is in the objects of the classes derived
-    # from it, for the references the text has
+    # from it, for the references and upcast helpers the text has
     # (`_base_offset_chunk`), after every type it names.
     function_section *= _base_offset_chunk(_structs * _funcs, _ref_derived_all)
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)

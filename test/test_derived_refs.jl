@@ -17,13 +17,15 @@
 #   * `_strict_param_spelling` with `derived`: the strict spelling of such a
 #     position, in the prediction and the loop;
 #   * `JITManager.pointer_arg(ClassRef{T}, x)`: what passes, at which address;
+#   * `JITManager.object_address`: what an upcast helper takes;
 #   * the generator on synthetic metadata.
 #
 # No toolchain.
 #
 # Negative checks: make `_class_ref` in GeneratorCpp answer `nothing` and "the
 # wrapper" fails (`s::Ref{Shape}`); make `_as_base` ignore the offset and the
-# runtime testset fails on the second base.
+# runtime testset fails on the second base; restore the helper's
+# `obj.handle` and "object_address" is not called.
 
 using Test
 using Libdl
@@ -227,6 +229,24 @@ end
     @test occursin("derived class", msg)
 end
 
+@testset "object_address: what an upcast helper takes" begin
+    T = _DRT
+    p = Ptr{T.Item}(UInt(0x4000))
+    @test _DR_J.object_address(T.Item, p) == Ptr{Cvoid}(UInt(0x4000))
+    @test _DR_J.object_address(T.Item, Ptr{Cvoid}(UInt(0x4000))) == Ptr{Cvoid}(UInt(0x4000))
+    @test _DR_J.object_address(T.Item, Ptr{T.Unrelated}(UInt(0x4000))) == Ptr{Cvoid}(UInt(0x4000))  # any `Ptr`, as before
+    @test _DR_J.object_address(T.Counted, p) == Ptr{Cvoid}(UInt(0x4010))                      # a derived pointer, moved
+    @test _DR_J.object_address(T.Item, T.ManagedItem(p)) == Ptr{Cvoid}(UInt(0x4000))
+    @test _DR_J.object_address(T.Item, T.HandleOnly(Ptr{Cvoid}(UInt(0x5000)))) == Ptr{Cvoid}(UInt(0x5000))  # `.handle`, as before
+    k = _DR_O.Kind("Item", sizeof(T.Item), 8, false, true, true, "", "", "")
+    o = _DR_O.live!(_DR_O.Owned{T.Item}(k))
+    GC.@preserve o @test _DR_J.object_address(T.Item, o) == Ptr{Cvoid}(pointer_from_objref(o))
+    r = Ref(T.Item(1, 2, Cint(3)))
+    GC.@preserve r @test _DR_J.object_address(T.Item, r) == Base.unsafe_convert(Ptr{Cvoid}, r)
+    err = try _DR_J.object_address(T.VB, Ptr{T.Left}(UInt(0x10))); nothing catch e; e end
+    @test err isa ArgumentError
+end
+
 @testset "the wrapper" begin
     dir = mktempdir()
     write(joinpath(dir, "replibuild.toml"), """
@@ -287,6 +307,10 @@ end
     @test occursin("RepliBuild.JITManager.base_offset(::Type{Counted}, ::Type{Item}) = 4\n", code)
     @test occursin("RepliBuild.JITManager.base_offset(::Type{Shape}, ::Type{Circle}) = 0\n", code)
     @test !occursin("base_offset(::Type{Named}", code)          # no reference to `Named` in the text
+    # the upcast helpers take every object a caller holds, and return the typed pointer
+    @test occursin(r"function Item_as_Counted\(obj\)::Ptr\{Counted\}\n\s*p = RepliBuild\.JITManager\.object_address\(Item, obj\)\n\s*return p \+ 4", code)
+    @test occursin(r"function Left_as_VB\(obj\)::Ptr\{VB\}\n\s*p = RepliBuild\.JITManager\.object_address\(Left, obj\)", code)
+    @test !occursin("obj.handle", code)
     @test allunique(_DR_W._method_sig_keys(code))
     ex = Meta.parseall(code)
     @test !any(a -> a isa Expr && a.head in (:incomplete, :error), ex.args)
@@ -299,5 +323,6 @@ end
     GC.@preserve it begin
         p = Base.unsafe_convert(Ptr{W.Item}, it)
         @test _DR_J.pointer_arg(_DR_J.ClassRef{W.Counted}, p).ptr == Ptr{Cvoid}(p) + 4
+        @test W.Item_as_Counted(it) == Ptr{W.Counted}(Ptr{Cvoid}(p) + 4)
     end
 end

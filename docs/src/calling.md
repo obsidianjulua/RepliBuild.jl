@@ -1348,6 +1348,16 @@ b = Derived_as_Base2(d)
 Base2_method(b)
 ```
 
+`Derived_as_Base2` takes the derived object in any form you hold it: a
+`Ptr`, a `Ref`, an object a function returned by value, a `Managed` object, a
+factory object, a smart pointer to one. It returns a `Ptr{Base2}` into that
+object, so keep the object alive while you use the pointer:
+
+```julia
+it = make_item(3)                          # returned by value: held by Julia
+GC.@preserve it count_of(Item_as_Counted(it))
+```
+
 If the wrapper has such a function for a pair of classes, use it for a
 method's object. If it has none, pass the pointer directly. A function that
 takes a reference to the base (`const Base2&`) takes the derived object

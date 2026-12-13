@@ -1755,8 +1755,9 @@ the test named when you touch the area.
     at offset 0.** Not where a sibling takes a pointer to `T` or a derived
     class there (`_class_ref_overlaps`): both unions would hold `Ref{T}`, an
     ambiguity where the reference was the method before. `T*` positions are
-    unchanged (any `Ptr` as is). (`test_derived_refs.jl`, devtests
-    `test_derived_refs_live.jl`.)
+    unchanged (any `Ptr` as is). The upcast helpers take what a caller
+    holds through `JITManager.object_address` and return the typed base
+    pointer. (`test_derived_refs.jl`, devtests `test_derived_refs_live.jl`.)
 
   Reaches a package on a re-wrap. (`test_member_static.jl`,
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
