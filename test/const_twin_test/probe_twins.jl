@@ -106,6 +106,55 @@ probe("the_const_form_still_gives_a_value") do p
     end
 end
 
+probe("a_member_function_template") do p
+    # C++ on a table that is not const: `t.slot(3)` and `t.value(4)` add the
+    # row (yaml-cpp's `m[1] = 5`).
+    with_table() do t
+        s = M.tw_Table_slot_int(t, Ref(Cint(3)))
+        check(p, "slot(3) adds", M.tw_Table_count(t), Cint(1))
+        s.cell == C_NULL && push!(p, "slot(3) gave no cell")
+        r = M.tw_Table_value_int(t, Ref(Cint(4)))
+        check(p, "value(4) adds", M.tw_Table_count(t), Cint(2))
+        unsafe_store!(r, 23)
+        check(p, "a write through value(4)", M.tw_Table_peek(t, 4), 23)
+    end
+end
+
+probe("a_parameter_by_value_beside_by_const_ref") do p
+    # `named(std::string)` adds the name; `named(const std::string&) const` does not.
+    with_table() do t
+        c = M.tw_Table_named(t, "x")
+        check(p, "named(\"x\") adds", M.tw_Table_named_count(t), Cint(1))
+        c == EMPTY && push!(p, "named(\"x\") gave the shared empty cell")
+        check(p, "the same cell again", M.tw_Table_named(t, "x"), c)
+        check(p, "still one name", M.tw_Table_named_count(t), Cint(1))
+    end
+end
+
+probe("two_records_returned") do p
+    # `Iter begin()` beside `ConstIter begin() const`: C++ calls the first.
+    with_table() do t
+        c = M.tw_Table_at(t, 1)
+        b = M.tw_Table_begin(t)
+        b isa M.Iter || push!(p, "begin() gave a $(typeof(b))")
+        check(p, "the form", b.form, Cint(1))
+        check(p, "the first row", Ptr{M.Cell}(b.cell), c)
+    end
+end
+
+probe("a_scalar_beside_a_proxy") do p
+    # `bool flag(int) const` beside `Bit flag(int)`: Julia gets the Bool,
+    # which reads without adding a row.
+    with_table() do t
+        f = M.tw_Table_flag(t, 3)
+        f isa Bool || push!(p, "flag(3) gave a $(typeof(f))")
+        check(p, "a missing row is false", f, false)
+        check(p, "and is not added", M.tw_Table_count(t), Cint(0))
+        unsafe_store!(M.tw_Table_at(t, 3), M.Cell(1))
+        check(p, "a set row is true", M.tw_Table_flag(t, 3), true)
+    end
+end
+
 probe("many_calls_with_collections") do p
     with_table() do t
         for i in 1:40

@@ -1220,12 +1220,78 @@ function _rvalue_shadowed(functions)::Set{String}
 end
 
 """
-    _const_shadowed(functions, reads_value; emitted) -> Set{String}
+    _member_form(symbol, demangled = nothing) -> Union{Nothing,NamedTuple}
+
+Which member function `symbol` is, for pairing a `const` member with its twin
+(`_const_shadowed`): `(key, isconst)`, read off the demangled symbol (the
+demangler's text, `demangled` where it gives none). `key` is the qualified
+name with no return type and no ABI tag, the parameters, and the qualifiers
+after the parameter list other than `const` (`&`, `&&`, `volatile`);
+`isconst` says the member is `const`.
+
+Read from the demangling, not from the symbol: a function template mangles
+its return type, and a `const` twin's return differs in `const` (yaml-cpp's
+`Node::operator[]<Key>`: `_ZNK4YAML4NodeixIiEEKS0_RKT_` beside
+`_ZN4YAML4NodeixIiEES0_RKT_`), so the two symbols are not one `K` apart. The
+demangler spells every parameter as the compiler means it, typedefs resolved.
+
+A class parameter taken by value and one taken by `const&` are one parameter
+here (`_twin_param`): a Julia caller hands either the same value and neither
+call changes it (nlohmann/json's `operator[](key_type)` beside
+`operator[](const key_type&) const`, one Julia method). A scalar or a pointer
+is not: by `const&` its Julia position is a `Ref`, another method.
+
+`nothing` where the demangling has no parameter list of its own.
+"""
+function _member_form(symbol::AbstractString, demangled = nothing)
+    d = _demangle(symbol)
+    d === nothing && (d = demangled)
+    d === nothing && return nothing
+    d = String(d)
+    (open, _) = _param_list_paren(d)
+    open == 0 && return nothing
+    close = _matching_paren(d, open)
+    close == 0 && return nothing
+    tail = d[nextind(d, close):end]
+    # A local entity's scope follows its enclosing function's list.
+    occursin("::", tail) && return nothing
+    prefix = replace(_strip_return_type(strip(d[1:prevind(d, open)])), r"\[abi:[^\]]*\]" => "")
+    inner = strip(d[nextind(d, open):prevind(d, close)])
+    params = isempty(inner) ? String[] : String[_twin_param(p) for p in _split_depth0_commas(inner)]
+    quals = replace(replace(tail, r"\bconst\b" => ""), r"\s+" => "")
+    return (key = (replace(prefix, r"\s+" => ""), params, quals), isconst = occursin(r"\bconst\b", tail))
+end
+
+# The C++ arithmetic types, as the demangler spells them.
+const _TWIN_SCALAR = r"^(?:(?:un)?signed|bool|char|wchar_t|char8_t|char16_t|char32_t|short|int|long|float|double|__int128|__float128|_Float\d+|decltype\(nullptr\)|std::nullptr_t|\s)+$"
+
+"""
+    _twin_param(p) -> String
+
+A demangled parameter as `_member_form` compares it: no whitespace, and a
+class type by `const&` (`T const&`) read as the class by value (`T`). A
+scalar (`int const&`) and a pointer (`T* const&`) keep their reference.
+"""
+function _twin_param(p::AbstractString)::String
+    s = String(strip(p))
+    m = match(r"^(.*\S)\s*const\s*&$", s)
+    if m !== nothing
+        t = String(m.captures[1])
+        bare = String(strip(replace(t, r"\bconst\b" => "")))
+        (occursin(_TWIN_SCALAR, bare) || endswith(bare, "*")) || (s = t)
+    end
+    return replace(s, r"\s+" => "")
+end
+
+"""
+    _const_shadowed(functions, reads_value; emitted, callable, is_enum, structs, record_abi) -> Set{String}
 
 The mangled symbols of `const` member functions that are not emitted because
-their twin that is not `const` is: the same class, name and parameters, which
-is the same symbol without the `K` of `_ZNK…` (`T& at(int)` beside
-`const T& at(int) const`).
+their twin that is not `const` is: the same class, name, parameters and other
+qualifiers, as `_member_form` reads them off the demangled symbols (`T&
+at(int)` beside `const T& at(int) const`; a member function template's pair;
+`f(T)` beside `f(const T&) const` for a class `T`, not for an enum, which the
+rows tell by `is_enum` of the by-value parameter's Julia type).
 
 Both are one Julia signature, and `_dedup_method_chunks` kept whichever came
 last, which was always the `const` one: the metadata follows nm's sorted
@@ -1235,21 +1301,37 @@ object a Julia caller holds. Where the two only differ in the constness of
 what they hand back it made no difference; where they do different things it
 did. jsoncpp's `Value::operator[](key)` adds a missing member and its `const`
 twin returns the library's one shared null value, so from Julia `root["key"]`
-never added a member, and a write through what it returned changed what every
-later missing key read (the Hub's jsoncpp audit, 2026-12-07; 325 such pairs in
-nine Hub packages, most of them getters where either twin gives one address).
+never added a member (the Hub's jsoncpp audit, 2026-12-07). The pair was first
+found by dropping the `K` of `_ZNK…`, which missed three shapes (2026-12-12):
+a member function template, whose symbol carries its return type (yaml-cpp's
+`Node::operator[]<Key>`: `m[1] = 5` raised "invalid node"); a class parameter
+by value beside one by `const&` (nlohmann/json's `operator[](key_type)`: a
+missing key aborted the process); and a pair returning two different records
+(toml++'s `iterator begin()` beside `const_iterator begin() const`), which the
+old rule kept on purpose and should not have.
 
-The `const` twin is kept, as before, where it is the one that gives Julia a
-value:
-  * the two return different types (`float operator[](int) const` beside
-    `float& operator[](int)`): the `const` one gives the value, the other its
-    address;
-  * `reads_value(c_type)` is true of the `const` twin's return and not of the
-    other's: text read from a `const std::string&`, a vector read from a
-    `const std::vector<T>&`, where the twin's reference is an address.
-It is also kept where the twin is not emitted (`emitted(mangled)`), and where
-the two have different Julia names, which is how a recipe keeps both: a
-`[wrap.rename]` key on the `const` twin's symbol.
+The `const` twin is kept where it hands Julia a value and the twin does not
+hand one of the same kind (`kind`, ranked native > record > address):
+  * native: a scalar or an enum by value, and what `reads_value(c_type)` says
+    the wrapper reads into a Julia value (text from a `std::string` by value or
+    by `const&`, a vector from a `std::vector<T>` by value or by `const&`, a
+    fixed array as a tuple);
+  * record: a record by value, as `FunctionGen.by_value_crossing` of the
+    return says against `structs` and `record_abi` (anything but `:direct`
+    and `:enum`; a standard container the wrapper does not read), never the
+    spelling alone;
+  * address: a pointer, a reference the wrapper does not read, `void`.
+So a native value beside an address (`float operator[](int) const` beside
+`float& operator[](int)`) or beside a record (a proxy: `bool
+operator[](size_t) const` beside `reference operator[](size_t)`), and a
+record beside an address (bullet3's `const btAlignedObjectArray<T*>
+getOverlappingPairs() const` beside its `&` twin), keep the `const` one. Two
+of one kind (`const_iterator` / `iterator`, `const Node` / `Node`, two
+addresses) are a pair, and the twin is called, as C++ calls it.
+It is also kept where the twin is not emitted (`emitted(mangled)`), where the
+wrapper refuses the twin and not it (`callable(func)`: a record by value with
+no layout), and where the two have different Julia names, which is how a
+recipe keeps both: a `[wrap.rename]` key on the `const` twin's symbol.
 
 A default-argument entry point stands for the member it calls
 (`default_arguments`: `of`, `omitted`), so one that calls a `const` member is
@@ -1257,7 +1339,10 @@ not emitted beside the one that calls the twin with as many arguments left
 out. `_rvalue_shadowed` and `_array_const_shadowed` are the same rule for a
 `T&&` and for a vector the function writes.
 """
-function _const_shadowed(functions, reads_value; emitted = _ -> true)::Set{String}
+function _const_shadowed(functions, reads_value; emitted = _ -> true, callable = _ -> true,
+                         is_enum = _ -> false, structs = Dict{String,Any}(),
+                         record_abi = Dict{String,Any}())::Set{String}
+    FG = JLCSIRGenerator.FunctionGen
     # What a row stands for: a member's own symbol, or for a default-argument
     # entry point the member it calls and how many arguments it leaves out.
     ident(f) = begin
@@ -1275,29 +1360,73 @@ function _const_shadowed(functions, reads_value; emitted = _ -> true)::Set{Strin
         r = get(f, "return_type", nothing)
         String(something(r isa AbstractDict ? get(r, "c_type", nothing) : nothing, "void"))
     end
-    bare(c) = replace(replace(String(c), r"\b(const|volatile)\b\s*" => ""), r"\s+" => "")
-    by = Dict{Tuple{String,Int},Any}()
+    # What a return hands Julia: 2, a value Julia has natively (one the
+    # wrapper reads: text, a vector, a tuple; or a scalar or an enum by
+    # value); 1, a record by value, as the crossing verdict says (a container
+    # too, unless it is read); 0, an address (`void`, a pointer, a reference).
+    kind(c) = begin
+        reads_value(c) && return 2
+        t = String(strip(FG._strip_top_cv(String(c))))
+        (isempty(t) || t == "void" || occursin(r"[*&]", FG._outside_template_args(t))) && return 0
+        get_stl_container_size(t) > 0 && return 1
+        FG.by_value_crossing(t, structs, record_abi; ret = true)[1] in (:direct, :enum) ? 2 : 1
+    end
+    # A parameter one row takes by value and the other by `const&` is one
+    # parameter only for a class (`_twin_param`); the demangling cannot tell
+    # an enum from a class, the rows can (`is_enum` of its Julia type).
+    byref(c) = endswith(strip(String(c)), "&")
+    alike_by_value(f, g) = begin
+        pf = get(f, "parameters", Any[])
+        pg = get(g, "parameters", Any[])
+        length(pf) == length(pg) || return true
+        for (a, b) in zip(pf, pg)
+            (ca, cb) = (String(get(a, "c_type", "")), String(get(b, "c_type", "")))
+            byref(ca) == byref(cb) && continue
+            v = byref(ca) ? b : a
+            is_enum(String(get(v, "julia_type", ""))) && return false
+        end
+        return true
+    end
+    # Each member's form, from its own row's demangling where it has one.
+    demangled_of = Dict{String,String}()
     for f in functions
-        get!(by, ident(f), f)
+        haskey(f, "default_arguments") && continue
+        d = get(f, "demangled", nothing)
+        d isa AbstractString && (demangled_of[String(get(f, "mangled", ""))] = String(d))
+    end
+    forms = Dict{String,Any}()
+    form(sym) = get!(() -> _member_form(sym, get(demangled_of, sym, nothing)), forms, sym)
+    # The rows that are not `const`, by what they stand for: a member's form
+    # and how many arguments are left out.
+    twins = Dict{Any,Vector{Any}}()
+    for f in functions
+        (sym, omitted) = ident(f)
+        fm = form(sym)
+        (fm === nothing || fm.isconst) && continue
+        push!(get!(() -> Any[], twins, (fm.key, omitted)), f)
     end
     out = Set{String}()
     for f in functions
         (sym, omitted) = ident(f)
-        startswith(sym, "_ZNK") || continue
-        g = get(by, ("_ZN" * sym[5:end], omitted), nothing)
-        g === nothing && continue
-        emitted(String(get(g, "mangled", ""))) || continue
-        jname(f) == jname(g) || continue
-        (rc, rn) = (ret(f), ret(g))
-        bare(rc) == bare(rn) || continue
-        reads_value(rc) == reads_value(rn) || continue
-        push!(out, String(get(f, "mangled", "")))
+        fm = form(sym)
+        (fm === nothing || !fm.isconst) && continue
+        for g in get(twins, (fm.key, omitted), Any[])
+            emitted(String(get(g, "mangled", ""))) || continue
+            jname(f) == jname(g) || continue
+            alike_by_value(f, g) || continue
+            # The `const` one hands Julia a value the twin does not hand of that kind.
+            kind(ret(f)) > kind(ret(g)) && continue
+            # The wrapper can call the `const` one and refuses the twin.
+            (callable(f) && !callable(g)) && continue
+            push!(out, String(get(f, "mangled", "")))
+            break
+        end
     end
     return out
 end
 
 import ..Compiler: _demangle, _param_list_paren, _matching_paren, _split_depth0_commas, _is_vtable_only,
-                   _complete_object_constructor
+                   _complete_object_constructor, _strip_return_type
 
 """
     _structor_variant(func) -> Union{Nothing,Tuple{Symbol,Char}}
@@ -6296,16 +6425,28 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # A `const` member beside its twin that is not `const`: one Julia
     # signature, and the twin is the one C++ calls on an object that is not
     # `const`, which is every object a Julia caller holds (`_const_shadowed`).
-    # The `const` one stays where only it gives Julia a value: text read from
-    # a `const std::string&`, a vector read from a `const std::vector<T>&`.
+    # The `const` one stays where it hands Julia a value and the twin does
+    # not hand one of that kind (a scalar, an enum, text, a vector or a tuple
+    # beside a record or an address; a record beside an address), and where
+    # the wrapper refuses the twin and not it.
     _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing ||
+        (JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
+         _string_return_plan(String(c), record_abi; own_types) isa Tuple) ||
         (ap = _array_of(c);
-         ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref))
+         ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref)) ||
+        (JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref) &&
+         (key = JLCSIRGenerator.FunctionGen.fixed_array_key(String(c));
+          key !== nothing && !isempty(own_fixed) &&
+          _fixed_type_plan(key, own_fixed, dwarf_structs; value_struct = _value_struct) isa NamedTuple))
+    _twin_callable(f) = JLCSIRGenerator.FunctionGen.thunk_crossings(f, dwarf_structs, record_abi; class_raii).trap === nothing
     const_shadowed = _const_shadowed(functions, _reads_value;
-                                     emitted = m -> !(m in rvalue_shadowed) && !(m in array_const_shadowed))
+                                     emitted = m -> !(m in rvalue_shadowed) && !(m in array_const_shadowed),
+                                     callable = _twin_callable, is_enum = _sig_is_enum,
+                                     structs = dwarf_structs, record_abi)
     isempty(const_shadowed) ||
         println("  wrap: $(length(const_shadowed)) const member function(s) are not wrapped beside the member of the ",
-                "same name and parameters that is not const: that one is what C++ calls on an object that is not ",
+                "same name and parameters (a class by value or by const& alike) that is not const, unless only the ",
+                "const one gives Julia a value: that one is what C++ calls on an object that is not ",
                 "const, which is what Julia holds. A [wrap.rename] key on a const member's symbol keeps it, under ",
                 "the name given")
     # The member functions with a vtable slot, by symbol: the `virtual` rows

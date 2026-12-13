@@ -1932,31 +1932,49 @@ the test named when you touch the area.
   its `const` twin hands back the library's one shared null value, so from
   Julia `root["key"]` never added a member, and a write through the result
   changed what every later missing key read (the Hub's jsoncpp audit).
-  - A twin is the same symbol without the `K` of `_ZNK…`. A default-argument
-    entry point follows the member it calls (`default_arguments`: `of`,
-    `omitted`).
-  - **The `const` one stays where it is the one that gives Julia a value**:
-    the two return different types (`float operator[](int) const` beside
-    `float& operator[](int)`), or the wrapper reads the `const` one's return
-    and not the other's (text from a `const std::string&`, a vector from a
-    `const std::vector<T>&`; the generator's `_reads_value`). So no pair's
-    Julia return type moved, only which C++ function runs: 325 of the Hub's
-    338 pairs, in nine packages, most of them getters where either twin
-    gives one address.
+  - **A twin is the same member, read off the demangled symbols, never
+    symbol arithmetic** (2026-12-12, `_member_form`): qualified name without
+    return type or ABI tag, parameters as the demangler spells them,
+    qualifiers other than `const` (`&`, `&&`). Dropping the `K` of `_ZNK…`
+    missed a member function template, whose symbol mangles its return type
+    (yaml-cpp's `Node::operator[]<Key>`: `m[1] = 5` raised "invalid node"),
+    and a class parameter by value beside the same by `const&`
+    (nlohmann/json's `operator[](key_type)`: a missing key aborted), which
+    `_twin_param` reads as one parameter; a scalar, a pointer and an enum
+    (`is_enum` of the row's Julia type) by `const&` stay another Julia
+    method and are no twin. A default-argument entry point follows the
+    member it calls (`default_arguments`: `of`, `omitted`).
+  - **The `const` one stays where it hands Julia a value and the twin does
+    not hand one of the same kind** (`kind` in `_const_shadowed`, ranked
+    native > record > address). Native: a scalar or an enum by value, and
+    what the wrapper reads (`_reads_value`: text from a `std::string` by
+    value or `const&`, a vector from a `std::vector<T>` by value or
+    `const&`, a fixed array as a tuple). Record: a record by value, decided
+    by `FunctionGen.by_value_crossing` of the return against
+    `dwarf_structs` and `record_abi`, never the spelling. Address: a
+    pointer, a reference the wrapper does not read, `void`. So a native
+    value beside an address (`float operator[](int) const` / `float&`) or
+    beside a record (the proxy: `bool operator[](size_t) const` /
+    `reference operator[](size_t)`), and a record beside an address
+    (bullet3's `getOverlappingPairs`), keep the `const` one; two of one kind
+    (`const_iterator` / `iterator` in toml++ and jsoncpp, `const Node` /
+    `Node`, two scalars, two addresses) are a pair, and the twin is called.
+    Until 2026-12-12 any two return types kept the `const` one; the record
+    pairs' Julia return type moved (`ConstIter` to `Iter`).
   - It also stays where the twin is not emitted (`_rvalue_shadowed`,
-    `_array_const_shadowed`), and where the two have different Julia names:
-    a `[wrap.rename]` key on the `const` twin's symbol is how a recipe keeps
-    both.
-  - A member template's instance mangles its return type, so its twins are
-    not one symbol apart and still go to the dedup.
+    `_array_const_shadowed`), where the wrapper refuses the twin and not it
+    (`callable`: `thunk_crossings`' trap, a record with no layout), and
+    where the two have different Julia names: a `[wrap.rename]` key on the
+    `const` twin's symbol is how a recipe keeps both.
   - **A rule that picks one of two C++ functions for one Julia signature
     asks what a Julia caller holds** (an lvalue, a vector that is not
     `const`, an object that is not `const`) and is a pre-pass whose set
     leaves both the function loop and `dispatch_functions`. Never the
     dedup's "last wins": its order is nm's collation.
 
-  Reaches a package on a re-wrap. (`test_const_twins.jl`, devtests
-  `test_const_twins_live.jl` on `test/const_twin_test`.)
+  Reaches a package on a re-wrap. (`test_const_twins.jl`,
+  `test_const_twin_shapes.jl`, devtests `test_const_twins_live.jl` on
+  `test/const_twin_test`.)
 - **A type's constructor keeps its name over a function of that name**
   (2026-11-18, `NameScreen._constructor_clashes`). C gives struct tags a
   namespace of their own, so a global or a no-argument function named like a
