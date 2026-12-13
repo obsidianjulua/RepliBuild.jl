@@ -481,6 +481,24 @@ end
 release!(s::StdStrings.StdString) = StdStrings._end_lasting!(s)
 isalive(s::StdStrings.StdString) = StdStrings.isalive(s)
 
+# A reference to a class others derive from (`JITManager.ClassRef{C}`): the
+# object, where its class is `C` or derives from it, at its `C` part; a smart
+# pointer by the object it points at, the same way. A held object of any
+# other type is refused there, as the position's signature refused it before
+# it took objects of derived classes.
+function JITManager._class_arg(::Type{C}, o::Owned{X}) where {C, X}
+    _alive(o)
+    k = _kind(o)
+    if X !== C && k.pointee isa Type && k.pointee !== Cvoid
+        return JITManager.PointerArg(JITManager._as_base(C, k.pointee, _pointee_address(o), o), o)
+    end
+    return JITManager.PointerArg(JITManager._as_base(C, X, Ptr{Cvoid}(pointer_from_objref(o)), o), o)
+end
+function JITManager._class_arg(::Type{C}, r::Base.RefValue{<:Owned}) where {C}
+    a = JITManager._class_arg(C, r[])
+    return JITManager.PointerArg(a.ptr, r)
+end
+
 # A plain call's `Ptr{X}` (a `noexcept` method's `this`): the object a smart
 # pointer points at, where `X` is that type or a base it begins with. Any
 # other held object of another type is refused, as it was (no method).

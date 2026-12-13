@@ -854,7 +854,12 @@ the test named when you touch the area.
   (`wrap_library`'s `aot_compile` stage), and `_assert_aot_thunks_present` checks
   the library's exports. Build ran before the set existed and had to guess it, so
   a new AOT package took two build-and-wrap passes. A stage that writes no library
-  (`AOTStageFailed`) gives a JIT wrapper. (`test_thunk_manifest.jl`,
+  (`AOTStageFailed`) gives a JIT wrapper. **A failed stage is the wrap's, not a
+  generation's**: the stage runs in the first generation only, so what it logs
+  is kept beside the name screen's held logs (`_recorded_aot_stage`) and said
+  once after them, with its reason, in `wrap`'s last lines and the JIT
+  wrapper's header (`_report_aot_failure`); held in the generation, it was
+  dropped whenever the screen generated again (yamlcpp). (`test_thunk_manifest.jl`,
   `test_aot_thunks.jl`.)
 - **`-fvisibility=hidden` erases the API of a library that does not annotate its
   exports**, or whose export macro is conditional and inactive. cJSON's `CJSON_PUBLIC`
@@ -1783,6 +1788,27 @@ the test named when you touch the area.
     `_crossings_differ` still never compares two receivers (a base's
     destructor symbol under a derived class's entry).
     (`test_member_receivers.jl`, devtests `test_member_receivers_live.jl`.)
+  - **A reference to a class others derive from takes their objects at the
+    base's part** (2026-12-12, `_class_ref_name`, `JITManager.ClassRef`). A
+    `T&` or `const T&` (never `T&&`) to a class the module derives others
+    from (`_ancestor_offsets`, through `_base_struct_key`) is `::Any`, or
+    where a set disagrees `_strict_param_spelling` with `derived` (here the
+    classes at a STATIC offset, `_sig_ref_derived`; a receiver's stays
+    `_primary_bases`), in the prediction (`class_ref`) and the loop
+    (`_object_param_spelling`) alike. Both paths check with
+    `pointer_arg(ClassRef{T}, x)`: the thunk's body, and the plain call's
+    conversion (`<p>_c`), which `ccall` passes at `Ref{T}`. It moves the
+    address by `base_offset(T, X)`, which the wrapper writes for the bases
+    its text names (`_base_offset_chunk`); a virtual or ambiguous base is an
+    `ArgumentError` naming `<D>_as_<B>`, an unrelated object a `MethodError`
+    as the old `Ref{T}` signature gave, an untyped `Ptr{Cvoid}` passes (the
+    caller's word, as at `T*`). **Never an unadjusted address at a base not
+    at offset 0.** Not where a sibling takes a pointer to `T` or a derived
+    class there (`_class_ref_overlaps`): both unions would hold `Ref{T}`, an
+    ambiguity where the reference was the method before. `T*` positions are
+    unchanged (any `Ptr` as is). The upcast helpers take what a caller
+    holds through `JITManager.object_address` and return the typed base
+    pointer. (`test_derived_refs.jl`, devtests `test_derived_refs_live.jl`.)
 
   Reaches a package on a re-wrap. (`test_member_static.jl`,
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
@@ -3667,7 +3693,11 @@ the test named when you touch the area.
   statement. A `long double` record returned by value is refused on SysV
   (`sysv_trap_reason`: st0), so is a record of 16 bytes or less whose
   member kinds DWARF does not settle; `thunk_crossings` reports both as
-  `abi_trap`, which GeneratorCpp explains apart from a missing layout.
+  `abi_trap`, which GeneratorCpp explains apart from a missing layout. A
+  `long double` or `__float128` scalar by value is `:opaque` like an untypable
+  record, and `thunk_crossings` keeps it apart as `scalar_trap`, by position
+  (`UNHELD_FLOAT_SCALARS`, `_thunk_trap_msg`): explained as a missing layout,
+  it sent users to `-fstandalone-debug` (`test_unheld_float_traps.jl`).
   (`test_sysv_record_abi.jl`, `test_sysv_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`

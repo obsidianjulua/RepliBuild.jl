@@ -678,7 +678,8 @@ function sysv_trap_reason(key, structs; ret::Bool, abi::Symbol = host_record_abi
     v.kind === :unstated &&
         return "which a thunk cannot pass the way SysV does ($(v.reason))"
     ret && v.kind === :x87 &&
-        return "which SysV returns on the x87 stack (st0), where a thunk does not look"
+        return "which SysV returns on the x87 stack (st0), where a thunk does not look: " *
+               "the record is one `long double`"
     return nothing
 end
 
