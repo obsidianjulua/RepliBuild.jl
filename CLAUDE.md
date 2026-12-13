@@ -2548,8 +2548,14 @@ the test named when you touch the area.
   spelling stays a second key of the same offset (it worked up to 4.6.1) and
   `STRUCT_MEMBER_C_NAMES` says which, so the error lists the struct's own
   names; with no such member the text is what it was. A byte blob or union is
-  read by `getproperty` at the C spelling and keeps it.
-  (`test_member_offset_names.jl`, devtests `test_member_offset_names_live.jl`.)
+  read by `getproperty` at the C spelling and keeps it. **Every name a blob's
+  accessors, setters or docstrings write goes through `_blob_member_name`**
+  (2026-12-12): the C spelling where it is a plain symbol, else the field
+  namer's (`_vptr$Base` is `_vptr_Base`; `s === :_vptr$Base` was a call of `$`,
+  and every member of concurrencpp's polymorphic blobs was `UndefVarError: $`),
+  and `_assert_wrapper_parses` refuses a `$` outside a string or a quote.
+  (`test_member_offset_names.jl`, `test_blob_member_names.jl`, devtests
+  `test_member_offset_names_live.jl`, `test_vptr_blob_live.jl`.)
 - Build identity: wrappers carry `LIBRARY_SHA` (sha256 of the file — not a build ID,
   which an ELF link carries only when asked) and `BUILD_GENERATOR`, and warn on drift.
   **Links are reproducible**, so the same IR gives the same `LIBRARY_SHA`: every link
