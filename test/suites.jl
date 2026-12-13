@@ -292,6 +292,7 @@ const TESTS = TestFile[
     T("test_underscore_names_live.jl", :dev, [:build, :cpp], locks = ["underscore_names_test"]),
     T("test_base_same_name_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["base_same_name_test"]),
     T("test_scoped_names_live.jl", :dev, [:dwarf, :cpp], locks = ["scoped_names_test"]),
+    T("test_void_typedef_live.jl", :dev, [:dwarf, :cpp], locks = ["void_typedef_test"]),
     T("test_win64_abi.jl", :dev, [:dialect]),
     T("test_jlcs_producers.jl", :dev, [:dialect]),
     T("test_struct_abi.jl", :dev, [:dialect, :cpp]),

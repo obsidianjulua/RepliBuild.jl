@@ -23,8 +23,21 @@ using .TestSupport
 
 const SRET_DIR = joinpath(@__DIR__, "sret_inplace_test")
 
+# The same library a second time, optimized and under `-Xclang
+# -fno-use-ctor-homing` (2026-12-12), where its DWARF only declares
+# `std::basic_string<char>` (the C++ runtime declares the instantiation
+# `extern`): the build reads the string's layout, constructor and destructor
+# from a unit of the toolchain (`Compiler._describe_declared_strings!`), and
+# every assertion below holds the same. Without that the second build has no
+# `string_layout`: no string parameter takes a Julia string and no string
+# return is a `String`.
+const SRET_FLAG_SETS = (("constructor homing", ["-std=c++17", "-fPIC"]),
+                        ("no constructor homing", ["-std=c++17", "-fPIC", "-O2", "-Xclang", "-fno-use-ctor-homing"]))
+
 if requires("A pass-by-reference return is built in the caller's buffer", :libJLCS, :clangxx)
 @testset "A pass-by-reference return is built in the caller's buffer" begin
+for (flag_label, flag_set) in SRET_FLAG_SETS
+@testset "$flag_label" begin
     toml_path = joinpath(SRET_DIR, "replibuild.toml")
     # Regenerated each run: it holds absolute, machine-local paths.
     write(toml_path, """
@@ -33,7 +46,7 @@ if requires("A pass-by-reference return is built in the caller's buffer", :libJL
     root = "$(escape_string(SRET_DIR))"
 
     [compile]
-    flags = ["-std=c++17", "-fPIC"]
+    flags = [$(join(repr.(flag_set), ", "))]
     source_files = ["$(escape_string(joinpath(SRET_DIR, "src", "sret.cpp")))"]
     include_dirs = ["$(escape_string(joinpath(SRET_DIR, "include")))"]
 
@@ -59,6 +72,12 @@ if requires("A pass-by-reference return is built in the caller's buffer", :libJL
     @test isfile(wrapper)
     md = RepliBuild._read_json(joinpath(dirname(wrapper), "compilation_metadata.json"))
     @test get(get(md["record_abi"], "SelfRef", Dict()), "pass", nothing) == "reference"
+    # What the library's own DWARF says of `std::basic_string<char>`: only
+    # declared without constructor homing, so that build is the other shape.
+    declared = [k for (k, v) in RepliBuild.Compiler.extract_dwarf_return_types(String(md["binary_path"]))[5]
+                if v isa AbstractDict && get(v, "declaration_only", false) == true]
+    flag_label == "no constructor homing" &&
+        @test any(startswith("basic_string<char,"), declared)
     # The build recorded the constructor a parameter is built with (2026-11-15):
     # the DWARF's unified `C4` key from a `const char*`, which libc++ ABI-tags
     # (`C4B9nqe230104EPKc…`, every member it keeps out of its ABI) and
@@ -115,5 +134,7 @@ if requires("A pass-by-reference return is built in the caller's buffer", :libJL
         @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
     end
     @test count(n -> haskey(v, n), names) == length(names)
+end
+end
 end
 end # requires
