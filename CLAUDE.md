@@ -458,7 +458,9 @@ If you are asked to work on it:
   copy's environment rides on the `Cmd`, after the LLVM overlay, which sets PATH
   and the loader path outright. cmake and ninja get no library path: they start
   the system compiler, and Julia's libstdc++ must not come first for it. A new
-  tool is one `PROVIDERS` row.
+  tool is one `PROVIDERS` row. Two LLVM tools are rows too, the system's copy
+  first and LLVM_unified_jll's beside `opt` where there is none:
+  `llvm-dwarfdump` and `llvm-cxxfilt` (below, under Subprocesses).
 - `Builder/JLCSLibrary.jl` — where libJLCS is: a local build
   (`src/mlir/build/`) wins, then a `JLCS_jll` **the environment happens to
   have** when its major version is `ABI_VERSION`, it is not older than this
@@ -1126,7 +1128,8 @@ the test named when you touch the area.
   extracts again, and the metadata's `inline_constructors` carries each
   row's outcome for the wrap report. The class and the parameters are
   spelled from the demangled `C4` key (`_demangle`: `__cxa_demangle` from
-  Julia's own C++ runtime, else `c++filt`), never from DWARF `c_type`s: a
+  Julia's own C++ runtime, then `llvm-cxxfilt` for what it refuses; the rule
+  under Subprocesses), never from DWARF `c_type`s: a
   declaration's parameters carry no names, so the parser keeps none, and a
   bare name cannot qualify `btRigidBody::btRigidBodyConstructionInfo`.
   Skipped and named: a constructor template, a deleted, private or protected
@@ -3990,6 +3993,40 @@ the test named when you touch the area.
   PRINTS at each bundled LLVM, on both supported Julias, before making a
   bundled copy the default. (`test_tools_resolver.jl`, devtests
   `test_bundled_dwarfdump_live.jl`.)
+
+- **A C++ symbol the in-process demangler refuses goes to `llvm-cxxfilt`,
+  in one batch, and the answer is spelled as the in-process one spells**
+  (2026-12-12, `Compiler._demangle`, `_demangle_many`,
+  `_fallback_demangle_many`). `__cxa_demangle` (Julia's libstdc++) and GNU
+  `nm -C`/`c++filt` are libiberty, older than the compiler: clang 17+'s `Tn`
+  (a non-type template parameter of dependent type, the `enable_if` idiom)
+  is "invalid" to them, and such a function was named by its symbol (imath's
+  `Vec3<T>::length`, spdlog's fmt, tomlplusplus). `_demangle` asks the
+  fallback only about a name the in-process demangler refuses, so no name it
+  reads moves; the metadata's rows `nm` printed back unread go through
+  `_demangle_unread` after the order is taken, and the forced unit's member
+  symbols are read in one batch first (`_warm_demangler!`).
+  - **Never a process per symbol.** `_demangle` is asked per symbol at build
+    and at wrap: a caller with many names asks `_demangle_many`, and the
+    fallback keeps every answer, `nothing` included, per process.
+  - **The text is normalised** (`_normalize_llvm_demangling`): `>>` is
+    `> >`, `'lambda'(…)` is `{lambda(…)#1}`, `'unnamed'` is
+    `{unnamed type#1}`, `T vector[N]` is `T __vector(N)`, `std::nullptr_t`
+    is `decltype(nullptr)`, `operator<<int>` is `operator< <int>`, and a
+    local entity's enclosing function loses the return type LLVM prints.
+    Over the Hub's 74,517 symbols both read, 96% of the texts are then
+    equal and all but 49 of the derived Julia names; what differs is libiberty's own
+    inconsistency (`>>` after an empty pack), expression spellings in
+    `decltype`/`enable_if`, and inheriting constructors (`CI1`/`CI2`: LLVM
+    names `D::D`, libiberty `D::B`). A reader of demangled names reads both
+    dialects, never one.
+  - **No copy is no error**: with neither `llvm-cxxfilt` on PATH nor a
+    bundled one, a refused name is `nothing` as before, and the doctor says
+    so (`_check_llvm_cxxfilt`, optional). A name still read by nobody is the
+    WHOLE symbol to the name derivation (`_symbol_as_name`): the curated pass
+    dropped its trailing `_`.
+  - Reaches a package on a rebuild. (`test_demangle_fallback.jl`, devtests
+    `test_tn_names_live.jl` on `test/tn_template_test`.)
 
 ### Caching
 

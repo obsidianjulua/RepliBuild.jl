@@ -53,7 +53,7 @@ end
         end
         checked += 1
     end
-    @test checked == length(_TR.PROVIDERS) == 9
+    @test checked == length(_TR.PROVIDERS) == 10
 end
 
 @testset "the order is REPLIBUILD_TOOLS, and nothing else is accepted" begin
@@ -94,7 +94,7 @@ end
     @test p.libpath                       # it loads Julia's libLLVM
     # Every other provider is its own product, at any version, in the common order.
     @test all(isempty(q.sibling) && q.min_llvm == 0 && !q.system_first
-              for (n, q) in _TR.PROVIDERS if n != "llvm-dwarfdump")
+              for (n, q) in _TR.PROVIDERS if !(n in ("llvm-dwarfdump", "llvm-cxxfilt")))
     path = _TR._jll_path(p)
     if path === nothing
         @info "LLVM_unified_jll has no llvm-dwarfdump on this host"
@@ -157,6 +157,31 @@ end
     path = _TR._jll_path(p)
     if path !== nothing
         @test _TR._starts("llvm-dwarfdump", p, path) == (Base.libllvm_version.major >= 20)
+    end
+end
+
+@testset "llvm-cxxfilt: the system's copy first, the bundled one beside opt" begin
+    # The demangler `Compiler._demangle` falls back to for a symbol the
+    # in-process one refuses (clang's `Tn`): the LLVM that compiled the
+    # library reads every name it writes, so the system's copy first, as for
+    # llvm-dwarfdump; LLVM_unified_jll's where there is none, from LLVM 17,
+    # the first to read `Tn`.
+    p = _TR.PROVIDERS["llvm-cxxfilt"]
+    @test p.system_first && p.sibling == "llvm-cxxfilt" && p.min_llvm == 17 && p.libpath
+    @test withenv(() -> _TR.order("llvm-cxxfilt"), "REPLIBUILD_TOOLS" => nothing) === :system
+    @test withenv(() -> _TR.order("llvm-cxxfilt"), "REPLIBUILD_TOOLS" => "jll") === :jll
+    path = _TR._jll_path(p)
+    if path === nothing
+        @info "LLVM_unified_jll has no llvm-cxxfilt on this host"
+    else
+        @test basename(path) == "llvm-cxxfilt" * (Sys.iswindows() ? ".exe" : "")
+        @test dirname(path) == dirname(String(_TR.LLVM_unified_jll.opt_path))
+        # Every supported Julia's LLVM reads `Tn`: the bundled copy starts.
+        @test _TR._starts("llvm-cxxfilt", p, path)
+    end
+    withenv("REPLIBUILD_TOOL_LLVM_CXXFILT" => "/nowhere/cxxfilt") do
+        @test _TR.resolve("llvm-cxxfilt") == _TR.Resolved("llvm-cxxfilt", "/nowhere/cxxfilt", :override)
+        @test _TR.tool_cmd(`llvm-cxxfilt -n`).exec == ["/nowhere/cxxfilt", "-n"]
     end
 end
 
