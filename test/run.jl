@@ -5,6 +5,7 @@
 #     julia --project=. test/run.jl dev --area=c,build    # the jobs that cover those areas
 #     julia --project=. test/run.jl dev --changed         # what the diff against origin/main touches
 #     julia --project=. test/run.jl dev --changed=HEAD~3  # …against another base
+#     julia --project=. test/run.jl dev --toolchain       # the toolchain set: what CI runs on every cell
 #     julia --project=. test/run.jl unit                  # the toolchain-free tests, one process
 #     julia --project=. test/run.jl unit --changed        # the unit files for the diff
 #     julia --project=. test/run.jl dev --files=test_c_sret_abi.jl,test_abi_nested.jl
@@ -42,6 +43,7 @@ struct Job
     after::Vector{String}
     areas::Vector{Symbol}
     timeout::Int
+    toolchain::Bool           # in the toolchain set (test/suites.jl)
 end
 
 # ── Arguments ────────────────────────────────────────────────────────────────
@@ -49,7 +51,7 @@ end
 function parse_args(argv)
     opts = Dict{String,Any}("suite" => nothing, "area" => Symbol[], "changed" => nothing, "files" => String[],
                             "jobs" => max(1, min(4, Sys.CPU_THREADS ÷ 3)), "list" => false, "inprocess" => nothing,
-                            "deps" => true, "tail" => false, "timeout" => nothing)
+                            "deps" => true, "tail" => false, "timeout" => nothing, "toolchain" => false)
     for a in argv
         if a in ("pkg", "unit", "dev", "all")
             opts["suite"] = Symbol(a)
@@ -71,6 +73,8 @@ function parse_args(argv)
             opts["inprocess"] = false
         elseif a == "--no-deps"
             opts["deps"] = false
+        elseif a == "--toolchain"
+            opts["toolchain"] = true
         elseif a == "--list"
             opts["list"] = true
         elseif a == "--tail"
@@ -92,15 +96,16 @@ end
 
 function suite_jobs(suite::Symbol)
     jobs = Job[]
-    suite === :pkg && return [Job("runtests.jl", "test/runtests.jl", String[], String[], String[], Symbol[:build], 900)]
+    suite === :pkg && return [Job("runtests.jl", "test/runtests.jl", String[], String[], String[], Symbol[:build], 900, false)]
     if suite === :dev
         for f in FIXTURES
-            push!(jobs, Job("fixture:" * f.name, "test/support/fixture.jl", [f.name], [f.name], String[], f.areas, 2400))
+            # A fixture runs the whole pipeline, so every one is in the toolchain set.
+            push!(jobs, Job("fixture:" * f.name, "test/support/fixture.jl", [f.name], [f.name], String[], f.areas, 2400, true))
         end
     end
     for t in TESTS
         t.suite === suite || continue
-        push!(jobs, Job(t.file, joinpath("test", t.file), String[], t.locks, t.after, t.areas, t.timeout))
+        push!(jobs, Job(t.file, joinpath("test", t.file), String[], t.locks, t.after, t.areas, t.timeout, t.toolchain))
     end
     return jobs
 end
@@ -406,6 +411,10 @@ function main(argv)
         paths = changed_paths(opts["changed"])
         sel, why = select_changed(all_jobs, paths; listed = listed_changes(opts["changed"], paths))
         why = "$(length(paths)) changed path(s) against $(opts["changed"]): $why"
+    end
+    if opts["toolchain"]
+        sel = Job[j for j in sel if j.toolchain]
+        why *= "; the toolchain set"
     end
     if !isempty(opts["area"])
         want = Set(opts["area"])

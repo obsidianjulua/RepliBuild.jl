@@ -163,6 +163,16 @@ end
 
 include(joinpath(@__DIR__, "suites.jl"))
 
+# test/run.jl, loaded for its functions (the selection tests below): into a
+# module of its own, with RUN_JL_AS_LIBRARY set so that its entry point stays
+# out of it even when this file runs as one of the runner's own jobs.
+const RUNNER = let m = Module(:RunJL)
+    Core.eval(m, :(const RUN_JL_AS_LIBRARY = true))
+    Core.eval(m, :(include(path) = Base.include($m, path)))
+    Base.include(m, joinpath(@__DIR__, "run.jl"))
+    m
+end
+
 @testset "Every test file is wired into exactly one suite" begin
     test_files = sort!(filter(f -> startswith(f, "test_") && endswith(f, ".jl"), readdir(@__DIR__)))
     @test length(test_files) > 10        # readdir sanity — the scan found the suite
@@ -306,10 +316,7 @@ end
     # The runner acts on it: the listed files, with whatever the other changed
     # paths select, and everything when the list was not read or another
     # everything-path moved.
-    runner = Module(:RunJL)
-    Core.eval(runner, :(const RUN_JL_AS_LIBRARY = true))
-    Core.eval(runner, :(include(path) = Base.include($runner, path)))
-    Base.include(runner, joinpath(@__DIR__, "run.jl"))
+    runner = RUNNER
     jobs = runner.suite_jobs(:dev)
     ids(sel) = [j.id for j in sel]
     listed = ["test_tls_globals_live.jl"]
@@ -338,34 +345,36 @@ end
 # workflow files here and matched against what is on disk, so a list that
 # leaves a file out fails by naming the file.
 
-@testset "Every source file starts the suites on a pull request" begin
-    # The `paths:` of a workflow's `pull_request:` trigger, written as a block
-    # list or as an inline one.
-    function pull_request_paths(text)
-        lines = split(text, '\n')
-        indent(l) = length(l) - length(lstrip(l))
-        unquote(s) = String(strip(s, ['\'', '"', ' ']))
-        at = findfirst(l -> strip(l) == "pull_request:", lines)
-        paths = String[]
-        at === nothing && return paths
-        collecting = false
-        for l in lines[at+1:end]
-            s = strip(l)
-            (isempty(s) || startswith(s, '#')) && continue
-            indent(l) <= indent(lines[at]) && break     # the trigger's block ended
-            if startswith(s, "paths:")
-                rest = strip(s[7:end])
-                startswith(rest, '[') &&
-                    return [unquote(x) for x in split(strip(rest, ['[', ']']), ',')]
-                collecting = true
-            elseif collecting && startswith(s, "- ")
-                push!(paths, unquote(s[3:end]))
-            elseif collecting
-                break                                   # the next key of the trigger
-            end
+# The `paths:` of one trigger of a workflow (`pull_request`, `push`), written
+# as a block list or as an inline one.
+function trigger_paths(text, trigger)
+    lines = split(text, '\n')
+    indent(l) = length(l) - length(lstrip(l))
+    unquote(s) = String(strip(s, ['\'', '"', ' ']))
+    at = findfirst(l -> strip(l) == trigger * ":", lines)
+    paths = String[]
+    at === nothing && return paths
+    collecting = false
+    for l in lines[at+1:end]
+        s = strip(l)
+        (isempty(s) || startswith(s, '#')) && continue
+        indent(l) <= indent(lines[at]) && break     # the trigger's block ended
+        if startswith(s, "paths:")
+            rest = strip(s[7:end])
+            startswith(rest, '[') &&
+                return [unquote(x) for x in split(strip(rest, ['[', ']']), ',')]
+            collecting = true
+        elseif collecting && startswith(s, "- ")
+            push!(paths, unquote(s[3:end]))
+        elseif collecting
+            break                                   # the next key of the trigger
         end
-        return paths
     end
+    return paths
+end
+
+@testset "Every source file starts the suites on a pull request" begin
+    pull_request_paths(text) = trigger_paths(text, "pull_request")
     # GitHub's filter patterns: `**` crosses directories, `*` stays in one.
     filter_regex(p) = Regex("^" * replace(p, r"\*\*|\*|[^\w/*-]" =>
         m -> m == "**" ? ".*" : m == "*" ? "[^/]*" : "\\" * m) * "\$")
@@ -404,6 +413,69 @@ end
         @test (workflow, length(patterns) >= 3) == (workflow, true)
         @test (workflow, filter(rel -> !covers(patterns, rel), starters)) == (workflow, String[])
     end
+end
+
+# ── A pull request runs the whole dev suite on one cell ──────────────────────
+# tier2-linux.yml ran the whole dev suite on every cell of its matrix for every
+# pull request: about an hour four times over, and a red cell did not say
+# whether the change or the toolchain was at fault. A pull request now runs the
+# whole suite on one cell and the toolchain set on the others (test/suites.jl:
+# `toolchain = true`, and the fixtures); main runs every cell whole after a
+# merge. Three things can silently undo that, and are held here: a full cell
+# that is no cell of the matrix (a Julia bumped in one place), a push trigger
+# whose paths are not the pull request's, and a set that grows into the suite.
+@testset "A pull request runs the whole dev suite on one cell, the toolchain set on the others" begin
+    dev = [t for t in TESTS if t.suite === :dev]
+    set = [t for t in TESTS if t.toolchain]
+    @test all(t -> t.suite === :dev, set)                 # the unit suite has no toolchain
+    @test 20 <= length(set) <= length(dev) ÷ 2            # a set, and not the suite
+    # A toolchain file runs after fixtures (always in the set) or files of the set.
+    names = Set(t.file for t in set)
+    @test all(t -> all(a -> startswith(a, "fixture:") || a in names, t.after), set)
+
+    # The runner: every fixture is in the set, `--toolchain` selects the set
+    # and nothing else, and narrows what another selection picked.
+    jobs = RUNNER.suite_jobs(:dev)
+    expected = [j.id for j in jobs if startswith(j.id, "fixture:") || j.id in names]
+    @test [j.id for j in jobs if j.toolchain] == expected
+    @test count(startswith("fixture:"), expected) == length(FIXTURES) > 0
+    @test !any(j -> j.toolchain, RUNNER.suite_jobs(:unit))
+    @test !any(j -> j.toolchain, RUNNER.suite_jobs(:pkg))
+    function listed(args)
+        mktemp() do path, io
+            status = redirect_stdout(() -> RUNNER.main(args), io)
+            close(io)
+            (status, [String(strip(first(split(l, "  (after")))) for l in eachline(path) if startswith(l, "  ")])
+        end
+    end
+    @test listed(["dev", "--toolchain", "--list"]) == (0, expected)
+    @test listed(["dev", "--list"]) == (0, [j.id for j in jobs])
+    @test listed(["dev", "--toolchain", "--area=graph", "--list", "--no-deps"]) == (0, String[])
+    @test listed(["unit", "--toolchain", "--list"]) == (0, String[])
+    dialect = [j.id for j in jobs if j.toolchain && :dialect in j.areas]
+    @test !isempty(dialect) && length(dialect) < length(expected)
+    @test listed(["dev", "--toolchain", "--area=dialect", "--list", "--no-deps"]) == (0, dialect)
+
+    # The workflow. Read as text, like the path filters above.
+    wf = read(joinpath(dirname(@__DIR__), ".github", "workflows", "tier2-linux.yml"), String)
+    # The full cell is a cell: both of its values are in the matrix's own lists.
+    matrix_list(key) = (m = match(Regex("^\\s*" * key * ":\\s*\\\$\\{\\{.*\\|\\|\\s*'\\[(.*?)\\]'", "m"), wf);
+                        m === nothing ? String[] : [String(strip(x, ['"', ' '])) for x in split(m.captures[1], ',')])
+    full(key) = (m = match(Regex("^\\s*" * key * ":\\s*\"([^\"]+)\"\\s*\$", "m"), wf); m === nothing ? "" : String(m.captures[1]))
+    @test length(matrix_list("llvm")) >= 2 && length(matrix_list("julia")) >= 2
+    @test (full("FULL_LLVM"), full("FULL_LLVM") in matrix_list("llvm")) == (full("FULL_LLVM"), true)
+    @test (full("FULL_JULIA"), full("FULL_JULIA") in matrix_list("julia")) == (full("FULL_JULIA"), true)
+    # ... the newest of each, so the rule needs no second reading when a version moves.
+    @test full("FULL_LLVM") == last(sort(matrix_list("llvm"); by = x -> parse(Int, x)))
+    @test full("FULL_JULIA") == last(sort(matrix_list("julia"); by = x -> VersionNumber(x)))
+    # Only a pull request narrows, only to the set, and the suite's step takes the choice.
+    @test count("--toolchain", replace(wf, r"^\s*#.*$"m => "")) == 1
+    @test occursin(r"\"\$EVENT\" = \"pull_request\" \] && \{ \[ \"\$LLVM_MAJOR\" != \"\$FULL_LLVM\" \] \|\| \[ \"\$JULIA\" != \"\$FULL_JULIA\" \]; \}; then\s*\n\s*echo \"args=--toolchain\"", wf)
+    @test occursin("run: julia --project=. test/devtests.jl \${{ steps.scope.outputs.args }}", wf)
+    # main runs it whole after a merge, for the paths a pull request runs for.
+    @test occursin(r"^  push:\s*\n(?:\s*#.*\n)*\s*branches: \[main\]"m, wf)
+    @test trigger_paths(wf, "push") == trigger_paths(wf, "pull_request")
+    @test length(trigger_paths(wf, "push")) >= 3
 end
 
 # ── No included file can end the suite early ─────────────────────────────────
