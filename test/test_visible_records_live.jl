@@ -5,8 +5,11 @@
 # lookup. This builds test/visible_record_test (a header-only class nothing in
 # the .cpp mentions, as Bullet's btDefaultMotionState is) four ways: not
 # listed (absent, as before), listed (a type, and its inline constructor
-# forced and callable), listed under plain -g (named in a warning), and a
-# misspelled or declared-only entry (a build error naming it).
+# forced and callable), listed in another spelling than the debug
+# information's (an alias, `>>`, `signed`, a bare name two namespaces split:
+# defined, and no warning), listed under plain -g (named in a warning, the
+# alias beside it not), and a misspelled or declared-only entry (a build
+# error naming it).
 # Needs clang++ and libJLCS.
 # =============================================================================
 
@@ -114,14 +117,46 @@ if requires("[types] records, live", :libJLCS, :clangxx)
         @test count(n -> haskey(v, n), names) == length(names)
     end
 
+    # Each was reported as having no definition, with advice that could not
+    # help: the entry was looked up by its own text, and the debug
+    # information names the type it denotes (2026-12-12; Boost.Multiprecision's
+    # aliases of `number<…>`, Eigen's `Map<…, Stride<0, 0>>`, simdjson's
+    # `dom::parser`). The compiler now says which type an entry names.
+    @testset "listed in another spelling than the debug information's: defined, and not reported" begin
+        entries = ["vr::Unused", "vr::IntBox", "vr::Wrap<vr::Box<int>>", "vr::Wrap<signed>",
+                   "vr::alpha::Parser", "vr::beta::Parser"]
+        write_toml(debug = "-fstandalone-debug", records = entries)
+        (logs, _) = Test.collect_test_logs() do
+            redirect_stdout(devnull) do
+                RepliBuild.build(toml_path)
+            end
+        end
+        @test !any(l -> occursin("[types] records", string(l.message)), logs)
+        sd = RepliBuild._read_json(md_path)["struct_definitions"]
+        # The keys the debug information gives them: none is the entry's text.
+        for k in ("Box<int>", "Wrap<vr::Box<int> >", "Wrap<int>", "vr::alpha::Parser", "vr::beta::Parser")
+            @test (k, haskey(sd, k)) == (k, true)
+        end
+        # What the compiler said, beside the unit; the unit as linked is as before.
+        said = RepliBuild._read_json(joinpath(VISIBLE_RECORD_DIR, ".replibuild_cache", "replibuild_records.json"))
+        @test said["vr::IntBox"]["name"] == "Box<int>" && said["vr::IntBox"]["scope"] == "vr"
+        @test said["vr::Wrap<signed>"]["name"] == "Wrap<int>"
+        @test said["vr::Wrap<vr::Box<int>>"]["name"] == "Wrap<vr::Box<int> >"
+        @test said["vr::alpha::Parser"]["scope"] == "vr::alpha"
+        @test !occursin("spelled", read(unit, String))
+    end
+
     @testset "listed under plain -g: constructor homing keeps it a declaration, and the build says so" begin
-        write_toml(debug = "-g", records = ["vr::Unused"])
+        # The alias beside it is an aggregate, defined under plain -g: not named.
+        write_toml(debug = "-g", records = ["vr::Unused", "vr::IntBox"])
         @test_logs (:warn, r"\[types\] records: 1 class\(es\).*no definition in its debug info: vr::Unused\..*-fstandalone-debug"s) match_mode = :any begin
             redirect_stdout(devnull) do
                 RepliBuild.build(toml_path)
             end
         end
-        @test !haskey(RepliBuild._read_json(md_path)["struct_definitions"], "Unused")
+        sd = RepliBuild._read_json(md_path)["struct_definitions"]
+        @test !haskey(sd, "Unused")
+        @test haskey(sd, "Box<int>")
     end
 
     @testset "an entry the unit cannot compile is a build error that names it" begin

@@ -1418,7 +1418,14 @@ the test named when you touch the area.
   declared-only name, a missing header) is a build error naming it, found by
   compiling each entry alone; one that compiles and has no
   `struct_definitions` entry (constructor homing under plain `-g`) is a
-  warning naming it (`_report_invisible_records`). Never `template class T;`,
+  warning naming it (`_report_invisible_records`). That check asks the
+  compiler which type an entry names, never the entry's text (2026-12-12):
+  the probe compile adds `replibuild_force::spelled<k, T>(T*)` per entry
+  (never linked), and its debug information's name and scope for `T`
+  (`_record_spellings`, the `replibuild_records.json` sidecar) are matched
+  to the scoped key, then the bare one (`_record_defined`); read by text,
+  an alias (`cpp_int`), `Out<In<int>>` or a bare name two scopes split was
+  "no definition" for a class the wrapper had. Never `template class T;`,
   which is invalid for a non-template and is why `[types] templates` could
   not do this. (`test_visible_records.jl`, devtests
   `test_visible_records_live.jl`.)

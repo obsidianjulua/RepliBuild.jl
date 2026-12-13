@@ -494,6 +494,11 @@ library mentions at all. Name it:
 records = ["btDefaultMotionState"]        # spelled as in C++, with its namespace
 ```
 
+An entry is any name C++ accepts for the class: an alias the library defines
+for a template's instance (`boost::multiprecision::cpp_int`) names that
+instance. A class the build compiled and still cannot describe is named by
+`build` in a warning that says why.
+
 ## C++ templates and containers
 
 **How to tell.** You want to create a `std::vector<double>` in Julia and hand
