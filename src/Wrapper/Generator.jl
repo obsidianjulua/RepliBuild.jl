@@ -1500,6 +1500,16 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # the build mapped it so still says `Cstring` (`_signed_char_returns!`).
     _signed_char_returns!(metadata)
 
+    # A coroutine's frame, and the copies declared in it, are the compiler's:
+    # metadata built before the build left them out still has them
+    # (`_drop_coroutine_frames!`).
+    let frames = _drop_coroutine_frames!(metadata)
+        isempty(frames) ||
+            println("  wrap: $(length(frames)) coroutine frame type(s) and the records declared in them ",
+                    "are the compiler's and get no struct (metadata from before the build left them out; ",
+                    "rebuild): ", join(first(frames, 4), ", "), length(frames) > 4 ? ", …" : "")
+    end
+
     # What the loader can actually resolve in this library. Shared by the two
     # filters below; `nothing` means "could not look" and both fail safe on it.
     runtime_defined = _runtime_defined_names(library_path)

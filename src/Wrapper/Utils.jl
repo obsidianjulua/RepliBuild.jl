@@ -1390,6 +1390,36 @@ function _thread_local_global_chunk(value_name::Union{Nothing,AbstractString}, p
 end
 
 """
+    _drop_coroutine_frames!(metadata) -> Vector{String}
+
+Remove from `struct_definitions` every C++20 coroutine frame and every record
+declared inside one, and return their keys, sorted. The build leaves them out
+since 2026-12-12 (`Compiler._compiler_made_record`, from the DWARF: the name
+LLVM writes and every member artificial); metadata built before has them, and
+each was an exported Julia struct nothing can construct or pass. Here only the
+name is left to read, and only the compiler's own spelling is taken: a key
+ending in `.coro_frame_ty` (a `.` is in no C or C++ identifier), a key scoped
+under one (`<frame>::struct_…`, the scope split), or one whose every recorded
+scope is a frame (`struct_mini__lazy_int__promise_type`, a copy of the promise:
+the same name at namespace scope stays).
+"""
+function _drop_coroutine_frames!(metadata::Dict{String,Any})::Vector{String}
+    sd = get(metadata, "struct_definitions", nothing)
+    sd isa AbstractDict || return String[]
+    frame(s) = occursin(r"\.coro_frame_ty(::|$)", String(s))
+    dropped = String[]
+    for k in collect(keys(sd))
+        d = sd[k]
+        scopes = d isa AbstractDict ? get(d, "scopes", nothing) : nothing
+        if frame(k) || (scopes isa AbstractVector && !isempty(scopes) && all(frame, scopes))
+            delete!(sd, k)
+            push!(dropped, String(k))
+        end
+    end
+    return sort!(dropped)
+end
+
+"""
     _drop_nonpublic_globals!(metadata) -> Int
 
 Remove every private or protected static data member from `globals` and

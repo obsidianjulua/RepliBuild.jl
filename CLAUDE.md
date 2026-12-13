@@ -1496,7 +1496,13 @@ the test named when you touch the area.
   opaque regions; C11 anonymous members are injected as fields. One named after a
   parent the provenance gate drops is dropped with it (`drops_type`): that is a
   lambda's closure, declared in the project but named after libc++'s
-  `__func<(lambda at <path>:<line>:<col>)>`.
+  `__func<(lambda at <path>:<line>:<col>)>`. **A C++20 coroutine's frame is
+  dropped there too, with every record declared inside it**
+  (`_compiler_made_record`: the name LLVM writes, `<linkage name>.coro_frame_ty`,
+  AND every member `DW_AT_artificial`; 2026-12-12), and is never a toolchain
+  record a by-value crossing could bring back; a wrap of metadata built before
+  drops them by that spelling (`_drop_coroutine_frames!`).
+  (`test_coroutine_frames.jl`, devtests `test_coroutine_frames_live.jl`.)
 - **A type is keyed by its name, with its scope where one bare name is defined
   differently in two scopes** (2026-12-10, `_scope_shared_names!`). DWARF names a
   type by its bare name. Before any name is read, every record and enum whose bare
