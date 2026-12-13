@@ -5086,7 +5086,10 @@ declarer has no virtual base on it (through one, another branch of the
 hierarchy can supply the overrider) and when every virtual member the class
 declares has a readable signature; a base with no entry here, a toolchain
 record, or a name with several definitions or scopes says nothing. A destructor is
-never inherited as pure: every class has its own.
+never inherited as pure: every class has its own. A member overrides an
+inherited pure virtual when its signature (name, parameter types, cv- and
+ref-qualifiers) is the same, marked `virtual` in the DWARF or not; one of
+another signature only hides it.
 """
 function _mark_abstract_records!(record_abi::AbstractDict, struct_defs::AbstractDict; demangle = _demangle)
     spelled = Dict{String,Any}()             # symbol => (demangled, signature), or nothing
@@ -5116,15 +5119,23 @@ function _mark_abstract_records!(record_abi::AbstractDict, struct_defs::Abstract
         left = Dict{String,String}()         # signature => demangled declaration
         for m in rows
             m isa AbstractDict || continue
-            # Only a virtual member can be pure or override one.
-            get(m, "virtual", false) == true || continue
+            # A member overrides a base's virtual function when it has its
+            # name, parameter types and qualifiers (C++'s rule), whether or not
+            # its DIE says `virtual`: clang can leave `DW_AT_virtuality` off an
+            # override's declaration (concurrencpp's `manual_executor`, members
+            # defined through a using-declaration at -O2). So every member's
+            # signature answers an inherited pure virtual; only a virtual one
+            # is pure. A member whose name cannot be read might be the
+            # overrider when it is virtual; one that is not is a member
+            # template (its name opens with a return type), never an overrider.
+            isvirtual = get(m, "virtual", false) == true
             s = spell(String(get(m, "symbol", "")))
             if s === nothing
-                unreadable = true
+                isvirtual && (unreadable = true)
                 continue
             end
             push!(declared, s[2])
-            get(m, "pure", false) == true && (left[s[2]] = s[1])
+            isvirtual && get(m, "pure", false) == true && (left[s[2]] = s[1])
         end
         push!(stack, name)
         for base in get(def, "base_classes", Any[])

@@ -2479,8 +2479,14 @@ the test named when you touch the area.
   a library method that calls one ends the process. Abstractness is claimed
   only where the DWARF settles it (not behind a virtual base, which the VTT
   rule refuses already, nor for a declared-only base or a bare name two
-  scopes define). Needs a rebuild. (`test_pure_virtual_methods.jl`, devtests
-  `test_pure_virtual_live.jl`, `test_virtual_classes_live.jl`.)
+  scopes define). An inherited pure virtual is overridden by any member of
+  its name, parameter types and qualifiers, whether or not its DIE says
+  `virtual` (2026-12-12): clang at -O2 can leave `DW_AT_virtuality` off an
+  override's declaration (concurrencpp's `final` `manual_executor`, members
+  defined through a using-declaration), and a member of another signature
+  only hides. Needs a rebuild. (`test_pure_virtual_methods.jl`, devtests
+  `test_pure_virtual_live.jl`, `test_virtual_classes_live.jl`,
+  `test_override_virtuality_live.jl`.)
 - **A C enum is open: any value of its underlying type is a value of the enum**
   (2026-11-08). Never emit `@enum`, which refuses undeclared values: libvterm's
   `VTERM_KEY_FUNCTION(n)` is `VTERM_KEY_FUNCTION_0 + n`, and `VTermKey(257)` was an

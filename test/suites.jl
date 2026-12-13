@@ -374,6 +374,8 @@ const TESTS = TestFile[
     T("test_factory_ctor_collisions_live.jl", :dev, [:cpp, :dialect], locks = ["factory_ctor_test"]),
     T("test_virtual_classes_live.jl", :dev, [:dwarf, :cpp, :dialect], locks = ["virtual_class_test"]),
     T("test_pure_virtual_live.jl", :dev, [:build, :dwarf, :cpp, :dialect], locks = ["pure_virtual_test"]),
+    # An override whose declaration carries no DW_AT_virtuality (concurrencpp's manual_executor).
+    T("test_override_virtuality_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["override_virtuality_test"]),
     # A virtual member taking or returning a record by value, called through the base.
     T("test_virtual_record_dispatch_live.jl", :dev, [:build, :dwarf, :cpp, :dialect], locks = ["virtual_record_test"]),
     T("test_toolchain_byvalue_live.jl", :dev, [:dwarf, :cpp], locks = ["toolchain_byvalue_test"]),
