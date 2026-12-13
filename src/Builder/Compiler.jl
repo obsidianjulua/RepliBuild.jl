@@ -11040,7 +11040,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             "type" => mi["type"],
                             "offset" => mi["offset"]
                         )
-                        for bf_key in ["bit_size", "data_bit_offset", "bit_offset_legacy", "alignment"]
+                        for bf_key in ["bit_size", "data_bit_offset", "bit_offset_legacy", "alignment", "artificial"]
                             if haskey(mi, bf_key)
                                 member_dict[bf_key] = mi[bf_key]
                             end
@@ -11841,6 +11841,13 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             member_info["offset"] = val_str
                         end
                     end
+                end
+
+                # A member the compiler made (`DW_AT_artificial`): a vtable
+                # pointer, every member of a coroutine's frame. Read by
+                # `_compiler_made_record` only; no entry carries it.
+                if contains(line, "DW_AT_artificial")
+                    member_info["artificial"] = true
                 end
 
                 # Bitfield: DW_AT_bit_size (number of bits in bitfield member)
@@ -13514,7 +13521,13 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         isempty(p) || push!(get!(() -> String[], decl_files_of, struct_name), replace(p, '\\' => '/'))
                     end
                     if drops_type(type_info)
-                        push!(get!(() -> Dict{String,Any}[], toolchain_candidates, struct_name), struct_def)
+                        # A record the compiler made for itself (a coroutine's
+                        # frame, and what is declared inside it) is not the
+                        # toolchain's either: nothing names it, so nothing puts
+                        # it back (`_promote_toolchain_records!`), and a
+                        # function crossing one by value keeps its refusal.
+                        _inside_compiler_made_record(type_info, type_refs) ||
+                            push!(get!(() -> Dict{String,Any}[], toolchain_candidates, struct_name), struct_def)
                         continue
                     end
 
@@ -14564,13 +14577,62 @@ function _scope_of(parent, type_refs::AbstractDict)
 end
 
 # A type the provenance gate drops (`parse_dwarf_dump`'s `drops_type`):
-# declared in a toolchain header, or an anonymous type named after a parent the
-# gate drops.
+# declared in a toolchain header, an anonymous type named after a parent the
+# gate drops, or a record the compiler made for itself and every type declared
+# inside one (`_compiler_made_record`).
 function _dropped_by_provenance(ti, type_refs::AbstractDict)::Bool
     ti isa AbstractDict || return false
     _is_system_decl_file(get(ti, "decl_file_path", "")) && return true
+    _inside_compiler_made_record(ti, type_refs) && return true
     parent = get(ti, "anon_parent", nothing)
     return parent !== nothing && _dropped_by_provenance(get(type_refs, parent, nothing), type_refs)
+end
+
+"""
+    _compiler_made_record(ti) -> Bool
+
+Whether a record DIE is one the compiler made for itself, which no C++
+declaration names and nothing can construct or pass: a C++20 coroutine's
+frame. LLVM's coroutine splitting writes one record per coroutine the library
+defines, at the top of the unit, declared at the coroutine in the project's own
+source, named `<linkage name>.coro_frame_ty` (`_ZN4mini7doubledEi.coro_frame_ty`),
+with every member `DW_AT_artificial` (`__resume_fn`, `__destroy_fn`,
+`__coro_index`, and flattened copies of the promise and the awaiters, each a
+record declared INSIDE the frame). Read as a library record, each frame and each
+copy was an exported Julia struct (53 on concurrencpp, 2026-12-12), and the
+copies took real types' names under the scope split
+(`_scope_shared_names!`).
+
+Both facts are asked: the name ends in `.coro_frame_ty`, which only the
+compiler writes (a `.` is in no C or C++ identifier), and every member is
+artificial. The record itself carries no `DW_AT_artificial`, and clang marks a
+vtable pointer artificial too, so neither fact alone would do. The records
+declared inside one are dropped through their scope
+(`_inside_compiler_made_record`), never by their names, which a library could
+write (`struct_mini__lazy_int__promise_type`).
+"""
+function _compiler_made_record(ti)::Bool
+    ti isa AbstractDict || return false
+    get(ti, "kind", nothing) in ("struct", "class", "union") || return false
+    n = get(ti, "bare_name", get(ti, "name", nothing))
+    (n isa AbstractString && endswith(n, ".coro_frame_ty")) || return false
+    ms = get(ti, "members", ())
+    return !isempty(ms) && all(m -> m isa AbstractDict && get(m, "artificial", false) == true, ms)
+end
+
+# Whether `ti` is a compiler-made record (`_compiler_made_record`) or is
+# declared, at any depth, inside one.
+function _inside_compiler_made_record(ti, type_refs::AbstractDict)::Bool
+    seen = Set{Any}()
+    d = ti
+    while d isa AbstractDict
+        _compiler_made_record(d) && return true
+        p = get(d, "scope_parent", nothing)
+        (p === nothing || p === missing || p in seen) && return false
+        push!(seen, p)
+        d = get(type_refs, p, nothing)
+    end
+    return false
 end
 
 # The scope a record's or enum's entry states: `_scope_of` its parent, and ""

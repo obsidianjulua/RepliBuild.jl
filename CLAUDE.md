@@ -1532,7 +1532,13 @@ the test named when you touch the area.
   opaque regions; C11 anonymous members are injected as fields. One named after a
   parent the provenance gate drops is dropped with it (`drops_type`): that is a
   lambda's closure, declared in the project but named after libc++'s
-  `__func<(lambda at <path>:<line>:<col>)>`.
+  `__func<(lambda at <path>:<line>:<col>)>`. **A C++20 coroutine's frame is
+  dropped there too, with every record declared inside it**
+  (`_compiler_made_record`: the name LLVM writes, `<linkage name>.coro_frame_ty`,
+  AND every member `DW_AT_artificial`; 2026-12-12), and is never a toolchain
+  record a by-value crossing could bring back; a wrap of metadata built before
+  drops them by that spelling (`_drop_coroutine_frames!`).
+  (`test_coroutine_frames.jl`, devtests `test_coroutine_frames_live.jl`.)
 - **A type is keyed by its name, with its scope where one bare name is defined
   differently in two scopes** (2026-12-10, `_scope_shared_names!`). DWARF names a
   type by its bare name. Before any name is read, every record and enum whose bare
@@ -2584,8 +2590,14 @@ the test named when you touch the area.
   spelling stays a second key of the same offset (it worked up to 4.6.1) and
   `STRUCT_MEMBER_C_NAMES` says which, so the error lists the struct's own
   names; with no such member the text is what it was. A byte blob or union is
-  read by `getproperty` at the C spelling and keeps it.
-  (`test_member_offset_names.jl`, devtests `test_member_offset_names_live.jl`.)
+  read by `getproperty` at the C spelling and keeps it. **Every name a blob's
+  accessors, setters or docstrings write goes through `_blob_member_name`**
+  (2026-12-12): the C spelling where it is a plain symbol, else the field
+  namer's (`_vptr$Base` is `_vptr_Base`; `s === :_vptr$Base` was a call of `$`,
+  and every member of concurrencpp's polymorphic blobs was `UndefVarError: $`),
+  and `_assert_wrapper_parses` refuses a `$` outside a string or a quote.
+  (`test_member_offset_names.jl`, `test_blob_member_names.jl`, devtests
+  `test_member_offset_names_live.jl`, `test_vptr_blob_live.jl`.)
 - Build identity: wrappers carry `LIBRARY_SHA` (sha256 of the file — not a build ID,
   which an ELF link carries only when asked) and `BUILD_GENERATOR`, and warn on drift.
   **Links are reproducible**, so the same IR gives the same `LIBRARY_SHA`: every link

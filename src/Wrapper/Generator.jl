@@ -1045,10 +1045,23 @@ function _assert_wrapper_parses(wrapper_content::AbstractString, module_name::Ab
     end
 
     # Older/alternative parsers embed the failure instead of raising it.
-    stack = Any[parsed]
+    stack = Any[(parsed, false)]
     while !isempty(stack)
-        node = pop!(stack)
+        (node, quoted) = pop!(stack)
         node isa Expr || continue
+        # A `$` the generator did not mean: a C name with a `$` in it spelled
+        # as a symbol (`s === :_vptr$Base`, clang's vtable pointer) parses as
+        # a call of `$`, and nothing binds `$`, so the first call that reaches
+        # it is `UndefVarError: $` (concurrencpp's byte-blob accessors,
+        # 2026-12-12). No wrapper calls `$`, and a `$` outside a quote is
+        # never meant. Inside a string it interpolates, which generated
+        # messages do on purpose (`"no field \$s"`): not this check's.
+        if (node.head === :call && !isempty(node.args) && node.args[1] === :$) ||
+           (node.head === :$ && !quoted)
+            fail("a `\$` outside a string: `$(first(string(node), 200))`. A C name with " *
+                 "a `\$` reached a symbol or identifier without the field namer " *
+                 "(`_blob_member_name`, `make_cpp_identifier`).")
+        end
         if node.head === :error || node.head === :incomplete
             # args[1] is the ParseError / message; the node itself carries the
             # whole surrounding expression and is useless in a log line.
@@ -1059,7 +1072,11 @@ function _assert_wrapper_parses(wrapper_content::AbstractString, module_name::Ab
         if node.head === :module && length(node.args) >= 2 && !(node.args[2] isa Symbol)
             fail("the module name is not an identifier: `module $(node.args[2]) …`")
         end
-        append!(stack, node.args)
+        # A quote interpolates with `$`, and so may a macro's argument (`@eval`).
+        inner = quoted || node.head === :quote || node.head === :macrocall
+        for a in node.args
+            push!(stack, (a, inner))
+        end
     end
     return nothing
 end
@@ -1482,6 +1499,16 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # A `signed char*` return is bytes on every tier; metadata written before
     # the build mapped it so still says `Cstring` (`_signed_char_returns!`).
     _signed_char_returns!(metadata)
+
+    # A coroutine's frame, and the copies declared in it, are the compiler's:
+    # metadata built before the build left them out still has them
+    # (`_drop_coroutine_frames!`).
+    let frames = _drop_coroutine_frames!(metadata)
+        isempty(frames) ||
+            println("  wrap: $(length(frames)) coroutine frame type(s) and the records declared in them ",
+                    "are the compiler's and get no struct (metadata from before the build left them out; ",
+                    "rebuild): ", join(first(frames, 4), ", "), length(frames) > 4 ? ", …" : "")
+    end
 
     # What the loader can actually resolve in this library. Shared by the two
     # filters below; `nothing` means "could not look" and both fail safe on it.

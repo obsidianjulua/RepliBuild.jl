@@ -1409,6 +1409,36 @@ function _thread_local_global_chunk(value_name::Union{Nothing,AbstractString}, p
 end
 
 """
+    _drop_coroutine_frames!(metadata) -> Vector{String}
+
+Remove from `struct_definitions` every C++20 coroutine frame and every record
+declared inside one, and return their keys, sorted. The build leaves them out
+since 2026-12-12 (`Compiler._compiler_made_record`, from the DWARF: the name
+LLVM writes and every member artificial); metadata built before has them, and
+each was an exported Julia struct nothing can construct or pass. Here only the
+name is left to read, and only the compiler's own spelling is taken: a key
+ending in `.coro_frame_ty` (a `.` is in no C or C++ identifier), a key scoped
+under one (`<frame>::struct_…`, the scope split), or one whose every recorded
+scope is a frame (`struct_mini__lazy_int__promise_type`, a copy of the promise:
+the same name at namespace scope stays).
+"""
+function _drop_coroutine_frames!(metadata::Dict{String,Any})::Vector{String}
+    sd = get(metadata, "struct_definitions", nothing)
+    sd isa AbstractDict || return String[]
+    frame(s) = occursin(r"\.coro_frame_ty(::|$)", String(s))
+    dropped = String[]
+    for k in collect(keys(sd))
+        d = sd[k]
+        scopes = d isa AbstractDict ? get(d, "scopes", nothing) : nothing
+        if frame(k) || (scopes isa AbstractVector && !isempty(scopes) && all(frame, scopes))
+            delete!(sd, k)
+            push!(dropped, String(k))
+        end
+    end
+    return sort!(dropped)
+end
+
+"""
     _drop_nonpublic_globals!(metadata) -> Int
 
 Remove every private or protected static data member from `globals` and
@@ -3391,14 +3421,17 @@ only the ones it has a branch for: a member of a type no accessor can load
 said "4 members" and had accessors for three (the audit, 2026-12-05). This
 writes the names that have no accessor on a comment line of their own above
 `struct` in `chunks[at]`. A comment: nothing the module does changes.
+`names` is the name each member's branch tests (`_blob_member_names`), in the
+order of `members`; without it, the member's own.
 """
-function _note_members_left_out!(chunks, at::Integer, members, branches)
+function _note_members_left_out!(chunks, at::Integer, members, branches; names = nothing)
     read = Set{String}(m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b))
     left = String[]
-    for m in members
+    for (i, m) in enumerate(members)
         n = get(m, "name", nothing)
         (n === nothing || isempty(String(n))) && continue
-        String(n) in read || push!(left, String(n))
+        k = names === nothing ? String(n) : names[i]
+        k !== nothing && k in read || push!(left, String(n))
     end
     isempty(left) && return nothing
     chunk = chunks[at]
@@ -4034,7 +4067,8 @@ precisely the templated types whose size a caller cannot compute any other way.
 function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                        aliases::AbstractVector{<:Pair} = Pair{String,String}[],
                        field_name::Union{Nothing,Function} = nothing,
-                       fields::AbstractDict = Dict{String,Set{String}}())::String
+                       fields::AbstractDict = Dict{String,Set{String}}(),
+                       member_keys::AbstractDict = Dict{String,Dict{String,String}}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
 
@@ -4093,6 +4127,14 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             if field_name !== nothing && struct_fields !== nothing
                 f = String(field_name(replace(raw, '$' => '_')))
                 f in struct_fields && !(f in own_keys) && (key = f)
+            end
+            # A byte blob has one field, `_data`: its members are keyed by the
+            # names its accessors answer (`_blob_member_name`), which is the C
+            # spelling wherever that is a symbol, so only a member like
+            # `_vptr$_Base` (`_vptr_Base`; the C spelling `_vptr__Base` stays a
+            # key below) moves.
+            let k = get(get(member_keys, name, Dict{String,String}()), raw, nothing)
+                k === nothing || k in own_keys || (key = k)
             end
             (isempty(key) || !(isletter(key[1]) || key[1] == '_')) && continue
             off = try _num(get(m, "offset", -1)) catch; -1 end
@@ -5450,6 +5492,59 @@ end
 # mutating. `Base.setproperty!` is defined too, purely to replace Julia's
 # "immutable struct cannot be modified" with a message naming the alternative,
 # because `x.field = v` is what someone will type first.
+
+"""
+    _blob_member_name(raw, field_name) -> String
+
+The name a byte blob's accessors (`getproperty`, `setproperty`, a C11
+anonymous member's forwarding) answer for the member DWARF calls `raw`, and
+the `:name` literal they are written with. A name that is already a plain
+symbol (`flag`, `end`, `__x`) is the C spelling, as it always was, and is
+what `STRUCT_OFFSETS` keys a blob's member by (`_layout_chunk`). Any other
+goes through the generator's field namer (`field_name`: `make_cpp_identifier`
+or `make_c_identifier`) after `\$` is cut, as a struct of fields names it:
+clang names a polymorphic class's vtable pointer `_vptr\$Base`, and
+`s === :_vptr\$Base` is a call of `\$`, evaluated by the first comparison
+every read and write makes, so every member of such a blob was
+`UndefVarError: \$` (concurrencpp's `manual_executor`, 2026-12-12). It is
+`_vptr_Base` here, as in the struct of fields and the layout table.
+"""
+function _blob_member_name(raw::AbstractString, field_name::Function)::String
+    r = String(raw)
+    occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", r) && !(r in ("true", "false")) && return r
+    return String(field_name(replace(r, '$' => '_')))
+end
+
+"""
+    _blob_member_names(members, field_name) -> Vector{Union{Nothing,String}}
+
+`_blob_member_name` of each member of a byte blob, in order; `nothing` for a
+member with no name, and for one whose derived name is another member's
+(`a\$b` beside a member `a_b`): its accessor would read the other member.
+"""
+function _blob_member_names(members, field_name::Function)::Vector{Union{Nothing,String}}
+    raws = [let n = get(m, "name", nothing); n === nothing ? nothing : String(n) end for m in members]
+    taken = Set{String}(r for r in raws if r !== nothing)
+    out = Union{Nothing,String}[]
+    for r in raws
+        if r === nothing || isempty(r)
+            push!(out, nothing)
+            continue
+        end
+        k = _blob_member_name(r, field_name)
+        push!(out, isempty(k) || (k != r && k in taken) ? nothing : k)
+    end
+    return out
+end
+
+"""
+    _doc_member_name(raw) -> String
+
+A member's C name as it is written inside a generated docstring: `\$` escaped,
+or `_vptr\$Base` interpolates `Base` into the text (or fails the load where the
+name after `\$` is bound to nothing).
+"""
+_doc_member_name(raw) = replace(String(raw), '$' => "\\\$")
 
 """
     _blob_store_expr(m_name, offset, kind; ...) -> String
