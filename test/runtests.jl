@@ -168,7 +168,8 @@ include(joinpath(@__DIR__, "suites.jl"))
 # out of it even when this file runs as one of the runner's own jobs.
 const RUNNER = let m = Module(:RunJL)
     Core.eval(m, :(const RUN_JL_AS_LIBRARY = true))
-    Core.eval(m, :(include(path) = Base.include($m, path)))
+    # A new module has its own `include` from Julia 1.14 on, and none before.
+    isdefined(m, :include) || Core.eval(m, :(include(path) = Base.include($m, path)))
     Base.include(m, joinpath(@__DIR__, "run.jl"))
     m
 end
