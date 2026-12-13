@@ -6,7 +6,9 @@
 # on it, and that one enum ended the whole wrap of the library. The unit
 # checks of `_is_bitflag_enum` are in test_c_generator_policies.jl; this
 # builds test/wide_enum_test, wraps it, and passes the values through the
-# library from a child. Needs clang++ and libJLCS.
+# library from a child. It also holds an enumeration with one reserved value
+# past a gap (abseil's `StatusCode`, 2026-12-12), which the bitflag test read
+# as a mask. Needs clang++ and libJLCS.
 # =============================================================================
 
 using Test
@@ -76,6 +78,11 @@ if requires("enumerators above typemax(Int64), live", :libJLCS, :clangxx)
         @test occursin("\nconst Wide = UInt64\n", code)
         @test occursin("const WideTop = Wide(9223372036854775808)", code)
         @test occursin("\nconst Small = Cuint\n", code)
+        # A run 0..16 with a reserved 20 (abseil's `StatusCode`): an enum
+        # type, not the integer alias a bitmask is.
+        @test occursin(r"primitive type Code <: RepliBuild\.OpenEnums\.OpenEnum\{(?:Int32|Cint)\} 32 end", code)
+        @test !occursin("\nconst Code = ", code)
+        @test !occursin("Bitflag enum: Code", code)
     end
 
     @testset "the values, from a child" begin
@@ -83,7 +90,8 @@ if requires("enumerators above typemax(Int64), live", :libJLCS, :clangxx)
         v = probe_verdicts(r.output)
         @test r.ok
         @test haskey(v, "PROBE_DONE")
-        names = ["value_above_int64_round_trips", "flag_set_through_bit_63", "small_flag_set_unchanged"]
+        names = ["value_above_int64_round_trips", "flag_set_through_bit_63", "small_flag_set_unchanged",
+                 "run_with_a_sentinel_is_an_enum"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

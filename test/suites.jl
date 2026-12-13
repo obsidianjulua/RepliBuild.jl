@@ -128,6 +128,7 @@ const TESTS = TestFile[
     T("test_default_arg_overloads.jl", :unit, [:build, :cpp]),
     T("test_visible_records.jl", :unit, [:build, :cpp]),
     T("test_instantiate.jl", :unit, [:build, :cpp]),
+    T("test_template_members_hidden.jl", :unit, [:build, :cpp]),
     T("test_header_sources.jl", :unit, [:build, :c, :cpp]),
     T("test_std_strings.jl", :unit, [:dwarf, :cpp]),
     T("test_string_keep.jl", :unit, [:cpp]),
@@ -302,6 +303,7 @@ const TESTS = TestFile[
     T("test_sysv_live.jl", :dev, [:dialect, :cpp], locks = ["sysv_live_test"]),
     T("test_register_slot_live.jl", :dev, [:dialect, :cpp]),
     T("test_simd_vectors_live.jl", :dev, [:dwarf, :c, :cpp], locks = ["simd_live_test"]),
+    T("test_vector_return_names_live.jl", :dev, [:dwarf, :cpp], locks = ["vector_return_test"]),
     T("test_multilib_jit.jl", :dev, [:cpp], locks = ["mi_test", "vi_test"],
       after = ["fixture:mi_test", "fixture:vi_test"]),
     T("test_debug_inspection.jl", :dev, [:cpp], locks = ["mi_test", "vi_test"],
@@ -363,6 +365,8 @@ const TESTS = TestFile[
     # A class template specialised on an enumerator, a `short`, a `bool`, an `unsigned` (Boost.Multiprecision's number<>).
     T("test_enum_template_args_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["enum_template_arg_test"]),
     T("test_abi_tagged_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["abi_tag_inline_test"]),
+    # Inline members defined in another header than their class's (yaml-cpp's node/impl.h, "-inl.h").
+    T("test_inline_other_header_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_other_header_test"]),
     # A header that defines functions (fmt's format-inl.h, clipper2's clipper.export.h) and the forced unit.
     T("test_defining_headers_live.jl", :dev, [:build, :cpp], locks = ["defining_header_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp], locks = ["fragment_header_test"]),
@@ -371,6 +375,8 @@ const TESTS = TestFile[
     T("test_default_arg_overloads_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_overload_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["instantiate_test"]),
+    # A [types] templates entry's members under -fvisibility=hidden, and an instance only that unit names.
+    T("test_template_members_hidden_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["template_hidden_test"]),
     T("test_tn_names_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["tn_template_test"]),
     # A plain overload beside a function template, in the forced unit and in [types] instantiate.
     T("test_overload_template_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["overload_template_test"]),

@@ -26,6 +26,14 @@ enum Wide : uint64_t {
 /* An ordinary flag set, as before. */
 enum Small : unsigned { SmallA = 1, SmallB = 2, SmallC = 4 };
 
+/* An enumeration 0..16 with one reserved value past a gap (2026-12-12, from
+   abseil's absl::StatusCode): no run, and it passes every bit test, but most
+   of its values are neither zero nor a single bit. An enum, not a mask. */
+enum class Code : int {
+    kA = 0, kB, kC, kD, kE, kF, kG, kH, kI, kJ, kK, kL, kM, kN, kO, kP, kQ,
+    kReserved = 20,
+};
+
 struct Holder {
     Status s;
     Wide w;
@@ -36,5 +44,7 @@ Status status_mask();
 int wide_top_set(Wide w);
 Wide wide_all();
 unsigned small_bits(Small s);
+int code_value(Code c);
+Code code_of(int v);
 
 #endif

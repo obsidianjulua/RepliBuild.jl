@@ -139,12 +139,18 @@ if requires("class templates specialised on an enum, short, bool or unsigned val
 
     @testset "not plain data: made with new, deleted by the build's del<T>" begin
         heap = md["heap_constructors"]
-        @test sort(unique([String(h["class"]) for h in heap["bound"]])) == ["Gear<(eta::Mode)-3>"]
-        @test sort([length(h["parameters"]) for h in heap["bound"]]) == [0, 1, 2]   # (5) is the header's default
+        # The specializations [types] templates lists are declared, by the
+        # DWARF, in the templates unit alone; they take `template_headers`
+        # (`Compiler._record_unit_headers`) and get their `new` rows too:
+        # `Gear<fast>` beside `Gear<(Mode)-3>`, and `Notch<-2>` and
+        # `Paint<blue>` among the plain ones.
+        @test sort(unique([String(h["class"]) for h in heap["bound"]])) == ["Gear<(eta::Mode)-3>", "Gear<(eta::Mode)2>"]
+        @test sort([length(h["parameters"]) for h in heap["bound"]]) == [0, 0, 1, 1, 2, 2]   # (5) is the header's default
         @test haskey(heap["deleters"], "Gear<(eta::Mode)-3>")
+        @test haskey(heap["deleters"], "Gear<(eta::Mode)2>")
         @test sort(collect(String, heap["plain"])) ==
               sort(["Count<7U>", "Flag<true>", "Holder<eta::Notch<(short)-2>, (eta::Color)2>",
-                    "Notch<(short)-16382>", "Paint<(eta::Color)1>"])
+                    "Notch<(short)-16382>", "Notch<(short)-2>", "Paint<(eta::Color)1>", "Paint<(eta::Color)2>"])
         @test occursin("\nmutable struct ManagedGear_eta_Mode_minus_3\n", code)
     end
 

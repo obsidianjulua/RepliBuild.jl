@@ -87,10 +87,27 @@ probe("no_wrapper_takes_a_vtt") do p
     end
     arities(M.Both_Both) == [1, 3] || push!(p, "Both_Both arities $(arities(M.Both_Both))")
     arities(M.Left_Left) == [1, 2] || push!(p, "Left_Left arities $(arities(M.Left_Left))")
+    all(m -> !(:vtt in Base.method_argnames(m)), methods(M.Tall_Tall)) || push!(p, "Tall_Tall has a vtt parameter")
     for f in (M.Both_destroy_Both, M.Both_delete_Both, M.Left_destroy_Left, M.Left_delete_Left,
               M.Right_destroy_Right, M.Right_delete_Right, M.Root_destroy_Root)
         arities(f) == [1] || push!(p, "$f arities $(arities(f))")
     end
+end
+
+# `Tall(7)`: the short call of a constructor with a default argument, of a
+# class with a virtual base. Its one argument is the width, by name too.
+probe("short_constructor_call_of_a_class_with_a_virtual_base") do p
+    n = M.live_roots()
+    t = alloc(:Tall)
+    M.Tall_Tall(t, 7)
+    (got = unsafe_load(Ptr{Cint}(t + M.member_offset(:Tall, :w)))) == 7 || push!(p, "Tall(7).w = $got")
+    (got = unsafe_load(Ptr{Cint}(t + M.member_offset(:Tall, :h)))) == 3 || push!(p, "Tall(7).h = $got")
+    M.live_roots() == n + 1 || push!(p, "live_roots $(M.live_roots()) after construction, was $n")
+    M.Tall_destroy_Tall(t)
+    M.live_roots() == n || push!(p, "live_roots $(M.live_roots()) after destruction, was $n")
+    Libc.free(t)
+    names = sort!([Base.method_argnames(m)[2:end] for m in methods(M.Tall_Tall)]; by = length)
+    names == [[:this, :width], [:this, :width, :height]] || push!(p, "Tall_Tall argument names $names")
 end
 
 # A subclass of an abstract class with a virtual base is built whole.

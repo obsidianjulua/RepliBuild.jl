@@ -1281,6 +1281,17 @@ function _report_inline_constructors(plan; what::String = "constructor")
             (startswith(reason, "no overload of ") && occursin(" can be named by its address", reason)) ?
                 (reason = "no overload of the stated parameters can be named by its address " *
                           "(each member and why is in the metadata's inline_methods)") :
+            # A member whose header has no body for it (`Compiler._no_body_reason`):
+            # one group, the header named per row in the metadata.
+            (startswith(reason, "declared in ") && occursin(" with no body there", reason)) ?
+                (reason = "declared in its header with no body there" *
+                          (occursin("defined nowhere the library loads from", reason) ?
+                           ", and defined nowhere the library loads from" : "") *
+                          (occursin("which the unit leaves out", reason) ?
+                           ", its body in a header the unit leaves out (each header and why is in the metadata's " :
+                           " (if another header of the library defines it, name that header, the library's umbrella " *
+                           "header, in [wrap] shim_headers; each header is in the metadata's ") *
+                          "$(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
             occursin("does not compile", reason) &&
                 (reason = "does not compile in the unit (each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))")
             push!(get!(() -> String[], by_reason, reason), String(get(s, "class", "?")))

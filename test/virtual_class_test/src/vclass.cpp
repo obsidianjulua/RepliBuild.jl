@@ -25,6 +25,9 @@ int Solid::area() const { return s * 6; }
 Plain::Plain(int v_) : v(v_) {}
 Plain::~Plain() {}
 
+Tall::Tall(int width, int height) : w(width), h(height) {}
+Tall::~Tall() {}
+
 int live_roots() { return g_live_roots; }
 Both *spawn_both() { return new Both(4, 5); }
 

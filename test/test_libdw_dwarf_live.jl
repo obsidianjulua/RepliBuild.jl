@@ -90,6 +90,11 @@ elseif requires("libdw and readelf give one answer", :clang, :clangxx)
                     @test isempty(diffs)
                     foreach(d -> println("  ", first(d, 240)), diffs)
                     if source == "shapes.cpp"
+                        # Where Vec's member is defined: another header, from either reader.
+                        for tables in (r, l)
+                            files = get(get(tables[2], "Vec", Dict{String,Any}()), "member_definition_files", String[])
+                            @test length(files) == 1 && endswith(String(only(files)), "/shapes_inl.h")
+                        end
                         # A pure virtual's flag and its vtable slot, from either reader.
                         for tables in (r, l)
                             rows = Dict(String(x["symbol"]) => x

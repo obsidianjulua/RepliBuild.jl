@@ -133,6 +133,13 @@ if requires("constructor/destructor variants and virtual dispatch, live", :libJL
         @test !isempty(marked)
         @test all(m -> occursin(r"^_ZN\d+\w+?[CD]2E", m), marked)
         @test all(m -> fns[m]["parameters"][2]["name"] == "vtt" && get(fns[m]["parameters"][2], "artificial", false) == true, marked)
+        # The short call `Tall(width)` of a class with a virtual base is named
+        # from the declaration: the base-object variant it reads names from is
+        # `(this, vtt, width, height)` (Hub poco's streams, every one).
+        short = [f for f in md["functions"] if get(get(f, "default_arguments", Dict()), "of", "") == "_ZN4TallC4Eii"]
+        @test [[String(q["name"]) for q in f["parameters"]] for f in short] == [["this", "width"]]
+        heap = [f for f in md["functions"] if get(get(f, "heap_constructor", Dict()), "of", "") == "_ZN4TallC4Eii"]
+        @test sort!([[String(q["name"]) for q in f["parameters"]] for f in heap]; by = length) == [["width"], ["width", "height"]]
         # No "dropped parameters" warning for a variant's VTT.
         @test !any(l -> occursin("dropped parameters present in the DIE tree", string(l.message)), build_logs)
     end
@@ -156,6 +163,7 @@ if requires("constructor/destructor variants and virtual dispatch, live", :libJL
         end
         @test checked == length(want)
         @test sort!(sigs("Both_Both")) == ["this::Any", "this::Any, l_::Integer, b_::Integer"]
+        @test sort!(sigs("Tall_Tall")) == ["this::Any, width::Integer", "this::Any, width::Integer, height::Integer"]
         for name in ("Both_destroy_Both", "Both_delete_Both", "Left_destroy_Left", "Left_delete_Left",
                      "Right_destroy_Right", "Right_delete_Right")
             @test (name, sigs(name)) == (name, ["this::Any"])
@@ -198,7 +206,7 @@ if requires("constructor/destructor variants and virtual dispatch, live", :libJL
         @test haskey(v, "PROBE_DONE")
         names = ["both_constructed_in_place", "both_constructed_with_arguments", "left_and_right_constructed_in_place",
                  "delete_takes_the_object_alone", "no_wrapper_takes_a_vtt", "solid_is_built_through_its_abstract_base",
-                 "abstract_with_a_virtual_base_is_refused", "abstract_without_a_virtual_base_is_refused",
+                 "short_constructor_call_of_a_class_with_a_virtual_base", "abstract_with_a_virtual_base_is_refused", "abstract_without_a_virtual_base_is_refused",
                  "memberless_class_dispatches", "memberless_class_with_two_bases_dispatches",
                  "class_declared_in_a_later_unit_dispatches", "noexcept_virtual_dispatches"]
         for n in names

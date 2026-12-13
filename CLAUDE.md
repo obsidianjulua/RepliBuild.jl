@@ -1014,7 +1014,11 @@ the test named when you touch the area.
   enclosing `f(…)::`), strip the return type (template functions mangle it in;
   bail on `operator`), then split on `::` at depth 0 (template args contain `::`).
   A lambda's class therefore carries its enclosing signature, and its name is
-  `operator`, like every `operator()`. (`test_local_entity_names.jl`.)
+  `operator`, like every `operator()`. A vector type's `__vector(N)` is
+  stepped over like an operator's token (`_vector_token_end`, 2026-12-12): a
+  function template returning one prints it first, and cut there each was
+  named `__vector` with no class (eigen's packet math, one Julia `_vector`).
+  (`test_local_entity_names.jl`, devtests `test_vector_return_names_live.jl`.)
 - Readelf DIE context must close on depth (`Abbrev Number: 0`). Signatures are snapshot
   with `copy`. Parameters must be **direct children** of the subprogram.
   `check_param_arity!` hard-errors on an over-count, since that would emit a wrong
@@ -1238,6 +1242,25 @@ the test named when you touch the area.
     library defines is provided, and the unit's link exports it, which is
     how llama.cpp's classes are built (as on `main`). The probe compiles to
     IR for this, not `-fsyntax-only`.
+  - **A member defined `inline` outside its class, in another header, is
+    found from the DWARF's definition** (2026-12-13,
+    `member_definition_files`; yaml-cpp's `YAML::Node` in `node/node.h`,
+    its members in `node/impl.h`, which declares no type). The definition
+    DIE names its declaration (`DW_AT_specification`) and carries a
+    `DW_AT_decl_file` of its own, concrete at `-O0` and an abstract
+    instance (`DW_AT_inline`) at `-O2`; the type pass collects them
+    (`_MemberDefScan`) beside `decl_files`, headers only, toolchain and
+    the class's own left out. Both units ask `_record_unit_headers` (the
+    ownership unit through `_record_headers`); the include block puts a
+    header that only defines members last (`_include_block`, `_late_headers`:
+    `impl.h` sorts before `node.h`), and such a header is judged by itself
+    after its class's headers (`_header_context`). Where no unit of the
+    library uses a member of that header the DWARF has nothing, and the
+    skip reason names the declaring header and says to name the umbrella
+    header in `[wrap] shim_headers` (`_no_body_reason`); a definition
+    header the unit had to leave out is named there instead. A delete row
+    (`del<T>`) that reaches a destructor defined nowhere leaves the unit
+    (`dels_bad`). Needs a rebuild.
   - A virtual member comes with the vtable and is never forced. A member of
     a class template's specialization is `[types] templates`' to
     instantiate (`_TEMPLATE_MEMBER_SKIP`): forced, Bullet's
@@ -1382,7 +1405,11 @@ the test named when you touch the area.
     `[wrap.rename]` and `exclude_symbols` treat it as the method with fewer
     parameters; the parameters and return type are the function's own DWARF.
     An entry carries `default_arguments` (`of`, `omitted`). A function taking
-    `Class*` first is called as a member is on Itanium, mingw included.
+    `Class*` first is called as a member is on Itanium, mingw included. Its
+    names are the member's declared ones, read through `_declared_parameters`
+    with the heap identity (2026-12-12): a base-object constructor of a class
+    with a virtual base lists its VTT (`artificial`) after `this`, and read
+    position by position POCO's short stream constructors were `(this, vtt)`.
   - **A member's short call has two rows, and the unit decides which is
     its own, not DWARF**: the call on an object (`d<id>(Class* self, …)`)
     names `&Class::f` through `replibuild_force::nonstatic<full
@@ -1511,7 +1538,13 @@ the test named when you touch the area.
   under libstdc++); a reader of the unit's names allows for them
   (2026-12-11: read without, every such entry was refused as a virtual
   member). A new link site unions
-  them the same way. Everything wrong with an entry is a BUILD ERROR naming
+  them the same way, and the templates unit's too (2026-12-13,
+  `record_template_instance_symbols!`): its `weak_odr hidden` definitions,
+  read off its IR (an explicit instantiation; what it instantiates on the
+  way is `linkonce_odr` and stays local), less `replibuild_force::` and the
+  standard library's, which are `_stl_exportable_ir`'s; under hidden
+  visibility no listed specialization's member reached the dynamic table.
+  Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
   An entry's symbols are API in ANY namespace (2026-12-12): every
@@ -2580,7 +2613,10 @@ the test named when you touch the area.
   values `Int64` cannot (Jolt's `EIterationStatus : uint64`,
   `0xffff000000000000`), and `Int64(v)` on one threw and ended the whole
   wrap. An enum screen answers `false` for what it cannot judge, never an
-  exception: one enum is not worth the module.
+  exception: one enum is not worth the module. An enum with more values of
+  several bits than of one is no mask (2026-12-12): abseil's `StatusCode`,
+  0..16 and a reserved 20, passed every other test; over the Hub this flips
+  only enumerations (POCO's `Facility`, oneDNN's `Opcode`, `ConditionModifier`).
   (`test_c_generator_policies.jl`, devtests `test_wide_enums_live.jl`.)
 - **An enumerator's value is read through `_enumerator_value`** (2026-11-17,
   both generators). `Project.toml` allows two JSON majors and they read an
@@ -2998,7 +3034,10 @@ the test named when you touch the area.
     gets no facts. An instance `[types] templates` made is declared, by the
     DWARF, in `replibuild_templates.cpp` and no header, so its lines take
     `[types] template_headers` (`_record_headers`, 2026-12-12: nlohmann's
-    `basic_json` returns were byte copies nothing ended).
+    `basic_json` returns were byte copies nothing ended). The rule is
+    `Compiler._record_unit_headers`, which the forced unit's five plans ask
+    too (2026-12-13): every generated unit that names a record by its
+    headers asks it, never `_inline_ctor_headers_of` alone.
   - **The unit is written with the include block its rows were judged
     with** (`judged_with`), never the winners' headers alone: a row can
     compile only because another candidate's header declares what it
@@ -3007,7 +3046,11 @@ the test named when you touch the area.
     The rest is the forced unit's rules: one row per line, the include
     block checked alone, no strong definition but its own helpers, and a
     relink that fails falls back to the library without it (`refused!`).
-    The helpers are not API (`extract_symbols_from_binary`) and are shims
+    Before that, a row whose helpers reach a symbol nothing the library
+    loads with defines (`unreached`: `_unit_reach` over the probe's IR,
+    against `_library_provides`) is refused ALONE, naming the symbol; one
+    such type (yaml-cpp's `Node`, whose destructor is in a header no unit
+    included) used to cost every type the unit described. The helpers are not API (`extract_symbols_from_binary`) and are shims
     to `_pe_export_intent`.
   - **The shared `PREAMBLE` is part of every C++ library**: a change to it
     moves the unit's debug lines, so every library's bytes and every

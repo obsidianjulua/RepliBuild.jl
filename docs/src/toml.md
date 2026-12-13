@@ -362,7 +362,19 @@ implementation is compiled more than once, and the link fails.
 
 **C++ functions defined inside a class** need nothing. RepliBuild compiles them
 in itself, provided the class is fully described
-([Types declared only in headers](#Types-declared-only-in-headers)).
+([Types declared only in headers](#Types-declared-only-in-headers)). Nor do
+member functions defined `inline` outside the class in another header (a
+class declared in `node.h` whose members are in `impl.h` or `node-inl.h`),
+as long as one of the library's own files uses one of them: the build then
+knows that header and includes it after the class's own. If the build output
+says a member is "declared in `<header>` with no body there" and the body is
+in another header of the library, name that header, usually the library's
+umbrella header, in `[wrap] shim_headers`:
+
+```toml
+[wrap]
+shim_headers = ["yaml-cpp/yaml.h"]   # includes node/node.h and node/impl.h
+```
 
 **A header that defines functions**, not `inline`, and that none of the
 library's own files includes: an API written in a header, meant to be
@@ -529,6 +541,12 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   collections ([Call the wrapper](calling.md#Containers)). Any other template
   is compiled so its type exists in the wrapper, with no constructor.
   `std::vector<bool>` is one of those: it stores bits, not `bool`s.
+- A template of the library itself (`Imath::Vec3<double>`) is compiled with
+  all of its member functions, and they are in the wrapper like any class's,
+  with `visibility = "hidden"` too. One that nothing in the library uses is
+  declared by no header the build can find on its own: name its headers in
+  `template_headers`, and it gets its constructors and its `Managed` type as
+  well.
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
 
