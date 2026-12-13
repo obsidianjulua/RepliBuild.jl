@@ -11435,8 +11435,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     end
                     return resolved_target
                 else
-                    # If no target, return the typedef name itself
-                    return typedef_name == "" ? "unknown" : typedef_name
+                    # A typedef with no DW_AT_type names `void`, as a pointer
+                    # or qualifier DIE with none points at or qualifies it
+                    # (below): `typedef void nothing;`, an alias template of
+                    # `void`, `std::void_t<…>`, and the SFINAE return
+                    # `enable_if<cond, void>::type`. Answered with its own
+                    # name, a `void` function read as returning an unknown
+                    # record called `type` (77 of Boost.Multiprecision's).
+                    return "void"
                 end
             end
 
@@ -12208,6 +12214,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 type_ref = String(type_match.captures[1])  # Convert SubString to String
                 # Resolve the type reference (follows pointer/const/reference chains)
                 c_type = resolve_type(type_ref, type_refs)
+                # A qualified `void` return (`const nothing f()`, a typedef of
+                # `const void`) is a `void` return: the qualifier is dropped,
+                # and the entry is the one a function with no DW_AT_type gets.
+                occursin(r"^(?:(?:const|volatile)\s+)+void$", c_type) && (c_type = "void")
 
                 # Map to Julia type using comprehensive mapping
                 # Check if it's a struct/class type first
@@ -14129,7 +14139,7 @@ function _die_type_spelling(ref, type_refs::AbstractDict, depth::Int = 0)::Strin
     kind in ("struct", "class", "union", "enum") && return string(kind, " ", get(t, "name", ""))
     if kind == "typedef"
         tgt = get(t, "target", nothing)
-        return tgt === nothing ? string(get(t, "name", "")) : _die_type_spelling(tgt, type_refs, depth + 1)
+        return tgt === nothing ? "void" : _die_type_spelling(tgt, type_refs, depth + 1)   # a typedef of nothing is of `void`
     elseif kind == "array"
         return string("[", join(string.(get(t, "dimensions", ())), ","), "]",
                       _die_type_spelling(get(t, "element_type", nothing), type_refs, depth + 1))

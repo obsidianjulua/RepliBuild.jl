@@ -1094,8 +1094,12 @@ the test named when you touch the area.
   target-less pointer is `void*`, a target-less `const` is `const void` (clang's
   `const void *`), and the transparent qualifiers (`volatile`, `restrict`,
   `_Atomic`) give `void`. `resolve_type` never answers `unknown` for one; that
-  spelling once reached 1257 parameters in llama.cpp's metadata.
-  (`test_dwarf_attribution.jl`.)
+  spelling once reached 1257 parameters in llama.cpp's metadata. A target-less
+  typedef is `void` too (`enable_if<c, void>::type`, `std::void_t`, an alias
+  template), and a return that resolves to a qualified `void` is a plain
+  `void` return: answered with the typedef's name, 77 of Boost.Multiprecision's
+  `void` functions were refused as returning a record `type` (2026-12-12).
+  (`test_dwarf_attribution.jl`, devtests `test_void_typedef_live.jl`.)
 - **Every defined library record has a `struct_definitions` entry, members or
   not** (2026-11-14, `_memberless_record_entry`): `kind`, `byte_size`,
   `members = []` and its `base_classes`. A derived class adding only methods
