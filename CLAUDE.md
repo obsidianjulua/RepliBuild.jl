@@ -1737,6 +1737,26 @@ the test named when you touch the area.
     `_crossings_differ` still never compares two receivers (a base's
     destructor symbol under a derived class's entry).
     (`test_member_receivers.jl`, devtests `test_member_receivers_live.jl`.)
+  - **A reference to a class others derive from takes their objects at the
+    base's part** (2026-12-12, `_class_ref_name`, `JITManager.ClassRef`). A
+    `T&` or `const T&` (never `T&&`) to a class the module derives others
+    from (`_ancestor_offsets`, through `_base_struct_key`) is `::Any`, or
+    where a set disagrees `_strict_param_spelling` with `derived` (here the
+    classes at a STATIC offset, `_sig_ref_derived`; a receiver's stays
+    `_primary_bases`), in the prediction (`class_ref`) and the loop
+    (`_object_param_spelling`) alike. Both paths check with
+    `pointer_arg(ClassRef{T}, x)`: the thunk's body, and the plain call's
+    conversion (`<p>_c`), which `ccall` passes at `Ref{T}`. It moves the
+    address by `base_offset(T, X)`, which the wrapper writes for the bases
+    its text names (`_base_offset_chunk`); a virtual or ambiguous base is an
+    `ArgumentError` naming `<D>_as_<B>`, an unrelated object a `MethodError`
+    as the old `Ref{T}` signature gave, an untyped `Ptr{Cvoid}` passes (the
+    caller's word, as at `T*`). **Never an unadjusted address at a base not
+    at offset 0.** Not where a sibling takes a pointer to `T` or a derived
+    class there (`_class_ref_overlaps`): both unions would hold `Ref{T}`, an
+    ambiguity where the reference was the method before. `T*` positions are
+    unchanged (any `Ptr` as is). (`test_derived_refs.jl`, devtests
+    `test_derived_refs_live.jl`.)
 
   Reaches a package on a re-wrap. (`test_member_static.jl`,
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on

@@ -562,6 +562,10 @@ function _pointer_arg_hint(io, exc, argtypes, kwargs)
           "a `Ref` to plain data (`Ref(x)`, never the bare value), an object that owns one (a `Managed` ",
           "object, a factory struct), or an array of the pointee's type where C++ reads data; a `const char*` ",
           "also takes a string.")
+    if !isempty(argtypes) && argtypes[1] isa Type && argtypes[1] <: Type{<:ClassRef}
+        print(io, " A reference to a class C++ derives others from takes an object of that class or of a ",
+              "derived class: a typed `Ptr`, a `Ref` of its struct, or an object that owns or holds one.")
+    end
     return nothing
 end
 
@@ -834,6 +838,121 @@ function _pointer_arg(::Type{P}, x) where {P}
     applicable(Base.unsafe_convert, Ptr{Cvoid}, x) || _refuse_pointer_arg(P, x)
     return PointerArg(Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x)), x)
 end
+
+# ── A reference to a class other classes derive from ─────────────────────────
+#
+# C++ takes a `const Base&` (or a `Base&`) for an object of any class derived
+# from `Base`, at the address of its `Base` part. A wrapper spells such a
+# position `::Any` (or, where an overload set disagrees on it, the union of
+# what each class's objects are held as) and tells `pointer_arg` that it is
+# `ClassRef{Base}`: the object passes when its class is `Base` or derives from
+# it, and its address is moved to the `Base` part by the offset the wrapper
+# knows (`base_offset`). Nothing else passes.
+
+"""
+    ClassRef{T}
+
+What `pointer_arg` is told for a reference parameter (`T&`, `const T&`) to a
+class `T` that other classes of the wrapper derive from. It takes an object
+of `T` or of a class derived from it, held in any of the ways a caller holds
+one (a typed `Ptr`, a `Ref` of the struct, an object a call returned, a
+`Managed` object, a factory struct, a smart pointer by the object it points
+at), at the address of its `T` part ([`base_offset`](@ref)). An untyped
+`Ptr{Cvoid}` passes as it is: it is the caller's word that it points at a
+`T`, as at a `T*` parameter and at a method's object. Anything else is a
+`MethodError` of `pointer_arg`, and a `T` that is a virtual base of the
+object's class an `ArgumentError` naming the upcast helper.
+"""
+abstract type ClassRef{T} end
+
+"""
+    NotStatic(how, helper)
+
+What [`base_offset`](@ref) answers for a base whose place in the derived
+object no constant gives: `how` is `:virtual` (a virtual base: the offset is
+read from the object's vtable) or `:ambiguous` (the class has the base more
+than once, as C++ refuses to convert), and `helper` names the wrapper's
+`<Derived>_as_<Base>` function, or is `Symbol("")`.
+"""
+struct NotStatic
+    how::Symbol
+    helper::Symbol
+end
+
+"""
+    base_offset(B, D) -> Int | NotStatic | nothing
+
+Where the `B` part of an object of class `D` is, in bytes from the object's
+start: `0` for `D` itself and for a base it begins with, the static offset of
+a non-virtual base at another place, a [`NotStatic`](@ref) for a virtual or an
+ambiguous base, and `nothing` when `B` is not a base of `D`. A wrapper defines
+one method per pair of its types it needs (for every class a `ClassRef`
+position or an upcast helper names, each class derived from it); `B` and `D`
+are the wrapper's own structs.
+"""
+base_offset(::Type{B}, ::Type{D}) where {B, D} = B === D ? 0 : nothing
+
+"""
+    held_class(X) -> Type
+
+The class an object of the owning type `X` is: the pointee of its `handle`
+field where that is a typed pointer (`Managed<T>`'s `handle::Ptr{T}`), else
+`X` itself (a factory struct is bound to the class's own name).
+"""
+function held_class(::Type{X}) where {X}
+    (isconcretetype(X) && isstructtype(X) && hasfield(X, :handle)) || return X
+    H = fieldtype(X, :handle)
+    return (H <: Ptr && H !== Ptr{Cvoid} && isconcretetype(H)) ? eltype(H) : X
+end
+
+@noinline function _refuse_not_static(::Type{T}, ::Type{X}, off::NotStatic) where {T, X}
+    what = off.how === :virtual ?
+        "`$(nameof(T))` is a virtual base of `$(nameof(X))`: its place in the object is read from the object, not a constant." :
+        "`$(nameof(X))` has more than one `$(nameof(T))` base, and C++ does not choose between them."
+    use = off.helper === Symbol("") ? "Convert the pointer with the class's own upcast." :
+          "Pass `$(off.helper)(x)`, which finds the `$(nameof(T))` part."
+    throw(ArgumentError("a `$(nameof(X))` was passed where C++ takes a `$(nameof(T))`. " * what * " " * use))
+end
+
+# The address of the `T` part of an object of class `X` at `p`; a null
+# pointer stays null, as C++'s conversion leaves it.
+@inline function _as_base(::Type{T}, ::Type{X}, p::Ptr{Cvoid}, x) where {T, X}
+    off = base_offset(T, X)
+    off === nothing && _refuse_pointer_arg(ClassRef{T}, x)
+    off isa NotStatic && _refuse_not_static(T, X, off)
+    q = p == C_NULL ? p : p + (off::Int)
+    return Ptr{Cvoid}(AlignedRecords.checked(T, q))
+end
+
+pointer_arg(::Type{ClassRef{T}}, x) where {T} = _class_arg(T, x)
+
+function _class_arg(::Type{T}, x::Ptr{X}) where {T, X}
+    X === Cvoid && return PointerArg(Ptr{Cvoid}(AlignedRecords.checked(T, x)), nothing)
+    return PointerArg(_as_base(T, X, Ptr{Cvoid}(AlignedRecords.checked(X, x)), x), nothing)
+end
+
+# `Ref(x)`, `Ref(array, i)`, an `AlignedRef`: a struct of the class or of a
+# class derived from it, by the address of its bytes.
+function _class_arg(::Type{T}, x::Ref{X}) where {T, X}
+    (_plain_data(X) && applicable(Base.unsafe_convert, Ptr{Cvoid}, x)) || _refuse_pointer_arg(ClassRef{T}, x)
+    p = Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x))
+    return PointerArg(_as_base(T, X, Ptr{Cvoid}(AlignedRecords.checked(X, p)), x), x)
+end
+
+# An owning object (`Managed<X>`, a factory struct) of the class or of a
+# class derived from it, by the address it converts to.
+function _class_arg(::Type{T}, x) where {T}
+    C = held_class(typeof(x))
+    base_offset(T, C) === nothing && _refuse_pointer_arg(ClassRef{T}, x)
+    applicable(Base.unsafe_convert, Ptr{Cvoid}, x) || _refuse_pointer_arg(ClassRef{T}, x)
+    return PointerArg(_as_base(T, C, Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x)), x), x)
+end
+
+# A plain call's `Ref{T}` position given what `pointer_arg(ClassRef{T}, x)`
+# made: the address it holds, and `ccall` roots what holds the storage.
+Base.cconvert(::Type{Ref{T}}, a::PointerArg) where {T} = a
+Base.unsafe_convert(::Type{Ref{T}}, a::PointerArg) where {T} = Ptr{T}(a.ptr)
+Base.unsafe_convert(::Type{Ptr{T}}, a::PointerArg) where {T} = Ptr{T}(a.ptr)
 
 """
     _arg_marshal_plan(argtypes) -> (setup, ptr_exprs, preserve_syms)

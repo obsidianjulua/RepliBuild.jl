@@ -496,6 +496,19 @@ method is checked before the C++ function runs. Each accepts:
 | A byte buffer (`Vector{UInt8}`) | `char*`, `const char*`, and byte pointers |
 | A `@cfunction` pointer | A function pointer |
 
+A reference to a class that other classes of the library derive from
+(`const Shape&`, `Shape&`) takes an object of that class or of any class
+derived from it, in each of the forms above: a `Ptr{Circle}`, `Ref(circle)`,
+a `Circle` a function returned, a `Managed` or factory `Circle`, a smart
+pointer to a `Circle`. An untyped `Ptr{Cvoid}` passes there too, as your word
+that it points at a `Shape`. Where the base is not at the start of the derived
+object (the second base of a class with two), the address passed is the
+base's part of the object, so `count_of(item)` for
+`int count_of(const Counted&)` reads the item's `Counted`. A virtual base is
+the one exception: its place is read from the object, so pass
+`Derived_as_Base(x)` ([Inheritance](@ref)), and the error says so. An object of
+a class that is not derived from it is a `MethodError`.
+
 Anything else is a `MethodError`, before any C++ runs: a bare struct where the
 object goes, a Julia function where a function pointer goes, a
 `Vector{Float64}` for a `const int*`, a `Ref{String}` where a `std::string`
@@ -1335,8 +1348,11 @@ b = Derived_as_Base2(d)
 Base2_method(b)
 ```
 
-If the wrapper has such a function for a pair of classes, use it. If it has
-none, pass the pointer directly.
+If the wrapper has such a function for a pair of classes, use it for a
+method's object. If it has none, pass the pointer directly. A function that
+takes a reference to the base (`const Base2&`) takes the derived object
+itself and finds the base's part, except for a virtual base
+([What a pointer argument accepts](@ref)).
 
 ## Small objects returned by value
 
