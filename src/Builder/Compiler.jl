@@ -6428,6 +6428,70 @@ _foreign_strong_definitions(ir_path::AbstractString)::Vector{String} =
     filter!(!_is_forced_unit_own, _strong_definitions(ir_path))
 
 """
+    _inlined_constructor_rows(probe_ir, forced, first_id, tried; demangle = _demangle) -> Vector{Dict}
+
+The forced constructors whose definition did not come out of the unit
+although its guard accepted them: a constructor declared
+`__attribute__((always_inline))` (reactphysics3d's `RP3D_FORCE_INLINE`,
+Eigen's `EIGEN_ALWAYS_INLINE`) is inlined into the placement-new helper
+whatever `-fno-inline` says, so the unit has `ctor_impl<true, T, A...>::go`
+with the constructor's body in it and no `C1`/`C2` for the wrapper to call.
+So does a trivial one (concurrencpp's `vtable(const vtable&) = default`, a
+copy of bytes), which the old report also called "declined".
+
+For each such row of `forced` (none of its variants defined or declared in
+the unit's IR at `probe_ir`: a constructor the library defines out of line is
+declared there, and is the library's; `go` of the accepted branch defined for
+exactly its type and
+parameters), a default-argument row that makes the whole call
+(`replibuild_default::d<id>(T* self, A...)`, `omitted` 0, `inlined`): a plain
+function of the unit, so a symbol even with the constructor inlined into it,
+which takes the constructor's identity on the second extraction
+(`_apply_default_argument_identity!`). A row the guard declined (an abstract
+class, a constructor not callable with exactly those arguments) has the other
+branch's `go` and gets none. Rows already in `tried` are not asked again; the
+ones returned are added to it. Ids from `first_id`.
+"""
+function _inlined_constructor_rows(probe_ir::AbstractString, forced::AbstractVector, first_id::Integer,
+                                   tried::AbstractSet{String}; demangle = _demangle)
+    rows = Dict{String,Any}[]
+    (isempty(forced) || !isfile(probe_ir)) && return rows
+    (defined, declared) = _ir_defined_declared(probe_ir)
+    accepted = Set{String}()
+    for d in defined
+        startswith(d, "_ZN16replibuild_force9ctor_implILb1E") || continue
+        dm = demangle(d)
+        dm === nothing || push!(accepted, _without_abi_tags(String(dm)))
+    end
+    isempty(accepted) && return rows
+    id = Int(first_id)
+    for f in forced
+        sym = String(f["symbol"])
+        # Defined: emitted. Only declared: defined out of line by the library
+        # (one it keeps hidden, which the unit's link makes exportable).
+        # Neither: inlined into `go`.
+        v = _constructor_variants(sym)
+        (sym in tried || any(in(defined), v) || any(in(declared), v)) && continue
+        t = String(f["type"])
+        params = String[String(p) for p in f["parameters"]]
+        go = "replibuild_force::ctor_impl<" * join(vcat(["true", t], params), ", ") * ">::go(" *
+             join(vcat(["void*"], params), ", ") * ")"
+        go in accepted || continue
+        dm = demangle(sym)
+        sp = dm === nothing ? nothing : _method_spelling(dm)
+        (sp === nothing || !sp.structor) && continue
+        push!(tried, sym)
+        push!(rows, Dict{String,Any}(
+            "class" => f["class"], "symbol" => sym, "type" => t, "name" => sp.name, "ctor" => true,
+            "const" => false, "parameters" => params, "full" => params, "omitted" => 0,
+            "headers" => f["headers"], "defined" => false, "inlined" => true,
+            "demangled" => String(dm), "id" => id))
+        id += 1
+    end
+    return rows
+end
+
+"""
     generate_inline_definitions(config, cpp_files, plan, mplan) -> (cpp_files, plan, mplan)
 
 Write the forced unit for the constructor plan's and the member-function
@@ -6678,6 +6742,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # What was tried once no diagnostic named a row: 0 nothing yet, 1 the
     # headers and each constructor alone, 2 each member function alone.
     stage = 0
+    # The constructors already given a whole-call row (`_inlined_constructor_rows`).
+    inlined_tried = Set{String}()
     # Judged twice at most: once as planned, and once more without the headers
     # the first unit showed to be implementation files.
     for pass in 1:2
@@ -6685,7 +6751,18 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         (isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)) && break
         ptext = unit_text(probe = true)
         (ok, out) = _unit_probe(config, probe, ptext; ir = probe_ir)
-        ok && break
+        if ok
+            # A constructor the guard accepted and the unit still did not
+            # define was inlined into the helper (`always_inline`): its whole
+            # call becomes a function of the unit, judged next round like
+            # any default-argument row (`_inlined_constructor_rows`).
+            extra = _inlined_constructor_rows(probe_ir, forced,
+                                              maximum((Int(f["id"]) for f in dforced); init = -1) + 1, inlined_tried)
+            isempty(extra) && break
+            append!(dforced, extra)
+            text = unit_text()
+            continue
+        end
         bad = _unit_bad_lines(out, probe)
         rows = _unit_row_of_line(ptext)
         bad_ctor = Dict{Int,String}()
@@ -6890,20 +6967,30 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         n = length(dforced)
         kept = Dict{String,Any}[]
         for f in dforced
-            _row_selects_its_member(bodies, f) || continue
+            # A whole call of an `always_inline` constructor
+            # (`_inlined_constructor_rows`) has the constructor's own parameter
+            # types, and its body holds the constructor inlined, not a call.
+            inlined = get(f, "inlined", false) == true
+            (inlined || _row_selects_its_member(bodies, f)) || continue
             target = String(f["symbol"])
             names = get(f, "ctor", false) == true ? _constructor_variants(target) : [target]
             shim = get(shim_of, string(Int(f["id"])), nothing)
             shim === nothing && continue
             # A virtual-call row's member is reached through the object's
             # vtable: no symbol of it is needed, and a pure one has none.
-            (get(f, "virtual", false) == true || get(f, "defined", false) == true || any(unit_defines, names)) || continue
+            (inlined || get(f, "virtual", false) == true || get(f, "defined", false) == true ||
+             any(unit_defines, names)) || continue
             (reach === nothing || reach([shim]) === nothing) || continue
             f["shim"] = shim
             push!(kept, f)
         end
         dforced = kept
         length(dforced) < n && (text = unit_text())
+        # The constructor rows a whole call now stands for say so, for the
+        # wrap report: theirs is no row the guard declined.
+        let inl = Set{String}(String(f["symbol"]) for f in dforced if get(f, "inlined", false) == true)
+            isempty(inl) || foreach(f -> String(f["symbol"]) in inl && (f["inlined"] = true), forced)
+        end
     end
     if ok && !isempty(hforced)
         # Each kept heap row learns its function's symbol (`n<id>`) and is

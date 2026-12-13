@@ -1150,9 +1150,22 @@ the test named when you touch the area.
   them out of the dynamic table, the plan forces them, and the unit's link
   makes them exportable (llama.cpp binds 105 that way; a first version of
   the rule dropped them).
+  **An `always_inline` constructor gets a whole call of its own** (2026-12-12,
+  `_inlined_constructor_rows`): the attribute beats `-fno-inline`, the helper
+  inlines it and no `C1`/`C2` comes out (reactphysics3d's 17
+  `RP3D_FORCE_INLINE` math constructors), so where the unit's IR has the
+  guard's accepted `go` for a row and no variant of its constructor, the row
+  becomes a `replibuild_default::d<id>` row with nothing omitted (`inlined`),
+  bound under the constructor's name like any default-argument row (a
+  trivial constructor, which leaves nothing to call either, takes the same
+  row); one the unit only declares is the library's (defined out of line,
+  kept hidden) and gets none, and one that is emitted keeps its symbol and
+  its row. (An
+  `always_inline` member needs nothing: taking its address emits it.)
   Graph mode runs it for each library (the rule on graph libraries' units,
   below).
-  (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`.)
+  (`test_inline_constructors.jl`, devtests `test_inline_ctors_live.jl`,
+  `test_always_inline_ctors_live.jl`.)
 - **An inline member function the library declares and defines nowhere is
   defined by the same unit** (2026-11-15, `_inline_method_plan`,
   `generate_inline_definitions`). The parser writes every member function a

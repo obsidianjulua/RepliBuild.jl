@@ -321,6 +321,8 @@ const TESTS = TestFile[
     T("test_cpp_record_routing.jl", :dev, [:cpp], locks = ["cpp_routing_test"]),
     T("test_memberless_live.jl", :dev, [:dwarf, :cpp], locks = ["memberless_test"]),
     T("test_inline_ctors_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_ctor_test"]),
+    # Header constructors declared always_inline (reactphysics3d's RP3D_FORCE_INLINE).
+    T("test_always_inline_ctors_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["always_inline_test"]),
     T("test_simd_union_live.jl", :dev, [:dialect, :cpp], locks = ["simd_union_test"]),
     T("test_narrow_args_live.jl", :dev, [:dialect, :cpp], locks = ["narrow_arg_test"]),
     T("test_char_bitfield_live.jl", :dev, [:c, :cpp, :dialect],
