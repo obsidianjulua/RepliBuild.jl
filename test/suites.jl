@@ -126,6 +126,7 @@ const TESTS = TestFile[
     T("test_default_arg_overloads.jl", :unit, [:build, :cpp]),
     T("test_visible_records.jl", :unit, [:build, :cpp]),
     T("test_instantiate.jl", :unit, [:build, :cpp]),
+    T("test_template_members_hidden.jl", :unit, [:build, :cpp]),
     T("test_header_sources.jl", :unit, [:build, :c, :cpp]),
     T("test_std_strings.jl", :unit, [:dwarf, :cpp]),
     T("test_string_keep.jl", :unit, [:cpp]),
@@ -356,6 +357,8 @@ const TESTS = TestFile[
     T("test_default_arg_overloads_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["default_overload_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["visible_record_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["instantiate_test"]),
+    # A [types] templates entry's members under -fvisibility=hidden, and an instance only that unit names.
+    T("test_template_members_hidden_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["template_hidden_test"]),
     T("test_tn_names_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["tn_template_test"]),
     # A plain overload beside a function template, in the forced unit and in [types] instantiate.
     T("test_overload_template_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["overload_template_test"]),

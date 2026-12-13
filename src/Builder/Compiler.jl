@@ -2077,6 +2077,10 @@ function create_library(config::RepliBuildConfig, ir_files::Union{String,Vector{
     # `-fvisibility=hidden` like the forced ones, made exportable the same way
     # and asking for the same export terms on PE.
     union!(forced, _instantiated_symbols(config))
+    # ...and the members `[types] templates` instantiates explicitly that the
+    # compile hid (`record_template_instance_symbols!`): the templates unit's
+    # `weak_odr hidden` definitions, on the same terms.
+    union!(forced, _template_instance_symbols(config))
     # The thread-local accessor unit (step 4c) is in this link when its file
     # exists: `compile_project` removes it before the first.
     tls_unit = isfile(_tls_unit_path(config))
@@ -2812,6 +2816,102 @@ function generate_template_instantiations(config::RepliBuildConfig, cpp_files::V
     end
 
     return vcat(cpp_files, [dummy_file])
+end
+
+# What the templates unit's `template class T;` lines define is the members of
+# each listed specialization, and under `-fvisibility=hidden` every one of
+# them is hidden: in the library as a local symbol, out of the dynamic table,
+# and so out of the wrapper. A library class template's members were bound
+# only one by one, through `[types] instantiate` (Imath's `Vec3<double>::length2`
+# and the rest, 2026-12-12). The compiler says which definitions those are:
+# an explicit instantiation definition is `weak_odr`, while what the unit only
+# instantiates implicitly on the way (a function template a member calls, a
+# standard-library internal) is `linkonce_odr`. The ones it also made hidden
+# are written beside the unit and made exportable at link with the forced and
+# instantiated sets (`create_library`). RepliBuild's own helpers
+# (`replibuild_force::tag<T, N>`) stay as they are, and so does the standard
+# library: a container's members are `_stl_exportable_ir`'s. A build with
+# default visibility hides none, writes an empty set and links byte for byte
+# as before.
+
+"The sidecar naming the hidden definitions the templates unit's explicit instantiations make, read at link time (`_template_instance_symbols`)."
+_template_symbols_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_templates.json")
+
+"""
+    _hidden_explicit_instantiations(ir_path) -> Vector{String}
+
+The functions (and their aliases: a constructor's `C1` is one) that an IR
+file defines with `weak_odr` linkage and `hidden` visibility, less
+RepliBuild's own helpers (mangled under `replibuild_force`) and the standard
+library's (`_is_stdlib_internal`, and the `S[abiosd]` abbreviations). In the
+templates unit, `weak_odr` is what an explicit instantiation definition
+gives a member; anything it instantiates implicitly is `linkonce_odr` and is
+not read. Sorted.
+"""
+function _hidden_explicit_instantiations(ir_path::AbstractString)::Vector{String}
+    out = String[]
+    name = raw"((?:[\w\.\$]|\\[0-9a-fA-F]{2})+|\"[^\"]*\")"
+    fn = Regex("@" * name * raw"\(")
+    alias = Regex("^@" * name * raw" = (.*?)\balias\b")
+    has(head, w) = occursin(Regex("(?:^|\\s)" * w * "(?:\\s|\$)"), head)
+    std_abbrev = r"^_ZZ?N[KVRO]*S[abiosd]"
+    for line in eachline(ir_path)
+        (sym, head) = if startswith(line, "define ")
+            m = match(fn, line)
+            m === nothing && continue
+            (m.captures[1], SubString(line, 8, m.offset - 1))
+        elseif startswith(line, "@")
+            m = match(alias, line)
+            m === nothing && continue
+            (m.captures[1], m.captures[2])
+        else
+            continue
+        end
+        (has(head, "weak_odr") && has(head, "hidden")) || continue
+        s = String(strip(sym, '"'))
+        occursin(r"^_ZN[KVRO]*16replibuild_force", s) && continue
+        (_is_stdlib_internal(s, "") || occursin(std_abbrev, s)) && continue
+        push!(out, s)
+    end
+    return sort!(unique!(out))
+end
+
+"""
+    record_template_instance_symbols!(config, cpp_files) -> Vector{String}
+
+Read the templates unit's IR (compiled by `compile_to_ir` from `cpp_files`)
+for the hidden definitions its explicit instantiations make
+(`_hidden_explicit_instantiations`) and write them beside the unit for every
+link of this build. No templates unit, or no IR for it: the sidecar is
+removed and nothing is made exportable.
+"""
+function record_template_instance_symbols!(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
+    path = _template_symbols_path(config)
+    rm(path; force = true)
+    k = findfirst(_is_template_instantiation_tu, cpp_files)
+    k === nothing && return String[]
+    ir = _ir_output_path(get_build_path(config), cpp_files[k])
+    isfile(ir) || return String[]
+    symbols = _hidden_explicit_instantiations(ir)
+    mkpath(dirname(path))
+    open(path, "w") do io
+        JSON.print(io, symbols)
+    end
+    isempty(symbols) ||
+        println("  templates: $(length(symbols)) hidden member(s) of [types] templates instances made exportable")
+    return symbols
+end
+
+"The symbols the current build's templates unit defines by explicit instantiation and hid, or none."
+function _template_instance_symbols(config::RepliBuildConfig)::Set{String}
+    path = _template_symbols_path(config)
+    isfile(path) || return Set{String}()
+    names = try
+        _read_json(path)
+    catch
+        return Set{String}()
+    end
+    return names isa AbstractVector ? Set{String}(String(n) for n in names) : Set{String}()
 end
 
 # =============================================================================
@@ -8355,6 +8455,10 @@ function compile_project(config::RepliBuildConfig)
 
     # Step 1: Compile C++ → IR
     ir_files = compile_to_ir(config, cpp_files)
+
+    # The members the templates unit instantiates explicitly and the compile
+    # hid, for every link of this build (`create_library`).
+    record_template_instance_symbols!(config, cpp_files)
 
     # Step 2: Link & optimize IR
     output_name = config.project.name

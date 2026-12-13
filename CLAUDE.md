@@ -1467,7 +1467,13 @@ the test named when you touch the area.
   under libstdc++); a reader of the unit's names allows for them
   (2026-12-11: read without, every such entry was refused as a virtual
   member). A new link site unions
-  them the same way. Everything wrong with an entry is a BUILD ERROR naming
+  them the same way, and the templates unit's too (2026-12-13,
+  `record_template_instance_symbols!`): its `weak_odr hidden` definitions,
+  read off its IR (an explicit instantiation; what it instantiates on the
+  way is `linkonce_odr` and stays local), less `replibuild_force::` and the
+  standard library's, which are `_stl_exportable_ir`'s; under hidden
+  visibility no listed specialization's member reached the dynamic table.
+  Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
   C, Rust and graph projects refuse the key at load (`_check_instantiate`).
   An entry's symbols are API in ANY namespace (2026-12-12): every

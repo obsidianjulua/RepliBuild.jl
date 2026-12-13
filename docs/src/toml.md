@@ -529,6 +529,9 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   collections ([Call the wrapper](calling.md#Containers)). Any other template
   is compiled so its type exists in the wrapper, with no constructor.
   `std::vector<bool>` is one of those: it stores bits, not `bool`s.
+- A template of the library itself (`Imath::Vec3<double>`) is compiled with
+  all of its member functions, and they are in the wrapper like any class's,
+  with `visibility = "hidden"` too.
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
 
