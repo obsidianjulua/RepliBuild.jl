@@ -502,6 +502,26 @@ end
     @test occursin("base `allocator<char>` has no definition", L3["unread"])
     @test occursin("leave room", L3["unread"])
     @test isempty(L3["leaves"])
+    # A string with an allocator of its own deriving from a declared-only
+    # `std::allocator<char>` (`Arena<char> : std::allocator<char>`, in an
+    # optimized unit without constructor homing, 2026-12-12): `Arena<char>` is
+    # defined, one byte, no member, and its base has no definition. Walked
+    # into, it refused the whole string; `_Alloc_hider`'s member covers it, so
+    # nothing under its bases is walked, and the layout reads.
+    arena = deepcopy(defs)
+    arena["_Alloc_hider"]["base_classes"][1]["type"] = "Arena<char>"
+    arena["Arena<char>"] = Dict{String,Any}("kind" => "struct", "byte_size" => "0x1", "members" => Any[],
+                                            "base_classes" => Any[Dict{String,Any}("type" => "allocator<char>",
+                                                                                   "offset" => 0, "virtual" => false)])
+    L5 = _SC._string_layout(key, arena, Dict{String,Any}(), nothing)
+    @test !haskey(L5, "unread")
+    @test [(l["path"], l["offset"]) for l in L5["leaves"]] == [(l["path"], l["offset"]) for l in L["leaves"]]
+    @test _SS.string_reader(L5) isa _SS.Reader
+    # ...where the members do not cover the record, the same base still refuses.
+    arena_roomy = deepcopy(arena)
+    arena_roomy["_Alloc_hider"]["byte_size"] = "0x10"
+    @test occursin("base `allocator<char>` has no definition",
+                   _SC._string_layout(key, arena_roomy, Dict{String,Any}(), nothing)["unread"])
     # The coverage test itself: tiled, a gap, overlapping union members, no size.
     @test _SC._members_cover_record(defs["_Alloc_hider"])
     @test _SC._members_cover_record(defs["_anon_u"])
@@ -774,6 +794,115 @@ end
     @test err isa ErrorException
     @test occursin("f_stale: `$lib` has no `replibuild_own_string_0`", sprint(showerror, err)) &&
           occursin("run RepliBuild.build and RepliBuild.wrap again", sprint(showerror, err))
+end
+
+@testset "a string the library only declares is described by the toolchain (2026-12-12)" begin
+    # Under `-Xclang -fno-use-ctor-homing` a library's DWARF only declares
+    # `std::__cxx11::basic_string<char>`: libstdc++ declares the instantiation
+    # `extern`, and clang then describes the class where it is instantiated,
+    # in libstdc++. No `string_layout`, so no return was a String, no
+    # parameter took one and no member was text. The parser marks such a
+    # string (`declaration_only`, with how to spell it), and
+    # `_describe_declared_strings!` reads it from a unit of the toolchain
+    # (`_string_probe`). Dumps vendored by test/tools/gen_declared_string_fixture.jl:
+    # the library under the flag, the probe unit, and the same library under
+    # constructor homing, which is the answer.
+    fx(name) = read(joinpath(@__DIR__, "fixtures", "declared_string.$name.readelf.txt"), String)
+    key = "basic_string<char, std::char_traits<char>, std::allocator<char> >"
+    spelling = "std::__cxx11::" * key
+    (_, homing_sd, _, _, homing_abi) = _SC.parse_dwarf_dump(fx("homing"))
+    probe_abi = _SC.parse_dwarf_dump(fx("probe"))[5]
+    want = homing_abi[key]
+    @test _SS.string_reader(want["string_layout"]) isa _SS.Reader       # the answer is one
+    library() = _SC.parse_dwarf_dump(fx("library"))
+    member(sd) = only(m for m in sd["Named"]["members"] if m["name"] == "name")
+
+    @testset "the library's DWARF only declares it, and the parser says so" begin
+        (_, sd, _, _, ra) = library()
+        e = ra[key]
+        @test e["declaration_only"] == true && e["spelling"] == spelling
+        @test occursin("no definition", e["string_layout"]["unread"])
+        @test isempty(e["string_layout"]["leaves"])
+        @test member(sd)["size"] == 0                       # nothing measures it
+        # Under homing the library defines it: nothing to ask.
+        @test !haskey(want, "declaration_only")
+        @test member(homing_sd)["size"] == 32
+    end
+
+    @testset "described by the toolchain, as under homing" begin
+        (_, sd, _, _, ra) = library()
+        asked = Ref{Any}(nothing)
+        got = _SC._describe_declared_strings!(:config, ra, sd;
+                                             probe = (c, s) -> (asked[] = (c, s); (probe_abi, "")))
+        @test asked[] == (:config, [spelling])
+        @test got == [key]
+        e = ra[key]
+        @test !haskey(e, "declaration_only") && !haskey(e, "spelling")
+        @test e["string_layout"] == want["string_layout"]   # leaves, char type, constructor, destructor
+        for f in ("byte_size", "pass", "scope", "empty")
+            @test (f, get(e, f, nothing)) == (f, get(want, f, nothing))
+        end
+        @test _SS.string_reader(e["string_layout"]) isa _SS.Reader
+        @test e["string_layout"]["char_type"] == "char"
+        @test occursin(r"C4EPKcmRKS3_$", e["string_layout"]["constructor"])
+        @test endswith(e["string_layout"]["destructor"], "D4Ev")
+        # The member the DWARF could not size has the string's size, as under homing.
+        @test member(sd)["size"] == member(homing_sd)["size"] == 32
+    end
+
+    @testset "no answer: the entry goes, and the build says so" begin
+        (_, sd, _, _, ra) = library()
+        said = mktemp() do path, io
+            redirect_stdout(io) do
+                _SC._describe_declared_strings!(:config, ra, sd;
+                                                probe = (c, s) -> (nothing, "the probe unit did not build: boom"))
+            end
+            flush(io)
+            read(path, String)
+        end
+        @test !haskey(ra, key)                              # what a declaration gave before
+        @test member(sd)["size"] == 0
+        @test count(==('\n'), said) == 1
+        @test occursin(key, said) && occursin("the probe unit did not build: boom", said) &&
+              occursin("not text", said)
+        # An answer that does not lay the string out is no answer either.
+        (_, sd2, _, _, ra2) = library()
+        hollow = Dict{String,Any}(key => Dict{String,Any}("byte_size" => "0x20",
+                                                          "string_layout" => Dict{String,Any}("leaves" => Any[])))
+        @test redirect_stdout(devnull) do
+            _SC._describe_declared_strings!(:config, ra2, sd2; probe = (c, s) -> (hollow, ""))
+        end == String[]
+        @test !haskey(ra2, key)
+    end
+
+    @testset "nothing declared only: the toolchain is not asked" begin
+        ra = deepcopy(homing_abi)
+        @test _SC._describe_declared_strings!(:config, ra, deepcopy(homing_sd);
+                                             probe = (c, s) -> error("asked")) == String[]
+        @test ra == homing_abi
+    end
+
+    @testset "which C types name a string" begin
+        n = _SC._string_record_named
+        @test n("const $key&") == key
+        @test n(key) == key
+        @test n("std::__cxx11::$key") == key
+        @test n("$key[2]") == key
+        @test n("$key&&") == key
+        @test n("$key*") === nothing                        # an address, never text
+        @test n("vector<$key, std::allocator<$key > >") === nothing
+        @test n("basic_string_view<char, std::char_traits<char> >") === nothing
+    end
+
+    @testset "only a std:: record is the toolchain's" begin
+        sc(dump) = _SC._declared_record_scope(key, _SC._die_order(dump), dump)
+        decl = Dict{String,Any}("kind" => "class", "name" => key, "scope_parent" => "0x2d")
+        ns(name, parent) = Dict{String,Any}("kind" => "namespace", "name" => name, "scope_parent" => parent)
+        @test sc(Dict{String,Any}("0x2f" => decl, "0x2d" => ns("__cxx11", "0x2b"), "0x2b" => ns("std", nothing))) ==
+              "std::__cxx11"
+        @test sc(Dict{String,Any}("0x2f" => decl, "0x2d" => ns("mylib", nothing))) === false
+        @test sc(Dict{String,Any}("0x2f" => Dict{String,Any}("kind" => "class", "name" => key))) === nothing
+    end
 end
 
 end

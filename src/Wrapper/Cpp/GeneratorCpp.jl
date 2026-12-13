@@ -716,10 +716,19 @@ what callers pass today through `::Any`.
 `derived(T)` names the emitted classes that begin with `T` (a chain of
 non-virtual bases at offset 0, `_primary_bases`), whose objects are a `T`
 at the same address; each adds its own `Ptr`, `Ref`, `AbstractVector` and
-owning types. Only a member's receiver is spelled with it
+owning types. A member's receiver is spelled with it
 (`_receiver_collision_groups`): the object of a derived class reaches its
-base's member there as it reaches it at `::Any`. A parameter is spelled
-without it, as it always was.
+base's member there as it reaches it at `::Any`. A pointer parameter is
+spelled without it, as it always was.
+
+A reference to a class other classes derive from (`Ref{T}`, or the union a
+held class's reference is spelled with, `_by_address_ctype`) is spelled with
+`derived(T)` too, there the classes deriving from `T` at a static offset
+(`_ancestor_offsets`): what the position took, `T`'s owning types, and per
+derived class its `Ref` (a typed pointer is one) and its owning types, each
+held object with its `Ref` as well. `JITManager.pointer_arg(ClassRef{T}, x)`
+moves the address to the `T` part (`_class_ref_name`). With no `derived(T)`
+a reference is spelled as it always was.
 
 The overload prediction (`_integer_width_overloads`) and the function loop
 both spell a strict position through this, so they agree by construction.
@@ -743,9 +752,204 @@ function _strict_param_spelling(t::AbstractString; bound = _ -> true, owners = _
         end
         return "Union{" * join(unique(parts), ", ") * "}"
     end
+    r = _class_ref_parts(t)
+    if r !== nothing
+        (inner, took) = r
+        ds = String[d for d in derived(inner) if bound(d)]
+        if !isempty(ds)
+            parts = copy(took)
+            _held_forms!(parts, owners(inner))
+            for d in ds
+                push!(parts, "Ref{$d}")
+                _held_forms!(parts, owners(d))
+            end
+            return "Union{" * join(unique(parts), ", ") * "}"
+        end
+    end
     is_enum(t) && return t
     bound(t) || return "Any"
     return t
+end
+
+# Owning types as a position spells them, each held object (`Owned{X}`) with
+# the `Ref` of it a returned object used to be passed as.
+function _held_forms!(parts::Vector{String}, owned)
+    for o in owned
+        push!(parts, o)
+        startswith(o, _OWNED * "{") && push!(parts, "Base.RefValue{$o}")
+    end
+    return parts
+end
+
+"""
+    _class_ref_parts(t) -> nothing | (class, parts)
+
+For a reference position's spelling `t`, `Ref{T}` or the `Union` whose first
+member is `Ref{T}` (`_by_address_ctype`), the class `T` and the members of
+`t`. `nothing` for anything else.
+"""
+function _class_ref_parts(t::AbstractString)
+    s = String(t)
+    m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", s)
+    m === nothing || return (String(m.captures[1]), [s])
+    (startswith(s, "Union{Ref{") && endswith(s, "}")) || return nothing
+    parts = String[strip(p) for p in _split_toplevel_commas(s[ncodeunits("Union{")+1:prevind(s, lastindex(s))])]
+    m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", first(parts))
+    m === nothing && return nothing
+    return (String(m.captures[1]), parts)
+end
+
+"""
+    _class_ref_name(c_type, ct) -> nothing | String
+
+The class a parameter of C spelling `c_type` and ccall type `ct` refers to
+when it is a reference to a class: `T&` or `const T&` (never `T&&`, which a
+caller gives up) whose ccall type is `Ref{T}`. The function loop and the
+overload prediction ask the generator's `_class_ref_at`, which adds that
+other classes derive from `T` (`_ancestor_offsets`) and that no sibling
+overload takes a pointer to one of them at the position
+(`_class_ref_overlaps`).
+"""
+function _class_ref_name(c_type::AbstractString, ct::AbstractString)
+    m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ct))
+    m === nothing && return nothing
+    t = replace(String(strip(String(c_type))), r"\s+" => " ")
+    (endswith(t, "&") && !endswith(t, "&&")) || return nothing
+    return String(m.captures[1])
+end
+
+"""
+    _ancestor_offsets(key, bases_of) -> Dict{String,Any}
+
+Every base class of the class `key`, at any depth, with where its part is in
+an object of `key`: an `Int`, the sum of the static offsets on the way (0 for
+a base it begins with), `:virtual` where the way passes a virtual base (the
+offset is the object's own, read from its vtable), or `:ambiguous` where two
+ways give two places (C++ refuses that conversion). `bases_of(k)` lists `k`'s
+direct bases as `(key, is_virtual, offset)`.
+"""
+function _ancestor_offsets(key::AbstractString, bases_of)::Dict{String,Any}
+    out = Dict{String,Any}()
+    note!(b, v) = begin
+        old = get(out, b, nothing)
+        if old === nothing
+            out[b] = v
+        elseif old != v
+            # Reached twice: one virtual base is one part, two places are two.
+            out[b] = (old === :virtual && v === :virtual) ? :virtual : :ambiguous
+        end
+    end
+    walk(k, at, depth) = begin
+        depth > 64 && return
+        for (b, virt, off) in bases_of(k)
+            v = (virt || at === :virtual) ? :virtual : at + off
+            note!(b, v)
+            walk(b, v, depth + 1)
+        end
+    end
+    walk(String(key), 0, 0)
+    return out
+end
+
+"""
+    _class_ref_overlaps(functions, ccall_param_type, class_of, related) -> Dict{String,Set{Int}}
+
+For each mangled symbol, the positions in `func["parameters"]` where it takes
+a reference to a class (`class_of(c_type, ct)`) and another function of the
+same Julia name and as many parameters takes there a POINTER to that class
+or to a class derived from it (`related(T)`). Such a reference keeps the
+spelling it had (`Ref{T}`): spelled as a reference that takes derived
+objects, its union and the pointer's would both hold `Ref{T}` and neither
+would be more specific, so a call with either would be ambiguous where it
+went to the reference before. Grouped as `_text_overload_positions` groups.
+"""
+function _class_ref_overlaps(functions, ccall_param_type, class_of, related)
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Any}}}}()
+    for func in functions
+        get(func, "is_vararg", false) == true && continue
+        raw = get(func, "parameters", Any[])
+        func_name = String(get(func, "name", ""))
+        mangled = String(get(func, "mangled", func_name))
+        class_name = String(get(func, "class", ""))
+        jname = get(func, "is_method", false) == true && !isempty(class_name) ? "$(class_name)_$(func_name)" : func_name
+        jname = _julia_function_name(jname, mangled)
+        skip = (!isempty(raw) && get(raw[1], "name", "") == "this") ? 1 : 0
+        what = Any[]
+        for p in raw[skip+1:end]
+            c = String(get(p, "c_type", ""))
+            ct = ccall_param_type(String(get(p, "julia_type", "Any")), c)
+            n = class_of(c, ct)
+            mp = match(r"^Ptr\{([A-Za-z_][A-Za-z0-9_]*)\}$", ct)
+            push!(what, n !== nothing ? (:ref, n) : mp !== nothing ? (:ptr, String(mp.captures[1])) : nothing)
+        end
+        push!(get!(() -> Tuple{String,Int,Vector{Any}}[], groups, (jname, length(what))), (mangled, skip, what))
+    end
+    out = Dict{String,Set{Int}}()
+    for key in sort!(collect(keys(groups)))
+        members = groups[key]
+        length(unique(first.(members))) >= 2 || continue
+        for j in 1:key[2], (mangled, skip, what) in members
+            w = what[j]
+            (w isa Tuple && w[1] === :ref) || continue
+            rel = related(w[2])
+            any(m -> m[1] != mangled && m[3][j] isa Tuple && m[3][j][1] === :ptr && m[3][j][2] in rel, members) &&
+                push!(get!(() -> Set{Int}(), out, mangled), j + skip)
+        end
+    end
+    return out
+end
+
+"""
+    _object_param_spelling(sig_c_type, strict, is_receiver, class_ref; bound, owners, is_enum, derived, ref_derived) -> String
+
+A pointer, reference or receiver position's type in a signature the function
+loop writes. Relaxed (no overload set disagrees on it): `_relaxed_param_kind`,
+and `Any` for a reference to a class others derive from (`class_ref`, the
+class), which `JITManager.pointer_arg(ClassRef{T}, x)` checks. Strict:
+`_strict_param_spelling`, with the classes that begin with the receiver's
+class for a receiver (`derived`) and the classes deriving from the class at a
+static offset for such a reference (`ref_derived`). The overload prediction
+spells the reference through `_strict_param_spelling` with the same
+`ref_derived`.
+"""
+function _object_param_spelling(sig_c_type::AbstractString, strict::Bool, is_receiver::Bool, class_ref;
+                                bound, owners, is_enum, derived, ref_derived)::String
+    strict || return class_ref !== nothing ? "Any" : _relaxed_param_kind(sig_c_type, bound)
+    return _strict_param_spelling(sig_c_type; bound, owners, is_enum,
+                                  derived = is_receiver ? derived : class_ref !== nothing ? ref_derived : (_ -> String[]))
+end
+
+"""
+    _base_offset_chunk(text, index) -> String
+
+One `RepliBuild.JITManager.base_offset(::Type{B}, ::Type{D}) = …` line per
+class `D` deriving from a class `B` the FINAL text names at a reference
+position (`JITManager.ClassRef{B}`) or in an upcast helper
+(`JITManager.object_address(B, …)`): `index(B)` lists `(D, where)` with
+`where` an offset, `(:virtual, helper)` or `(:ambiguous, helper)`. In sorted
+order, after the types it names. Derived from the text, so a chunk the dedup
+dropped names nothing here.
+"""
+function _base_offset_chunk(text::AbstractString, index)
+    named = Set{String}()
+    for m in eachmatch(r"JITManager\.ClassRef\{([A-Za-z_][A-Za-z0-9_]*)\}", text)
+        push!(named, String(m.captures[1]))
+    end
+    for m in eachmatch(r"JITManager\.object_address\(([A-Za-z_][A-Za-z0-9_]*),", text)
+        push!(named, String(m.captures[1]))
+    end
+    io = IOBuffer()
+    for b in sort!(collect(named))
+        for (d, at) in index(b)
+            print(io, "RepliBuild.JITManager.base_offset(::Type{$b}, ::Type{$d}) = ")
+            println(io, at isa Integer ? string(at) :
+                        "RepliBuild.JITManager.NotStatic(:$(at[1]), $(repr(Symbol(at[2]))))")
+        end
+    end
+    body = String(take!(io))
+    isempty(body) && return ""
+    return "# Where each class's part is in an object of a class derived from it: a reference to the class\n" *
+           "# takes such an object at that part (`RepliBuild.JITManager.ClassRef`).\n" * body * "\n"
 end
 
 """
@@ -1153,6 +1357,11 @@ and it is spelled with `derived` (the emitted classes that begin with the
 receiver's class), so a derived object still reaches its base's member. The
 members whose receivers that cannot tell apart are written into `refused`
 (symbol => every member of the set), when a `Dict` is passed.
+
+A reference to a class others derive from (`class_ref(symbol, position,
+c_type, ccall type, spelling)`, which answers its strict spelling or
+`nothing`) is `Any` in the relaxed key, as in the loop
+(`_object_param_spelling`), and that spelling where the set disagrees on it.
 """
 function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   concrete = _concrete_ctype, bound = _ -> true,
@@ -1164,7 +1373,8 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
                                   array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing,
                                   receiver_facing = Dict{String,Set{Int}}(),
-                                  derived = _ -> String[], refused = nothing)
+                                  derived = _ -> String[], refused = nothing,
+                                  class_ref = (_, _, _, _, _) -> nothing)
     # name and relaxed signature => (symbol, each parameter's type, what a receiver points at)
     groups = Dict{String,Vector{Tuple{String,Vector{String},String}}}()
     # symbol => (its class, where its receiver is in `func["parameters"]`:
@@ -1199,6 +1409,17 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         # loop, so a `const char*` sibling is another kind and its own method.
         kinds = [string_param(String(get(raw[i], "c_type", ""))) ? _STD_STRING_PARAM :
                  _relaxed_param_kind(ctypes[i], bound) for i in eachindex(ctypes)]
+        # A reference to a class others derive from (`_class_ref_name`) is
+        # `::Any` here as in the loop, and where the set disagrees on it, the
+        # spelling the loop gives it there (`_strict_param_spelling` with the
+        # derived classes). The kinds below take precedence, as in the loop.
+        for i in eachindex(ctypes)
+            c = String(get(raw[i], "c_type", ""))
+            string_param(c) && continue
+            cr = class_ref(mangled, i, c, ccall_param_type(String(get(raw[i], "julia_type", "Any")), c), ctypes[i])
+            cr === nothing && continue
+            (ctypes[i], kinds[i]) = (cr, "Any")
+        end
         # A view of characters a Julia string is taken for (`_view_param_plan`)
         # is what it was or a string, here as in the loop (`_view_param_spelling`).
         for i in eachindex(ctypes)
@@ -4494,6 +4715,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     text_member_structs = Dict{String,Vector{String}}()
     union_accessor_defs = ""  # Deferred union accessors (emitted after all struct defs)
     blob_setters_emitted = false  # gates the one module-level `setproperties`
+    # Per byte blob, each member's C name => the name its accessors answer
+    # (`_blob_member_name`): the layout table keys the member by it
+    # (`_layout_chunk`'s `member_keys`).
+    blob_member_keys = Dict{String,Dict{String,String}}()
     field_setters_emitted = false  # gates the helper the field-struct setters call
     # Seeded inside the struct-emission block. Must exist even when DWARF
     # reports zero types (hello_world): function signatures still gate
@@ -5073,12 +5298,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             "r = Ref(u.data)\n    GC.@preserve r unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(r)), v)\n    return $julia_struct_name(r[])" :
                             "unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(u)), v)"
                         union_accessor_defs *= """
-                        \"\"\"Get union member `$m_name` as `$m_julia_type` from `$julia_struct_name`.\"\"\"
+                        \"\"\"Get union member `$(_doc_member_name(m_name))` as `$m_julia_type` from `$julia_struct_name`.\"\"\"
                         function get_$(safe_m_name)(u::$julia_struct_name)::$m_julia_type
                             $_get_body
                         end
 
-                        \"\"\"Set union member `$m_name` as `$m_julia_type` in `$julia_struct_name`.\"\"\"
+                        \"\"\"Set union member `$(_doc_member_name(m_name))` as `$m_julia_type` in `$julia_struct_name`.\"\"\"
                         function set_$(safe_m_name)!(u::$julia_struct_name, v::$m_julia_type)
                             $_set_body
                         end
@@ -5184,13 +5409,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     # Single byte access
                                     getter_raw = "(s._data[$(byte_pos + 1)] >> $bit_within_byte) & $(mask)"
                                     push!(struct_chunks, """
-                                    \"\"\"Get bitfield `$member_name` ($bit_size bits) from `$julia_struct_name`.\"\"\"
+                                    \"\"\"Get bitfield `$(_doc_member_name(member_name))` ($bit_size bits) from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$(something(signed_t, "UInt32"))
                                         return $(signed_t === nothing ? "UInt32($getter_raw)" :
                                                  _bitfield_sign_extend(getter_raw, bit_size, signed_t))
                                     end
 
-                                    \"\"\"Set bitfield `$member_name` ($bit_size bits) in `$julia_struct_name`.\"\"\"
+                                    \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name`.\"\"\"
                                     function set_$(safe_member)!(s::$julia_struct_name, v::Integer)
                                     $(signed_store)    data = collect(s._data)
                                         cleared = data[$(byte_pos + 1)] & ~UInt8($(mask) << $bit_within_byte)
@@ -5216,14 +5441,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     scatter = join(["    data[$(byte_pos + 1 + k)] = (raw >> $(8k)) % UInt8"
                                                     for k in 0:nbytes-1], "\n")
                                     push!(struct_chunks, """
-                                    \"\"\"Get bitfield `$member_name` ($bit_size bits) from `$julia_struct_name`.\"\"\"
+                                    \"\"\"Get bitfield `$(_doc_member_name(member_name))` ($bit_size bits) from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$(something(signed_t, ret_t))
                                         raw = $(gather("s._data"))
                                         return $(signed_t === nothing ? "$ret_t((raw >> $bit_within_byte) & $mask_lit)" :
                                                  _bitfield_sign_extend("(raw >> $bit_within_byte) & $mask_lit", bit_size, signed_t))
                                     end
 
-                                    \"\"\"Set bitfield `$member_name` ($bit_size bits) in `$julia_struct_name`.\"\"\"
+                                    \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name`.\"\"\"
                                     function set_$(safe_member)!(s::$julia_struct_name, v::Integer)
                                     $(signed_store)    data = collect(s._data)
                                         raw = $(gather("data"))
@@ -5246,7 +5471,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     nb = jl_byte_records[julia_type]
                                     if byte_off + nb <= byte_size
                                         push!(struct_chunks, """
-                                        \"\"\"Get non-bitfield member `$member_name` from `$julia_struct_name`.\"\"\"
+                                        \"\"\"Get non-bitfield member `$(_doc_member_name(member_name))` from `$julia_struct_name`.\"\"\"
                                         function get_$(safe_member)(s::$julia_struct_name)::$julia_type
                                             return $julia_type(ntuple(i -> s._data[$byte_off + i], $nb))
                                         end
@@ -5266,7 +5491,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     # seen, and none has to be for this to be
                                     # wrong).
                                     push!(struct_chunks, """
-                                    \"\"\"Get non-bitfield member `$member_name` from `$julia_struct_name`.\"\"\"
+                                    \"\"\"Get non-bitfield member `$(_doc_member_name(member_name))` from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$julia_type
                                         buf = Ref(getfield(s, :_data))
                                         return GC.@preserve buf unsafe_load(Ptr{$julia_type}(pointer_from_objref(buf) + $byte_off))
@@ -5580,8 +5805,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     parse(Int, string(m_offset_str)))
                             end
                         end
+                        # The name each member's branches answer: its C spelling,
+                        # or the field namer's where that is not a symbol
+                        # (`_vptr$Base` is `_vptr_Base`: `_blob_member_name`).
+                        _blob_names = _blob_member_names(members, make_cpp_identifier)
                         for (mi, m) in enumerate(members)
-                            m_name = get(m, "name", nothing)
+                            m_name = _blob_names[mi]
                             isnothing(m_name) && continue
                             m_offset = _member_offsets[mi]
                             m_offset < 0 && continue
@@ -5717,7 +5946,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 end
                             end
                         end
-                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches)
+                        _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches;
+                                                names = _blob_names)
+                        blob_member_keys[julia_struct_name] = Dict{String,String}(
+                            String(m["name"]) => n for (m, n) in zip(members, _blob_names) if n !== nothing)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
@@ -6107,25 +6339,42 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             any(t -> (t[2] == :static && t[3] != 0) || t[2] == :virtual, acc) || continue
 
             d_name = replace(_sanitize_cpp_type_name(s_name), r"[^a-zA-Z0-9_]" => "_")
+            # The address of the object `obj` holds: every way a caller holds
+            # one when the class has a Julia type (`JITManager.object_address`:
+            # a `Ptr`, a `Ref`, an object a call returned, a smart pointer by
+            # what it points at, a `Managed` object, a factory struct), else a
+            # `Ptr` or a `.handle`, as the helper always took it.
+            d_typed = _sanitize_cpp_type_name(s_name) in defined_struct_names
+            address = d_typed ? "RepliBuild.JITManager.object_address($(_sanitize_cpp_type_name(s_name)), obj)" :
+                                "(obj isa Ptr ? Ptr{Cvoid}(obj) : Ptr{Cvoid}(obj.handle))"
+            accepts = d_typed ?
+                "Accepts a `Ptr`, a `Ref` of the struct, an object a call returned, a\n" *
+                "smart pointer (by the object it points at), a `Managed` object or a\n" *
+                "factory struct. The pointer is into `obj`: keep `obj` alive while you use\n" *
+                "it (`GC.@preserve obj`)." :
+                "Accepts a raw `Ptr` or any wrapper with a `.handle` field."
             for (base_type, kind, static_off, vboff) in acc
                 b_name = replace(_sanitize_cpp_type_name(base_type), r"[^a-zA-Z0-9_]" => "_")
                 fn = "$(d_name)_as_$(b_name)"
                 fn in upcast_seen && continue
                 push!(upcast_seen, fn)
                 push!(upcast_pairs, (fn, String(s_name), String(base_type)))
+                # The base's typed pointer where the module has a type for it.
+                b_jn = _sanitize_cpp_type_name(base_type)
+                ret = b_jn in defined_struct_names ? "Ptr{$(b_jn)}" : "Ptr{Cvoid}"
 
                 if kind == :static
                     push!(upcast_chunks, """
                     \"\"\"
-                        $(fn)(obj) -> Ptr{Cvoid}
+                        $(fn)(obj) -> $(ret)
 
                     Upcast a `$(s_name)` to its `$(base_type)` base subobject
-                    (+$(static_off) bytes, static Itanium layout). Accepts a raw `Ptr` or
-                    any wrapper with a `.handle` field. Pass the result as `this`
-                    when calling `$(base_type)` methods on a `$(s_name)` object.
+                    (+$(static_off) bytes, static Itanium layout). $(accepts)
+                    Pass the result as `this` when calling `$(base_type)` methods on a
+                    `$(s_name)` object, or where a `$(base_type)` is taken.
                     \"\"\"
-                    function $(fn)(obj)::Ptr{Cvoid}
-                        p = obj isa Ptr ? Ptr{Cvoid}(obj) : Ptr{Cvoid}(obj.handle)
+                    function $(fn)(obj)::$(ret)
+                        p = $(address)
                         return p + $(static_off)
                     end
                     export $(fn)
@@ -6135,7 +6384,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     prefix = static_off == 0 ? "" : " + $(static_off)"
                     push!(upcast_chunks, """
                     \"\"\"
-                        $(fn)(obj) -> Ptr{Cvoid}
+                        $(fn)(obj) -> $(ret)
 
                     Upcast a `$(s_name)` to its VIRTUAL base `$(base_type)`. The
                     subobject's offset is dynamic (it depends on the most-derived
@@ -6143,11 +6392,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     vbase-offset entry lives $(vboff) bytes from the vtable
                     address point. Correct for every dynamic type — a standalone
                     `$(s_name)` and one embedded in a more-derived object resolve
-                    different offsets through the same code. Accepts a raw `Ptr`
-                    or any wrapper with a `.handle` field.
+                    different offsets through the same code. $(accepts)
                     \"\"\"
-                    function $(fn)(obj)::Ptr{Cvoid}
-                        p = (obj isa Ptr ? Ptr{Cvoid}(obj) : Ptr{Cvoid}(obj.handle))$(prefix)
+                    function $(fn)(obj)::$(ret)
+                        p = $(address)$(prefix)
                         vptr = unsafe_load(Ptr{Ptr{Int64}}(p))
                         return p + unsafe_load(vptr + $(vboff))
                     end
@@ -6788,6 +7036,58 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
         get(_derived_index[], String(t), String[])
     end
+    # The emitted classes deriving from each emitted class, at any depth, with
+    # where its part is in their objects (`_ancestor_offsets`): an offset, or
+    # `(:virtual | :ambiguous, upcast helper)`. A reference to a class that has
+    # any takes their objects (`JITManager.ClassRef`), and the wrapper writes
+    # the offsets its text needs (`_base_offset_chunk`). Only this module's own
+    # derived classes: an imported one's are its owner's.
+    _ref_index = Ref{Union{Nothing,Dict{String,Vector{Tuple{String,Any}}}}}(nothing)
+    _ref_derived_all(t) = begin
+        if _ref_index[] === nothing
+            helpers = Set{String}(first.(upcast_pairs))
+            idx = Dict{String,Vector{Tuple{String,Any}}}()
+            seen = Set{String}()
+            bases_of(k) = begin
+                out = Tuple{String,Bool,Int}[]
+                for base in get(get(dwarf_structs, k, Dict{String,Any}()), "base_classes", Any[])
+                    base isa AbstractDict || continue
+                    b = _base_struct_key(base, k)
+                    b === nothing && continue
+                    o = get(base, "offset", 0)
+                    push!(out, (b, get(base, "virtual", false) == true, o isa Integer ? Int(o) : 0))
+                end
+                out
+            end
+            for key in sort!(collect(keys(dwarf_structs)))
+                _imported(key) && continue
+                jn = _sanitize_cpp_type_name(key)
+                (jn in defined_struct_names && !(jn in seen)) || continue
+                push!(seen, jn)
+                for (bkey, at) in _ancestor_offsets(key, bases_of)
+                    bjn = _sanitize_cpp_type_name(bkey)
+                    (bjn != jn && bjn in defined_struct_names) || continue
+                    if !(at isa Integer)
+                        h = replace(jn, r"[^a-zA-Z0-9_]" => "_") * "_as_" * replace(bjn, r"[^a-zA-Z0-9_]" => "_")
+                        at = (at, h in helpers ? h : "")
+                    end
+                    push!(get!(() -> Tuple{String,Any}[], idx, bjn), (jn, at))
+                end
+            end
+            foreach(v -> sort!(v; by = first), values(idx))
+            _ref_index[] = idx
+        end
+        get(_ref_index[], String(t), Tuple{String,Any}[])
+    end
+    _sig_ref_derived(t) = String[d for (d, at) in _ref_derived_all(t) if at isa Integer]
+    # A reference to a class others derive from, where no sibling overload
+    # takes a pointer to one of them at the position (`_class_ref_overlaps`,
+    # filled once the functions the loop emits are known).
+    _class_ref(c, ct) = (n = _class_ref_name(c, ct);
+                         (n !== nothing && n in defined_struct_names && !isempty(_ref_derived_all(n))) ? n : nothing)
+    class_ref_overlaps = Ref(Dict{String,Set{Int}}())
+    _class_ref_at(mangled, raw_i, c, ct) =
+        raw_i in get(class_ref_overlaps[], String(mangled), _NO_POSITIONS) ? nothing : _class_ref(c, ct)
     # A `std::function` parameter a Julia function is taken for: by value, by
     # `const&` or by `&&`, of a type whose call the build described and the
     # wrapper carries (`_std_function_plan`). A non-`const` reference is an
@@ -6941,6 +7241,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # The pure virtual member functions refused at emission, for the report.
     vtable_refusals = String[]
+    # The functions refused for a `long double` or binary128 scalar by value,
+    # each with the types it crosses (`_report_unheld_floats`).
+    unheld_float_refusals = Dict{String,Vector{String}}()
     # The virtual member functions still called by their symbol: no function
     # of the forced unit makes their call through the vtable, and the thunk's
     # call runs the class's own version whatever the object is
@@ -7032,6 +7335,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # Where another overload of a name takes its receiver, a parameter takes
     # no untyped pointer: that is the object (`_receiver_overload_positions`).
     receiver_facing = _receiver_overload_positions(dispatch_functions, struct_types)
+    # A reference to a class others derive from takes their objects, except
+    # where a sibling overload takes a pointer to one of them there.
+    class_ref_overlaps[] = _class_ref_overlaps(dispatch_functions, _ccall_param_type, _class_ref,
+        n -> Set{String}(vcat([n], first.(_ref_derived_all(n)))))
     # Members of different classes under one name and signature take their
     # own class's object (`_receiver_collision_groups`); those whose objects
     # the strict spelling cannot tell apart are refused in the dedup, by
@@ -7040,6 +7347,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     strict_int_positions = _integer_width_overloads(
         dispatch_functions, struct_types, _ccall_param_type; receiver_facing,
         derived = _sig_derived, refused = receiver_refused,
+        class_ref = (m, i, c, ct, sig) -> (_class_ref_at(m, i, c, ct) === nothing ? nothing :
+            _strict_param_spelling(sig; bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
+                                   derived = _sig_ref_derived)),
         bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
         string_param = c -> _string_param_plan(c, record_abi; own_types, own_skipped) isa Tuple,
         object_address = c -> JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi),
@@ -7280,6 +7590,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A `long double` crossing is the same trap the plain path emits
             # below; this branch used to `continue` past it.
             va_x87 = _x87_crossings(func)
+            isempty(va_x87) || (unheld_float_refusals[va_julia_name] = ["long double"])
             # ...and so is a fixed parameter the type map does not know.
             va_fixed = [p for p in params if get(p, "name", "") != "varargs..."]
             va_unmapped = _unmapped_crossings(va_fixed, String[String(get(p, "julia_type", "Any")) for p in va_fixed])
@@ -7332,6 +7643,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         array_params = Any[]                      # per parameter: nothing, or the plan of an array a Julia vector is taken for (`_array_plan`)
         array_outs = Any[]                        # per parameter: nothing, or the plan of an array the function writes, read back into the Julia vector
         fixed_params = Any[]                      # per parameter: nothing, or the plan of a fixed array a Julia tuple is taken for (`_fixed_type_plan`)
+        class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
 
         # The types this module emits that the function's own signature
         # names: its body is written with them (`pointer_arg(Ptr{state}, …)`,
@@ -7443,13 +7755,18 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                            owned_ref = value_ref_bytes > 0 && _owned_ref(String(get(param, "c_type", ""))),
                                            owned_class_ref = _owned_class_ref(actual_c_type),
                                            managed_ref = _managed_ref(actual_c_type))
+            # A reference to a class others derive from: their objects too
+            # (`_class_ref_name`, `JITManager.ClassRef`).
+            cref = (splan isa Tuple || fparam !== nothing || vplan !== nothing || aplan !== nothing ||
+                    xparam !== nothing || is_receiver) ? nothing :
+                   _class_ref_at(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type)
+            push!(class_refs, cref)
             let spelled = splan isa Tuple ? _STD_STRING_PARAM :
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                           (aplan !== nothing && strict) ? _array_strict(aplan, _array_pointer_type(aplan)) :
-                          strict ? _strict_param_spelling(sig_c_type; bound = _sig_type_bound,
-                                                          owners = _sig_owners, is_enum = _sig_is_enum,
-                                                          derived = is_receiver ? _sig_derived : (_ -> String[])) :
-                                   _relaxed_param_kind(sig_c_type, _sig_type_bound)
+                          _object_param_spelling(sig_c_type, strict, is_receiver, cref; bound = _sig_type_bound,
+                                                 owners = _sig_owners, is_enum = _sig_is_enum,
+                                                 derived = _sig_derived, ref_derived = _sig_ref_derived)
                 final = vplan !== nothing ? _view_param_spelling(spelled) :
                         (aplan !== nothing && !strict) ? _array_param_spelling(spelled) :
                         xparam !== nothing ? _fixed_param_spelling(spelled, xparam.plan, xparam.strict) : spelled
@@ -7463,6 +7780,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # What the Tier 2 body converts a pointer argument to. A `std::string`
             # the wrapper builds is passed by the address `string_arg` gives.
             push!(pointer_types, splan isa Tuple ? nothing :
+                  cref !== nothing ? "RepliBuild.JITManager.ClassRef{$cref}" :
                   _pointer_arg_type(actual_c_type, String(get(param, "c_type", ""));
                                     resolves = t -> _sig_type_bound(t) || _sig_is_enum(t), record_abi,
                                     object_address))
@@ -7603,25 +7921,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # metadata kept.
             crossings = JLCSIRGenerator.FunctionGen.thunk_crossings(func, dwarf_structs, record_abi; class_raii)
             if crossings.trap !== nothing
-                trap_msg = "ABI Safety Trap: cannot call '$julia_name' ($demangled)."
-                if crossings.layout_trap !== nothing
-                    trap_msg *= " It $(crossings.layout_trap), and that record's layout is not in this " *
-                        "library's DWARF, so no call could pass it correctly. A type " *
-                        "only declared here (header-only, constructor homing) is " *
-                        "recovered by building with `-Xclang -fno-use-ctor-homing` or " *
-                        "`-fstandalone-debug` in [compile] flags; otherwise keep the " *
-                        "function out with [wrap] exclude_symbols."
-                end
-                # The convention's own refusal: the record's layout is known,
-                # and SysV still has no register the thunk could read it from,
-                # or its class cannot be told from DWARF.
-                if crossings.abi_trap !== nothing
-                    trap_msg *= " It $(crossings.abi_trap), so no thunk could call it. Keep the " *
-                        "function out with [wrap] exclude_symbols, or wrap a shim that takes " *
-                        "the record by pointer or returns a `double`."
-                end
-                if crossings.conflict_trap !== nothing
-                    trap_msg *= " It $(crossings.conflict_trap). " * _CONFLICT_TRAP_NOTE
+                # Each cause explained as itself (`_thunk_trap_msg`): a `long
+                # double` is no record whose layout is missing.
+                trap_msg = _thunk_trap_msg(julia_name, demangled, crossings)
+                if crossings.scalar_trap !== nothing
+                    doc_comment = _refused_doc(doc_comment, _unheld_float_reason(crossings))
+                    unheld_float_refusals[julia_name] = crossings.scalar_types
                 end
                 push!(func_chunks, """
                 $doc_comment
@@ -8271,6 +8576,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 converted_name = "$(name)_c"
                 push!(ccall_param_names, converted_name)
                 conversion_code *= "    $converted_name = $(cstring_args[i])\n"
+            elseif class_refs[i] !== nothing
+                # A reference to a class others derive from: the object of a
+                # derived class at its base part (`JITManager.ClassRef`),
+                # which `ccall` passes at `Ref{T}` and roots.
+                converted_name = "$(name)_c"
+                push!(ccall_param_names, converted_name)
+                conversion_code *= "    $converted_name = RepliBuild.JITManager.pointer_arg(" *
+                                   "RepliBuild.JITManager.ClassRef{$(class_refs[i])}, $name)\n"
             else
                 push!(ccall_param_names, name)
             end
@@ -8412,6 +8725,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # (`_unmapped_crossings`, as in the C generator).
         unmapped = _unmapped_crossings(params, param_types)
         if !isempty(x87)
+            doc_comment = _refused_doc(doc_comment, _x87_reason(x87))
+            unheld_float_refusals[julia_name] = ["long double"]
             func_def = """
             $doc_comment
             function $julia_name($param_sig)
@@ -9158,7 +9473,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
                                   aliases = vcat(_nested_aliases, _shared_aliases),
                                   field_name = make_cpp_identifier,
-                                  fields = _emitted_struct_fields(_structs)) *
+                                  fields = _emitted_struct_fields(_structs),
+                                  member_keys = blob_member_keys) *
                     _nested_type_alias_chunk(_nested_aliases) *
                     _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases))
 
@@ -9216,8 +9532,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         return nothing
     end
     function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
+    # ...and where each class's part is in the objects of the classes derived
+    # from it, for the references and upcast helpers the text has
+    # (`_base_offset_chunk`), after every type it names.
+    function_section *= _base_offset_chunk(_structs * _funcs, _ref_derived_all)
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
+    _report_unheld_floats(unheld_float_refusals, _funcs)
     # What the wrapper could not hold, said once at wrap as well as beside
     # each call: counted over the functions the final text still defines.
     let left = sort!(unique(String[n for n in unheld_returns if occursin("\nfunction $(n)(", _funcs)]))

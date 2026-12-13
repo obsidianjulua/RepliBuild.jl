@@ -4778,6 +4778,49 @@ function _split_depth0_commas(s::AbstractString)::Vector{String}
 end
 
 """
+A non-type template argument the demangler writes as a cast of an integer
+literal: `(ns::E)1` for an enumerator, `(short)-16382`, `(char)65`,
+`(unsigned char)200`, `(__int128)5` (an `int`, `unsigned`, `long`, `bool`
+argument is a bare literal, `-4`, `7u`, `256ul`, `true`). It opens a template
+argument (after `<` or `, `) and ends one (before `,` or `>`). The type holds
+no bracket of any kind: a type local to a function (`(f()::E)1`), in an
+anonymous namespace or an unnamed one has one, and so do the casts no unit can
+write back (`(decltype(nullptr))0`, `(double)[3ff0000000000000]`).
+"""
+const _NTTP_CAST = r"(?<=<|, )\([^()\[\]{}]+\)-?\d+(?=\s*[,>])"
+
+"""
+    _class_spellable(t) -> Bool
+
+Whether the unit can write the class part `t` of a demangled name as it
+stands: no paren but a cast-spelled template argument (`_NTTP_CAST`).
+`Box<(e::Kind)1>` names the specialization `Box<e::Kind::fancy>` (a C-style
+cast of an integer literal to an enum, or an integer type, is a constant
+expression of that value and type, which is what the mangled name encoded),
+so the cast is written as the demangler printed it. A `(` anywhere else is a
+local class, a lambda, an anonymous namespace or a function type, which the
+spellers refuse as before.
+"""
+_class_spellable(t::AbstractString) = !occursin('(', replace(String(t), _NTTP_CAST => "0"))
+
+"""
+    _local_template_argument(t) -> Bool
+
+Whether the class part `t` has a template argument naming a type no unit can
+name: one local to a function (`G<f()::E, (f()::E)1>`) or in an anonymous
+namespace. The plans give such a row that reason; a private type passes
+here and its row does not compile, which is the compiler's message.
+"""
+_local_template_argument(t::AbstractString) =
+    (k = findfirst('<', t); k !== nothing &&
+     (occursin("(anonymous namespace)", SubString(t, k)) || occursin(r"\)\s*::", SubString(t, k))))
+
+const _LOCAL_TEMPLATE_ARGUMENT_SKIP = "a template argument names a type local to a function or in an anonymous namespace, which no unit can name"
+
+"The class part of a demangled member's name (`_qualified_name_parts` less the last), ABI tags cut."
+_class_part(dm::AbstractString) = (p = _qualified_name_parts(_without_abi_tags(dm)); join(p[1:end-1], "::"))
+
+"""
     _constructor_spelling(demangled) -> Union{Nothing,Tuple{String,Vector{String}}}
 
 The qualified class and the parameter spellings of a demangled constructor,
@@ -4802,7 +4845,7 @@ function _constructor_spelling(demangled::AbstractString)
     unspellable(t) = occursin("(anonymous namespace)", t) || occursin("lambda", t) ||
                      occursin("[abi:", t) || occursin("...", t) || occursin("{", t) ||
                      occursin("unnamed", t) || isempty(t)
-    (unspellable(qualified) || occursin('(', qualified)) && return nothing
+    (unspellable(qualified) || !_class_spellable(qualified)) && return nothing
     any(unspellable, params) && return nothing
     return (qualified, params)
 end
@@ -4918,7 +4961,8 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
                 end
                 spelled = _constructor_spelling(_without_abi_tags(dm))
                 if spelled === nothing
-                    skip(name, sym, "cannot be spelled in C++: $dm")
+                    skip(name, sym, _local_template_argument(_class_part(dm)) ?
+                                    "$(_LOCAL_TEMPLATE_ARGUMENT_SKIP): $dm" : "cannot be spelled in C++: $dm")
                     continue
                 end
                 push!(forced, Dict{String,Any}("class" => name, "symbol" => sym, "type" => spelled[1],
@@ -5014,7 +5058,7 @@ function _method_spelling(demangled::AbstractString)
         occursin('<', name) && return nothing       # a member function template
     end
     (isempty(type) || isempty(name)) && return nothing
-    (unspellable(type) || occursin('(', type)) && return nothing
+    (unspellable(type) || !_class_spellable(type)) && return nothing
     isempty(depth0(type, (str, j) -> str[j] == ' ')) || return nothing   # a return type
     last_part = let c = depth0(type, (str, j) -> str[j] == ':' && j < lastindex(str) && str[nextind(str, j)] == ':')
         isempty(c) ? type : type[last(c)+2:end]
@@ -5135,7 +5179,8 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
                 end
             end
             if spelled === nothing
-                skip(name, sym, "cannot be named in C++ (a member template, or a qualifier the unit does not spell)")
+                skip(name, sym, _local_template_argument(_class_part(dm)) ? _LOCAL_TEMPLATE_ARGUMENT_SKIP :
+                                "cannot be named in C++ (a member template, or a qualifier the unit does not spell)")
                 continue
             end
             if occursin('<', spelled.type)
@@ -7033,10 +7078,11 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 dm = _demangle(d)
                 mm = dm === nothing ? nothing : match(r"^void replibuild_force::del<(.*)>\(", dm)
                 # The row spells the type without its ABI tags (`at::Tagged`),
-                # the demangler with them (`at::Tagged[abi:t1]`), and closes
-                # a template's arguments before its own `>` with a space
-                # (`del<th::Box<double> >`), which is not the type's.
-                mm === nothing || (del_of[String(strip(_without_abi_tags(mm.captures[1])))] = d)
+                # the demangler with them (`at::Tagged[abi:t1]`). A class
+                # template's specialization closes `del<…>` as `> >` in GNU's
+                # spelling (`del<eta::Gear<(eta::Mode)-3> >`): the space is
+                # no part of the type.
+                mm === nothing || (del_of[strip(_without_abi_tags(mm.captures[1]))] = d)
             end
         end
         # A shorter call is kept only when it is this constructor's
@@ -10503,6 +10549,73 @@ function _die_byte_size(ref, type_refs; base_sizes::AbstractDict = Dict{String,I
     return 0
 end
 
+"""
+    _declared_enum_member!(member_resolved, ref, type_refs, defined_enums, resolve) -> Nothing
+
+A record member held BY VALUE (through `const`, typedefs and array extents) of
+an enum this library's DWARF only DECLARES (`enum class Conv : unsigned char;`
+with its enumerators nowhere: `DW_AT_declaration`, no `DW_TAG_enumerator`), and
+of no enum defined anywhere in the dump under that name (`defined_enums`):
+such an enum has no `__enum__` entry, so every reader of the member met a name
+that is neither a scalar nor a record, and a record holding one could not cross
+a call by value (Abseil's `FormatConversionSpecImpl.conv_`).
+
+A declaration still has the size of the integer it is (`DW_AT_byte_size`), and
+a member needs no more: the member's `c_type` becomes that integer's spelling
+(its `DW_AT_type` where clang writes one; else unsigned, since a declaration
+does not say), so the record's layout, the SysV and AAPCS64 classifiers, the
+thunk's struct body and the Julia struct read an integer of that width. The
+enum's name stays on the member as `declared_enum`. Without a size the member
+is left as it was, marked `declared_enum`, and the classifier's refusal says
+the enum is only declared. Only the member moves: a parameter or return of
+such an enum, whose narrow integer the caller extends by a signedness the
+declaration does not give, keeps what it had.
+"""
+function _declared_enum_member!(member_resolved::AbstractDict, ref, type_refs, defined_enums, resolve)
+    info = nothing
+    seen = Set{String}()
+    r = ref
+    while r isa AbstractString && !(r in seen)
+        push!(seen, r)
+        d = get(type_refs, r, nothing)
+        d isa Dict || return nothing
+        kind = get(d, "kind", nothing)
+        if kind == "enum"
+            info = d
+            break
+        end
+        kind in ("typedef", "const", "volatile", "atomic") || kind == "array" || return nothing
+        r = kind == "array" ? get(d, "element_type", nothing) : get(d, "target", nothing)
+    end
+    info === nothing && return nothing
+    get(info, "declaration", false) == true || return nothing
+    isempty(get(info, "enumerators", [])) || return nothing
+    name = String(get(info, "name", ""))
+    (isempty(name) || name in ("unknown", "unknown_enum") || name in defined_enums) && return nothing
+    c_type = String(member_resolved["c_type"])
+    m = match(Regex("^((?:(?:const|volatile)\\s+)*)" * _regex_escape(name) * "((?:\\s*\\[\\d*\\])*)\$"), c_type)
+    m === nothing && return nothing
+    member_resolved["declared_enum"] = name
+    bs = get(info, "byte_size", nothing)
+    n = bs === nothing ? nothing : _parse_dwarf_int(bs)
+    (n === nothing || !(n in (1, 2, 4, 8))) && return nothing
+    ut = get(info, "underlying_type", nothing)
+    int_c = ut === nothing ? "" : String(resolve(String(ut), type_refs))
+    if get_type_size(int_c) != n
+        int_c = n == 1 ? "unsigned char" : n == 2 ? "unsigned short" : n == 4 ? "unsigned int" : "unsigned long long"
+    end
+    member_resolved["c_type"] = String(m.captures[1]) * int_c * String(m.captures[2])
+    return nothing
+end
+
+_regex_escape(s::AbstractString) = replace(String(s), r"([\\^$.|?*+()\[\]{}])" => s"\\\1")
+
+function _parse_dwarf_int(v)
+    v isa Integer && return Int(v)
+    s = strip(string(v))
+    return startswith(s, "0x") ? tryparse(Int, s[3:end]; base = 16) : tryparse(Int, s)
+end
+
 function _is_gnu_binutils(version_out::AbstractString)::Bool
     # LLVM's llvm-objdump has printed `compatible with GNU objdump`. A
     # substring `GNU` accepts that dialect, which `parse_dwarf_dump` cannot
@@ -11171,7 +11284,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             "type" => mi["type"],
                             "offset" => mi["offset"]
                         )
-                        for bf_key in ["bit_size", "data_bit_offset", "bit_offset_legacy", "alignment"]
+                        for bf_key in ["bit_size", "data_bit_offset", "bit_offset_legacy", "alignment", "artificial"]
                             if haskey(mi, bf_key)
                                 member_dict[bf_key] = mi[bf_key]
                             end
@@ -11974,6 +12087,13 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     end
                 end
 
+                # A member the compiler made (`DW_AT_artificial`): a vtable
+                # pointer, every member of a coroutine's frame. Read by
+                # `_compiler_made_record` only; no entry carries it.
+                if contains(line, "DW_AT_artificial")
+                    member_info["artificial"] = true
+                end
+
                 # Bitfield: DW_AT_bit_size (number of bits in bitfield member)
                 if contains(line, "DW_AT_bit_size")
                     bit_size_match = match(r"DW_AT_bit_size\s*:\s*(\d+)", line)
@@ -12360,8 +12480,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     end
                     return resolved_target
                 else
-                    # If no target, return the typedef name itself
-                    return typedef_name == "" ? "unknown" : typedef_name
+                    # A typedef with no DW_AT_type names `void`, as a pointer
+                    # or qualifier DIE with none points at or qualifies it
+                    # (below): `typedef void nothing;`, an alias template of
+                    # `void`, `std::void_t<…>`, and the SFINAE return
+                    # `enable_if<cond, void>::type`. Answered with its own
+                    # name, a `void` function read as returning an unknown
+                    # record called `type` (77 of Boost.Multiprecision's).
+                    return "void"
                 end
             end
 
@@ -13133,6 +13259,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 type_ref = String(type_match.captures[1])  # Convert SubString to String
                 # Resolve the type reference (follows pointer/const/reference chains)
                 c_type = resolve_type(type_ref, type_refs)
+                # A qualified `void` return (`const nothing f()`, a typedef of
+                # `const void`) is a `void` return: the qualifier is dropped,
+                # and the entry is the one a function with no DW_AT_type gets.
+                occursin(r"^(?:(?:const|volatile)\s+)+void$", c_type) && (c_type = "void")
 
                 # Map to Julia type using comprehensive mapping
                 # Check if it's a struct/class type first
@@ -13397,6 +13527,11 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     constructors_by_name = Dict{String,Vector{String}}()
     methods_by_name = Dict{String,Vector{String}}()
     record_kind_by_name = Dict{String,String}()      # "class" or "struct": a member's default accessibility
+    # Enums some unit DEFINES: a member of one of these keeps its enum
+    # (`_declared_enum_member!`).
+    defined_enum_names = Set{String}(String(get(ti, "name", "")) for ti in values(type_refs)
+                                     if ti isa Dict && get(ti, "kind", nothing) == "enum" &&
+                                        get(ti, "declaration", false) != true)
     for offset in die_order
         type_info = type_refs[offset]
         if isa(type_info, Dict) && get(type_info, "kind", nothing) in ["struct", "class", "union"]
@@ -13448,6 +13583,11 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     member_type_ref = get(member, "type", nothing)
                     if !isnothing(member_type_ref)
                         c_type = resolve_type(member_type_ref, type_refs)
+                        # An enum only declared here is the integer it is
+                        # (`_declared_enum_member!`).
+                        declared_enum = Dict{String,Any}("c_type" => c_type)
+                        _declared_enum_member!(declared_enum, member_type_ref, type_refs, defined_enum_names, resolve_type)
+                        c_type = declared_enum["c_type"]
                         julia_type = cpp_to_julia_type(c_type, struct_names, enum_names)
                         # `get_type_size` only knows primitives; any other
                         # member's size comes from its type's DIE chain
@@ -13476,6 +13616,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             "size" => m_size,
                             "offset" => let v = get(member, "offset", nothing); isnothing(v) ? nothing : v end
                         )
+                        haskey(declared_enum, "declared_enum") &&
+                            (member_resolved["declared_enum"] = declared_enum["declared_enum"])
                         # Propagate bitfield attributes if present
                         for bf_key in ["bit_size", "data_bit_offset", "bit_offset_legacy"]
                             if haskey(member, bf_key)
@@ -13645,7 +13787,13 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         isempty(p) || push!(get!(() -> String[], decl_files_of, struct_name), replace(p, '\\' => '/'))
                     end
                     if drops_type(type_info)
-                        push!(get!(() -> Dict{String,Any}[], toolchain_candidates, struct_name), struct_def)
+                        # A record the compiler made for itself (a coroutine's
+                        # frame, and what is declared inside it) is not the
+                        # toolchain's either: nothing names it, so nothing puts
+                        # it back (`_promote_toolchain_records!`), and a
+                        # function crossing one by value keeps its refusal.
+                        _inside_compiler_made_record(type_info, type_refs) ||
+                            push!(get!(() -> Dict{String,Any}[], toolchain_candidates, struct_name), struct_def)
                         continue
                     end
 
@@ -13962,6 +14110,23 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             facts = get(record_facts, name, nothing)
             facts === nothing || (record_abi[name] = facts)
         end
+    end
+    # A `std::basic_string` the library's surface names (an exported
+    # function's return or parameter, a library record's member) that this
+    # DWARF only declares: libstdc++ and libc++ declare `extern template class
+    # basic_string<char>`, so an optimized unit without constructor homing
+    # (`-Xclang -fno-use-ctor-homing`, or one that builds no string under
+    # homing) describes the class where it is instantiated, which is the C++
+    # runtime, not here. Its layout is the toolchain's, and
+    # `_describe_declared_strings!` reads it from a unit of the same compiler
+    # and flags; until then the entry says only that, and how to spell it.
+    for name in _surface_strings(toolchain_seeds, struct_defs)
+        (haskey(record_abi, name) || haskey(record_facts, name)) && continue
+        (_key_in(name, toolchain_defs) === nothing && _key_in(name, struct_defs) === nothing) || continue
+        sc = _declared_record_scope(name, die_order, type_refs)
+        sc === false && continue                                # not a std:: record
+        record_abi[name] = Dict{String,Any}("declaration_only" => true,
+                                            "spelling" => (sc === nothing ? "std" : sc) * "::" * name)
     end
     # A `std::basic_string` crossed by value: how to read it and end it
     # (`_string_layout`), for GeneratorCpp's decoder (`StdStrings`).
@@ -14470,6 +14635,16 @@ function _string_layout(name::AbstractString, toolchain_defs::AbstractDict, stru
                                                "size" => get(m, "size", 0)))
             end
         end
+        # A record its own members cover whole takes no byte from a base, and
+        # nothing under that base is walked: base and member subobjects never
+        # overlap. `_Alloc_hider` is one (its `_M_p` is all of it). Its base is
+        # the string's allocator, which without constructor homing can be a
+        # class over a base only declared (`Arena<char> : std::allocator<char>`,
+        # the runtime's instantiation of `allocator<char>` being `extern`), and
+        # every string's `_Alloc_hider` is one bare name, so the definition read
+        # here may be another string's: walked into, that base refused every
+        # string of the library (2026-12-12).
+        _members_cover_record(d) && return true
         for b in get(d, "base_classes", ())
             get(b, "empty", false) == true && continue
             bt = String(get(b, "type", ""))
@@ -14498,6 +14673,175 @@ function _string_layout(name::AbstractString, toolchain_defs::AbstractDict, stru
         out["unread"] = something(reason[], "unreadable")
     end
     return out
+end
+
+"""
+    _string_record_named(c_type) -> Union{String,Nothing}
+
+The `basic_string<…>` record a C type names by value or by reference (an
+array of them included, for a member), by its DWARF name without scope;
+`nothing` for anything else, a pointer to one included (an address nothing
+reads as text).
+"""
+function _string_record_named(c_type::AbstractString)
+    t = strip(String(c_type))
+    t = replace(t, r"\s*&&?$" => "")
+    t = replace(t, r"(?:\[\d*\])+$" => "")
+    t = replace(t, r"^(?:(?:const|volatile)\s+)+" => "")
+    t = strip(replace(t, r"(?:\s+(?:const|volatile))+$" => ""))
+    occursin(r"[*&(\[]", _outside_template_args(t)) && return nothing
+    m = match(r"^(?:[A-Za-z_]\w*::)*(basic_string<.*>)$", t)
+    return m === nothing ? nothing : String(m.captures[1])
+end
+
+"""
+    _surface_strings(seeds, struct_defs) -> Vector{String}
+
+The `basic_string<…>` records the library's surface names (`seeds`: the
+C types of the exported functions' returns and parameters and of the exported
+variables; and every member of a record in `struct_defs`), by value or by
+reference (`_string_record_named`). Sorted.
+"""
+function _surface_strings(seeds, struct_defs::AbstractDict)::Vector{String}
+    out = Set{String}()
+    named(t) = (n = _string_record_named(String(t)); n === nothing || push!(out, n))
+    foreach(named, seeds)
+    for d in values(struct_defs)
+        d isa AbstractDict || continue
+        for m in get(d, "members", ())
+            m isa AbstractDict && named(get(m, "c_type", ""))
+        end
+    end
+    return sort!(collect(out))
+end
+
+"""
+    _declared_record_scope(name, die_order, type_refs) -> Union{String,Nothing,Bool}
+
+The scope of the first record DIE named `name` (`"std::__cxx11"`, `"std::__1"`,
+`"std"`), `nothing` where it is not known, and `false` for one outside `std`:
+a library's own record is described where the library defines it, never by
+the toolchain.
+"""
+function _declared_record_scope(name::AbstractString, die_order, type_refs::AbstractDict)
+    for off in die_order
+        ti = get(type_refs, off, nothing)
+        ti isa AbstractDict || continue
+        get(ti, "kind", nothing) in ("struct", "class") || continue
+        get(ti, "name", nothing) == name || continue
+        sc = _stated_scope(ti, type_refs)
+        sc === nothing && return nothing
+        return (sc == "std" || startswith(sc, "std::")) ? String(sc) : false
+    end
+    return nothing
+end
+
+"The unit `_string_probe` compiles: `<string>`, and one function taking each of `spellings` by value."
+_string_probe_text(spellings) =
+    "#include <string>\n" *
+    join(("void replibuild_string_probe_$(i - 1)($s) {}\n" for (i, s) in enumerate(spellings)), "")
+
+const _STRING_PROBES = Dict{String,Any}()
+const _STRING_PROBES_LOCK = ReentrantLock()
+
+"""
+    _string_probe(config, spellings) -> (record_abi or nothing, reason)
+
+The toolchain's own description of the `std::basic_string` types `spellings`
+name: a unit that includes `<string>` and takes each by value, compiled and
+linked with the compiler (`clang++` through the toolchain environment, as the
+library's C++ is), `[compile]` flags, include directories and defines the
+library was built with, plus `-g -fstandalone-debug`, so that the class is
+described in full whatever the project's debug-info flags say; its DWARF is
+read by the reader that reads the library's (`extract_dwarf_return_types`),
+and the `record_abi` that gives is the answer. Nothing of it is linked into the
+library. The same unit and command give the same answer, so one is kept per
+process. `nothing` with the compiler's first error line, or what went wrong,
+when it gives no answer.
+"""
+function _string_probe(config::RepliBuildConfig, spellings::AbstractVector{<:AbstractString})
+    text = _string_probe_text(spellings)
+    flags = vcat(get_compile_flags(config), ["-I$dir" for dir in get_include_dirs(config)],
+                 ["-D$k=$v" for (k, v) in config.compile.defines],
+                 ["-g", "-fstandalone-debug"], Sys.iswindows() ? String[] : ["-fPIC"], ["-shared"])
+    # Which `clang++` runs follows the toolchain environment, so it is part of the key.
+    key = join(vcat(flags, get(ENV, "LLVM_CONFIG", ""), get(ENV, "PATH", ""), text), '\0')
+    lock(_STRING_PROBES_LOCK) do
+        haskey(_STRING_PROBES, key) && return _STRING_PROBES[key]
+        result = try
+            mktempdir() do dir
+                src = joinpath(dir, "replibuild_string_probe.cpp")
+                write(src, text)
+                lib = joinpath(dir, "libreplibuild_string_probe." * Libdl.dlext)
+                (out, code) = BuildBridge.execute("clang++", vcat(flags, ["-o", lib, src]))
+                if code != 0 || !isfile(lib)
+                    first_error = something(findfirst(l -> occursin("error", l), split(out, '\n')), 0)
+                    (nothing, "the probe unit did not build" *
+                              (first_error == 0 ? "" : ": " * strip(split(out, '\n')[first_error])))
+                else
+                    (extract_dwarf_return_types(lib)[5], "")
+                end
+            end
+        catch e
+            (nothing, "the probe unit could not be read: " * first(sprint(showerror, e), 200))
+        end
+        _STRING_PROBES[key] = result
+        return result
+    end
+end
+
+"""
+    _describe_declared_strings!(config, record_abi, struct_defs; probe = _string_probe) -> Vector{String}
+
+Gives every `std::basic_string` the library's DWARF only declares
+(`record_abi` entries `parse_dwarf_dump` marks `declaration_only`) the entry a
+definition gives, from the toolchain's description of the type (`probe`, which
+is `_string_probe`): its record facts and its `string_layout`, the reader's
+leaves, character type, constructor and destructor. A member of a library
+record that holds one by value (or an array of them), which the DWARF could not
+size, takes its size. The placeholders are removed either way, so a type no
+answer describes is what it was before, and the build says so in one line: its
+crossings keep their bytes. Returns the names described.
+"""
+function _describe_declared_strings!(config, record_abi::AbstractDict,
+                                     struct_defs::AbstractDict; probe = _string_probe)::Vector{String}
+    wanted = sort!([String(k) for (k, v) in record_abi
+                    if v isa AbstractDict && get(v, "declaration_only", false) == true])
+    isempty(wanted) && return String[]
+    spellings = [String(record_abi[k]["spelling"]) for k in wanted]
+    foreach(k -> delete!(record_abi, k), wanted)
+    (answer, why) = probe(config, spellings)
+    described = String[]
+    for k in wanted
+        e = answer === nothing ? nothing : get(answer, k, nothing)
+        e isa AbstractDict || continue
+        lay = get(e, "string_layout", nothing)
+        (lay isa AbstractDict && !isempty(get(lay, "leaves", ()))) || continue
+        bytes = _definition_byte_size(e)
+        bytes isa Integer && bytes > 0 || continue
+        record_abi[k] = Dict{String,Any}(e)
+        for d in values(struct_defs)
+            d isa AbstractDict || continue
+            for m in get(d, "members", ())
+                (m isa AbstractDict && get(m, "size", 0) == 0) || continue
+                ct = strip(replace(String(get(m, "c_type", "")), r"^(?:(?:const|volatile)\s+)+" => ""))
+                am = match(r"^(.*?)((?:\[\d+\])*)$", ct)
+                strip(am.captures[1]) == k || continue
+                dims = [parse(Int, x.captures[1]) for x in eachmatch(r"\[(\d+)\]", am.captures[2])]
+                m["size"] = bytes * prod(dims; init = 1)
+            end
+        end
+        push!(described, k)
+    end
+    left = setdiff(wanted, described)
+    isempty(described) ||
+        println("  metadata: ", join(described, ", "), " only declared in this library's DWARF; ",
+                "described by the toolchain (a unit of its compiler and flags, with -fstandalone-debug)")
+    isempty(left) ||
+        println("  metadata: ", join(left, ", "), " only declared in this library's DWARF, and ",
+                isempty(why) ? "the toolchain's unit did not describe it" : why,
+                ": its returns, parameters and members are not text")
+    return described
 end
 
 """
@@ -14695,13 +15039,62 @@ function _scope_of(parent, type_refs::AbstractDict)
 end
 
 # A type the provenance gate drops (`parse_dwarf_dump`'s `drops_type`):
-# declared in a toolchain header, or an anonymous type named after a parent the
-# gate drops.
+# declared in a toolchain header, an anonymous type named after a parent the
+# gate drops, or a record the compiler made for itself and every type declared
+# inside one (`_compiler_made_record`).
 function _dropped_by_provenance(ti, type_refs::AbstractDict)::Bool
     ti isa AbstractDict || return false
     _is_system_decl_file(get(ti, "decl_file_path", "")) && return true
+    _inside_compiler_made_record(ti, type_refs) && return true
     parent = get(ti, "anon_parent", nothing)
     return parent !== nothing && _dropped_by_provenance(get(type_refs, parent, nothing), type_refs)
+end
+
+"""
+    _compiler_made_record(ti) -> Bool
+
+Whether a record DIE is one the compiler made for itself, which no C++
+declaration names and nothing can construct or pass: a C++20 coroutine's
+frame. LLVM's coroutine splitting writes one record per coroutine the library
+defines, at the top of the unit, declared at the coroutine in the project's own
+source, named `<linkage name>.coro_frame_ty` (`_ZN4mini7doubledEi.coro_frame_ty`),
+with every member `DW_AT_artificial` (`__resume_fn`, `__destroy_fn`,
+`__coro_index`, and flattened copies of the promise and the awaiters, each a
+record declared INSIDE the frame). Read as a library record, each frame and each
+copy was an exported Julia struct (53 on concurrencpp, 2026-12-12), and the
+copies took real types' names under the scope split
+(`_scope_shared_names!`).
+
+Both facts are asked: the name ends in `.coro_frame_ty`, which only the
+compiler writes (a `.` is in no C or C++ identifier), and every member is
+artificial. The record itself carries no `DW_AT_artificial`, and clang marks a
+vtable pointer artificial too, so neither fact alone would do. The records
+declared inside one are dropped through their scope
+(`_inside_compiler_made_record`), never by their names, which a library could
+write (`struct_mini__lazy_int__promise_type`).
+"""
+function _compiler_made_record(ti)::Bool
+    ti isa AbstractDict || return false
+    get(ti, "kind", nothing) in ("struct", "class", "union") || return false
+    n = get(ti, "bare_name", get(ti, "name", nothing))
+    (n isa AbstractString && endswith(n, ".coro_frame_ty")) || return false
+    ms = get(ti, "members", ())
+    return !isempty(ms) && all(m -> m isa AbstractDict && get(m, "artificial", false) == true, ms)
+end
+
+# Whether `ti` is a compiler-made record (`_compiler_made_record`) or is
+# declared, at any depth, inside one.
+function _inside_compiler_made_record(ti, type_refs::AbstractDict)::Bool
+    seen = Set{Any}()
+    d = ti
+    while d isa AbstractDict
+        _compiler_made_record(d) && return true
+        p = get(d, "scope_parent", nothing)
+        (p === nothing || p === missing || p in seen) && return false
+        push!(seen, p)
+        d = get(type_refs, p, nothing)
+    end
+    return false
 end
 
 # The scope a record's or enum's entry states: `_scope_of` its parent, and ""
@@ -15056,7 +15449,7 @@ function _die_type_spelling(ref, type_refs::AbstractDict, depth::Int = 0)::Strin
     kind in ("struct", "class", "union", "enum") && return string(kind, " ", get(t, "name", ""))
     if kind == "typedef"
         tgt = get(t, "target", nothing)
-        return tgt === nothing ? string(get(t, "name", "")) : _die_type_spelling(tgt, type_refs, depth + 1)
+        return tgt === nothing ? "void" : _die_type_spelling(tgt, type_refs, depth + 1)   # a typedef of nothing is of `void`
     elseif kind == "array"
         return string("[", join(string.(get(t, "dimensions", ())), ","), "]",
                       _die_type_spelling(get(t, "element_type", nothing), type_refs, depth + 1))
@@ -15591,6 +15984,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
+    # A `std::string` this DWARF only declares is described by the toolchain
+    # it was built with (`_describe_declared_strings!`).
+    _describe_declared_strings!(config, record_abi, struct_defs)
     # Whether the wrapper can find the constructor a `std::string` parameter
     # is built with (`constructor_bound`), asked of this binary the way the
     # wrapper asks at run time; where it cannot, step 4d compiles one.
