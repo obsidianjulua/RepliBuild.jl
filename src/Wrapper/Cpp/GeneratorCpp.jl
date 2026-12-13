@@ -174,6 +174,47 @@ function _tier2_invoke_args(names, ctypes, needs_conversion, enum_base,
 end
 
 """
+    _caller_made_class(c_type, class_raii, structs, record_abi) -> Bool
+
+Whether a by-value parameter of C type `c_type` is a class whose temporary
+the WRAPPER makes (`class_raii`'s `"caller"`,
+`JLCSIRGenerator._caller_temporary`): the library defines no copy or move
+constructor a caller may use, and the build compiled the type's own. The
+thunk then takes the temporary's address as it stands, so the body makes it
+with `CxxObjects.byvalue` and ends it after the call. The class is found as
+the thunk generator finds it (`FunctionGen.by_value_crossing`).
+"""
+@noinline function _caller_made_class(c_type::AbstractString, class_raii, structs, record_abi)::Bool
+    isempty(class_raii) && return false
+    (kind, key) = JLCSIRGenerator.FunctionGen.by_value_crossing(String(c_type), structs, record_abi; class_raii)
+    kind === :layout || return false
+    life = get(class_raii, key, nothing)
+    return life isa AbstractDict && get(life, :temp, "") == "caller"
+end
+
+"""
+    _unmade_class_trap(julia_name, demangled, own_plans, params) -> Union{Nothing,String}
+
+The refusal for a function one of whose by-value class parameters the thunk
+takes by the address of a temporary the wrapper makes (`_caller_made_class`)
+where the wrapper has nothing to make it from (`:unmade`: the position takes
+a string, a `std::function` or an array, or its size or alignment is one it
+cannot hold). `nothing` when there is none.
+"""
+@noinline function _unmade_class_trap(julia_name, demangled, own_plans, params)
+    for (i, p) in enumerate(own_plans)
+        (p isa Tuple && p[1] === :unmade) || continue
+        ct = i <= length(params) ? String(get(params[i], "c_type", "?")) : "?"
+        return "ABI Safety Trap: cannot call '$julia_name' ($demangled). It takes `$ct` by value, " *
+               "whose temporary the library cannot make (it does not define the constructor C++ " *
+               "would copy or move it with) and this wrapper has no way to make from what it is " *
+               "given. Keep the function out with [wrap] exclude_symbols, or wrap a shim that " *
+               "takes the record by pointer."
+    end
+    return nothing
+end
+
+"""
     _by_address_ctype(ctype, c_type; object_address, value_ref_bytes) -> String
 
 The ccall type a parameter's SIGNATURE is spelled from. A container C++ takes
@@ -7385,7 +7426,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             push!(fixed_params, xparam === nothing ? nothing : (xparam.plan, JLCSIRGenerator.FunctionGen.array_position(String(get(param, "c_type", "")))))
             let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing || aplan !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
+                # A class whose temporary the thunk cannot make and the
+                # wrapper makes with the build's own functions (`:made`,
+                # `_caller_made_class`): the thunk takes its address. With no
+                # kind to make it from, the call is refused (`:unmade`).
+                made = _caller_made_class(c, class_raii, dwarf_structs, record_abi)
                 push!(own_plans,
+                      made ? ((kind === nothing || kind.align > 16 || kind.size <= 0) ? (:unmade, nothing) : (:made, kind)) :
                       kind === nothing || kind.align > 16 || kind.size <= 0 ? nothing :
                       (FG._stl_by_value(c) || object_address) ? (:address, kind) :
                       _owned_value(actual_c_type, c) ? (:lend, kind) : nothing)
@@ -7585,6 +7632,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 push!(exports, julia_name)
                 continue
             end
+            # A class the thunk takes by the address of a temporary the
+            # wrapper makes (`:made`), where this position has no kind to
+            # make it from: the thunk would be given the value's bytes.
+            let unmade = _unmade_class_trap(julia_name, demangled, own_plans, params)
+                if unmade !== nothing
+                    push!(func_chunks, """
+                    $doc_comment
+                    function $julia_name($param_sig)
+                        Base.error($(repr(unmade)))
+                    end
+                    """)
+                    push!(exports, julia_name)
+                    continue
+                end
+            end
             # A pure virtual member function is bound only where the thunk
             # generator will write its vtable call: with no thunk there is no
             # symbol to fall back on, so the generator is asked
@@ -7678,6 +7740,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 push!(own_syms, sym)
                 if how === :address
                     string_setup *= "$sym = RepliBuild.CxxObjects.byvalue(NTuple{$(kind.size), UInt8}, " *
+                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
+                    invoke_names[vi] = "$sym.ptr"
+                    invoke_pointer_types[vi] = nothing
+                elseif how === :made
+                    # The class's own struct: its value, the object a return
+                    # handed back, or `move` of it (`CxxObjects.byvalue`).
+                    string_setup *= "$sym = RepliBuild.CxxObjects.byvalue($(param_types[vi]), " *
                                     "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
                     invoke_names[vi] = "$sym.ptr"
                     invoke_pointer_types[vi] = nothing

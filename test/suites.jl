@@ -367,6 +367,7 @@ const TESTS = TestFile[
     T("test_iterator_returns_live.jl", :dev, [:dwarf, :cpp, :dialect], locks = ["iterator_return_test"]),
     T("test_placeholder_references_live.jl", :dev, [:dialect, :cpp], locks = ["placeholder_refs_test"]),
     T("test_byvalue_class_live.jl", :dev, [:dialect, :cpp], locks = ["byvalue_class_test"]),
+    T("test_unemitted_copy_live.jl", :dev, [:build, :dialect, :cpp], locks = ["made_temp_test"]),
     T("test_determinism_fixture.jl", :dev, [:dwarf, :c, :cpp], locks = ["determinism_test"]),
     T("test_conflict_trap_fixture.jl", :dev, [:dwarf, :c, :cpp],
       locks = ["conflict_trap_test", "conflict_trap_c_test"]),

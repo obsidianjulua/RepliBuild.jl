@@ -362,7 +362,10 @@ to a temporary the caller makes and destroys, so the thunk has to make one:
     `X(const X&) = default` over such members), or, its copy deleted, a move
     constructor of that kind.
   * `"none"` — no temporary can be made, and `why` says so. The function is
-    an ABI trap on both sides (`by_value_crossing` says `:uncopyable`).
+    an ABI trap on both sides (`by_value_crossing` says `:uncopyable`),
+    unless the build compiled the type's own copy, move and end
+    (`JLCSIRGenerator._caller_temporary`): the class is then `"caller"`, and
+    the wrapper makes the temporary with them and passes its address.
 
 Decided from the declarations DWARF records (`record_abi[key]["constructors"]`:
 `deleted`, `accessibility`), never from a symbol's absence. The thunk used to
@@ -1514,7 +1517,17 @@ function generate_function_thunks(functions::Vector, structs::Any=Dict(); may_th
                 # struct as "packed", so it must not gate this decision.)
                 life = get(class_raii, lookup_key, nothing)
                 bsz = try _parse_byte_size(get(structs[lookup_key], "byte_size", "0")) catch; 0 end
-                if life !== nothing && bsz > 0
+                if life !== nothing && get(life, :temp, "") == "caller"
+                    # The wrapper made the temporary with the build's own
+                    # functions (`JLCSIRGenerator._caller_temporary`,
+                    # `CxxObjects.byvalue`) and ends it after the call: the
+                    # slot holds its address, which is what the callee
+                    # takes. A pointer argument, and nothing to make or end.
+                    param_load[pi] = (type = "!llvm.ptr", packed = false, info = nothing,
+                                      address = false, sysv = "", ext = nothing)
+                    push!(arg_types, "!llvm.ptr")
+                    continue
+                elseif life !== nothing && bsz > 0
                     # `how` is "copy", "move" or "bits": a class with "none"
                     # trapped above (`:uncopyable`).
                     raii_specs[pi] = (cls = lookup_key, size = bsz,
