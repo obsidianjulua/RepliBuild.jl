@@ -62,4 +62,22 @@ probe("control_and_member") do p
     check(p, "use(v, w)", M.ai_use(v, w), 6f0)
 end
 
+probe("by_value_through_the_always_inline_copy") do p
+    c = Libc.calloc(1, M.struct_size(:Counted))
+    M.ai_Counted_Counted(c, 5)
+    v = unsafe_load(Ptr{M.Counted}(c))     # the object, as a Julia value
+    (c0, e0) = (M.ai_copies_so_far(), M.ai_ends_so_far())
+    # C++: take_counted(c) copies `c` once into its parameter (the
+    # always_inline copy counts it), reads 5 + 50, and ends the copy after.
+    check(p, "take_counted(c)", M.ai_take_counted(v), 55)
+    check(p, "copies per call", M.ai_copies_so_far() - c0, 1)
+    check(p, "temporaries ended per call", M.ai_ends_so_far() - e0, 1)
+    check(p, "second call", M.ai_take_counted(v), 55)
+    check(p, "copies after two calls", M.ai_copies_so_far() - c0, 2)
+    check(p, "ended after two calls", M.ai_ends_so_far() - e0, 2)
+    M.ai_Counted_destroy_Counted(c)
+    check(p, "the original ended once", M.ai_ends_so_far() - e0, 3)
+    Libc.free(c)
+end
+
 println("PROBE_DONE")

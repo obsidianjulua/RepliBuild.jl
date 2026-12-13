@@ -74,7 +74,8 @@ if requires("always_inline header constructors, live", :libJLCS, :clangxx)
     bound = Dict(String(r["symbol"]) => r for r in md["default_arguments"]["bound"] if get(r, "inlined", false) == true)
 
     @testset "each always_inline constructor is made by a function of the unit" begin
-        inlined = ["_ZN2ai1VC4Ev", "_ZN2ai1VC4Efff", "_ZN2ai1QC4ERKNS_1VEf", "_ZN2ai1QC4Ef"]
+        inlined = ["_ZN2ai1VC4Ev", "_ZN2ai1VC4Efff", "_ZN2ai1QC4ERKNS_1VEf", "_ZN2ai1QC4Ef",
+                   "_ZN2ai7CountedC4ERKS0_"]
         for s in inlined
             @test (s, haskey(forced, s)) == (s, true)
             haskey(forced, s) || continue
@@ -99,13 +100,20 @@ if requires("always_inline header constructors, live", :libJLCS, :clangxx)
         @test "_ZNK2ai1V3sumEv" in Set(String(f["symbol"]) for f in md["inline_methods"]["forced"] if f["emitted"] == true)
     end
 
+    @testset "a by-value temporary is made by the whole call only where the copy is not its bytes" begin
+        raii = RepliBuild.JLCSIRGenerator._collect_class_raii(md)
+        whole = String(bound["_ZN2ai7CountedC4ERKS0_"]["shim"])
+        @test (raii["Counted"][:temp], get(raii["Counted"], :ctor, "")) == ("copy", whole)
+        @test raii["Counted"][:copy_ctor_of] == "_ZN2ai7CountedC4ERKS0_"
+    end
+
     @testset "called through the wrapper, from a child, against C++" begin
         r = run_isolated(`$(joinpath(ALWAYS_INLINE_DIR, "probe_always_inline.jl")) $wrapper`)
         v = probe_verdicts(r.output)
         @test r.ok
         @test haskey(v, "PROBE_DONE")
         names = ["vector_from_three_floats", "vector_default", "quaternion_from_axis_and_angle",
-                 "quaternion_from_scalar", "control_and_member"]
+                 "quaternion_from_scalar", "control_and_member", "by_value_through_the_always_inline_copy"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

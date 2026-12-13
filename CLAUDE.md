@@ -3933,7 +3933,12 @@ the test named when you touch the area.
   `FunctionGen.value_temporary` decide: copy constructor; move constructor
   where C++ has no copy; bytes only where the copy is trivial; else
   `:uncopyable` and a trap. A symbol's absence never means "trivial", and a
-  temporary is ended by D1, or D2 where it takes no VTT, never by D0. Every
+  temporary is ended by D1, or D2 where it takes no VTT, never by D0. A copy
+  or move that is the forced unit's whole call of a constructor it emitted
+  nothing for (`default_arguments.inlined`, `:copy_ctor_of`,
+  `_trivial_whole_call`) is still the bytes where the class copies as its
+  bytes (`= default`), and the call only where it does not (an
+  `always_inline` copy over a member with a copy of its own). Every
   callee a `jlcs.scope` or `ctor_call` names is declared once by
   `generate_function_thunks`, only where nothing else declared it (a second
   `func.func private` kills the module), and pre-flighted

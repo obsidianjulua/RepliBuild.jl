@@ -14135,6 +14135,10 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
             f["virtual_dispatch"] = Dict{String,Any}("of" => target_sym)
         else
             f["default_arguments"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]))
+            # A whole call of a constructor the forced unit had nothing to
+            # emit for (`_inlined_constructor_rows`): the by-value temporary
+            # rule reads the mark (`FunctionGen.value_temporary`).
+            get(row, "inlined", false) == true && (f["default_arguments"]["inlined"] = true)
         end
     end
     isempty(drop) || filter!(f -> !(String(get(f, "mangled", "")) in drop), functions)

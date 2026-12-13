@@ -47,6 +47,30 @@ struct Abs {
 };
 AI_FORCE_INLINE Abs::Abs(int k_) : k(k_) {}
 
+// A member with a copy of its own, so `Counted` is not copied as its bytes.
+struct Note {
+    int n;
+    explicit Note(int v);
+    Note(const Note &o);
+    ~Note();
+};
+// A destructor and an always_inline copy constructor that counts its copies:
+// a by-value `Counted` is made by that copy, which only the forced unit's
+// whole call can run.
+extern int counted_copies;
+extern int counted_ends;
+struct Counted {
+    Note note;
+    int v;
+    explicit Counted(int x);
+    Counted(const Counted &o);
+    ~Counted();
+};
+AI_FORCE_INLINE Counted::Counted(const Counted &o) : note(o.note), v(o.v) { ++counted_copies; }
+int take_counted(Counted c);
+int copies_so_far();
+int ends_so_far();
+
 // The library's own functions, which make the same objects in C++.
 float use(const V &v, const W &w);
 int same_q(const Q &q, float ax, float ay, float az, float angle);

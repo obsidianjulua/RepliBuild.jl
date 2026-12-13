@@ -269,6 +269,59 @@ end
               ["Assigned", "Holder", "Legacy", "NUniq", "Pinned", "TokGraph", "Tool", "Undefined", "Uniq", "Virt"]
     end
 
+    # A constructor the forced unit had nothing to emit for gets a whole call
+    # of its own (`replibuild_default::d<id>`, `default_arguments.inlined`,
+    # `Compiler._inlined_constructor_rows`) that takes its identity. A trivial
+    # copy (`Dflt(const Dflt&) = default`) is still made as its bytes; an
+    # `always_inline` copy of a class that is not its bytes is that function.
+    @testset "a whole call of a copy the unit did not emit: the bytes where the copy is trivial" begin
+        whole(sym, cls, of) = merge(_bvt_fn(sym, "$cls::$cls($cls const&)"; class = cls, name = cls,
+                                            params = (("this", "$cls*"), ("a0", "const $cls&"))),
+                                    Dict{String,Any}("default_arguments" =>
+                                        Dict{String,Any}("of" => of, "omitted" => 0, "inlined" => true)))
+        counted = Dict{String,Any}("kind" => "struct", "byte_size" => "0x10", "scope" => "", "scopes" => [""],
+            "members" => Any[Dict{String,Any}("name" => "r", "c_type" => "Res", "offset" => "0x0", "size" => 8),
+                             Dict{String,Any}("name" => "v", "c_type" => "int", "offset" => "0x8", "size" => 4)])
+        md = merge(_BVT_METADATA, Dict{String,Any}(
+            "functions" => vcat(_BVT_FUNCTIONS, _bvt_lifetime("Counted", "Counted", "_ZN7Counted", "S_"),
+                                Any[whole("_ZN18replibuild_default2d0EP4DfltRKS0_", "Dflt", "_ZN4DfltC4ERKS_"),
+                                    whole("_ZN18replibuild_default2d1EP7CountedRKS0_", "Counted", "_ZN7CountedC4ERKS_")]),
+            "struct_definitions" => merge(_BVT_STRUCTS, Dict{String,Any}("Counted" => counted)),
+            "record_abi" => merge(_BVT_ABI, Dict{String,Any}(
+                "Counted" => _bvt_facts(ctors = [_bvt_row("_ZN7CountedC4ERKS_"), _bvt_row("_ZN7CountedC4Ei")]))),
+            "inline_constructors" => Dict{String,Any}(
+                "forced" => Any[_BVT_METADATA["inline_constructors"]["forced"]...,
+                                Dict{String,Any}("class" => "Counted", "symbol" => "_ZN7CountedC4ERKS_", "emitted" => false)],
+                "skipped" => Any[])))
+        r = _BVT_J._collect_class_raii(md)
+        # The table names the constructor each whole call stands for.
+        @test r["Dflt"][:copy_ctor] == "_ZN18replibuild_default2d0EP4DfltRKS0_"
+        @test r["Dflt"][:copy_ctor_of] == "_ZN4DfltC4ERKS_"
+        # Trivial and its bytes: the bytes, as before the whole call existed.
+        @test (r["Dflt"][:temp], get(r["Dflt"], :ctor, "")) == ("bits", "")
+        # Not its bytes: the whole call is the copy (without it, a refusal).
+        @test (r["Counted"][:temp], get(r["Counted"], :ctor, "")) ==
+              ("copy", "_ZN18replibuild_default2d1EP7CountedRKS0_")
+        r0 = _BVT_J._collect_class_raii(merge(md, Dict{String,Any}("functions" =>
+            [f for f in md["functions"] if !haskey(f, "default_arguments")])))
+        @test (r0["Counted"][:temp], r0["Counted"][:why]) == ("none", "the library does not define its copy constructor")
+        # A copy constructor the library defines is never taken for a whole call.
+        @test (r["Res"][:temp], r["Res"][:ctor], haskey(r["Res"], :copy_ctor_of)) == ("copy", "_ZN3ResC1ERKS_", false)
+        # The mark decides, not the symbol's namespace: the same row without
+        # it is taken as the copy constructor it names.
+        unmarked = merge(md, Dict{String,Any}("functions" => [haskey(f, "default_arguments") ?
+            merge(f, Dict{String,Any}("default_arguments" => Dict{String,Any}("of" => f["default_arguments"]["of"], "omitted" => 0))) : f
+            for f in md["functions"]]))
+        u = _BVT_J._collect_class_raii(unmarked)
+        @test (u["Dflt"][:temp], u["Dflt"][:ctor]) == ("copy", "_ZN18replibuild_default2d0EP4DfltRKS0_")
+        # The move arm reads the same mark.
+        e = Dict{Symbol,String}(:class => "Tok", :dtor => "_ZN3TokD1Ev", :move_ctor => "_ZN18replibuild_default2d2EP3TokOS0_",
+                                :move_ctor_of => "_ZN3TokC4EOS_")
+        @test _BVT_FG.value_temporary(e, "Tok", _BVT_STRUCTS, _BVT_ABI, Set(["_ZN3TokC4EOS_"]))[1] == "bits"
+        @test _BVT_FG.value_temporary(e, "Tok", _BVT_STRUCTS, _BVT_ABI, Set{String}())[1:2] ==
+              ("move", "_ZN18replibuild_default2d2EP3TokOS0_")
+    end
+
     @testset "a temporary is ended by a destructor that does not free it" begin
         V = _BVT_J._destructor_variant
         @test (V("_ZN3ResD0Ev"), V("_ZN3ResD1Ev"), V("_ZN3ResD2Ev")) == (:d0, :d1, :d2)

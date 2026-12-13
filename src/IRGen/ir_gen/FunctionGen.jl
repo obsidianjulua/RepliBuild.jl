@@ -360,7 +360,9 @@ to a temporary the caller makes and destroys, so the thunk has to make one:
     (`_bitwise_copyable`), or it declares a copy constructor the forced unit
     was asked to define and had nothing to emit for (`unemitted`:
     `X(const X&) = default` over such members), or, its copy deleted, a move
-    constructor of that kind.
+    constructor of that kind. The same where the copy or move is the forced
+    unit's whole call of such a constructor (`_trivial_whole_call`); on a
+    class that does not copy as its bytes that function is the `"copy"`.
   * `"none"` — no temporary can be made, and `why` says so. The function is
     an ABI trap on both sides (`by_value_crossing` says `:uncopyable`).
 
@@ -414,6 +416,7 @@ function value_temporary(entry::AbstractDict, key::AbstractString, structs, reco
     open_to_callers(r) = get(r, "deleted", false) != true && access(r) == "public"
 
     if !isempty(copy_sym) && (copy_row === nothing || open_to_callers(copy_row))
+        _trivial_whole_call(entry, :copy_ctor_of, name, structs, record_abi, unemitted) && return ("bits", "", "")
         return ("copy", copy_sym, "")
     end
     # `no_copy`: C++ has no copy for a caller to make, so it moves. Anything
@@ -449,6 +452,7 @@ function value_temporary(entry::AbstractDict, key::AbstractString, structs, reco
         return cant("its copy constructor is implicit and not trivial, and the library has no definition of it")
     end
     if !isempty(move_sym) && (move_row === nothing || open_to_callers(move_row))
+        _trivial_whole_call(entry, :move_ctor_of, name, structs, record_abi, unemitted) && return ("bits", "", "")
         return ("move", move_sym, "")
     end
     # A declared move the forced unit had nothing to emit for is trivial: C++
@@ -465,6 +469,18 @@ function value_temporary(entry::AbstractDict, key::AbstractString, structs, reco
 end
 
 const _NO_FACTS = Dict{String,Any}()
+
+# Whether the copy (`:copy_ctor_of`) or move (`:move_ctor_of`) constructor
+# `entry` names is the forced unit's whole call of a constructor it had
+# nothing to emit for (`Compiler._inlined_constructor_rows`; the function row
+# carries `default_arguments.inlined`, `_collect_class_raii` the constructor it
+# stands for), on a class that copies as its bytes: then C++'s copy is the
+# bytes, as it was before such functions existed (`X(const X&) = default`).
+# On a class that does not, the function is the copy (an `always_inline` one).
+function _trivial_whole_call(entry, slot::Symbol, name, structs, record_abi, unemitted)::Bool
+    of = String(get(entry, slot, ""))
+    return !isempty(of) && of in unemitted && _bitwise_copyable(name, structs, record_abi)
+end
 
 """
     _temporary_align(key, structs) -> Int
