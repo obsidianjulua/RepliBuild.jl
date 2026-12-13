@@ -3123,7 +3123,20 @@ the test named when you touch the area.
   leaf: the reader takes that leaf, of that type and spanning exactly a
   pointer (a declaration has no byte_size, so the span is the distance to the
   next leaf), as `_M_p`, and refuses any other span. Never decode by hardcoded
-  offsets or sizes. **A `std::string` PARAMETER (`const&` or by value) takes
+  offsets or sizes. **Without constructor homing the string is described two
+  more ways, and both read** (2026-12-12, `-Xclang -fno-use-ctor-homing`; the
+  runtime declares the instantiation `extern`). `std::allocator<char>` can be
+  only declared, so an allocator of a library's own over it (`Arena<char>`)
+  has a base with no definition, and every string's `_Alloc_hider` is one bare
+  name, so that one can be the definition another string's walk reads: a
+  record its members cover whole is not walked into its bases
+  (`_string_layout`). Optimized, the
+  class is only declared: a `basic_string` an exported function or a library
+  record names gets a `declaration_only` entry, and
+  `_describe_declared_strings!` takes the whole entry from a probe unit of the
+  same compiler and flags with `-fstandalone-debug`, linked into nothing
+  (`_string_probe`), and says in one line when it cannot.
+  **A `std::string` PARAMETER (`const&` or by value) takes
   a Julia string** (2026-11-15): the build records on `string_layout` the
   declared constructor that builds from `(const char*, size_type[, const
   allocator&])` (`_string_constructor`, from the record's `C4` declarations,
@@ -5065,7 +5078,10 @@ DWARF-resolved destructors — **is** built.)
   Narrowed 2026-11-15: once the definition is in the DWARF the build defines
   the class's inline constructors itself, so the flag's whole payoff is the
   definition, and a package that wants such a class built from Julia sets
-  one of the two flags today (Bullet and box2d already do).
+  one of the two flags today (Bullet and box2d already do). Since 2026-12-12
+  a `std::string` crosses as text under the flag as without it (the
+  `std::basic_string<char>` invariant), so what stands in the way is the
+  Hub-wide measurement alone.
 - `[wrap] exclude_symbols` does not reach enums or records (2026-11-16): it
   filters functions and globals. An enum or type a recipe wants out has no
   key (Jolt tried it on `EIterationStatus`: "matched nothing").

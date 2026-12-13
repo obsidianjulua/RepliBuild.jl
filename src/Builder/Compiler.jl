@@ -13046,6 +13046,23 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             facts === nothing || (record_abi[name] = facts)
         end
     end
+    # A `std::basic_string` the library's surface names (an exported
+    # function's return or parameter, a library record's member) that this
+    # DWARF only declares: libstdc++ and libc++ declare `extern template class
+    # basic_string<char>`, so an optimized unit without constructor homing
+    # (`-Xclang -fno-use-ctor-homing`, or one that builds no string under
+    # homing) describes the class where it is instantiated, which is the C++
+    # runtime, not here. Its layout is the toolchain's, and
+    # `_describe_declared_strings!` reads it from a unit of the same compiler
+    # and flags; until then the entry says only that, and how to spell it.
+    for name in _surface_strings(toolchain_seeds, struct_defs)
+        (haskey(record_abi, name) || haskey(record_facts, name)) && continue
+        (_key_in(name, toolchain_defs) === nothing && _key_in(name, struct_defs) === nothing) || continue
+        sc = _declared_record_scope(name, die_order, type_refs)
+        sc === false && continue                                # not a std:: record
+        record_abi[name] = Dict{String,Any}("declaration_only" => true,
+                                            "spelling" => (sc === nothing ? "std" : sc) * "::" * name)
+    end
     # A `std::basic_string` crossed by value: how to read it and end it
     # (`_string_layout`), for GeneratorCpp's decoder (`StdStrings`).
     for name in collect(keys(record_abi))
@@ -13553,6 +13570,16 @@ function _string_layout(name::AbstractString, toolchain_defs::AbstractDict, stru
                                                "size" => get(m, "size", 0)))
             end
         end
+        # A record its own members cover whole takes no byte from a base, and
+        # nothing under that base is walked: base and member subobjects never
+        # overlap. `_Alloc_hider` is one (its `_M_p` is all of it). Its base is
+        # the string's allocator, which without constructor homing can be a
+        # class over a base only declared (`Arena<char> : std::allocator<char>`,
+        # the runtime's instantiation of `allocator<char>` being `extern`), and
+        # every string's `_Alloc_hider` is one bare name, so the definition read
+        # here may be another string's: walked into, that base refused every
+        # string of the library (2026-12-12).
+        _members_cover_record(d) && return true
         for b in get(d, "base_classes", ())
             get(b, "empty", false) == true && continue
             bt = String(get(b, "type", ""))
@@ -13581,6 +13608,175 @@ function _string_layout(name::AbstractString, toolchain_defs::AbstractDict, stru
         out["unread"] = something(reason[], "unreadable")
     end
     return out
+end
+
+"""
+    _string_record_named(c_type) -> Union{String,Nothing}
+
+The `basic_string<…>` record a C type names by value or by reference (an
+array of them included, for a member), by its DWARF name without scope;
+`nothing` for anything else, a pointer to one included (an address nothing
+reads as text).
+"""
+function _string_record_named(c_type::AbstractString)
+    t = strip(String(c_type))
+    t = replace(t, r"\s*&&?$" => "")
+    t = replace(t, r"(?:\[\d*\])+$" => "")
+    t = replace(t, r"^(?:(?:const|volatile)\s+)+" => "")
+    t = strip(replace(t, r"(?:\s+(?:const|volatile))+$" => ""))
+    occursin(r"[*&(\[]", _outside_template_args(t)) && return nothing
+    m = match(r"^(?:[A-Za-z_]\w*::)*(basic_string<.*>)$", t)
+    return m === nothing ? nothing : String(m.captures[1])
+end
+
+"""
+    _surface_strings(seeds, struct_defs) -> Vector{String}
+
+The `basic_string<…>` records the library's surface names (`seeds`: the
+C types of the exported functions' returns and parameters and of the exported
+variables; and every member of a record in `struct_defs`), by value or by
+reference (`_string_record_named`). Sorted.
+"""
+function _surface_strings(seeds, struct_defs::AbstractDict)::Vector{String}
+    out = Set{String}()
+    named(t) = (n = _string_record_named(String(t)); n === nothing || push!(out, n))
+    foreach(named, seeds)
+    for d in values(struct_defs)
+        d isa AbstractDict || continue
+        for m in get(d, "members", ())
+            m isa AbstractDict && named(get(m, "c_type", ""))
+        end
+    end
+    return sort!(collect(out))
+end
+
+"""
+    _declared_record_scope(name, die_order, type_refs) -> Union{String,Nothing,Bool}
+
+The scope of the first record DIE named `name` (`"std::__cxx11"`, `"std::__1"`,
+`"std"`), `nothing` where it is not known, and `false` for one outside `std`:
+a library's own record is described where the library defines it, never by
+the toolchain.
+"""
+function _declared_record_scope(name::AbstractString, die_order, type_refs::AbstractDict)
+    for off in die_order
+        ti = get(type_refs, off, nothing)
+        ti isa AbstractDict || continue
+        get(ti, "kind", nothing) in ("struct", "class") || continue
+        get(ti, "name", nothing) == name || continue
+        sc = _stated_scope(ti, type_refs)
+        sc === nothing && return nothing
+        return (sc == "std" || startswith(sc, "std::")) ? String(sc) : false
+    end
+    return nothing
+end
+
+"The unit `_string_probe` compiles: `<string>`, and one function taking each of `spellings` by value."
+_string_probe_text(spellings) =
+    "#include <string>\n" *
+    join(("void replibuild_string_probe_$(i - 1)($s) {}\n" for (i, s) in enumerate(spellings)), "")
+
+const _STRING_PROBES = Dict{String,Any}()
+const _STRING_PROBES_LOCK = ReentrantLock()
+
+"""
+    _string_probe(config, spellings) -> (record_abi or nothing, reason)
+
+The toolchain's own description of the `std::basic_string` types `spellings`
+name: a unit that includes `<string>` and takes each by value, compiled and
+linked with the compiler (`clang++` through the toolchain environment, as the
+library's C++ is), `[compile]` flags, include directories and defines the
+library was built with, plus `-g -fstandalone-debug`, so that the class is
+described in full whatever the project's debug-info flags say; its DWARF is
+read by the reader that reads the library's (`extract_dwarf_return_types`),
+and the `record_abi` that gives is the answer. Nothing of it is linked into the
+library. The same unit and command give the same answer, so one is kept per
+process. `nothing` with the compiler's first error line, or what went wrong,
+when it gives no answer.
+"""
+function _string_probe(config::RepliBuildConfig, spellings::AbstractVector{<:AbstractString})
+    text = _string_probe_text(spellings)
+    flags = vcat(get_compile_flags(config), ["-I$dir" for dir in get_include_dirs(config)],
+                 ["-D$k=$v" for (k, v) in config.compile.defines],
+                 ["-g", "-fstandalone-debug"], Sys.iswindows() ? String[] : ["-fPIC"], ["-shared"])
+    # Which `clang++` runs follows the toolchain environment, so it is part of the key.
+    key = join(vcat(flags, get(ENV, "LLVM_CONFIG", ""), get(ENV, "PATH", ""), text), '\0')
+    lock(_STRING_PROBES_LOCK) do
+        haskey(_STRING_PROBES, key) && return _STRING_PROBES[key]
+        result = try
+            mktempdir() do dir
+                src = joinpath(dir, "replibuild_string_probe.cpp")
+                write(src, text)
+                lib = joinpath(dir, "libreplibuild_string_probe." * Libdl.dlext)
+                (out, code) = BuildBridge.execute("clang++", vcat(flags, ["-o", lib, src]))
+                if code != 0 || !isfile(lib)
+                    first_error = something(findfirst(l -> occursin("error", l), split(out, '\n')), 0)
+                    (nothing, "the probe unit did not build" *
+                              (first_error == 0 ? "" : ": " * strip(split(out, '\n')[first_error])))
+                else
+                    (extract_dwarf_return_types(lib)[5], "")
+                end
+            end
+        catch e
+            (nothing, "the probe unit could not be read: " * first(sprint(showerror, e), 200))
+        end
+        _STRING_PROBES[key] = result
+        return result
+    end
+end
+
+"""
+    _describe_declared_strings!(config, record_abi, struct_defs; probe = _string_probe) -> Vector{String}
+
+Gives every `std::basic_string` the library's DWARF only declares
+(`record_abi` entries `parse_dwarf_dump` marks `declaration_only`) the entry a
+definition gives, from the toolchain's description of the type (`probe`, which
+is `_string_probe`): its record facts and its `string_layout`, the reader's
+leaves, character type, constructor and destructor. A member of a library
+record that holds one by value (or an array of them), which the DWARF could not
+size, takes its size. The placeholders are removed either way, so a type no
+answer describes is what it was before, and the build says so in one line: its
+crossings keep their bytes. Returns the names described.
+"""
+function _describe_declared_strings!(config, record_abi::AbstractDict,
+                                     struct_defs::AbstractDict; probe = _string_probe)::Vector{String}
+    wanted = sort!([String(k) for (k, v) in record_abi
+                    if v isa AbstractDict && get(v, "declaration_only", false) == true])
+    isempty(wanted) && return String[]
+    spellings = [String(record_abi[k]["spelling"]) for k in wanted]
+    foreach(k -> delete!(record_abi, k), wanted)
+    (answer, why) = probe(config, spellings)
+    described = String[]
+    for k in wanted
+        e = answer === nothing ? nothing : get(answer, k, nothing)
+        e isa AbstractDict || continue
+        lay = get(e, "string_layout", nothing)
+        (lay isa AbstractDict && !isempty(get(lay, "leaves", ()))) || continue
+        bytes = _definition_byte_size(e)
+        bytes isa Integer && bytes > 0 || continue
+        record_abi[k] = Dict{String,Any}(e)
+        for d in values(struct_defs)
+            d isa AbstractDict || continue
+            for m in get(d, "members", ())
+                (m isa AbstractDict && get(m, "size", 0) == 0) || continue
+                ct = strip(replace(String(get(m, "c_type", "")), r"^(?:(?:const|volatile)\s+)+" => ""))
+                am = match(r"^(.*?)((?:\[\d+\])*)$", ct)
+                strip(am.captures[1]) == k || continue
+                dims = [parse(Int, x.captures[1]) for x in eachmatch(r"\[(\d+)\]", am.captures[2])]
+                m["size"] = bytes * prod(dims; init = 1)
+            end
+        end
+        push!(described, k)
+    end
+    left = setdiff(wanted, described)
+    isempty(described) ||
+        println("  metadata: ", join(described, ", "), " only declared in this library's DWARF; ",
+                "described by the toolchain (a unit of its compiler and flags, with -fstandalone-debug)")
+    isempty(left) ||
+        println("  metadata: ", join(left, ", "), " only declared in this library's DWARF, and ",
+                isempty(why) ? "the toolchain's unit did not describe it" : why,
+                ": its returns, parameters and members are not text")
+    return described
 end
 
 """
@@ -14670,6 +14866,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         extract_dwarf_return_types(binary_path; exported = exported,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
+    # A `std::string` this DWARF only declares is described by the toolchain
+    # it was built with (`_describe_declared_strings!`).
+    _describe_declared_strings!(config, record_abi, struct_defs)
     # Whether the wrapper can find the constructor a `std::string` parameter
     # is built with (`constructor_bound`), asked of this binary the way the
     # wrapper asks at run time; where it cannot, step 4d compiles one.
