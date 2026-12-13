@@ -4678,6 +4678,49 @@ function _split_depth0_commas(s::AbstractString)::Vector{String}
 end
 
 """
+A non-type template argument the demangler writes as a cast of an integer
+literal: `(ns::E)1` for an enumerator, `(short)-16382`, `(char)65`,
+`(unsigned char)200`, `(__int128)5` (an `int`, `unsigned`, `long`, `bool`
+argument is a bare literal, `-4`, `7u`, `256ul`, `true`). It opens a template
+argument (after `<` or `, `) and ends one (before `,` or `>`). The type holds
+no bracket of any kind: a type local to a function (`(f()::E)1`), in an
+anonymous namespace or an unnamed one has one, and so do the casts no unit can
+write back (`(decltype(nullptr))0`, `(double)[3ff0000000000000]`).
+"""
+const _NTTP_CAST = r"(?<=<|, )\([^()\[\]{}]+\)-?\d+(?=\s*[,>])"
+
+"""
+    _class_spellable(t) -> Bool
+
+Whether the unit can write the class part `t` of a demangled name as it
+stands: no paren but a cast-spelled template argument (`_NTTP_CAST`).
+`Box<(e::Kind)1>` names the specialization `Box<e::Kind::fancy>` (a C-style
+cast of an integer literal to an enum, or an integer type, is a constant
+expression of that value and type, which is what the mangled name encoded),
+so the cast is written as the demangler printed it. A `(` anywhere else is a
+local class, a lambda, an anonymous namespace or a function type, which the
+spellers refuse as before.
+"""
+_class_spellable(t::AbstractString) = !occursin('(', replace(String(t), _NTTP_CAST => "0"))
+
+"""
+    _local_template_argument(t) -> Bool
+
+Whether the class part `t` has a template argument naming a type no unit can
+name: one local to a function (`G<f()::E, (f()::E)1>`) or in an anonymous
+namespace. The plans give such a row that reason; a private type passes
+here and its row does not compile, which is the compiler's message.
+"""
+_local_template_argument(t::AbstractString) =
+    (k = findfirst('<', t); k !== nothing &&
+     (occursin("(anonymous namespace)", SubString(t, k)) || occursin(r"\)\s*::", SubString(t, k))))
+
+const _LOCAL_TEMPLATE_ARGUMENT_SKIP = "a template argument names a type local to a function or in an anonymous namespace, which no unit can name"
+
+"The class part of a demangled member's name (`_qualified_name_parts` less the last), ABI tags cut."
+_class_part(dm::AbstractString) = (p = _qualified_name_parts(_without_abi_tags(dm)); join(p[1:end-1], "::"))
+
+"""
     _constructor_spelling(demangled) -> Union{Nothing,Tuple{String,Vector{String}}}
 
 The qualified class and the parameter spellings of a demangled constructor,
@@ -4702,7 +4745,7 @@ function _constructor_spelling(demangled::AbstractString)
     unspellable(t) = occursin("(anonymous namespace)", t) || occursin("lambda", t) ||
                      occursin("[abi:", t) || occursin("...", t) || occursin("{", t) ||
                      occursin("unnamed", t) || isempty(t)
-    (unspellable(qualified) || occursin('(', qualified)) && return nothing
+    (unspellable(qualified) || !_class_spellable(qualified)) && return nothing
     any(unspellable, params) && return nothing
     return (qualified, params)
 end
@@ -4797,7 +4840,8 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
                 end
                 spelled = _constructor_spelling(_without_abi_tags(dm))
                 if spelled === nothing
-                    skip(name, sym, "cannot be spelled in C++: $dm")
+                    skip(name, sym, _local_template_argument(_class_part(dm)) ?
+                                    "$(_LOCAL_TEMPLATE_ARGUMENT_SKIP): $dm" : "cannot be spelled in C++: $dm")
                     continue
                 end
                 push!(forced, Dict{String,Any}("class" => name, "symbol" => sym, "type" => spelled[1],
@@ -4893,7 +4937,7 @@ function _method_spelling(demangled::AbstractString)
         occursin('<', name) && return nothing       # a member function template
     end
     (isempty(type) || isempty(name)) && return nothing
-    (unspellable(type) || occursin('(', type)) && return nothing
+    (unspellable(type) || !_class_spellable(type)) && return nothing
     isempty(depth0(type, (str, j) -> str[j] == ' ')) || return nothing   # a return type
     last_part = let c = depth0(type, (str, j) -> str[j] == ':' && j < lastindex(str) && str[nextind(str, j)] == ':')
         isempty(c) ? type : type[last(c)+2:end]
@@ -5013,7 +5057,8 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
                 end
             end
             if spelled === nothing
-                skip(name, sym, "cannot be named in C++ (a member template, or a qualifier the unit does not spell)")
+                skip(name, sym, _local_template_argument(_class_part(dm)) ? _LOCAL_TEMPLATE_ARGUMENT_SKIP :
+                                "cannot be named in C++ (a member template, or a qualifier the unit does not spell)")
                 continue
             end
             if occursin('<', spelled.type)
@@ -6909,8 +6954,11 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 dm = _demangle(d)
                 mm = dm === nothing ? nothing : match(r"^void replibuild_force::del<(.*)>\(", dm)
                 # The row spells the type without its ABI tags (`at::Tagged`),
-                # the demangler with them (`at::Tagged[abi:t1]`).
-                mm === nothing || (del_of[_without_abi_tags(mm.captures[1])] = d)
+                # the demangler with them (`at::Tagged[abi:t1]`). A class
+                # template's specialization closes `del<…>` as `> >` in GNU's
+                # spelling (`del<eta::Gear<(eta::Mode)-3> >`): the space is
+                # no part of the type.
+                mm === nothing || (del_of[strip(_without_abi_tags(mm.captures[1]))] = d)
             end
         end
         # A shorter call is kept only when it is this constructor's
