@@ -97,6 +97,9 @@ const _SR = Dict{String,Any}(
     "Tagged<double>" => _srrec(16, _srm("t", "double", "0x8", 8);
                                base_classes = Any[Dict{String,Any}("type" => "Head<const double>", "offset" => 0)]),
     "c_mixed"  => _srrec(12, _srm("f", "const Pair2<const float>", "0x0", 8), _srm("k", "int", "0x8", 4)),
+    # an enum only declared, which the build spells as its integer (`declared_enum`)
+    "c_decl_e" => _srrec(8, _srm("e", "unsigned char", "0x0", 1; jt = "UInt8", declared_enum = "E"),
+                         _srm("w", "int", "0x4", 4)),
 )
 
 @testset "SysV record classes from DWARF facts" begin
@@ -159,7 +162,7 @@ const _SR = Dict{String,Any}(
         @test fact("c_real2") == "regs:sse"           # a typedef'd float, read through julia_type
     end
 
-    @testset "a const inside template arguments" begin
+    @testset "a const inside template arguments, and an enum only declared" begin
         # Only a qualifier of the type itself is cut.
         norm = _SRFG._sysv_norm
         @test norm("const Ptr<const double>") == "Ptr<const double>"
@@ -172,6 +175,7 @@ const _SR = Dict{String,Any}(
         for k in ("View<double>", "Tagged<double>", "c_mixed")
             @test (k, _SRFG.sysv_trap_reason(k, _SR; ret = true, abi = :sysv)) == (k, nothing)
         end
+        @test fact("c_decl_e") == "regs:int"
     end
 
     @testset "what cannot be read" begin

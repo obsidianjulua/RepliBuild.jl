@@ -10372,6 +10372,73 @@ function _die_byte_size(ref, type_refs; base_sizes::AbstractDict = Dict{String,I
     return 0
 end
 
+"""
+    _declared_enum_member!(member_resolved, ref, type_refs, defined_enums, resolve) -> Nothing
+
+A record member held BY VALUE (through `const`, typedefs and array extents) of
+an enum this library's DWARF only DECLARES (`enum class Conv : unsigned char;`
+with its enumerators nowhere: `DW_AT_declaration`, no `DW_TAG_enumerator`), and
+of no enum defined anywhere in the dump under that name (`defined_enums`):
+such an enum has no `__enum__` entry, so every reader of the member met a name
+that is neither a scalar nor a record, and a record holding one could not cross
+a call by value (Abseil's `FormatConversionSpecImpl.conv_`).
+
+A declaration still has the size of the integer it is (`DW_AT_byte_size`), and
+a member needs no more: the member's `c_type` becomes that integer's spelling
+(its `DW_AT_type` where clang writes one; else unsigned, since a declaration
+does not say), so the record's layout, the SysV and AAPCS64 classifiers, the
+thunk's struct body and the Julia struct read an integer of that width. The
+enum's name stays on the member as `declared_enum`. Without a size the member
+is left as it was, marked `declared_enum`, and the classifier's refusal says
+the enum is only declared. Only the member moves: a parameter or return of
+such an enum, whose narrow integer the caller extends by a signedness the
+declaration does not give, keeps what it had.
+"""
+function _declared_enum_member!(member_resolved::AbstractDict, ref, type_refs, defined_enums, resolve)
+    info = nothing
+    seen = Set{String}()
+    r = ref
+    while r isa AbstractString && !(r in seen)
+        push!(seen, r)
+        d = get(type_refs, r, nothing)
+        d isa Dict || return nothing
+        kind = get(d, "kind", nothing)
+        if kind == "enum"
+            info = d
+            break
+        end
+        kind in ("typedef", "const", "volatile", "atomic") || kind == "array" || return nothing
+        r = kind == "array" ? get(d, "element_type", nothing) : get(d, "target", nothing)
+    end
+    info === nothing && return nothing
+    get(info, "declaration", false) == true || return nothing
+    isempty(get(info, "enumerators", [])) || return nothing
+    name = String(get(info, "name", ""))
+    (isempty(name) || name in ("unknown", "unknown_enum") || name in defined_enums) && return nothing
+    c_type = String(member_resolved["c_type"])
+    m = match(Regex("^((?:(?:const|volatile)\\s+)*)" * _regex_escape(name) * "((?:\\s*\\[\\d*\\])*)\$"), c_type)
+    m === nothing && return nothing
+    member_resolved["declared_enum"] = name
+    bs = get(info, "byte_size", nothing)
+    n = bs === nothing ? nothing : _parse_dwarf_int(bs)
+    (n === nothing || !(n in (1, 2, 4, 8))) && return nothing
+    ut = get(info, "underlying_type", nothing)
+    int_c = ut === nothing ? "" : String(resolve(String(ut), type_refs))
+    if get_type_size(int_c) != n
+        int_c = n == 1 ? "unsigned char" : n == 2 ? "unsigned short" : n == 4 ? "unsigned int" : "unsigned long long"
+    end
+    member_resolved["c_type"] = String(m.captures[1]) * int_c * String(m.captures[2])
+    return nothing
+end
+
+_regex_escape(s::AbstractString) = replace(String(s), r"([\\^$.|?*+()\[\]{}])" => s"\\\1")
+
+function _parse_dwarf_int(v)
+    v isa Integer && return Int(v)
+    s = strip(string(v))
+    return startswith(s, "0x") ? tryparse(Int, s[3:end]; base = 16) : tryparse(Int, s)
+end
+
 function _is_gnu_binutils(version_out::AbstractString)::Bool
     # LLVM's llvm-objdump has printed `compatible with GNU objdump`. A
     # substring `GNU` accepts that dialect, which `parse_dwarf_dump` cannot
@@ -13266,6 +13333,11 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     constructors_by_name = Dict{String,Vector{String}}()
     methods_by_name = Dict{String,Vector{String}}()
     record_kind_by_name = Dict{String,String}()      # "class" or "struct": a member's default accessibility
+    # Enums some unit DEFINES: a member of one of these keeps its enum
+    # (`_declared_enum_member!`).
+    defined_enum_names = Set{String}(String(get(ti, "name", "")) for ti in values(type_refs)
+                                     if ti isa Dict && get(ti, "kind", nothing) == "enum" &&
+                                        get(ti, "declaration", false) != true)
     for offset in die_order
         type_info = type_refs[offset]
         if isa(type_info, Dict) && get(type_info, "kind", nothing) in ["struct", "class", "union"]
@@ -13317,6 +13389,11 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     member_type_ref = get(member, "type", nothing)
                     if !isnothing(member_type_ref)
                         c_type = resolve_type(member_type_ref, type_refs)
+                        # An enum only declared here is the integer it is
+                        # (`_declared_enum_member!`).
+                        declared_enum = Dict{String,Any}("c_type" => c_type)
+                        _declared_enum_member!(declared_enum, member_type_ref, type_refs, defined_enum_names, resolve_type)
+                        c_type = declared_enum["c_type"]
                         julia_type = cpp_to_julia_type(c_type, struct_names, enum_names)
                         # `get_type_size` only knows primitives; any other
                         # member's size comes from its type's DIE chain
@@ -13345,6 +13422,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             "size" => m_size,
                             "offset" => let v = get(member, "offset", nothing); isnothing(v) ? nothing : v end
                         )
+                        haskey(declared_enum, "declared_enum") &&
+                            (member_resolved["declared_enum"] = declared_enum["declared_enum"])
                         # Propagate bitfield attributes if present
                         for bf_key in ["bit_size", "data_bit_offset", "bit_offset_legacy"]
                             if haskey(member, bf_key)

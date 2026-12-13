@@ -1609,8 +1609,14 @@ the test named when you touch the area.
   trap stub naming the C type (`_unmapped_crossings`), on every ccall-emitting
   path of both generators. An enum defined with no enumerators has an entry
   (`std::byte`), a toolchain one only where the exported surface names it, and
-  such enums skip the member-set dedup. (`test_type_mapping.jl`, devtests
-  `test_type_mapping_live.jl`.)
+  such enums skip the member-set dedup. An enum only DECLARED, and defined by
+  no unit (Abseil's `enum class FormatConversionChar : uint8_t;`), has none: a
+  record member of one is spelled as the integer of the declaration's
+  `DW_AT_byte_size` (its `DW_AT_type` where written, else unsigned) and marked
+  `declared_enum` (`_declared_enum_member!`, 2026-12-12, needs a rebuild), and
+  without a size it stays a refusal saying so. (`test_type_mapping.jl`,
+  `test_by_value_crossing.jl`, devtests `test_type_mapping_live.jl`,
+  `test_declared_enum_members_live.jl`.)
 - **A reference to a pointer is the address of a pointer** (2026-12-12):
   `X*&`, `X* const&` (DWARF: `const X*&`) and `const X* const&` are
   `Ref{Ptr{X}}`, on both call paths. The mapper strips the reference before

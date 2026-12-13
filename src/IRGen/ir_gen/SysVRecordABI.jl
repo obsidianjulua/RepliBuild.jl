@@ -355,6 +355,15 @@ function _sysv_record_leaves!(out::Vector{_SysVLeaf}, key::String, structs, base
                                  "$key.$name: $(_SYSV_VECTOR_REBUILD)"))
             continue
         end
+        # An enum the DWARF only declares is the integer it is, which the
+        # build spells in `c_type` (`_declared_enum_member!`); one whose
+        # declaration has no size is still its name, and says so.
+        de = get(m, "declared_enum", nothing)
+        if de !== nothing && replace(_sysv_norm(String(get(m, "c_type", ""))), r"(?:\s*\[\d*\])+$" => "") == _sysv_norm(String(de))
+            push!(out, _SysVLeaf(base_bit + 8 * off, 8 * size, :unknown, 1, false,
+                                 "$key.$name: `$de` is an enum this library's DWARF only declares, with no size"))
+            continue
+        end
         _sysv_type_leaves!(out, String(get(m, "c_type", "")), String(get(m, "julia_type", "Any")), size,
                            base_bit + 8 * off, structs, seen, "$key.$name"; vectors)
     end

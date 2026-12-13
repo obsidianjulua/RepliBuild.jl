@@ -320,6 +320,7 @@ const TESTS = TestFile[
     T("test_c_sret_abi.jl", :dev, [:c], locks = ["c_sret_test"]),
     T("test_cpp_record_routing.jl", :dev, [:cpp], locks = ["cpp_routing_test"]),
     T("test_memberless_live.jl", :dev, [:dwarf, :cpp], locks = ["memberless_test"]),
+    T("test_declared_enum_members_live.jl", :dev, [:dwarf, :dialect, :cpp], locks = ["declared_enum_test"]),
     T("test_inline_ctors_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_ctor_test"]),
     T("test_simd_union_live.jl", :dev, [:dialect, :cpp], locks = ["simd_union_test"]),
     T("test_narrow_args_live.jl", :dev, [:dialect, :cpp], locks = ["narrow_arg_test"]),
