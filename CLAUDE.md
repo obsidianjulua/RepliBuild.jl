@@ -1261,10 +1261,27 @@ the test named when you touch the area.
     all carry one. A new row kind is read through them, never a regex
     ending in `E`. `_constructor_spelling` itself still refuses a tag: the
     thunk generator's copy/move reading asks it.
+  - **A template argument the demangler writes as a cast is spelled as
+    printed** (2026-12-12, `_class_spellable`, `_NTTP_CAST`): an
+    enumerator, a `short`, a `char` demangles as `(ns::E)1`,
+    `(short)-16382`, `(char)65`, and a C-style cast of an integer literal
+    names the same specialization, its type included (`template <auto>`).
+    Both spellers refused every `(` in a class name, so Boost.Multiprecision's
+    `number<…, (expression_template_option)0>` had none of its 360 inline
+    constructors, and its 1,866 members were "cannot be named", constructors
+    among them, where the template rule above is what applies. A `(` anywhere
+    else (a local type, an anonymous namespace, `decltype(nullptr)`, a
+    floating-point argument's bits, a function type) is refused as before;
+    a local or anonymous argument says so (`_LOCAL_TEMPLATE_ARGUMENT_SKIP`),
+    a private one fails its row's compile. A demangled spelling read back
+    and matched against a row's is cut of GNU's `> >` space: `del<T>`'s was
+    not, and no class template's specialization made with `new` had a
+    deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
   `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
-  `test_abi_tagged_inline_methods_live.jl`.)
+  `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
+  the cast spellings in `test_inline_constructors.jl`.)
 - **The forced unit includes headers, and a header can define things**
   (2026-11-21). An implementation header defines functions or variables with
   external linkage and is meant for ONE translation unit: fmt's
