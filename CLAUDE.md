@@ -47,6 +47,7 @@ julia --project=. test/unit.jl                  # unit suite: every toolchain-fr
 julia --project=. test/devtests.jl              # dev suite: everything that compiles/JITs (~10 min on 12 threads)
 julia --project=. test/devtests.jl --changed    # only what the diff against origin/main touches (also unit.jl)
 julia --project=. test/devtests.jl --area=c     # one area: build, dwarf, c, cpp, dialect, graph
+julia --project=. test/devtests.jl --toolchain  # the toolchain set: what CI runs on every cell of a pull request
 julia --project=. test/run.jl dev --files=test_c_sret_abi.jl --processes --tail   # a child per job, logs printed
 julia --project=. test/test_<name>.jl           # single file
 cd src/mlir && ./build.sh               # build the JLCS dialect locally (wins over the prebuilt artifact)
@@ -4634,11 +4635,38 @@ Start here for any ABI question: register state is observable.
   fixture it reads named in `after`) and assert deltas, since a selection
   runs only some of its neighbours.
   `areas_of_path` is the change map; a source file no rule knows selects
-  everything, so a new `src/` directory needs a rule there.
+  everything, so a new `src/` directory needs a rule there. `test/suites.jl`
+  selects everything too, except where only entries of `TESTS` were added or
+  edited (`suites_entries_changed`, read as parsed code against the merge
+  base): those select their own files, so a fix that lists its new test no
+  longer runs every job under `--changed` (2026-12-13).
   CI's `pull_request` path filters take all of `src/` (`src/**`), never a
   list of its folders: `src/Runtime/` was in no list and started no dev
   suite (2026-12-11). The pkg suite matches every source file, every listed
   test file and `Project.toml` against both workflows' filters.
+- **A pull request runs the whole dev suite on one CI cell and the toolchain
+  set on the others** (2026-12-13, `tier2-linux.yml`). The full cell is the
+  newest LLVM with the newest Julia of the matrix (`FULL_LLVM`, `FULL_JULIA`);
+  the other cells run `devtests.jl --toolchain`: the fixture jobs and the dev
+  files `test/suites.jl` marks `toolchain = true`. A push to `main` and a
+  manual run are the whole suite on every cell.
+  - The two kinds of cell answer different questions. A red toolchain cell
+    beside a green full cell points at the compiler, the dumper, the
+    demangler or the dialect's LLVM; a red full cell points at the change.
+  - **A pull request's green is one cell's full verdict.** A failure of an
+    unmarked test that only another LLVM or Julia shows appears on `main`'s
+    run after the merge: read that run before calling a change done on every
+    cell, and before a release.
+  - Mark a new dev file `toolchain = true` only when its verdict depends on
+    what the cell's compiler, DWARF dumper, demangler or linker emits, or on
+    the dialect built against that LLVM: a new DIE shape the parser reads, a
+    lowering, a symbol-table fact. A file that would pass or fail alike on
+    every cell stays unmarked; the pkg suite holds the set under half the
+    dev files.
+  - When a Julia or LLVM version of the matrix moves, `FULL_LLVM` and
+    `FULL_JULIA` move with it; the pkg suite fails a full cell that is no
+    cell of the matrix.
+
 - **No test may read the Hub or a home-directory path.** Grep for the shape
   (`homedir()`, `expanduser`, `"/home/`), not the string. Vendor fixtures instead,
   with a generator script that refuses to write a vacuous fixture. Hand-run tools live

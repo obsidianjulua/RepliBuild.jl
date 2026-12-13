@@ -163,6 +163,17 @@ end
 
 include(joinpath(@__DIR__, "suites.jl"))
 
+# test/run.jl, loaded for its functions (the selection tests below): into a
+# module of its own, with RUN_JL_AS_LIBRARY set so that its entry point stays
+# out of it even when this file runs as one of the runner's own jobs.
+const RUNNER = let m = Module(:RunJL)
+    Core.eval(m, :(const RUN_JL_AS_LIBRARY = true))
+    # A new module has its own `include` from Julia 1.14 on, and none before.
+    isdefined(m, :include) || Core.eval(m, :(include(path) = Base.include($m, path)))
+    Base.include(m, joinpath(@__DIR__, "run.jl"))
+    m
+end
+
 @testset "Every test file is wired into exactly one suite" begin
     test_files = sort!(filter(f -> startswith(f, "test_") && endswith(f, ".jl"), readdir(@__DIR__)))
     @test length(test_files) > 10        # readdir sanity — the scan found the suite
@@ -238,6 +249,95 @@ include(joinpath(@__DIR__, "suites.jl"))
     end
 end
 
+# ── A change to the test list selects the tests it lists ─────────────────────
+# test/suites.jl is a path everything depends on, and every change that adds
+# a test adds a line to it, so `--changed` ran every job of a suite for a
+# one-function fix (2026-12-13). A change that only adds or edits entries of
+# TESTS selects those files; anything else in the file still selects everything.
+@testset "A change to test/suites.jl that only lists tests selects those tests" begin
+    before = join(["const X = 1",
+                   "const TESTS = TestFile[",
+                   "    T(\"test_a.jl\", :unit, [:c]),",
+                   "    # a comment",
+                   "    T(\"test_b.jl\", :dev, [:cpp], locks = [\"b_test\"]),",
+                   "    T(joinpath(\"fx\", \"test_c.jl\"), :dev, [:cpp]),",
+                   "]",
+                   "f(x) = x + 1",
+                   ""], "\n")
+    changed(after) = suites_entries_changed(before, after)
+    sub(pair) = (@assert occursin(first(pair), before); replace(before, pair))
+    b_entry = "T(\"test_b.jl\", :dev, [:cpp], locks = [\"b_test\"])"
+
+    # The same code, however it is written: nothing to run.
+    @test changed(before) == String[]
+    @test changed(sub("    # a comment" => "    # another comment\n\n    # and one more")) == String[]
+    @test changed(sub(b_entry => "T(\"test_b.jl\", :dev, [:cpp],\n      locks = [\"b_test\"])")) == String[]
+    @test changed(sub(b_entry => "T(\"test_b.jl\",:dev,[:cpp],locks=[\"b_test\"])")) == String[]
+
+    # A new entry and an edited one select their files; a removed one selects nothing.
+    @test changed(sub("    # a comment" => "    T(\"test_d.jl\", :dev, [:build]),")) == ["test_d.jl"]
+    @test changed(sub("T(\"test_a.jl\", :unit, [:c])" => "T(\"test_a.jl\", :unit, [:c, :cpp])")) == ["test_a.jl"]
+    @test changed(sub("T(\"test_a.jl\", :unit, [:c])" => "T(\"test_a.jl\", :dev, [:c])")) == ["test_a.jl"]
+    @test changed(sub(b_entry => "T(\"test_b.jl\", :dev, [:cpp], locks = [\"b_test\", \"c_test\"])")) == ["test_b.jl"]
+    @test changed(sub(b_entry => "T(\"test_b.jl\", :dev, [:cpp], locks = [\"b_test\"], timeout = 60)")) == ["test_b.jl"]
+    @test changed(sub("[:cpp]),\n]" => "[:build]),\n    T(\"test_z.jl\", :unit, [:c]),\n]")) ==
+          [joinpath("fx", "test_c.jl"), "test_z.jl"]
+    @test changed(sub("    T(\"test_a.jl\", :unit, [:c]),\n" => "")) == String[]
+
+    # Anything else that moves in the file selects everything (`nothing`).
+    @test changed(sub("const X = 1" => "const X = 2")) === nothing
+    @test changed(sub("f(x) = x + 1" => "f(x) = x + 2")) === nothing
+    @test changed(before * "g() = 0\n") === nothing
+    @test changed(sub("const TESTS = TestFile[" => "const TESTS = Any[")) === nothing
+    # ... and so does a list this reading does not understand, on either side.
+    @test changed(sub("T(\"test_a.jl\", :unit, [:c])" => "TestFile(\"test_a.jl\", :unit, [:c], [], [], 1)")) === nothing
+    @test changed(sub("T(\"test_a.jl\", :unit, [:c])" => "T(name, :unit, [:c])")) === nothing
+    @test changed(sub("T(\"test_a.jl\", :unit, [:c])" => "T(\"test_b.jl\", :unit, [:c])")) === nothing   # listed twice
+    @test changed(sub("f(x) = x + 1" => "f(x) = (")) === nothing                                          # does not parse
+    @test changed("const X = 1\n") === nothing
+    @test suites_entries_changed("const X = 1\n", before) === nothing
+    @test changed(before * "const TESTS = TestFile[]\n") === nothing
+
+    # The real file is read whole: every entry of TESTS, under the name the
+    # runner knows its job by. A list written in a shape this does not read
+    # would select everything again, silently.
+    real = read(joinpath(@__DIR__, "suites.jl"), String)
+    parts = _suites_parts(real)
+    @test parts !== nothing
+    @test length(parts.entries) == length(TESTS) > 100
+    @test Set(keys(parts.entries)) == Set(t.file for t in TESTS)
+    @test suites_entries_changed(real, real) == String[]
+    first_entry = "const TESTS = TestFile[\n"
+    @test count(first_entry, real) == 1
+    @test suites_entries_changed(real, replace(real, first_entry =>
+              first_entry * "    # a new test\n    T(\"test_made_up.jl\", :dev, [:cpp],\n      locks = [\"made_up_test\"]),\n")) ==
+          ["test_made_up.jl"]
+    @test suites_entries_changed(real, replace(real, "const EXPERIMENTAL = [" => "const EXPERIMENTAL = [\"x.jl\", ")) === nothing
+
+    # The runner acts on it: the listed files, with whatever the other changed
+    # paths select, and everything when the list was not read or another
+    # everything-path moved.
+    runner = RUNNER
+    jobs = runner.suite_jobs(:dev)
+    ids(sel) = [j.id for j in sel]
+    listed = ["test_tls_globals_live.jl"]
+    @test listed[1] in ids(jobs)
+    (sel, why) = runner.select_changed(jobs, ["test/suites.jl"])
+    @test length(sel) == length(jobs) > 50 && occursin("everything", why)
+    (sel, why) = runner.select_changed(jobs, ["test/suites.jl"]; listed = listed)
+    @test ids(sel) == listed
+    @test occursin("entries alone", why)
+    @test isempty(first(runner.select_changed(jobs, ["test/suites.jl"]; listed = String[])))
+    graph = [j.id for j in jobs if :graph in j.areas]
+    @test !isempty(graph) && !(listed[1] in graph)
+    (sel, _) = runner.select_changed(jobs, ["src/Builder/GraphMode.jl", "test/suites.jl"]; listed = listed)
+    @test Set(ids(sel)) == Set(vcat(graph, listed))
+    @test length(first(runner.select_changed(jobs, ["Project.toml", "test/suites.jl"]; listed = listed))) == length(jobs)
+    @test length(first(runner.select_changed(jobs, ["test/run.jl", "test/suites.jl"]; listed = listed))) == length(jobs)
+    # The list is not among the changed paths: nothing is read, nothing asked of git.
+    @test runner.listed_changes("no-such-ref", ["src/Builder/GraphMode.jl"]) === nothing
+end
+
 # ── Every source file starts the suites on a pull request ────────────────────
 # A workflow runs on a pull request only for the paths its `pull_request:`
 # trigger lists. tier2-linux.yml listed the folders of src/ one by one, so the
@@ -246,34 +346,36 @@ end
 # workflow files here and matched against what is on disk, so a list that
 # leaves a file out fails by naming the file.
 
-@testset "Every source file starts the suites on a pull request" begin
-    # The `paths:` of a workflow's `pull_request:` trigger, written as a block
-    # list or as an inline one.
-    function pull_request_paths(text)
-        lines = split(text, '\n')
-        indent(l) = length(l) - length(lstrip(l))
-        unquote(s) = String(strip(s, ['\'', '"', ' ']))
-        at = findfirst(l -> strip(l) == "pull_request:", lines)
-        paths = String[]
-        at === nothing && return paths
-        collecting = false
-        for l in lines[at+1:end]
-            s = strip(l)
-            (isempty(s) || startswith(s, '#')) && continue
-            indent(l) <= indent(lines[at]) && break     # the trigger's block ended
-            if startswith(s, "paths:")
-                rest = strip(s[7:end])
-                startswith(rest, '[') &&
-                    return [unquote(x) for x in split(strip(rest, ['[', ']']), ',')]
-                collecting = true
-            elseif collecting && startswith(s, "- ")
-                push!(paths, unquote(s[3:end]))
-            elseif collecting
-                break                                   # the next key of the trigger
-            end
+# The `paths:` of one trigger of a workflow (`pull_request`, `push`), written
+# as a block list or as an inline one.
+function trigger_paths(text, trigger)
+    lines = split(text, '\n')
+    indent(l) = length(l) - length(lstrip(l))
+    unquote(s) = String(strip(s, ['\'', '"', ' ']))
+    at = findfirst(l -> strip(l) == trigger * ":", lines)
+    paths = String[]
+    at === nothing && return paths
+    collecting = false
+    for l in lines[at+1:end]
+        s = strip(l)
+        (isempty(s) || startswith(s, '#')) && continue
+        indent(l) <= indent(lines[at]) && break     # the trigger's block ended
+        if startswith(s, "paths:")
+            rest = strip(s[7:end])
+            startswith(rest, '[') &&
+                return [unquote(x) for x in split(strip(rest, ['[', ']']), ',')]
+            collecting = true
+        elseif collecting && startswith(s, "- ")
+            push!(paths, unquote(s[3:end]))
+        elseif collecting
+            break                                   # the next key of the trigger
         end
-        return paths
     end
+    return paths
+end
+
+@testset "Every source file starts the suites on a pull request" begin
+    pull_request_paths(text) = trigger_paths(text, "pull_request")
     # GitHub's filter patterns: `**` crosses directories, `*` stays in one.
     filter_regex(p) = Regex("^" * replace(p, r"\*\*|\*|[^\w/*-]" =>
         m -> m == "**" ? ".*" : m == "*" ? "[^/]*" : "\\" * m) * "\$")
@@ -312,6 +414,69 @@ end
         @test (workflow, length(patterns) >= 3) == (workflow, true)
         @test (workflow, filter(rel -> !covers(patterns, rel), starters)) == (workflow, String[])
     end
+end
+
+# ── A pull request runs the whole dev suite on one cell ──────────────────────
+# tier2-linux.yml ran the whole dev suite on every cell of its matrix for every
+# pull request: about an hour four times over, and a red cell did not say
+# whether the change or the toolchain was at fault. A pull request now runs the
+# whole suite on one cell and the toolchain set on the others (test/suites.jl:
+# `toolchain = true`, and the fixtures); main runs every cell whole after a
+# merge. Three things can silently undo that, and are held here: a full cell
+# that is no cell of the matrix (a Julia bumped in one place), a push trigger
+# whose paths are not the pull request's, and a set that grows into the suite.
+@testset "A pull request runs the whole dev suite on one cell, the toolchain set on the others" begin
+    dev = [t for t in TESTS if t.suite === :dev]
+    set = [t for t in TESTS if t.toolchain]
+    @test all(t -> t.suite === :dev, set)                 # the unit suite has no toolchain
+    @test 20 <= length(set) <= length(dev) ÷ 2            # a set, and not the suite
+    # A toolchain file runs after fixtures (always in the set) or files of the set.
+    names = Set(t.file for t in set)
+    @test all(t -> all(a -> startswith(a, "fixture:") || a in names, t.after), set)
+
+    # The runner: every fixture is in the set, `--toolchain` selects the set
+    # and nothing else, and narrows what another selection picked.
+    jobs = RUNNER.suite_jobs(:dev)
+    expected = [j.id for j in jobs if startswith(j.id, "fixture:") || j.id in names]
+    @test [j.id for j in jobs if j.toolchain] == expected
+    @test count(startswith("fixture:"), expected) == length(FIXTURES) > 0
+    @test !any(j -> j.toolchain, RUNNER.suite_jobs(:unit))
+    @test !any(j -> j.toolchain, RUNNER.suite_jobs(:pkg))
+    function listed(args)
+        mktemp() do path, io
+            status = redirect_stdout(() -> RUNNER.main(args), io)
+            close(io)
+            (status, [String(strip(first(split(l, "  (after")))) for l in eachline(path) if startswith(l, "  ")])
+        end
+    end
+    @test listed(["dev", "--toolchain", "--list"]) == (0, expected)
+    @test listed(["dev", "--list"]) == (0, [j.id for j in jobs])
+    @test listed(["dev", "--toolchain", "--area=graph", "--list", "--no-deps"]) == (0, String[])
+    @test listed(["unit", "--toolchain", "--list"]) == (0, String[])
+    dialect = [j.id for j in jobs if j.toolchain && :dialect in j.areas]
+    @test !isempty(dialect) && length(dialect) < length(expected)
+    @test listed(["dev", "--toolchain", "--area=dialect", "--list", "--no-deps"]) == (0, dialect)
+
+    # The workflow. Read as text, like the path filters above.
+    wf = read(joinpath(dirname(@__DIR__), ".github", "workflows", "tier2-linux.yml"), String)
+    # The full cell is a cell: both of its values are in the matrix's own lists.
+    matrix_list(key) = (m = match(Regex("^\\s*" * key * ":\\s*\\\$\\{\\{.*\\|\\|\\s*'\\[(.*?)\\]'", "m"), wf);
+                        m === nothing ? String[] : [String(strip(x, ['"', ' '])) for x in split(m.captures[1], ',')])
+    full(key) = (m = match(Regex("^\\s*" * key * ":\\s*\"([^\"]+)\"\\s*\$", "m"), wf); m === nothing ? "" : String(m.captures[1]))
+    @test length(matrix_list("llvm")) >= 2 && length(matrix_list("julia")) >= 2
+    @test (full("FULL_LLVM"), full("FULL_LLVM") in matrix_list("llvm")) == (full("FULL_LLVM"), true)
+    @test (full("FULL_JULIA"), full("FULL_JULIA") in matrix_list("julia")) == (full("FULL_JULIA"), true)
+    # ... the newest of each, so the rule needs no second reading when a version moves.
+    @test full("FULL_LLVM") == last(sort(matrix_list("llvm"); by = x -> parse(Int, x)))
+    @test full("FULL_JULIA") == last(sort(matrix_list("julia"); by = x -> VersionNumber(x)))
+    # Only a pull request narrows, only to the set, and the suite's step takes the choice.
+    @test count("--toolchain", replace(wf, r"^\s*#.*$"m => "")) == 1
+    @test occursin(r"\"\$EVENT\" = \"pull_request\" \] && \{ \[ \"\$LLVM_MAJOR\" != \"\$FULL_LLVM\" \] \|\| \[ \"\$JULIA\" != \"\$FULL_JULIA\" \]; \}; then\s*\n\s*echo \"args=--toolchain\"", wf)
+    @test occursin("run: julia --project=. test/devtests.jl \${{ steps.scope.outputs.args }}", wf)
+    # main runs it whole after a merge, for the paths a pull request runs for.
+    @test occursin(r"^  push:\s*\n(?:\s*#.*\n)*\s*branches: \[main\]"m, wf)
+    @test trigger_paths(wf, "push") == trigger_paths(wf, "pull_request")
+    @test length(trigger_paths(wf, "push")) >= 3
 end
 
 # ── No included file can end the suite early ─────────────────────────────────
@@ -395,6 +560,12 @@ end
     files = unique(vcat([joinpath(@__DIR__, t.file) for t in TESTS],
                         [joinpath(@__DIR__, "support", "fixture.jl")],
                         included_paths(joinpath(@__DIR__, "runtests.jl"))))
+    # The selection tests above load run.jl for its functions, which puts it
+    # among this file's includes. Its entry point is its one include-time
+    # exit, behind PROGRAM_FILE and RUN_JL_AS_LIBRARY: exactly one, and no other.
+    runner_file = joinpath(@__DIR__, "run.jl")
+    @test length(include_time_exits(read(runner_file, String))) == 1
+    filter!(f -> f != runner_file, files)
     # A path that does not resolve means the reconstruction is wrong, and a
     # file it cannot read is a file it silently did not check.
     @test all(isfile, files)

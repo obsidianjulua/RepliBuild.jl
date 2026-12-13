@@ -5,6 +5,7 @@
 #     julia --project=. test/run.jl dev --area=c,build    # the jobs that cover those areas
 #     julia --project=. test/run.jl dev --changed         # what the diff against origin/main touches
 #     julia --project=. test/run.jl dev --changed=HEAD~3  # …against another base
+#     julia --project=. test/run.jl dev --toolchain       # the toolchain set: what CI runs on every cell
 #     julia --project=. test/run.jl unit                  # the toolchain-free tests, one process
 #     julia --project=. test/run.jl unit --changed        # the unit files for the diff
 #     julia --project=. test/run.jl dev --files=test_c_sret_abi.jl,test_abi_nested.jl
@@ -42,6 +43,7 @@ struct Job
     after::Vector{String}
     areas::Vector{Symbol}
     timeout::Int
+    toolchain::Bool           # in the toolchain set (test/suites.jl)
 end
 
 # ── Arguments ────────────────────────────────────────────────────────────────
@@ -49,7 +51,7 @@ end
 function parse_args(argv)
     opts = Dict{String,Any}("suite" => nothing, "area" => Symbol[], "changed" => nothing, "files" => String[],
                             "jobs" => max(1, min(4, Sys.CPU_THREADS ÷ 3)), "list" => false, "inprocess" => nothing,
-                            "deps" => true, "tail" => false, "timeout" => nothing)
+                            "deps" => true, "tail" => false, "timeout" => nothing, "toolchain" => false)
     for a in argv
         if a in ("pkg", "unit", "dev", "all")
             opts["suite"] = Symbol(a)
@@ -71,6 +73,8 @@ function parse_args(argv)
             opts["inprocess"] = false
         elseif a == "--no-deps"
             opts["deps"] = false
+        elseif a == "--toolchain"
+            opts["toolchain"] = true
         elseif a == "--list"
             opts["list"] = true
         elseif a == "--tail"
@@ -92,27 +96,34 @@ end
 
 function suite_jobs(suite::Symbol)
     jobs = Job[]
-    suite === :pkg && return [Job("runtests.jl", "test/runtests.jl", String[], String[], String[], Symbol[:build], 900)]
+    suite === :pkg && return [Job("runtests.jl", "test/runtests.jl", String[], String[], String[], Symbol[:build], 900, false)]
     if suite === :dev
         for f in FIXTURES
-            push!(jobs, Job("fixture:" * f.name, "test/support/fixture.jl", [f.name], [f.name], String[], f.areas, 2400))
+            # A fixture runs the whole pipeline, so every one is in the toolchain set.
+            push!(jobs, Job("fixture:" * f.name, "test/support/fixture.jl", [f.name], [f.name], String[], f.areas, 2400, true))
         end
     end
     for t in TESTS
         t.suite === suite || continue
-        push!(jobs, Job(t.file, joinpath("test", t.file), String[], t.locks, t.after, t.areas, t.timeout))
+        push!(jobs, Job(t.file, joinpath("test", t.file), String[], t.locks, t.after, t.areas, t.timeout, t.toolchain))
     end
     return jobs
 end
 
 # ── Selection ────────────────────────────────────────────────────────────────
 
+"The commit `--changed=<base>` compares with: the merge base of `base` and HEAD."
+function merge_base(base::AbstractString)
+    mb = strip(join(readlines(Cmd(`git -C $ROOT merge-base $base HEAD`; ignorestatus = true)), ""))
+    isempty(mb) && error("run.jl: `git merge-base $base HEAD` found nothing; fetch the base or pass --changed=<ref>")
+    return String(mb)
+end
+
 "Repository-relative paths the diff against `base` touches, plus uncommitted and untracked files."
 function changed_paths(base::AbstractString)
     paths = Set{String}()
     git(args) = readlines(Cmd(`git -C $ROOT $args`; ignorestatus = true))
-    mb = strip(join(git(`merge-base $base HEAD`), ""))
-    isempty(mb) && error("run.jl: `git merge-base $base HEAD` found nothing; fetch the base or pass --changed=<ref>")
+    mb = merge_base(base)
     foreach(l -> isempty(l) || push!(paths, l), git(`diff --name-only $mb HEAD`))
     for l in git(`status --porcelain --untracked-files=all`)
         length(l) > 3 || continue
@@ -124,14 +135,39 @@ function changed_paths(base::AbstractString)
 end
 
 """
+    listed_changes(base, paths) -> Union{Nothing,Vector{String}}
+
+What the change to test/suites.jl among `paths` selects: the test files its
+entries list anew or differently (`suites_entries_changed`, the file at the
+merge base against the file on disk). `nothing` when the list is not among
+the paths, was not there at the base, or changed in more than its entries:
+then it selects everything, like any path everything depends on.
+"""
+function listed_changes(base::AbstractString, paths::Vector{String})
+    "test/suites.jl" in paths || return nothing
+    before = try
+        read(pipeline(Cmd(`git -C $ROOT show $(merge_base(base)):test/suites.jl`); stderr = devnull), String)
+    catch
+        return nothing
+    end
+    return suites_entries_changed(before, read(joinpath(ROOT, "test", "suites.jl"), String))
+end
+
+"""
 The jobs a change selects: every job sharing an area with a changed source
 path, every changed test file, every job locking a changed fixture directory,
-and everything when a path everything depends on moved.
+and everything when a path everything depends on moved. test/suites.jl is such
+a path, except where only its entries changed (`listed`, from
+`listed_changes`): those select their own files.
 """
-function select_changed(jobs::Vector{Job}, paths::Vector{String})
+function select_changed(jobs::Vector{Job}, paths::Vector{String}; listed::Union{Nothing,Vector{String}} = nothing)
     areas = Set{Symbol}()
     picked = Set{String}()
     for p in paths
+        if p == "test/suites.jl" && listed !== nothing
+            union!(picked, listed)
+            continue
+        end
         a = areas_of_path(p)
         a === :all && return jobs, "everything: `$p` changed"
         union!(areas, a)
@@ -145,6 +181,8 @@ function select_changed(jobs::Vector{Job}, paths::Vector{String})
     end
     sel = Job[j for j in jobs if j.id in picked || !isempty(intersect(Set(j.areas), areas))]
     why = isempty(areas) ? "no source area touched" : "areas " * join(sort(string.(collect(areas))), ", ")
+    (listed !== nothing && "test/suites.jl" in paths) &&
+        (why *= "; test/suites.jl changed in its entries alone ($(length(listed)) new or edited)")
     return sel, why
 end
 
@@ -371,8 +409,12 @@ function main(argv)
     why = "the whole $(suite) suite"
     if opts["changed"] !== nothing
         paths = changed_paths(opts["changed"])
-        sel, why = select_changed(all_jobs, paths)
+        sel, why = select_changed(all_jobs, paths; listed = listed_changes(opts["changed"], paths))
         why = "$(length(paths)) changed path(s) against $(opts["changed"]): $why"
+    end
+    if opts["toolchain"]
+        sel = Job[j for j in sel if j.toolchain]
+        why *= "; the toolchain set"
     end
     if !isempty(opts["area"])
         want = Set(opts["area"])
@@ -401,6 +443,9 @@ function main(argv)
     return summarize(sel, r) ? 0 : 1
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
+# A file that loads this one for its functions (the pkg suite's selection
+# tests) defines RUN_JL_AS_LIBRARY in its module first: PROGRAM_FILE is still
+# this file when the pkg suite runs as one of this runner's own jobs.
+if abspath(PROGRAM_FILE) == (@__FILE__) && !(@isdefined RUN_JL_AS_LIBRARY)
     exit(main(ARGS))
 end

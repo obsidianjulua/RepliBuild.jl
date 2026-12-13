@@ -8,6 +8,7 @@
 #     julia --project=. test/devtests.jl --changed           # what the diff against origin/main touches
 #     julia --project=. test/devtests.jl --area=c            # one area: build, dwarf, c, cpp, dialect, graph
 #     julia --project=. test/devtests.jl --files=test_c_sret_abi.jl
+#     julia --project=. test/devtests.jl --toolchain         # the toolchain set (test/suites.jl): CI's other cells
 #     julia --project=. test/devtests.jl --changed --processes --tail   # a child per job, logs printed
 #
 # The jobs, their areas and what they lock or run after are in test/suites.jl;
