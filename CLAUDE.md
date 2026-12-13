@@ -852,7 +852,12 @@ the test named when you touch the area.
   (`wrap_library`'s `aot_compile` stage), and `_assert_aot_thunks_present` checks
   the library's exports. Build ran before the set existed and had to guess it, so
   a new AOT package took two build-and-wrap passes. A stage that writes no library
-  (`AOTStageFailed`) gives a JIT wrapper. (`test_thunk_manifest.jl`,
+  (`AOTStageFailed`) gives a JIT wrapper. **A failed stage is the wrap's, not a
+  generation's**: the stage runs in the first generation only, so what it logs
+  is kept beside the name screen's held logs (`_recorded_aot_stage`) and said
+  once after them, with its reason, in `wrap`'s last lines and the JIT
+  wrapper's header (`_report_aot_failure`); held in the generation, it was
+  dropped whenever the screen generated again (yamlcpp). (`test_thunk_manifest.jl`,
   `test_aot_thunks.jl`.)
 - **`-fvisibility=hidden` erases the API of a library that does not annotate its
   exports**, or whose export macro is conditional and inactive. cJSON's `CJSON_PUBLIC`
@@ -3635,7 +3640,11 @@ the test named when you touch the area.
   statement. A `long double` record returned by value is refused on SysV
   (`sysv_trap_reason`: st0), so is a record of 16 bytes or less whose
   member kinds DWARF does not settle; `thunk_crossings` reports both as
-  `abi_trap`, which GeneratorCpp explains apart from a missing layout.
+  `abi_trap`, which GeneratorCpp explains apart from a missing layout. A
+  `long double` or `__float128` scalar by value is `:opaque` like an untypable
+  record, and `thunk_crossings` keeps it apart as `scalar_trap`, by position
+  (`UNHELD_FLOAT_SCALARS`, `_thunk_trap_msg`): explained as a missing layout,
+  it sent users to `-fstandalone-debug` (`test_unheld_float_traps.jl`).
   (`test_sysv_record_abi.jl`, `test_sysv_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`

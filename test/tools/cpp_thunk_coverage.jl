@@ -264,9 +264,11 @@ const ABSTRACT_CONSTRUCTOR = "constructor of an abstract class (C++ builds no ob
 function trap_cause(msg::AbstractString)
     occursin("FFI Safety Trap", msg) && return "unmapped type (FFI trap)"
     occursin("no Julia type was resolved for that return", msg) && return "unresolved return type"
-    # The x87 scalar: BRANCH 0's own stub, or the Tier 2 layout trap, which
-    # sees `long double` as a record with no layout (it is no record).
+    # The x87 scalar: BRANCH 0's own stub, or the Tier 2 trap, which says
+    # "neither a `ccall` nor a thunk carries one" (a layout trap before
+    # 2026-12-12, which saw `long double` as a record with no layout).
     (occursin("80-bit x87", msg) || "long double" in trap_records(msg)) && return "long double by value"
+    occursin("nor a thunk carries one by value", msg) && return "binary128 scalar by value (`__float128`)"
     occursin("layout is not in this library's DWARF", msg) && return "by-value record with no layout"
     if occursin("so no thunk could call it", msg)
         m = match(r"by value, ([^;.]*?), so no thunk could call it", msg)

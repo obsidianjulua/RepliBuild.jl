@@ -136,6 +136,7 @@ const TESTS = TestFile[
     T("test_const_twins.jl", :unit, [:cpp]),
     T("test_const_twin_shapes.jl", :unit, [:cpp]),
     T("test_cpp_return_resolution.jl", :unit, [:cpp]),
+    T("test_unheld_float_traps.jl", :unit, [:dialect, :cpp]),
     T("test_iterator_returns.jl", :unit, [:c, :cpp]),
     T("test_typed_pointer_returns.jl", :unit, [:c, :cpp]),
     T("test_type_mapping.jl", :unit, [:dwarf, :c, :cpp, :dialect]),

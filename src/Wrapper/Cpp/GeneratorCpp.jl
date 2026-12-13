@@ -6900,6 +6900,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # The pure virtual member functions refused at emission, for the report.
     vtable_refusals = String[]
+    # The functions refused for a `long double` or binary128 scalar by value,
+    # each with the types it crosses (`_report_unheld_floats`).
+    unheld_float_refusals = Dict{String,Vector{String}}()
     # The virtual member functions still called by their symbol: no function
     # of the forced unit makes their call through the vtable, and the thunk's
     # call runs the class's own version whatever the object is
@@ -7239,6 +7242,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A `long double` crossing is the same trap the plain path emits
             # below; this branch used to `continue` past it.
             va_x87 = _x87_crossings(func)
+            isempty(va_x87) || (unheld_float_refusals[va_julia_name] = ["long double"])
             # ...and so is a fixed parameter the type map does not know.
             va_fixed = [p for p in params if get(p, "name", "") != "varargs..."]
             va_unmapped = _unmapped_crossings(va_fixed, String[String(get(p, "julia_type", "Any")) for p in va_fixed])
@@ -7556,25 +7560,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # metadata kept.
             crossings = JLCSIRGenerator.FunctionGen.thunk_crossings(func, dwarf_structs, record_abi; class_raii)
             if crossings.trap !== nothing
-                trap_msg = "ABI Safety Trap: cannot call '$julia_name' ($demangled)."
-                if crossings.layout_trap !== nothing
-                    trap_msg *= " It $(crossings.layout_trap), and that record's layout is not in this " *
-                        "library's DWARF, so no call could pass it correctly. A type " *
-                        "only declared here (header-only, constructor homing) is " *
-                        "recovered by building with `-Xclang -fno-use-ctor-homing` or " *
-                        "`-fstandalone-debug` in [compile] flags; otherwise keep the " *
-                        "function out with [wrap] exclude_symbols."
-                end
-                # The convention's own refusal: the record's layout is known,
-                # and SysV still has no register the thunk could read it from,
-                # or its class cannot be told from DWARF.
-                if crossings.abi_trap !== nothing
-                    trap_msg *= " It $(crossings.abi_trap), so no thunk could call it. Keep the " *
-                        "function out with [wrap] exclude_symbols, or wrap a shim that takes " *
-                        "the record by pointer or returns a `double`."
-                end
-                if crossings.conflict_trap !== nothing
-                    trap_msg *= " It $(crossings.conflict_trap). " * _CONFLICT_TRAP_NOTE
+                # Each cause explained as itself (`_thunk_trap_msg`): a `long
+                # double` is no record whose layout is missing.
+                trap_msg = _thunk_trap_msg(julia_name, demangled, crossings)
+                if crossings.scalar_trap !== nothing
+                    doc_comment = _refused_doc(doc_comment, _unheld_float_reason(crossings))
+                    unheld_float_refusals[julia_name] = crossings.scalar_types
                 end
                 push!(func_chunks, """
                 $doc_comment
@@ -8343,6 +8334,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # (`_unmapped_crossings`, as in the C generator).
         unmapped = _unmapped_crossings(params, param_types)
         if !isempty(x87)
+            doc_comment = _refused_doc(doc_comment, _x87_reason(x87))
+            unheld_float_refusals[julia_name] = ["long double"]
             func_def = """
             $doc_comment
             function $julia_name($param_sig)
@@ -9149,6 +9142,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
+    _report_unheld_floats(unheld_float_refusals, _funcs)
     # What the wrapper could not hold, said once at wrap as well as beside
     # each call: counted over the functions the final text still defines.
     let left = sort!(unique(String[n for n in unheld_returns if occursin("\nfunction $(n)(", _funcs)]))
