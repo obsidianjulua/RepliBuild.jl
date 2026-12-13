@@ -466,8 +466,8 @@ const GRAPH_FILES = ("src/Builder/MultiLib/BuildGraph.jl", "src/Builder/MultiLib
                      "src/Builder/MultiLib/GraphGenerators.jl", "src/Builder/MultiLib/GraphRunTree.jl",
                      "src/Builder/MultiLib/GraphBuild.jl", "src/Builder/MultiLib/GraphMode.jl")
 const DWARF_FILES = ("src/Builder/Compiler.jl", "src/Builder/DWARFParser.jl")
-const RUST_FILES = ("src/Builder/RustBuild.jl", "src/Builder/RustABI.jl", "src/Builder/RustDWARF.jl",
-                    "src/Builder/RustGlue.jl",
+const RUST_FILES = ("src/Builder/Rust/RustBuild.jl", "src/Builder/Rust/RustABI.jl",
+                    "src/Builder/Rust/RustDWARF.jl", "src/Builder/Rust/RustGlue.jl",
                     "src/IRGen/RustThunks.jl", "src/Runtime/RustRuntime.jl", "src/Wrapper/Rust/GeneratorRust.jl")
 
 """

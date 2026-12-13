@@ -228,7 +228,7 @@ end
 
     # The change map answers for every source file, and the whole-tree paths exist.
     @test areas_of_path("src/Builder/MultiLib/GraphMode.jl") == [:graph]
-    @test areas_of_path("src/Builder/RustABI.jl") == [:rust]
+    @test areas_of_path("src/Builder/Rust/RustABI.jl") == [:rust]
     @test areas_of_path("src/Wrapper/C/GeneratorC.jl") == [:c]
     @test areas_of_path("src/Wrapper/Utils.jl") == [:c, :cpp]
     @test areas_of_path("src/Builder/Compiler.jl") == [:dwarf, :build, :c, :cpp]
