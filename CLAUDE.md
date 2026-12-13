@@ -869,7 +869,12 @@ the test named when you touch the area.
   literal), applied at wrap time on both wrap paths. A pattern matching nothing is a
   hard error, and hit counting must not short-circuit. The build reads it once too,
   so a dropped symbol seeds no toolchain record; the glob dialect lives at package
-  level (`_glob_matcher`) so both sides compile a pattern the same way.
+  level (`_glob_matcher`) so both sides compile a pattern the same way. A
+  forced-unit row a pattern drops is in neither the library nor the metadata,
+  so its plan's skipped row carries the spellings matched (`excluded`,
+  `_excluded_spellings`) and `_apply_symbol_filter!` counts them as hits
+  (2026-12-12, tomlplusplus's `path::begin*`; `test_exclude_symbols.jl`,
+  devtests `test_exclude_inline_live.jl`).
 - `[wrap] surface_types_only` is **opt-in and must stay default-off**. The reachability
   walk cannot see types used only through function-pointer members (md4c) or
   constant-only enums (argon2). `surface_types_extra` is the hatch, and an unmatched

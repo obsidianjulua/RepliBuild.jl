@@ -4792,6 +4792,7 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
                                                      exclude_patterns)
                     if length(kept) < length(variants)
                         skip(name, sym, "dropped by [wrap] exclude_symbols")
+                        skipped[end]["excluded"] = _excluded_spellings(variants, dm)
                         continue
                     end
                 end
@@ -5009,6 +5010,7 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
                                                  exclude_patterns)
                 if isempty(kept)
                     skip(name, sym, "dropped by [wrap] exclude_symbols")
+                    skipped[end]["excluded"] = _excluded_spellings([sym], dm)
                     continue
                 end
             end
@@ -9676,6 +9678,18 @@ function _runtime_defined_names(library_path::AbstractString)
     code == 0 || return nothing
     return _nm_dynamic_names(out)
 end
+
+"""
+    _excluded_spellings(mangled, demangled) -> Vector{String}
+
+Every spelling a forced row's exclusion was matched on (`_without_excluded_symbols`:
+the mangled names, the demangled name and its function name), written on the
+plan's skipped row as `excluded`. Wrap reads them (`Wrapper._apply_symbol_filter!`):
+a member the build left out for a pattern is in neither the library nor the
+metadata, and the pattern that dropped it still matched something.
+"""
+_excluded_spellings(mangled, demangled::AbstractString) =
+    unique!(vcat(String[String(m) for m in mangled], String[String(demangled), extract_function_name(String(demangled))]))
 
 """
     _without_excluded_symbols(exported, symbols, patterns) -> AbstractSet{String}

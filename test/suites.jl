@@ -348,6 +348,8 @@ const TESTS = TestFile[
     # Thread-local globals, read from a second thread.
     T("test_tls_globals_live.jl", :dev, [:build, :dwarf, :c, :cpp], locks = ["tls_global_test"]),
     T("test_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["inline_method_test"]),
+    # [wrap] exclude_symbols naming members only the forced unit defines (tomlplusplus's path::begin*).
+    T("test_exclude_inline_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["exclude_inline_test"]),
     T("test_abi_tagged_inline_methods_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["abi_tag_inline_test"]),
     # A header that defines functions (fmt's format-inl.h, clipper2's clipper.export.h) and the forced unit.
     T("test_defining_headers_live.jl", :dev, [:build, :cpp], locks = ["defining_header_test"]),
