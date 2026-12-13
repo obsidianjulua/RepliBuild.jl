@@ -4834,8 +4834,22 @@ that claimed it goes too, with every chunk it took a signature from, and one
 `wrap:` line names them (`describe` gives each symbol's spelling there). A
 trap stub is not asked: it calls nothing.
 
-**Which rule runs first** (2026-12-12). `_refuse_shared_names!` decides
-between DIFFERENT C++ names before anything else, and the chunks it leaves
+**Members of different classes are refused by symbol, before the rest**
+(`refuse`: symbol => the C++ functions to name, 2026-12-12). The overload
+prediction makes such members' receivers strict, each its own class's
+object (`_receiver_collision_groups`), so they are no longer one signature
+and reach no rule here. Those whose objects that cannot tell apart (a class
+with no Julia type, two classes spelled alike) are in `refuse`: each
+signature their chunks define is bound by none of them and gets one stub
+naming every member of the set, unless a function still bound defines it.
+This runs before the name rule because the name rule picks a keeper by
+spelling, and between members of two classes either keeper runs on the
+other class's objects; and before `distinct`, which compares only the
+chunks that collide, where a lone untyped receiver collides with nothing.
+
+**Which rule runs first** (2026-12-12). After `refuse`,
+`_refuse_shared_names!` decides between DIFFERENT C++ names before
+anything else, and the chunks it leaves
 out claim nothing and collide with nothing (`keep[i] || continue` in the
 walk below). Only then is `distinct` asked, and only of the chunks left: a
 function the name rule left out cannot turn the function that kept the
@@ -4846,9 +4860,23 @@ no claim left, so it gets no second stub. A forwarder of an earlier name
 and `distinct` is never true for it: it forwards to one function, and is
 written only where its signature is free.
 """
-function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false, describe = identity)
+function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false, describe = identity,
+                              refuse = Dict{String,Vector{String}}())
     seen = Set{String}()
     keep = trues(length(chunks))
+    # Refused before anything else (`refuse`, by symbol): each signature such
+    # a chunk defines is bound to none of the symbols it names.
+    refused_first = Dict{String,Set{String}}()
+    if !isempty(refuse)
+        for i in eachindex(chunks)
+            group = get(refuse, _chunk_mangled_symbol(chunks[i]), nothing)
+            group === nothing && continue
+            keep[i] = false
+            for k in unique(_method_sig_keys(chunks[i]))
+                union!(get!(() -> Set{String}(), refused_first, k), String.(group))
+            end
+        end
+    end
     _refuse_shared_names!(keep, chunks)
     # Which chunk claimed each signature, so a drop can name what shadowed it.
     claimed_by = Dict{String,String}()
@@ -4908,13 +4936,25 @@ function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false
         for c in refused_claims
             keep[c] = false
         end
-        n = length(union(values(refused)...))
+    end
+    # A signature refused first is named with the rest, and gets its stub
+    # unless a function still bound defines it (a callable is never shadowed
+    # by a stub, as below).
+    reported = copy(refused)
+    for k in sort!(collect(keys(refused_first)))
+        union!(get!(() -> Set{String}(), reported, k), refused_first[k])
+        (k in seen && !haskey(refused, k) &&
+         any(i -> keep[i] && k in _method_sig_keys(chunks[i]), eachindex(chunks))) && continue
+        union!(get!(() -> Set{String}(), refused, k), refused_first[k])
+    end
+    if !isempty(reported)
+        n = length(union(values(reported)...))
         io = IOBuffer()
         print(io, "  wrap: $n C++ function(s) read their arguments as different C++ types where Julia ",
                   "cannot tell the arguments apart, so none of them is bound under the shared signature ",
                   "(a call there raises an error naming them; [wrap.rename] on a symbol gives it a name of its own):")
-        for sig in sort!(collect(keys(refused)))
-            print(io, "\n    ", sig, ": ", join(sort!([String(describe(s)) for s in refused[sig]]), "; "))
+        for sig in sort!(collect(keys(reported)))
+            print(io, "\n    ", sig, ": ", join(sort!([String(describe(s)) for s in reported[sig]]), "; "))
         end
         println(String(take!(io)))
     end

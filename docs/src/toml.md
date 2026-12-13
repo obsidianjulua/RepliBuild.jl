@@ -691,6 +691,16 @@ _ZN8stl_test6scaledIlEET_S1_i = "scaled_long"  # by its symbol name in the libra
 - The value must be a valid Julia name.
 - Several functions may be given one name. They become methods of one Julia
   function, told apart by their argument types.
+- Member functions of different classes may share a name too
+  (`"ns_*_get" = "get_value"`): each method then takes only its own class's
+  object, which is how they are told apart. Pass the object as you hold it:
+  a `Ref` of the struct (`get_value(Ref(A(1)))`), a typed pointer the
+  library returned (`Ptr{A}`), a `ManagedA`, a held object a function
+  returned, or a factory class's object. An object of a class that begins
+  with `A` (a derived class) goes to `A`'s member unless it has its own. An
+  untyped `Ptr{Cvoid}` matches none: convert it, `Ptr{A}(p)`. Where the
+  wrapper has no type for one of the classes, a call with an untyped object
+  raises an error naming the functions; give them different names.
 - The old name no longer exists.
 - A key that matches nothing, or a new name that is already taken, is an error.
 

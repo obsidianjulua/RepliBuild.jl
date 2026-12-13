@@ -1716,6 +1716,28 @@ the test named when you touch the area.
     a sibling's `::Any` position is a dispatch question, whether or not the
     two collide.**
 
+  - **Members of DIFFERENT classes under one name and signature each take
+    their own class's object** (2026-12-12, `_receiver_collision_groups`).
+    `[wrap.rename]` of `A::get` and `B::get` to one name gave one
+    `get_value(this::Any)`, and the dedup's survivor ran on the other
+    class's objects (Boost.Multiprecision lost 90 members so). There every
+    receiver is strict, through `_strict_param_spelling` with `derived` (the
+    emitted classes that begin with the class, `_primary_bases`, so a
+    derived object reaches its base's member and the derived class's own
+    member is the more specific method), in the prediction and the loop
+    alike; an injected receiver is position 0 (`_injected_receiver`). Only
+    members of different classes (`_receiver_class`, the demangler's
+    `class`): one class's entries keep `::Any` and no other wrapper moves. A
+    receiver the spelling cannot tell apart (`Any`: a class with no type;
+    one spelling for two classes) is refused by symbol in the dedup
+    (`refuse`), BEFORE the name rule, which would pick a keeper by spelling,
+    and before `distinct`, which sees only chunks that collide; one stub per
+    signature names every member of the set. A method proxy whose raw
+    function's receiver is strict hands it `obj`, not `obj.handle`.
+    `_crossings_differ` still never compares two receivers (a base's
+    destructor symbol under a derived class's entry).
+    (`test_member_receivers.jl`, devtests `test_member_receivers_live.jl`.)
+
   Reaches a package on a re-wrap. (`test_member_static.jl`,
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
   `test/member_static_test`, `test_overload_dispatch_live.jl` on
