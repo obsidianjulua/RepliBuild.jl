@@ -4634,7 +4634,11 @@ Start here for any ABI question: register state is observable.
   fixture it reads named in `after`) and assert deltas, since a selection
   runs only some of its neighbours.
   `areas_of_path` is the change map; a source file no rule knows selects
-  everything, so a new `src/` directory needs a rule there.
+  everything, so a new `src/` directory needs a rule there. `test/suites.jl`
+  selects everything too, except where only entries of `TESTS` were added or
+  edited (`suites_entries_changed`, read as parsed code against the merge
+  base): those select their own files, so a fix that lists its new test no
+  longer runs every job under `--changed` (2026-12-13).
   CI's `pull_request` path filters take all of `src/` (`src/**`), never a
   list of its folders: `src/Runtime/` was in no list and started no dev
   suite (2026-12-11). The pkg suite matches every source file, every listed

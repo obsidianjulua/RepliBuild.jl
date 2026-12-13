@@ -25,6 +25,8 @@
 #
 # `areas_of_path` maps a changed path to areas; a file is selected when it
 # shares an area with a changed path. A path no rule knows selects everything.
+# This file selects everything too, except when only entries of `TESTS` were
+# added or edited: those select their own files (`suites_entries_changed`).
 #
 # `locks` are the fixture directories a file builds in or reads from: two jobs
 # sharing a lock never run at the same time. `after` names jobs that must have
@@ -489,4 +491,92 @@ function areas_of_path(path::AbstractString)
     endswith(p, ".md") && return Symbol[]
     startswith(p, "test/") && return Symbol[]      # test files select themselves (run.jl)
     return :all
+end
+
+# ── A change to this file ────────────────────────────────────────────────────
+# This file is a path everything depends on (`EVERYTHING_PATHS`), and every
+# change that adds a test adds a line to it: `--changed` then ran every job for
+# a one-function fix (2026-12-13). A change that only adds or edits entries of
+# `TESTS` says exactly which files it is about, so it selects those.
+
+"Every `LineNumberNode` of a parsed text made `nothing`, so two texts compare by their code alone."
+_no_lines(x) = x isa LineNumberNode ? nothing : x isa Expr ? Expr(x.head, Any[_no_lines(a) for a in x.args]...) : x
+
+"""
+    _suites_parts(text) -> Union{Nothing,NamedTuple}
+
+This file's text as `entries` (test file => its `T(…)` entry of `TESTS`, as
+parsed code) and `rest` (every other statement, with a marker where `TESTS`
+is). `nothing` for a text that does not parse, has no `const TESTS =
+TestFile[…]` of `T("file", …)` entries (`_entry_file`), has two, or lists a
+file twice.
+"""
+function _suites_parts(text::AbstractString)
+    ex = try
+        Meta.parseall(String(text))
+    catch
+        return nothing
+    end
+    (ex isa Expr && ex.head === :toplevel) || return nothing
+    any(a -> a isa Expr && a.head in (:error, :incomplete), ex.args) && return nothing
+    entries = Dict{String,Any}()
+    rest = Any[]
+    found = false
+    for stmt in ex.args
+        stmt isa LineNumberNode && continue
+        list = _tests_list(stmt)
+        if list === nothing
+            push!(rest, _no_lines(stmt))
+            continue
+        end
+        found && return nothing
+        found = true
+        for e in list
+            e isa LineNumberNode && continue
+            (e isa Expr && e.head === :call && length(e.args) >= 2 && e.args[1] === :T) || return nothing
+            file = _entry_file(first(a for a in e.args[2:end] if !(a isa Expr && a.head === :parameters)))
+            (file === nothing || haskey(entries, file)) && return nothing
+            entries[file] = _no_lines(e)
+        end
+        push!(rest, :TESTS)
+    end
+    return found ? (entries = entries, rest = rest) : nothing
+end
+
+"The file an entry names, as `TestFile.file` has it: a string, or `joinpath` of strings (a file in a fixture's folder); else `nothing`."
+function _entry_file(a)
+    a isa String && return a
+    (a isa Expr && a.head === :call && a.args[1] === :joinpath && length(a.args) > 1 &&
+     all(x -> x isa String, a.args[2:end])) || return nothing
+    return joinpath(a.args[2:end]...)
+end
+
+"The entries of `const TESTS = TestFile[…]` when `stmt` is that statement, else `nothing`."
+function _tests_list(stmt)
+    (stmt isa Expr && stmt.head === :const && length(stmt.args) == 1) || return nothing
+    a = stmt.args[1]
+    (a isa Expr && a.head === :(=) && a.args[1] === :TESTS) || return nothing
+    v = a.args[2]
+    (v isa Expr && v.head in (:ref, :typed_vcat) && !isempty(v.args) && v.args[1] === :TestFile) || return nothing
+    return v.args[2:end]
+end
+
+"""
+    suites_entries_changed(before, after) -> Union{Nothing,Vector{String}}
+
+What a change to this file selects, from its text `before` and `after`: the
+test files whose `TESTS` entry is new or reads differently (its suite, areas,
+locks, `after` jobs or timeout), when entries are all that changed. `nothing`
+when anything else did (a fixture, the change map, a constant, the entry
+type, a docstring), which selects everything, as any change to this file did
+before. Both texts are compared as parsed code, so a comment, a blank line or
+an entry wrapped over other lines is no change. An entry that was removed
+selects nothing: its file is gone, or the pkg suite's wiring guard names it.
+"""
+function suites_entries_changed(before::AbstractString, after::AbstractString)
+    a = _suites_parts(before)
+    b = _suites_parts(after)
+    (a === nothing || b === nothing) && return nothing
+    a.rest == b.rest || return nothing
+    return sort!(String[f for (f, e) in b.entries if get(a.entries, f, nothing) != e])
 end
