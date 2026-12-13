@@ -150,3 +150,124 @@ end
         @test read(wrapper, String) == before
     end
 end
+
+# A failed AOT stage is the wrap's, said once whichever generation ran it.
+#
+# The name screen may generate the wrapper twice (a library name Julia knows
+# that the wrapper's own text does not use: here a function `error`), and holds
+# what each generation logs until its text stands. The stage runs once per
+# thunk set, in the first generation, and when it failed, both its own warning
+# and the JIT fallback's were logged inside that generation and dropped with
+# it: `wrap` wrote a JIT wrapper and said nothing (yamlcpp, whose
+# `YAML::Exception` makes every wrap generate twice). The stage's outcome is
+# now recorded beside the generations (`_recorded_aot_stage`) and reported
+# after them (`_report_aot_failure`), with the reason it gave.
+#
+# Negative check: release the stage's records into the generation again
+# (`_release_logs(held)` on failure too, no `failure[]`) and the two-generation
+# testset finds no warning.
+
+const _TM_REASON_EXC = ErrorException(
+    "Failed to parse MLIR module (87 lines).\nA copy of the module text is at:\n  /tmp/x.mlir\n\nMLIR reported:\n" *
+    "error: loc(\"/x/.debug/mlir/jlcs_1.mlir\":82:1): redefinition of symbol named '_Z8rb_alphav'")
+const _TM_REASON = "Failed to parse MLIR module (87 lines): error: redefinition of symbol named '_Z8rb_alphav'"
+
+# Wrap with a stage that fails the way ThunkBuilder's does: a warning carrying
+# the exception, and no library. Returns the calls, the log records, stdout and
+# the wrapper's text.
+function _tm_failed_wrap(meta)
+    dir = mktempdir()
+    cfg = _tm_config(dir; aot = true)
+    out = _TM_CM.get_output_path(cfg)
+    mkpath(out)
+    lib = joinpath(out, "libmanifestprobe." * Libdl.dlext)
+    write(lib, "stand-in library")
+    open(io -> JSON.print(io, meta), joinpath(out, "compilation_metadata.json"), "w")
+    calls = Ref(0)
+    failing(c, l; needed_symbols) = (calls[] += 1; @warn("AOT MLIR compilation failed.", exception = _TM_REASON_EXC); false)
+    logger = Test.TestLogger(min_level = Base.CoreLogging.Info)
+    said = Ref("")
+    wrapper = mktemp() do path, io
+        w = redirect_stdout(io) do
+            Base.CoreLogging.with_logger(() -> _TM_W.wrap_library(cfg, lib; aot_compile = failing), logger)
+        end
+        close(io)
+        said[] = read(path, String)
+        w
+    end
+    msgs = String[string(r.message) for r in logger.logs]
+    return (calls = calls[], msgs = msgs, logs = logger.logs, said = said[], text = read(wrapper, String))
+end
+
+_tm_count(msgs, pat) = count(m -> occursin(pat, m), msgs)
+
+@testset "a failed AOT stage is reported once, whichever generation ran it" begin
+    for (label, meta, twice) in (
+            ("one generation", _tm_metadata(), false),
+            ("two generations", let m = _tm_metadata()
+                 push!(m["functions"], _tm_tier2_row("_Z5errorv", "error()"))
+                 m
+             end, true))
+        @testset "$label" begin
+            r = _tm_failed_wrap(meta)
+            # The case under test: the screen did (or did not) generate again.
+            @test occursin("names: generating again", r.said) == twice
+            @test r.calls == 1                                   # once per wrap
+            # The stage's own warning, with its exception, exactly once ...
+            @test _tm_count(r.msgs, "AOT MLIR compilation failed.") == 1
+            i = findfirst(==("AOT MLIR compilation failed."), r.msgs)
+            @test i !== nothing && get(Dict(r.logs[i].kwargs), :exception, nothing) === _TM_REASON_EXC
+            # ... then the fallback, with the reason, exactly once.
+            @test _tm_count(r.msgs, "AOT thunks were not compiled") == 1
+            @test _tm_count(r.msgs, "libmanifestprobe_thunks.$(Libdl.dlext) is absent; emitting JIT " *
+                                    "dispatch. The AOT stage failed: " * _TM_REASON) == 1
+            # wrap's last lines say the wrapper is a JIT one, and why.
+            @test count("  aot: no libmanifestprobe_thunks", r.said) == 1
+            @test occursin("  aot: no libmanifestprobe_thunks.$(Libdl.dlext), the AOT stage failed ($_TM_REASON); " *
+                           "Manifestprobe.jl dispatches through the JIT\n  wrap: Manifestprobe.jl", r.said)
+            # So does the wrapper, once, in its header; and it is a JIT one.
+            @test count("# Dispatch: JIT.", r.text) == 1
+            @test occursin("# Metadata: compilation_metadata.json\n# Dispatch: JIT. [compile] aot_thunks asked " *
+                           "for libmanifestprobe_thunks.$(Libdl.dlext), and the AOT stage failed: $_TM_REASON\n",
+                           r.text)
+            @test !occursin("invoke_aot_ptr", r.text)
+            @test Meta.parseall(r.text).head === :toplevel
+        end
+    end
+end
+
+@testset "_recorded_aot_stage: a stage that succeeds says what it said, where it said it" begin
+    failure = Ref{Any}(nothing)
+    calls = Ref(0)
+    ok_stage = needed -> (calls[] += 1; @info("aot from the stage"); true)
+    staged = _TM_W._recorded_aot_stage(ok_stage, failure, "/x/libp_thunks.so")
+    @test_logs (:info, "aot from the stage") @test staged(["b", "a"]) === true
+    @test failure[] === nothing
+    @test_logs @test staged(["a", "b"]) === true            # the same set: not run again, nothing said
+    @test calls[] == 1
+    # A failure holds what it logged, and the reason, for the report.
+    bad = _TM_W._recorded_aot_stage(needed -> (@warn("AOT MLIR compilation failed.", exception = _TM_REASON_EXC); false),
+                                    failure, "/x/libp_thunks.so")
+    @test_logs @test bad(["a"]) === false                     # held, not said here
+    @test failure[] !== nothing && failure[].reason == _TM_REASON && failure[].thunks_lib == "/x/libp_thunks.so"
+    @test length(failure[].records) == 1
+    # A stage that throws says what it said, and the error goes on.
+    failure[] = nothing
+    boom = _TM_W._recorded_aot_stage(needed -> (@warn("said before"); error("boom")), failure, "/x/l.so")
+    @test_logs (:warn, "said before") @test_throws ErrorException boom(["a"])
+    @test failure[] === nothing
+end
+
+@testset "_aot_failure_reason" begin
+    rec(level, msg; kw...) = ((level, msg, Main, :g, :id, "f", 1), pairs((; kw...)))
+    W = Base.CoreLogging.Warn
+    @test _TM_W._aot_failure_reason([rec(W, "AOT MLIR compilation failed."; exception = _TM_REASON_EXC)]) == _TM_REASON
+    # One line, no `error:` after it: that line (ThunkBuilder's own checks name the thunk there).
+    dup = ErrorException("the thunk module for libp.so defines 1 function symbol(s) more than once: _ZN1A1fEv")
+    @test _TM_W._aot_failure_reason([rec(W, "x"; exception = dup)]) == sprint(showerror, dup)
+    @test _TM_W._aot_failure_reason([rec(W, "Cannot AOT compile thunks: metadata not found.")]) ==
+          "Cannot AOT compile thunks: metadata not found."
+    # Info lines are not a reason; nothing at all says so.
+    @test _TM_W._aot_failure_reason([rec(Base.CoreLogging.Info, "  aot: progress")]) ==
+          "the stage wrote no thunks library and logged no reason"
+end
