@@ -1347,7 +1347,11 @@ the test named when you touch the area.
     `[wrap.rename]` and `exclude_symbols` treat it as the method with fewer
     parameters; the parameters and return type are the function's own DWARF.
     An entry carries `default_arguments` (`of`, `omitted`). A function taking
-    `Class*` first is called as a member is on Itanium, mingw included.
+    `Class*` first is called as a member is on Itanium, mingw included. Its
+    names are the member's declared ones, read through `_declared_parameters`
+    with the heap identity (2026-12-12): a base-object constructor of a class
+    with a virtual base lists its VTT (`artificial`) after `this`, and read
+    position by position POCO's short stream constructors were `(this, vtt)`.
   - **A member's short call has two rows, and the unit decides which is
     its own, not DWARF**: the call on an object (`d<id>(Class* self, …)`)
     names `&Class::f` through `replibuild_force::nonstatic<full

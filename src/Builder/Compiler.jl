@@ -13980,6 +13980,27 @@ function _record_declared_constructors!(record_abi::AbstractDict, struct_defs::A
 end
 
 """
+    _declared_parameters(target, full) -> Vector
+
+The parameters a member's entry (`target`) names as its declaration does:
+without `this`, and without the VTT a base-object variant of a class with a
+virtual base takes after it (`Leaf(int width, int height)` is `C2(this, vtt,
+width, height)`). The VTT is the entry the parser marks `artificial` on that
+variant's own list, and only where the list is one longer than the call's
+`full` parameter count, so a list that is the declaration's keeps its first
+name. Both the default-argument and the heap identities read their names
+from here: the default-argument one took the VTT's name for the first
+argument and gave every later one its left neighbour's.
+"""
+function _declared_parameters(target::AbstractDict, full::Integer)::Vector{Any}
+    tp = Any[p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+    if length(tp) == full + 1 && get(tp[1], "artificial", false) == true
+        tp = tp[2:end]
+    end
+    return tp
+end
+
+"""
     _apply_default_argument_identity!(functions, bound) -> functions
 
 Finish what the demangled-name rewrite began for each default-argument
@@ -14047,7 +14068,7 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
         params = Any[Dict{String,Any}(p) for p in params]
         params[1]["name"] = "this"
         if target !== nothing
-            tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
+            tp = _declared_parameters(target, length(params) - 1 + Int(row["omitted"]))
             for i in 2:length(params)
                 (i - 1) <= length(tp) || break
                 n = String(get(tp[i-1], "name", ""))
@@ -14116,11 +14137,7 @@ function _apply_heap_identity!(functions::AbstractVector, bound::AbstractDict)
         end
         params = Any[Dict{String,Any}(p) for p in params]
         if target !== nothing
-            tp = [p for p in get(target, "parameters", Any[]) if get(p, "name", "") != "this"]
-            # A base-object constructor of a class with a virtual base has its
-            # VTT as a parameter of its own, one more than the declaration
-            # (`Left(int x)` is `C2(this, vtt, x)`): its names start after it.
-            length(tp) == length(params) + Int(row["omitted"]) + 1 && (tp = tp[2:end])
+            tp = _declared_parameters(target, length(params) + Int(row["omitted"]))
             for i in eachindex(params)
                 i <= length(tp) || break
                 n = String(get(tp[i], "name", ""))

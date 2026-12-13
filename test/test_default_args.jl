@@ -232,4 +232,41 @@ const _DA = RepliBuild.Compiler
         before = deepcopy(fns)
         @test _DA._apply_default_argument_identity!(fns, Dict{String,Any}()) == before
     end
+
+    @testset "a constructor's names skip the VTT of a class with a virtual base" begin
+        # `Leaf(int width, int height = 3)` under `Mid : virtual Base`: the
+        # base-object variant the identity finds first is `C2(this, vtt, width,
+        # height)`, the VTT marked `artificial` by the parser. Read position by
+        # position the short call was `(this, vtt)` (Hub poco, every stream
+        # constructor with a default argument).
+        p(name, c; artificial = false) = (d = Dict{String,Any}("name" => name, "c_type" => c, "julia_type" => "Cint");
+                                          artificial && (d["artificial"] = true); d)
+        c2 = Dict{String,Any}("mangled" => "_ZN2vb4LeafC2Eii", "name" => "Leaf", "class" => "vb::Leaf",
+                              "parameters_source" => "dwarf",
+                              "parameters" => Any[p("this", "Leaf*"), p("vtt", "void**"; artificial = true),
+                                                  p("width", "int"), p("height", "int")])
+        c1 = Dict{String,Any}("mangled" => "_ZN2vb4LeafC1Eii", "name" => "Leaf", "class" => "vb::Leaf",
+                              "parameters_source" => "dwarf",
+                              "parameters" => Any[p("this", "Leaf*"), p("width", "int"), p("height", "int")])
+        shim = Dict{String,Any}("mangled" => "_ZN18replibuild_default2d0EPN2vb4LeafEi", "name" => "Leaf",
+                                "class" => "vb::Leaf", "parameters_source" => "dwarf",
+                                "parameters" => Any[p("self", "Leaf*"), p("a0", "int")])
+        heap = Dict{String,Any}("mangled" => "_ZN14replibuild_new2n0Ei", "name" => "n0", "class" => "",
+                                "parameters_source" => "dwarf", "parameters" => Any[p("a0", "int")])
+        crow(n, omitted) = Dict{String,Any}("symbol" => "_ZN2vb4LeafC4Eii", "parameters" => fill("int", n),
+                                            "omitted" => omitted, "ctor" => true, "class" => "vb::Leaf")
+        fns = Any[c2, c1, shim, heap]
+        _DA._apply_default_argument_identity!(fns, Dict{String,Any}(shim["mangled"] => crow(1, 1)))
+        _DA._apply_heap_identity!(fns, Dict{String,Any}(heap["mangled"] => crow(1, 1)))
+        # One rule for both identities: the declaration's names, after `this`.
+        @test [q["name"] for q in shim["parameters"]] == ["this", "width"]
+        @test [q["name"] for q in heap["parameters"]] == ["width"]
+        # A list that is the declaration's (no VTT) keeps its first name, and
+        # an `artificial` first parameter that is not one more than the call's
+        # list (an implicit copy constructor's source) is a name like any.
+        @test [q["name"] for q in _DA._declared_parameters(c1, 2)] == ["width", "height"]
+        @test [q["name"] for q in _DA._declared_parameters(c2, 2)] == ["width", "height"]
+        copy_src = Dict{String,Any}("parameters" => Any[p("this", "T*"), p("other", "T const&"; artificial = true)])
+        @test [q["name"] for q in _DA._declared_parameters(copy_src, 1)] == ["other"]
+    end
 end
