@@ -1457,10 +1457,10 @@ of §15's walk now exists in `src/`.
 
 | §15 step | Where | What it does |
 |---|---|---|
-| 1. The build | `Builder/RustBuild.jl`, `[rust]` in `ConfigurationManager` | writes a root crate (`extern crate <name>;`, a `dylib`, the wrapped crate a path dependency) under `[paths] build`; cargo and rustc build and link it; the flags of §12.6, the profile stated whole; `[rust] dependency` takes the crate from a pinned `[dependencies]` checkout; the metadata key |
+| 1. The build | `Builder/Rust/RustBuild.jl`, `[rust]` in `ConfigurationManager` | writes a root crate (`extern crate <name>;`, a `dylib`, the wrapped crate a path dependency) under `[paths] build`; cargo and rustc build and link it; the flags of §12.6, the profile stated whole; `[rust] dependency` takes the crate from a pinned `[dependencies]` checkout; the metadata key |
 | 2. Artifacts and surface | `RustBuild.find_artifacts`, `RustABI.surface`, `RustABI.v0_root` | the library and the crate's IR file from cargo's messages; exported ∩ defined in the crate's IR ∩ rooted in the crate by its v0 path (or unmangled) |
 | 3. Define lines and the join | `RustABI.definitions`, `aliases`, `join_function` | each parameter's `pass` (`ignore`, `direct`, `pair`, `cast`, `indirect`) and the IR parameters it takes; anything that does not match in exactly one way is refused with its reason |
-| 4. The Rust DWARF pass | `Builder/RustDWARF.jl` | scoped type keys, variant parts with the discriminant and each variant's value, pointer kinds, fat pointers, methods by nesting; only what the surface reaches |
+| 4. The Rust DWARF pass | `Builder/Rust/RustDWARF.jl` | scoped type keys, variant parts with the discriminant and each variant's value, pointer kinds, fat pointers, methods by nesting; only what the surface reaches |
 | 5. The dialect | `jlcs.native_call` (`src/mlir`), `IRGen/RustThunks.jl` | the op lowers to exactly the call it states, with its parameter attributes; one thunk per function, `void thunk(void **args, void *ret)`; `load` JITs them, `call_raw` calls one |
 
 Departures from Parts I and II, each measured:

@@ -719,7 +719,7 @@ If you are asked to work on it:
   path. A static target has no place and is not laid out.
   (`test_graph_run_tree.jl`, devtests `test_graph_run_tree_live.jl` on
   `test/runtree_test`, `test_graph_names_live.jl` on `test/graph_names_test`.)
-- `Builder/RustBuild.jl`, `RustABI.jl`, `RustDWARF.jl` — the Rust front end's
+- `Builder/Rust/RustBuild.jl`, `RustABI.jl`, `RustDWARF.jl` — the Rust front end's
   build side. `RustBuild.build_rust_project` writes a ROOT crate under
   `[paths] build` (`extern crate <name>;`, a `dylib`, the wrapped crate a path
   dependency), has cargo and rustc compile AND link it (the profile stated

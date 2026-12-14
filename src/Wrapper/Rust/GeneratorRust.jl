@@ -25,7 +25,7 @@
 # A value that owns something (a `String`, a `Vec`, a `Box`, a record that
 # holds one, or any type its author gave drop code) is ended by Rust's drop
 # code for its type, once. Which types those are is the compiler's answer,
-# read from the build (`metadata["glue"]`, `Builder/RustGlue.jl`), never this
+# read from the build (`metadata["glue"]`, `Builder/Rust/RustGlue.jl`), never this
 # file's guess:
 #
 # - a `String` returned is a Julia `String`, and a `Vec` of plain data a Julia
