@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# test/test_build_graph.jl — the build-graph contract (`Builder/BuildGraph.jl`)
+# test/test_build_graph.jl — the build-graph contract (`Builder/MultiLib/BuildGraph.jl`)
 # that the CMake reader, the graph executor and the generator step share.
 # Needs no toolchain: it builds graphs by hand.
 

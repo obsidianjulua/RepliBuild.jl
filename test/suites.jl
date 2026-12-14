@@ -462,9 +462,9 @@ const EVERYTHING_PATHS = ["Project.toml", "Manifest.toml", "deps/", "test/suppor
 const NOTHING_PATHS = ["docs/", "README.md", "CHANGELOG.md", "CLAUDE.md", "LICENSE", ".gitignore",
                        ".claude/", ".gitattributes", "examples/"]
 
-const GRAPH_FILES = ("src/Builder/BuildGraph.jl", "src/Builder/CMakeGraph.jl", "src/Builder/GraphGenerators.jl",
-                     "src/Builder/GraphRunTree.jl",
-                     "src/Builder/GraphBuild.jl", "src/Builder/GraphMode.jl")
+const GRAPH_FILES = ("src/Builder/MultiLib/BuildGraph.jl", "src/Builder/MultiLib/CMakeGraph.jl",
+                     "src/Builder/MultiLib/GraphGenerators.jl", "src/Builder/MultiLib/GraphRunTree.jl",
+                     "src/Builder/MultiLib/GraphBuild.jl", "src/Builder/MultiLib/GraphMode.jl")
 const DWARF_FILES = ("src/Builder/Compiler.jl", "src/Builder/DWARFParser.jl")
 const RUST_FILES = ("src/Builder/RustBuild.jl", "src/Builder/RustABI.jl", "src/Builder/RustDWARF.jl",
                     "src/Builder/RustGlue.jl",

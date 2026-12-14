@@ -1,5 +1,5 @@
 #!/usr/bin/env julia
-# test/test_graph_build_live.jl — the graph executor (`Builder/GraphBuild.jl`)
+# test/test_graph_build_live.jl — the graph executor (`Builder/MultiLib/GraphBuild.jl`)
 # builds a two-library project described by hand as a TargetGraph (no cmake),
 # and a function of one library that calls into the other is called from Julia.
 #

@@ -227,7 +227,7 @@ end
     end
 
     # The change map answers for every source file, and the whole-tree paths exist.
-    @test areas_of_path("src/Builder/GraphMode.jl") == [:graph]
+    @test areas_of_path("src/Builder/MultiLib/GraphMode.jl") == [:graph]
     @test areas_of_path("src/Builder/RustABI.jl") == [:rust]
     @test areas_of_path("src/Wrapper/C/GeneratorC.jl") == [:c]
     @test areas_of_path("src/Wrapper/Utils.jl") == [:c, :cpp]
@@ -337,12 +337,12 @@ end
     @test isempty(first(runner.select_changed(jobs, ["test/suites.jl"]; listed = String[])))
     graph = [j.id for j in jobs if :graph in j.areas]
     @test !isempty(graph) && !(listed[1] in graph)
-    (sel, _) = runner.select_changed(jobs, ["src/Builder/GraphMode.jl", "test/suites.jl"]; listed = listed)
+    (sel, _) = runner.select_changed(jobs, ["src/Builder/MultiLib/GraphMode.jl", "test/suites.jl"]; listed = listed)
     @test Set(ids(sel)) == Set(vcat(graph, listed))
     @test length(first(runner.select_changed(jobs, ["Project.toml", "test/suites.jl"]; listed = listed))) == length(jobs)
     @test length(first(runner.select_changed(jobs, ["test/run.jl", "test/suites.jl"]; listed = listed))) == length(jobs)
     # The list is not among the changed paths: nothing is read, nothing asked of git.
-    @test runner.listed_changes("no-such-ref", ["src/Builder/GraphMode.jl"]) === nothing
+    @test runner.listed_changes("no-such-ref", ["src/Builder/MultiLib/GraphMode.jl"]) === nothing
 end
 
 # ── Every source file starts the suites on a pull request ────────────────────

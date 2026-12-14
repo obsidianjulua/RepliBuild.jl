@@ -1,6 +1,6 @@
 #!/usr/bin/env julia
 # test/test_graph_build.jl — the planning half of the graph executor
-# (`Builder/GraphBuild.jl`): which translation units compile with which
+# (`Builder/MultiLib/GraphBuild.jl`): which translation units compile with which
 # arguments, what folds into which library, what each library links against,
 # and what is refused. Needs no toolchain: graphs are built by hand and nothing
 # is compiled. `test_graph_build_live.jl` (devtests) builds and calls one.

@@ -1,4 +1,4 @@
-# Builder/GraphMode.jl — graph mode end to end: a replibuild.toml with a
+# Builder/MultiLib/GraphMode.jl — graph mode end to end: a replibuild.toml with a
 # [graph] section names a CMake project of several libraries, and `build`,
 # `wrap`, the registry, `clean` and `info` act on all of them.
 #
