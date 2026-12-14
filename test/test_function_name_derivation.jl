@@ -25,7 +25,7 @@
 # The list existed as four inline copies (C/C++ × main/varargs) plus a fifth
 # shorter one for C++ proxy/deleter references, and they had drifted: C lacked
 # `@` and `~`, the varargs paths lacked `+ = - * /`. It is now one function in
-# Wrapper/Utils.jl, `_julia_function_name`.
+# Wrapper/Utils/FunctionNames.jl, `_julia_function_name`.
 #
 # Library-free: the fmt spellings below are copied verbatim from that package's
 # compilation_metadata.json and vendored here. Nothing reads the Hub.

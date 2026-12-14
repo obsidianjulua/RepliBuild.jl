@@ -235,6 +235,12 @@ end
     @test areas_of_path("src/Builder/Rust/RustABI.jl") == [:rust]
     @test areas_of_path("src/Wrapper/C/GeneratorC.jl") == [:c]
     @test areas_of_path("src/Wrapper/Utils.jl") == [:c, :cpp]
+    # Utils.jl's code is in src/Wrapper/Utils/: every file there answers as it does.
+    utils_files = readdir(joinpath(dirname(@__DIR__), "src", "Wrapper", "Utils"))
+    @test length(utils_files) >= 10
+    for file in utils_files
+        @test (file, areas_of_path("src/Wrapper/Utils/" * file)) == (file, [:c, :cpp])
+    end
     @test areas_of_path("src/Builder/Compiler.jl") == [:dwarf, :build, :c, :cpp]
     # A file of `module Compiler` is its own area and `:pipeline` (the three
     # parser files `:dwarf` too), never the folder rule of src/Builder/
