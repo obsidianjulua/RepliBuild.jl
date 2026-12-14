@@ -46,7 +46,8 @@ julia --project=. test/runtests.jl              # pkg suite: Pkg.test / registra
 julia --project=. test/unit.jl                  # unit suite: every toolchain-free regression test (~5 min)
 julia --project=. test/devtests.jl              # dev suite: everything that compiles/JITs (~10 min on 12 threads)
 julia --project=. test/devtests.jl --changed    # only what the diff against origin/main touches (also unit.jl)
-julia --project=. test/devtests.jl --area=c     # one area: build, dwarf, c, cpp, dialect, graph
+julia --project=. test/devtests.jl --area=c     # one area: build, dwarf, c, cpp, dialect, graph, rust, pipeline
+julia --project=. test/devtests.jl --area=ForcedUnit   # or a file of src/Builder/Compiler/, by its name
 julia --project=. test/devtests.jl --toolchain  # the toolchain set: what CI runs on every cell of a pull request
 julia --project=. test/run.jl dev --files=test_c_sret_abi.jl --processes --tail   # a child per job, logs printed
 julia --project=. test/test_<name>.jl           # single file
@@ -4646,7 +4647,21 @@ Start here for any ABI question: register state is observable.
   fixture it reads named in `after`) and assert deltas, since a selection
   runs only some of its neighbours.
   `areas_of_path` is the change map; a source file no rule knows selects
-  everything, so a new `src/` directory needs a rule there. `test/suites.jl`
+  everything, so a new `src/` directory needs a rule there.
+  **Each file of `src/Builder/Compiler/` is an area of its own, named as the
+  file is** (`:ForcedUnit`; 2026-12-13), and a change to one selects the
+  files that list it and `:pipeline` (the fixture jobs), no longer every
+  file that builds something. A file lists such an area when a function of
+  `module Compiler` it names can reach code in that file: the pkg suite
+  computes that from the sources and refuses an entry that leaves one out,
+  naming the file and the area ("A test lists the Compiler files its calls
+  can reach"). `PARSER` and `PIPELINE` are the two large cases, held equal to
+  what `parse_dwarf_dump` and `compile_project` reach. A live file lists what
+  its unit half names and the step it was written to hold, by hand; a file
+  that pins a call site through `compiler_source()` lists that file. A new
+  file in the folder needs a test that lists it, or the pkg suite fails. The
+  selection is the fast local check, never the verdict: CI's full cell runs
+  the whole dev suite on every pull request. `test/suites.jl`
   selects everything too, except where only entries of `TESTS` were added or
   edited (`suites_entries_changed`, read as parsed code against the merge
   base): those select their own files, so a fix that lists its new test no
@@ -4908,8 +4923,9 @@ Where the time goes was measured on Jolt, the largest Hub package
   reasons, so two directories never compare equal. Delete
   `.replibuild_cache/project_hash` between runs; the IR cache stays warm.
   The proof of an optimization is the same `LIBRARY_SHA`, the same metadata
-  apart from `timestamp`, and the same wrapper and manifests apart from
-  `# Generated:`. An AOT thunks library also embeds the path of libJLCS's
+  apart from `timestamp`, and the same wrapper and manifests apart from the
+  wrapper's two time lines (`# Generated:` and `"generated_at" =>`). An AOT
+  thunks library also embeds the path of libJLCS's
   directory in its RUNPATH, so its hash follows the checkout.
 - **Julia's profiler does not sample a task waiting on a process**, and its
   counts are thread snapshots, not seconds. Stage wall time comes from
