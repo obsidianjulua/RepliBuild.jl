@@ -53,12 +53,12 @@ end
 
     # A function's text runs to the first `end` in column 0.
     source_of(file) = file == "Compiler.jl" ? compiler_source() :
-                      read(joinpath(pkgdir(RepliBuild), "src", "Builder", file), String)
+                      read(joinpath(pkgdir(RepliBuild), "src", splitpath(file)...), String)
     body(file, name) = something(match(Regex("\\nfunction $name\\(.*?\\nend\\n", "s"), source_of(file)),
                                  (; match = "")).match
     @test occursin("_reproducible_link_flags()", body("Compiler.jl", "create_library"))
     @test occursin("_reproducible_link_flags()", body("Compiler.jl", "create_executable"))
-    @test occursin("Compiler._reproducible_link_flags()", body("ThunkBuilder.jl", "build_aot_thunks"))
+    @test occursin("Compiler._reproducible_link_flags()", body("IRGen/ThunkBuilder.jl", "build_aot_thunks"))
 
     # A library binds its own exported symbols to itself. On ELF the dynamic
     # linker resolves a library's own PLT calls and GOT loads through the

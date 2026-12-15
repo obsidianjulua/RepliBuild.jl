@@ -551,6 +551,7 @@ const GRAPH_FILES = ("src/Builder/MultiLib/BuildGraph.jl", "src/Builder/MultiLib
                      "src/Builder/MultiLib/GraphGenerators.jl", "src/Builder/MultiLib/GraphRunTree.jl",
                      "src/Builder/MultiLib/GraphBuild.jl", "src/Builder/MultiLib/GraphMode.jl")
 const DWARF_FILES = ("src/Builder/Compiler.jl", "src/Builder/DWARFParser.jl")
+const DWARF_READER_FILES = ("src/Builder/LibDW.jl",)
 const RUST_FILES = ("src/Builder/Rust/RustBuild.jl", "src/Builder/Rust/RustABI.jl",
                     "src/Builder/Rust/RustDWARF.jl", "src/Builder/Rust/RustGlue.jl",
                     "src/IRGen/RustThunks.jl", "src/Runtime/RustRuntime.jl", "src/Wrapper/Rust/GeneratorRust.jl")
@@ -566,7 +567,8 @@ build's seams they read: the symbol table, the DWARF dumper, the `define`-line
 readers). A file of `module Compiler` (`src/Builder/Compiler/`) is the area
 named as it is and `:pipeline`, and its three parser files `:dwarf` too; the
 module's header `Compiler.jl` and `DWARFParser.jl` are `:dwarf`, `:build` and
-both generators;
+both generators; the libdw reader `LibDW.jl` is `:dwarf` and `:build` (its own
+tests are `:dwarf`; the default reader is readelf, so no generator's);
 the other builder files are `:build`; the shared generator code is both
 generators; IRGen and the dialect are `:dialect` and `:cpp`; what a generated
 wrapper calls at run time (`src/Runtime/`) is both generators, its Rust file
@@ -579,6 +581,7 @@ function areas_of_path(path::AbstractString)
     p in GRAPH_FILES && return [:graph]
     p in RUST_FILES && return [:rust]
     p in DWARF_FILES && return [:dwarf, :build, :c, :cpp]
+    p in DWARF_READER_FILES && return [:dwarf, :build]
     if startswith(p, "src/Builder/Compiler/")
         own = Symbol(first(splitext(basename(p))))
         return own in COMPILER_DWARF ? [own, :dwarf, :pipeline] : [own, :pipeline]

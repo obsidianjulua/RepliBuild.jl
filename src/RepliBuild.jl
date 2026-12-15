@@ -429,6 +429,10 @@ include("Runtime/CxxArrays.jl")
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
 include("Runtime/RustRuntime.jl")
 
+# The headers read through Clang.jl (enums, callback typedefs): a module of its
+# own that only the generators call, loaded before them.
+include("Wrapper/ClangJLBridge.jl")
+
 # Wrapper: Julia binding generation
 include("Wrapper.jl")
 
@@ -438,7 +442,7 @@ include("Wrapper/Rust/GeneratorRust.jl")
 include("Wrapper/Cpp/STLWrappers.jl")
 
 # ThunkBuilder: bridge between Builder and IRGen (needs Wrapper.is_c_lto_safe)
-include("Builder/ThunkBuilder.jl")
+include("IRGen/ThunkBuilder.jl")
 
 # Debug: static inspection of what the JIT emitted. It reads artifacts off disk,
 # so it loads last and can be used against a package this process never built.
