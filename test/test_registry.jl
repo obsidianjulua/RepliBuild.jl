@@ -921,10 +921,13 @@ end
 # The imports are read out of the generators, so a new one in a wrapper's header
 # fails here until `_wrapper_deps` carries it. The question each package is asked
 # is the loader's own (`Base.identify_package`), the check that raised.
+# ClangJLBridge.jl lives in src/Wrapper/ but generates no wrapper: its
+# `using Clang` is the script of the child process that reads header enums.
 function _generated_wrapper_imports()
     names = Set{String}()
     for (root, _, files) in walkdir(joinpath(PROJECT_ROOT, "src", "Wrapper")), f in files
         endswith(f, ".jl") || continue
+        f == "ClangJLBridge.jl" && continue
         for line in eachline(joinpath(root, f))
             # A line of a template (indented), or a string appended to one.
             m = match(r"^\s+(?:using|import)\s+([A-Z]\w*)", line)
