@@ -25,8 +25,8 @@ using .TestSupport
 const _IC = RepliBuild.Compiler
 const IC_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), String)
 
-# The function's source text from Compiler.jl, so a neutered definition can be
-# put back exactly as it was.
+# The function's source text from `module Compiler` (`compiler_source()`), so a
+# neutered definition can be put back exactly as it was.
 function _ic_source(name::String)
     src = compiler_source()
     start = findfirst("function $name(", src)

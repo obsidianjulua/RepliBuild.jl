@@ -42,7 +42,7 @@
 #             `thunk_manifest.json` that nothing invokes is not bound.
 #   trap      a stub whose body raises the generator's refusal, split by the
 #             reason the message carries (GeneratorCpp's trap emitters and
-#             `Utils._unresolved_return_trap_msg` / `_x87_trap_body`):
+#             `_unresolved_return_trap_msg` / `_x87_trap_body` in Wrapper/Utils/Traps.jl):
 #               by-value record with no layout    "…layout is not in this library's DWARF"
 #               SysV refusal                       "…so no thunk could call it" (the reason after "by value, ")
 #               conflicted type name               `_CONFLICT_TRAP_NOTE`

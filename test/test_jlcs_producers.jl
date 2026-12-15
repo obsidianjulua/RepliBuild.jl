@@ -76,7 +76,7 @@ const FIXTURE_HANDLE = Libdl.dlopen(FIXTURE)
 _tally() = ccall(Libdl.dlsym(FIXTURE_HANDLE, :jlcs_get_tally), Int64, ())
 _reset_tally() = ccall(Libdl.dlsym(FIXTURE_HANDLE, :jlcs_reset_tally), Cvoid, ())
 
-# ── Synthetic DWARF metadata (what Compiler.jl would extract) ─────────────────
+# ── Synthetic DWARF metadata (what module Compiler would extract) ────────────
 
 const GRIP_STRUCTS = Dict{String,Any}(
     "Grip" => Dict{String,Any}(

@@ -26,8 +26,9 @@ using .TestSupport
 const _LC = RepliBuild.Compiler
 const _LCDL = Base.Libc.Libdl
 
-# Every call of `dlopen` inside the named function of Compiler.jl, as the
-# expression it opens.
+# Every call of `dlopen` inside the named function of `module Compiler`
+# (`compiler_source()`: src/Builder/Compiler.jl and the files of Compiler/), as
+# the expression it opens.
 function _lc_opens(name::Symbol)
     src = compiler_source()
     opened = Any[]; found = Ref(false)
