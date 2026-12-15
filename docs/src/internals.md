@@ -61,7 +61,7 @@ The `Wrapper` package generates Julia FFI modules from DWARF metadata and binary
 | `Wrapper.TypeRegistry` | `src/Wrapper/TypeRegistry.jl` | `TypeRegistry` and `TypeStrictness` — shared type-resolution context |
 | `Wrapper.Symbols` | `src/Wrapper/Symbols.jl` | `ParamInfo` / `SymbolInfo` structs for structured symbol data |
 | `Wrapper.FunctionPointers` | `src/Wrapper/FunctionPointers.jl` | DWARF `function_ptr(...)` signature to Julia `@cfunction` type string |
-| `Wrapper.Utils` | `src/Wrapper/Utils.jl` | Keyword escaping, identifier sanitization shared between generators |
+| `Wrapper.Utils` | `src/Wrapper/Utils.jl`, `src/Wrapper/Utils/` | What both generators share, one file per topic: names, enums, layout tables, the Cstring policy, the method dedup, traps |
 | `Wrapper.C.GeneratorC` | `src/Wrapper/C/GeneratorC.jl` | Full C wrapper generator (structs, enums, functions, LTO, thunks) |
 | `Wrapper.C.TypesC` | `src/Wrapper/C/TypesC.jl` | C type heuristics and base type map |
 | `Wrapper.C.UtilsC` | `src/Wrapper/C/UtilsC.jl` | C-specific identifier/format helpers |

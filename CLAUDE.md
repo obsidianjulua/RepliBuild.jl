@@ -762,7 +762,12 @@ If you are asked to work on it:
   `_assert_cstring_policy`, …). `exclude_symbols` and `surface_types_only` filtering
   happen here.
 - `Wrapper/C/GeneratorC.jl`, `Wrapper/Cpp/GeneratorCpp.jl` — the two generators;
-  `Wrapper/Utils.jl` holds the shared derivations. There is no Rust generator (the
+  `Wrapper/Utils.jl` holds the shared derivations: its imports and one
+  `include` per file of `Wrapper/Utils/`, by what each decides (`Identifiers`,
+  `FunctionNames`, `DefinedNames`, `Surface`, `Enums`, `EmittedTypes`,
+  `RecordLayout`, `Signatures`, `CStrings`, `ModuleText`, `AotThunks`,
+  `Introspection`, `Aliases`, `Dedup`, `Traps`, `BlobSetters`). All of it is
+  `module Wrapper`, and no file depends on another at include time. There is no Rust generator (the
   experimental `Wrapper/Rust/` was deleted in `7dfe3ee`).
 - `Wrapper/DispatchLogic.jl` — tier selection. Any C++ function not `noexcept` goes to
   Tier 2, and **noexcept means a declared-noexcept bare name (candidate) AND a
@@ -1968,7 +1973,7 @@ the test named when you touch the area.
   `test_cpp_record_routing.jl`'s `scalar_widths`.)
 - **Two generators, one answer.** C and C++ duplicate type sets by design, for
   isolation. Shared decisions must still agree, so put the derivation in
-  `Wrapper/Utils.jl` rather than copying it. Agreement is necessary, not sufficient.
+  `Wrapper/Utils/` rather than copying it. Agreement is necessary, not sufficient.
 - **One Julia type per C++ type across a graph** (2026-11-10,
   `Wrapper/TypeImports.jl`, design `docs/updates/CROSS_LIBRARY_TYPES.md`).
   Every wrap writes `type_manifest.json` beside its library, derived from the
