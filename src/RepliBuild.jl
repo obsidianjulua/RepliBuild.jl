@@ -323,7 +323,7 @@ end
 # dumper, and an LLVM layout to compile against. Windows/mingw satisfies all
 # four: clang emits DWARF into PE, and GNU `objdump` reads PE while printing
 # byte-identically to `readelf` (both print from binutils' dwarf.c), so the
-# readelf-format parser in Compiler.jl needs no second dialect.
+# readelf-format parser in Compiler/ParseDwarfDump.jl needs no second dialect.
 #
 # Linux AArch64 satisfies the same four, and its calling convention is the
 # third one the classifiers know (AAPCS64: `host_record_abi`, JLCSPasses.cpp's

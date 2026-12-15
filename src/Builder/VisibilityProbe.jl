@@ -9,7 +9,7 @@
 # library that annotates. For one that does not, the same flag hides EVERYTHING,
 # `[link] promote_statics` reads hidden as internal and renames the whole API to
 # `__rb_*`, and the wrapper generates nothing. `verify_wrap_surface` refuses that
-# build rather than shipping it (Compiler.jl) — but a refusal at build time is a
+# build rather than shipping it (Compiler/Symbols.jl) — but a refusal at build time is a
 # late and expensive way to learn a fact about a library.
 #
 # So: measure it first, per package, once. Compile the package's real sources
