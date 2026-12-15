@@ -22,7 +22,8 @@ Ingest and llmcall are John's features with julia dont use them clancker.
 | 2 | MLIR thunks via the JLCS dialect (`libJLCS.so`) | C++ methods, by-value aggregates, packed structs, unions, virtual dispatch, EH |
 | 3 | `ccall` | Everything else; the default for C |
 
-A **Rust front end is in progress** (branch work since 2026-11-19): `build`,
+A **Rust front end is on `main`** (merged 2026-11-20, part of registered
+4.6.0, and still being built out: what is left is under Not Yet Built): `build`,
 `wrap` and `use` work on a `[rust]` project for a crate's public functions,
 `#[inline]` ones included, and generic ones for the types `[rust]
 instantiate` names, through plain `ccall`s and generated thunks
@@ -767,8 +768,10 @@ If you are asked to work on it:
   `FunctionNames`, `DefinedNames`, `Surface`, `Enums`, `EmittedTypes`,
   `RecordLayout`, `Signatures`, `CStrings`, `ModuleText`, `AotThunks`,
   `Introspection`, `Aliases`, `Dedup`, `Traps`, `BlobSetters`). All of it is
-  `module Wrapper`, and no file depends on another at include time. There is no Rust generator (the
-  experimental `Wrapper/Rust/` was deleted in `7dfe3ee`).
+  `module Wrapper`, and no file depends on another at include time. The Rust
+  generator is `Wrapper/Rust/GeneratorRust.jl`, a module of its own that
+  imports nothing of `module Wrapper` (its entry is `Builder/Rust/`'s, above);
+  the experimental `Wrapper/Rust/` deleted in `7dfe3ee` was an earlier attempt.
 - `Wrapper/DispatchLogic.jl` — tier selection. Any C++ function not `noexcept` goes to
   Tier 2, and **noexcept means a declared-noexcept bare name (candidate) AND a
   `nounwind` mangled definition in the linked IR** (`_mark_noexcept!`). Never route on
@@ -4790,7 +4793,11 @@ Start here for any ABI question: register state is observable.
 
 ## Windows (`x86_64-w64-windows-gnu`, MSYS2 CLANG64) — since v4.0.0
 
-Linux (x86-64 and AArch64) and Windows (x86-64) are supported; macOS is refused
+Linux x86-64 and Windows x86-64 are supported: CI runs every suite on Linux
+and the pkg and unit suites on Windows. Linux AArch64 still loads, has its own
+rules (AAPCS64) and a prebuilt libJLCS, and the load message and the user docs
+still name it as supported, but nothing has run there since 2026-12-11 (the
+AAPCS64 entry under JLCS dialect and ABI). macOS is refused
 at load (Mach-O plumbing and Apple's arm64 PCS, see Not Yet Built).
 Setup and full findings: `docs/updates/WINDOWS_PORT.md`. The rules that bite code
 changes:
