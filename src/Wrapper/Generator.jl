@@ -535,7 +535,7 @@ function _assert_cstring_policy(wrapper_content::AbstractString, module_name::Ab
 
     $shown$more
 
-    A char* return must be emitted through _cstring_wrapper_pair (Wrapper/Utils.jl), \
+    A char* return must be emitted through _cstring_wrapper_pair (Wrapper/Utils/CStrings.jl), \
     which produces the `::Union{String,Nothing}` wrapper AND the raw `<name>_ptr` \
     sibling from one derivation. Reaching this state means an emission path built \
     the call itself and skipped that helper — the dispatch tier decides how a \

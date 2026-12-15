@@ -6334,7 +6334,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                               "DW_AT_data_member_location expression on this " *
                               "inheritance edge was not parsed, so the upcast " *
                               "helper cannot be emitted. Check for an unhandled " *
-                              "DW_OP form in Compiler.jl's readelf parser and " *
+                              "DW_OP form in Compiler/ParseDwarfDump.jl's readelf parser and " *
                               "DWARFParser.jl's llvm-dwarfdump parser — both " *
                               "must recognise the spelling.")
                     end
