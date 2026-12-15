@@ -5098,7 +5098,7 @@ Where the time goes was measured on Jolt, the largest Hub package
   what differs is the field list and the positional constructor between the
   two wrappers of one header, and across a graph that imports the type.
   Dropping them in C++ means moving `_c_padding_fields_dropped` and its two
-  helpers to `Utils.jl` and asking them in GeneratorCpp's field loop. It
+  helpers to `Wrapper/Utils/` and asking them in GeneratorCpp's field loop. It
   changes C++ struct field lists, so it is John's call.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25, 2026-11-10 and 2026-12-10: storage and
