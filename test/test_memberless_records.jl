@@ -664,7 +664,7 @@ end
             _, sd0, _, _, _ = Base.invokelatest(_MR_C.parse_dwarf_dump, MR_DUMP)
             @test sort(collect(keys(sd0))) == ["Poly", "Quad"]
         finally
-            # The definition in Compiler.jl, restored for the rest of the process.
+            # The definition in Builder/Compiler/DwarfRecords.jl, restored for the rest of the process.
             @eval _MR_C function _memberless_record_entry(name::AbstractString, type_info::AbstractDict)::Bool
                 return something(_definition_byte_size(type_info), 0) > 0 &&
                        get(type_info, "anonymous", false) != true &&

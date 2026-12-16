@@ -526,7 +526,7 @@ misaligned where C checks only the bits. `long double` and `_Complex` were
 result, as the call shape, against LLVM 23's own SysV classifier (`llvm/ABI`)
 on any host, and `test_sysv_live.jl` calls one record of each kind.
 
-From that classification the shared `buildSysVCallShape` derives the entire call:
+From that classification the shared `buildCallShape` derives the entire call:
 
 | Shape | Lowering |
 |---|---|

@@ -200,7 +200,8 @@ _received(expected::String, got) = isempty(expected) ? got in ("", nothing) : go
         child_args(i) = vcat(jl.exec[2:end],
                              ["--startup-file=no", "--history-file=no", "-e", _CHILD,
                               string(0.1 * i)], keys_)
-        # The two concurrent shapes in Compiler.jl.
+        # The two concurrent shapes in `module Compiler` (Builder/Compiler/Library.jl
+        # and Builder/Compiler/CompileIR.jl).
         shapes = [
             "asyncmap (_compile_ir_to_objects)" => () ->
                 asyncmap(i -> _BB.execute(julia_exe, child_args(i)), 1:n; ntasks=n),

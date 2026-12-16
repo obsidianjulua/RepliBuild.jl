@@ -54,23 +54,27 @@ The `Wrapper` package generates Julia FFI modules from DWARF metadata and binary
 
 ### Module layout
 
+`Wrapper` is one module: `src/Wrapper.jl` includes the files below into it, so
+their functions are `RepliBuild.Wrapper.<name>`. `STLWrappers` and the Rust rows
+are modules of their own.
+
 | Module | Source | Role |
 |--------|--------|------|
-| `Wrapper.Generator` | `src/Wrapper/Generator.jl` | Top-level `wrap_library()` entry point; dispatches to C or C++ generator |
-| `Wrapper.DispatchLogic` | `src/Wrapper/DispatchLogic.jl` | Per-function tier routing decisions (`is_ccall_safe`, `is_c_lto_safe`) |
-| `Wrapper.TypeRegistry` | `src/Wrapper/TypeRegistry.jl` | `TypeRegistry` and `TypeStrictness` — shared type-resolution context |
-| `Wrapper.Symbols` | `src/Wrapper/Symbols.jl` | `ParamInfo` / `SymbolInfo` structs for structured symbol data |
-| `Wrapper.FunctionPointers` | `src/Wrapper/FunctionPointers.jl` | DWARF `function_ptr(...)` signature to Julia `@cfunction` type string |
-| `Wrapper.Utils` | `src/Wrapper/Utils.jl`, `src/Wrapper/Utils/` | What both generators share, one file per topic: names, enums, layout tables, the Cstring policy, the method dedup, traps |
-| `Wrapper.C.GeneratorC` | `src/Wrapper/C/GeneratorC.jl` | Full C wrapper generator (structs, enums, functions, LTO, thunks) |
-| `Wrapper.C.TypesC` | `src/Wrapper/C/TypesC.jl` | C type heuristics and base type map |
-| `Wrapper.C.UtilsC` | `src/Wrapper/C/UtilsC.jl` | C-specific identifier/format helpers |
-| `Wrapper.C.IdentifiersC` | `src/Wrapper/C/IdentifiersC.jl` | C name sanitization |
-| `Wrapper.Cpp.GeneratorCpp` | `src/Wrapper/Cpp/GeneratorCpp.jl` | Full C++ wrapper generator (classes, inheritance flattening with subobject-offset rebasing, `as_<Base>`/`as_<VBase>` upcasts, `Managed` handles, virtual dispatch) |
-| `Wrapper.Cpp.TypesCpp` | `src/Wrapper/Cpp/TypesCpp.jl` | C++ type map including STL, templates, references |
-| `Wrapper.Cpp.IdentifiersCpp` | `src/Wrapper/Cpp/IdentifiersCpp.jl` | Namespace stripping, operator sanitization |
-| `Wrapper.Cpp.UtilsCpp` | `src/Wrapper/Cpp/UtilsCpp.jl` | C++ formatting helpers |
-| `Wrapper.Cpp.STLWrappers` | `src/Wrapper/Cpp/STLWrappers.jl` | STL container type detection and accessor generation |
+| `Wrapper` | `src/Wrapper/Generator.jl` | Top-level `wrap_library()` entry point; dispatches to C or C++ generator |
+| `Wrapper` | `src/Wrapper/DispatchLogic.jl` | Per-function tier routing decisions (`is_ccall_safe`, `is_c_lto_safe`) |
+| `Wrapper` | `src/Wrapper/TypeRegistry.jl` | `TypeRegistry` and `TypeStrictness` — shared type-resolution context |
+| `Wrapper` | `src/Wrapper/Symbols.jl` | `ParamInfo` / `SymbolInfo` structs for structured symbol data |
+| `Wrapper` | `src/Wrapper/FunctionPointers.jl` | DWARF `function_ptr(...)` signature to Julia `@cfunction` type string |
+| `Wrapper` | `src/Wrapper/Utils.jl`, `src/Wrapper/Utils/` | What both generators share, one file per topic: names, enums, layout tables, the Cstring policy, the method dedup, traps |
+| `Wrapper` | `src/Wrapper/C/GeneratorC.jl` | Full C wrapper generator (structs, enums, functions, LTO, thunks) |
+| `Wrapper` | `src/Wrapper/C/TypesC.jl` | C type heuristics and base type map |
+| `Wrapper` | `src/Wrapper/C/UtilsC.jl` | C-specific identifier/format helpers |
+| `Wrapper` | `src/Wrapper/C/IdentifiersC.jl` | C name sanitization |
+| `Wrapper` | `src/Wrapper/Cpp/GeneratorCpp.jl` | Full C++ wrapper generator (classes, inheritance flattening with subobject-offset rebasing, `as_<Base>`/`as_<VBase>` upcasts, `Managed` handles, virtual dispatch) |
+| `Wrapper` | `src/Wrapper/Cpp/TypesCpp.jl` | C++ type map including STL, templates, references |
+| `Wrapper` | `src/Wrapper/Cpp/IdentifiersCpp.jl` | Namespace stripping, operator sanitization |
+| `Wrapper` | `src/Wrapper/Cpp/UtilsCpp.jl` | C++ formatting helpers |
+| `STLWrappers` | `src/Wrapper/Cpp/STLWrappers.jl` | STL container type detection and accessor generation |
 | `RustBuild` | `src/Builder/Rust/RustBuild.jl` | `build` for a `[rust]` project: cargo and rustc compile and link the crate, and the result is read back into `compilation_metadata.json` |
 | `RustABI` | `src/Builder/Rust/RustABI.jl` | How each Rust function is called, read from the `define` lines of rustc's IR and matched to its DWARF parameters; a function that does not match is refused |
 | `RustDWARF` | `src/Builder/Rust/RustDWARF.jl` | rustc's DWARF: records, enums that carry data, pointer kinds, methods |
@@ -128,11 +132,13 @@ Private = false
 
 ## Compiler
 
-**Source:** `src/Builder/Compiler.jl`
+**Source:** `src/Builder/Compiler.jl` (the module's header) and `src/Builder/Compiler/`, one file per build step, all of them `module Compiler`
 
 The `Compiler` module handles the translation of C/C++ source code into LLVM IR and shared libraries. It oversees the entire build pipeline from dependency management down to IR optimization.
 
 ### Build pipeline
+
+The steps below are in these files of `src/Builder/Compiler/`: the per-file IR cache and its fingerprint in `Cache.jl`, the compile to IR in `CompileIR.jl` (`compile_to_ir`), macro shims in `MacroShims.jl` (`generate_macro_shims`), the templates unit in `FirstPassUnits.jl`, link and optimize in `LinkIR.jl` (`link_optimize_ir`), static promotion and the varargs rewrite in `Tier1IR.jl`, codegen in `Library.jl` (`create_library`), symbol extraction in `Symbols.jl` (`extract_symbols_from_binary`), the DWARF parse in `ParseDwarfDump.jl` (`parse_dwarf_dump`), the metadata in `Metadata.jl` (`extract_compilation_metadata`), and the whole build in `Project.jl` (`compile_project`).
 
 1. **Auto-discovery and dependency resolution:** Scans the project directory, resolving file paths and external git/local dependencies to merge into the build graph.
 2. **Pre-processing (shims and templates):** Dynamically generates C/C++ shim files for configured macros and explicitly instantiates templates based on `replibuild.toml` settings. This allows normally invisible constructs to manifest in the final binary and DWARF metadata. Macro shims are pinned to default symbol visibility, and a **header-collision guard** verifies each direct shim `#include` resolves inside the project/dependency tree — the shim TU lives under the build cache, so a bare include could otherwise fall through the `-I` path to a system-installed header at a different version and silently bake wrong macro values.

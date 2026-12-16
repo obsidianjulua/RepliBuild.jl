@@ -8,8 +8,8 @@ A reasoning guide to how RepliBuild makes C++ inheritance — multiple inheritan
 (MI) and virtual inheritance (VMI) — callable from Julia. This page teaches the
 *mental model* so you can read a generated wrapper and know what it's doing. For
 the dated, blow-by-blow record of how it was built, see the update notes:
-[MI + vcall](https://github.com/obsidianjulua/RepliBuild.jl/blob/main/docs/updates/2026-07-17-multiple-inheritance-and-vcall.md)
-and [virtual inheritance](https://github.com/obsidianjulua/RepliBuild.jl/blob/main/docs/updates/2026-07-17-virtual-inheritance.md).
+[MI + vcall](https://github.com/obsidianjulua/RepliBuild.jl/blob/4b91d8da5eb79c75f24709ef60a51adbf6171e2f/docs/updates/2026-07-17-multiple-inheritance-and-vcall.md)
+and [virtual inheritance](https://github.com/obsidianjulua/RepliBuild.jl/blob/4b91d8da5eb79c75f24709ef60a51adbf6171e2f/docs/updates/2026-07-17-virtual-inheritance.md).
 For the dialect these decisions are expressed in — `jlcs.vcall`, `jlcs.type_info`
 and their lowering — see [ABI Marshalling as Compiler IR](mlir.md).
 
@@ -149,7 +149,7 @@ Two deliberate exceptions:
 
 Three seams turn "what the C++ ABI says" into "something Julia can call":
 
-1. **Extraction** — `DWARFParser.jl` + `Compiler.jl`. Captures the static base
+1. **Extraction** — `DWARFParser.jl` + `Compiler/ParseDwarfDump.jl`. Captures the static base
    offset (`DW_AT_data_member_location`) and parses the virtual edge's location
    expression into `vbase_vtable_offset`. `ClassInfo` carries parallel
    `base_offsets` / `virtual_bases` / `vbase_vtable_offsets` vectors; bases are
@@ -157,11 +157,10 @@ Three seams turn "what the C++ ABI says" into "something Julia can call":
 2. **Metadata** — `jlcs.type_info` carries two tables: `baseNames`/`baseOffsets`
    (static) and `vbaseNames`/`vbaseVtableOffsets` (dynamic). Virtual bases never
    appear in the static table.
-3. **Wrapper** — `GeneratorCpp.jl`. `_collect_upcasts!`
-   ([src/Wrapper/Cpp/GeneratorCpp.jl:1539](https://github.com/obsidianjulua/RepliBuild.jl/blob/main/src/Wrapper/Cpp/GeneratorCpp.jl#L1539))
-   walks the base DAG accumulating static offsets, then emits either the static
-   helper ([:1591](https://github.com/obsidianjulua/RepliBuild.jl/blob/main/src/Wrapper/Cpp/GeneratorCpp.jl#L1591))
-   or the dynamic helper ([:1613](https://github.com/obsidianjulua/RepliBuild.jl/blob/main/src/Wrapper/Cpp/GeneratorCpp.jl#L1613)).
+3. **Wrapper** — `src/Wrapper/Cpp/GeneratorCpp.jl`. `_collect_upcasts!`, inside
+   `_generate_introspective_module_cpp`, walks the base DAG accumulating static
+   offsets, and the loop after it emits either the static helper or the dynamic
+   helper.
 
 ## Reading and using a generated wrapper
 
