@@ -305,7 +305,7 @@ to 120.
 
 **The dialect's library.** A change of the dialect's ABI is slated for a
 version and its libJLCS release is cut with it (John, 2026-12-07; the rule
-is in `CLAUDE.md` under `Builder/JLCSLibrary.jl`). A branch that moves the
+is in `CLAUDE.md` under `Builder/Toolchain/JLCSLibrary.jl`). A branch that moves the
 ABI adds a box here for publishing that libJLCS version. None is slated as
 of 2026-12-07: the dialect's ABI is 3 and the published library is 3.0.2.
 

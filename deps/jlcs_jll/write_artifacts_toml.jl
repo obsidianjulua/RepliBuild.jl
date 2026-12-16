@@ -6,7 +6,7 @@
 # The prefix is where the tarballs will be served from, without the file name:
 # for a GitHub release, https://github.com/<owner>/<repo>/releases/download/<tag>.
 # The entries are lazy, so nothing is downloaded at `Pkg.add`; RepliBuild
-# fetches the library the first time Tier 2 needs it (src/Builder/JLCSLibrary.jl).
+# fetches the library the first time Tier 2 needs it (src/Builder/Toolchain/JLCSLibrary.jl).
 #
 # Each entry is the tarball's own identity: the git tree hash of its contents
 # and the sha256 of the file. Upload exactly the files hashed here.

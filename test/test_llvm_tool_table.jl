@@ -27,8 +27,8 @@ using Test
 using RepliBuild
 
 const _SRC = joinpath(@__DIR__, "..", "src")
-const _ENV_SRC = joinpath(_SRC, "Builder", "LLVMEnvironment.jl")
-const _BB_SRC  = joinpath(_SRC, "Builder", "BuildBridge.jl")
+const _ENV_SRC = joinpath(_SRC, "Builder", "Toolchain", "LLVMEnvironment.jl")
+const _BB_SRC  = joinpath(_SRC, "Builder", "Toolchain", "BuildBridge.jl")
 
 const _TABLE_TOOLS = ["clang", "clang++", "llvm-as", "llvm-config"]
 

@@ -460,7 +460,7 @@ If you are asked to work on it:
   or attribute the parser starts matching must be printable here
   (`test_libdw_reader.jl` checks the parser's names against `TAGS`/`ATTRS`),
   and a new value shape the parser reads must be written as readelf writes it.
-- `Builder/Tools.jl` — which program each non-LLVM tool is (readelf, objdump,
+- `Builder/Toolchain/Tools.jl` — which program each non-LLVM tool is (readelf, objdump,
   nm, c++filt, git, cmake, ninja): `REPLIBUILD_TOOL_<NAME>`, then the JLL's copy
   (Binutils_jll, Git_jll, CMake_jll, Ninja_jll) and PATH's in the order
   `REPLIBUILD_TOOLS` names (`jll` off Windows, `system` on Windows, where the JLL
@@ -474,7 +474,7 @@ If you are asked to work on it:
   tool is one `PROVIDERS` row. Two LLVM tools are rows too, the system's copy
   first and LLVM_unified_jll's beside `opt` where there is none:
   `llvm-dwarfdump` and `llvm-cxxfilt` (below, under Subprocesses).
-- `Builder/JLCSLibrary.jl` — where libJLCS is: a local build
+- `Builder/Toolchain/JLCSLibrary.jl` — where libJLCS is: a local build
   (`src/mlir/build/`) wins, then a `JLCS_jll` **the environment happens to
   have** when its major version is `ABI_VERSION`, it is not older than this
   checkout's own `src/mlir/JLCS_VERSION` (`DIALECT_VERSION`; every release

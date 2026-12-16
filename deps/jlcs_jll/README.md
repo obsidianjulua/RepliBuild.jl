@@ -71,7 +71,7 @@ whose `Artifacts.toml` still names the old one.
 `JLCS_jll` is registered in General (3.0.2+0, from
 JuliaPackaging/Yggdrasil#15725). It is **not** a dependency of RepliBuild:
 `Project.toml` has no entry for it, and no install downloads it. When a
-user's environment happens to have it, `src/Builder/JLCSLibrary.jl` uses it.
+user's environment happens to have it, `src/Builder/Toolchain/JLCSLibrary.jl` uses it.
 The order is:
 
 1. a local build, `src/mlir/build/libJLCS.<dlext>`;

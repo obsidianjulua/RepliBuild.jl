@@ -89,7 +89,7 @@ jobs:
       fail-fast: false
       matrix:
         # The two supported majors of each. Not MIN_LLVM_VERSION
-        # (src/Builder/LLVMEnvironment.jl), which is the floor build.sh enforces.
+        # (src/Builder/Toolchain/LLVMEnvironment.jl), which is the floor build.sh enforces.
         # Julia versions are exact for the reason test.yml gives: the C bucket
         # runs on each Julia's own libLLVM.
         llvm: ${{ fromJSON(inputs.llvm && format('["{0}"]', inputs.llvm) || '["22", "23"]') }}

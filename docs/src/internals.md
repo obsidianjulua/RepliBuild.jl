@@ -324,19 +324,19 @@ counterpart.
 
 ## BuildBridge
 
-**Source:** `src/Builder/BuildBridge.jl`
+**Source:** `src/Builder/Toolchain/BuildBridge.jl`
 
 Low-level compiler driver that shells out to `clang`, `clang++`, `llvm-link`, `opt`, `llvm-as`, and `nm`. All subprocess invocations go through this module, providing a single point of control for toolchain interaction. It serves the C++ pipeline and the C bucket's `[link] fallback = true` escape hatch; the default C path links and optimizes in-process on Julia's libLLVM (see [Compiler](#Compiler)).
 
 ## LLVMEnvironment
 
-**Source:** `src/Builder/LLVMEnvironment.jl`
+**Source:** `src/Builder/Toolchain/LLVMEnvironment.jl`
 
 Detects the system LLVM/Clang toolchain by searching standard paths and version-suffixed binaries. Falls back to `LLVM_full_jll` when no system toolchain is found. Caches results in `~/.replibuild/toolchain.toml` with a 24-hour TTL.
 
 ## EnvironmentDoctor
 
-**Source:** `src/Builder/EnvironmentDoctor.jl`
+**Source:** `src/Builder/Toolchain/EnvironmentDoctor.jl`
 
 `check_environment()` validates both toolchain buckets: the C bucket (JLL clang + Julia's resident libLLVM — no external install required) and the C++/Tier 2 bucket (system LLVM/MLIR 22+, Clang, `mlir-tblgen`, CMake 3.20+, and `libJLCS.so`). Returns a `ToolchainStatus` struct indicating which tiers are available, with OS-specific install instructions for missing components.
 
