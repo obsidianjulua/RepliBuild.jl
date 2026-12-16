@@ -3836,7 +3836,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
         end
 
         # Julia function name. Shared with GeneratorCpp — see
-        # `_julia_function_name` (Wrapper/Utils.jl). The C copy of this list had
+        # `_julia_function_name` (Wrapper/Utils/FunctionNames.jl). The C copy of this list had
         # already drifted from the C++ one (no `@`, no `~`).
         julia_name = _julia_function_name(func_name, mangled)
 

@@ -323,7 +323,7 @@ function _assert_no_bound_name_rejected(rejected, what::AbstractString)
         never be that case — the screen is answering the wrong question about it.
 
         Either it is a type constructor (add it to `_JULIA_TYPE_CTORS` in
-        Wrapper/Utils.jl), or a wrapper type collides with a Base name and needs a
+        Wrapper/Utils/DefinedNames.jl), or a wrapper type collides with a Base name and needs a
         deliberate decision — keeping it would silently bind Base's type.
         """)
 end

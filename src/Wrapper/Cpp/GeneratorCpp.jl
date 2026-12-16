@@ -6316,7 +6316,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     else
                         # No usable vbase-offset, in either spelling the two
                         # producers use for "I could not parse it":
-                        #   * Compiler.jl omits the key entirely -> nothing
+                        #   * Compiler/ParseDwarfDump.jl omits the key entirely -> nothing
                         #   * DWARFParser.jl leaves its pushed default -> 0
                         # 0 is independently impossible: the vbase-offset entry
                         # always sits BELOW the vtable address point, so any
@@ -6334,7 +6334,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                               "DW_AT_data_member_location expression on this " *
                               "inheritance edge was not parsed, so the upcast " *
                               "helper cannot be emitted. Check for an unhandled " *
-                              "DW_OP form in Compiler.jl's readelf parser and " *
+                              "DW_OP form in Compiler/ParseDwarfDump.jl's readelf parser and " *
                               "DWARFParser.jl's llvm-dwarfdump parser — both " *
                               "must recognise the spelling.")
                     end
@@ -7814,7 +7814,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
 
         # One derivation for every function name in both generators — see
-        # `_julia_function_name` (Wrapper/Utils.jl).
+        # `_julia_function_name` (Wrapper/Utils/FunctionNames.jl).
         julia_name = _julia_function_name(julia_name, mangled)
 
         # Build function signature using ergonomic Julia types.

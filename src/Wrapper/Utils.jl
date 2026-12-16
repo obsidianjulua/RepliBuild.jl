@@ -11,7 +11,7 @@ import .._glob_to_regex, .._glob_matcher   # package level: the Builder asks the
 import .._outside_template_args            # a declarator inside template arguments is not the type's
 # `nm -D` reads ELF's dynamic symbol table and is a hard error on PE ("File
 # format has no dynamic symbol table"). The export directory is the same
-# question there — see Builder/Compiler.jl's _pe_exported_names.
+# question there — see Builder/Compiler/Symbols.jl's _pe_exported_names.
 import ..Compiler: _pe_exported_names, _nm_dynamic_names, _runtime_defined_names,
                    _pe_crt_dll, _link_dir_dlls, _canon_path
 # The operator-aware reading of a demangled name (`_operator_spelling`).

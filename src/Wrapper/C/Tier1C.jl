@@ -27,7 +27,7 @@
 # resolves to the `ccall` body, which is always correct. That is why the
 # emitted kernels read as though they distrust their own slices; they do.
 #
-# Related: `src/IRGen/Slicer.jl` cuts the slices; `Wrapper/Utils.jl`
+# Related: `src/IRGen/Slicer.jl` cuts the slices; `Wrapper/Utils/ModuleText.jl`
 # `_slice_declared_symbols` reads a slice's declares back off the shipped `.ll`.
 
 """

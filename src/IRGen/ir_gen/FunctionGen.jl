@@ -1245,7 +1245,7 @@ True only when `func`'s enclosing scope is a real class/struct, i.e. when the
 Itanium ABI actually passes a `this` pointer.
 
 `is_method` is a **string heuristic** upstream — `contains(_name_prefix(demangled),
-"::")` ([Compiler.jl](../../Builder/Compiler.jl)) — and Itanium mangles a
+"::")` ([Compiler/Metadata.jl](../../Builder/Compiler/Metadata.jl)) — and Itanium mangles a
 namespace-scoped free function and a static member identically
 (`_ZN5ImGui10GetVersionEv` vs `_ZN3Obj3getEv`), so it is true for both. Only one
 of them has a receiver. DWARF does distinguish them (`DW_TAG_namespace` vs
