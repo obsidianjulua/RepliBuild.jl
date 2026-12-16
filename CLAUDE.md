@@ -792,7 +792,7 @@ If you are asked to work on it:
   DWARF → JLCS MLIR.
 - `IRGen/MLIRNative.jl` — ccall bindings to libJLCS. `IRGen/JITManager.jl` — **one
   engine per wrapped binary** behind a shared thunk cache; a per-library init failure
-  degrades only that library. `Builder/ThunkBuilder.jl` — AOT thunks, compiled
+  degrades only that library. `IRGen/ThunkBuilder.jl` — AOT thunks, compiled
   as wrap's last stage.
   **Julia's signal handlers are kept across a library's open** (2026-12-10,
   Linux): a library's initializers may replace them (CERN ROOT's libCore takes

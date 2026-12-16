@@ -256,7 +256,7 @@ Each `SliceResult` also records the symbols the slice `declare`s, post-DCE and e
 
 ## ThunkBuilder
 
-**Source:** `src/Builder/ThunkBuilder.jl`
+**Source:** `src/IRGen/ThunkBuilder.jl`
 
 AOT compilation path for Tier 2 thunks. When `aot_thunks = true` in `replibuild.toml`, `wrap` runs this module as its last step (`Wrapper.wrap_library`), with the thunk set the C++ generator has just decided. It drives the same `JLCSIRGenerator.generate_jlcs_ir()` used by the JIT path, lowers the result with `MLIRNative.lower_to_llvm()`, emits an object file through `MLIRNative.emit_object()`, and links it against the user's compiled library (`clang`/`clang++ -shared`, rpath'd to the library directory) into a companion shared library named `<libname>_thunks.so`, holding exactly the thunks the wrapper binds. With `[link] enable_lto` on it additionally emits and assembles the thunks' own LTO bitcode. An AOT failure is a warning, not a wrap failure: the wrapper is generated again with JIT dispatch.
 
@@ -378,7 +378,7 @@ Clang.jl-based AST walker for enum extraction. Handles `enum class`, hex values,
 
 ## ClangJLBridge
 
-**Source:** `src/Builder/ClangJLBridge.jl`
+**Source:** `src/Wrapper/ClangJLBridge.jl`
 
 Integration module for Clang.jl header parsing. Used by the wrapper generator when `use_clang_jl = true` to supplement DWARF metadata with AST-level information.
 

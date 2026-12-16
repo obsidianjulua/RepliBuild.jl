@@ -258,8 +258,22 @@ end
     @test areas_of_path("src/Runtime/RustRuntime.jl") == [:rust]
     # A file the map names one by one is a file: moved without its entry, it
     # falls to its new folder's rule and nothing says so.
-    for listed in (GRAPH_FILES, DWARF_FILES, RUST_FILES), rel in listed
+    for listed in (GRAPH_FILES, DWARF_FILES, DWARF_READER_FILES, RUST_FILES), rel in listed
         @test (rel, isfile(joinpath(dirname(@__DIR__), rel))) == (rel, true)
+    end
+    @test areas_of_path("src/Builder/LibDW.jl") == [:dwarf, :build]
+    # A change to a file selects the tests written for it. Under src/Builder/
+    # (`:build`) the AOT stage and the libdw reader selected neither of theirs.
+    for (rel, own) in (("src/IRGen/ThunkBuilder.jl", "test_aot_thunks.jl"),
+                       ("src/IRGen/ThunkBuilder.jl", "test_thunk_manifest.jl"),
+                       ("src/Builder/LibDW.jl", "test_libdw_reader.jl"),
+                       ("src/Builder/LibDW.jl", "test_libdw_dwarf_live.jl"),
+                       ("src/Wrapper/ClangJLBridge.jl", "test_header_enum_provenance.jl"),
+                       ("src/Wrapper/ClangJLBridge.jl", "test_header_enums_live.jl"))
+        @test (rel, isfile(joinpath(dirname(@__DIR__), rel))) == (rel, true)
+        entry = filter(t -> t.file == own, TESTS)
+        @test (own, length(entry)) == (own, 1)
+        @test (rel, own, !isempty(entry) && !isempty(intersect(entry[1].areas, areas_of_path(rel)))) == (rel, own, true)
     end
     @test areas_of_path("Project.toml") === :all
     @test areas_of_path("docs/src/index.md") == Symbol[]

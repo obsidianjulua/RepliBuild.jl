@@ -216,7 +216,7 @@ if MLIR_AVAILABLE
                 #     `compute_eigen`), and libJLCS's exception shim.
                 #
                 # So link what the thunks actually reference, the way
-                # Builder/ThunkBuilder.jl does: clang++ for the C++ runtime, the
+                # IRGen/ThunkBuilder.jl does: clang++ for the C++ runtime, the
                 # library under test, and libJLCS. The `-l:` NEEDED has no
                 # SONAME, so without `$ORIGIN` RUNPATH `dlopen` of the thunks
                 # library cannot find the sibling even after
