@@ -15,7 +15,7 @@ BUILD_TYPE="${BUILD_TYPE:-Release}"
 #
 # No fallback literal on failure: a default here would silently become the
 # second copy again the moment the grep stopped matching.
-LLVM_ENV_JL="${SCRIPT_DIR}/../Builder/LLVMEnvironment.jl"
+LLVM_ENV_JL="${SCRIPT_DIR}/../Builder/Toolchain/LLVMEnvironment.jl"
 LLVM_MIN_MAJOR="$(sed -n 's/^const MIN_LLVM_VERSION = \([0-9][0-9]*\).*/\1/p' "$LLVM_ENV_JL" 2>/dev/null | head -1)"
 if [ -z "$LLVM_MIN_MAJOR" ]; then
     echo "ERROR: could not read MIN_LLVM_VERSION from:"
@@ -31,7 +31,7 @@ fi
 # (two spellings of the Arch line, three of the Ubuntu line), and they
 # disagreed with each other and with the Julia-side advice.
 # Keep these lines in step with `_LLVM_ADVICE_UNIX` in
-# src/Builder/EnvironmentDoctor.jl — test_toolchain_advice.jl asserts it.
+# src/Builder/Toolchain/EnvironmentDoctor.jl — test_toolchain_advice.jl asserts it.
 # llvm.sh alone installs clang and LLVM but not MLIR; the apt line is what the
 # Tier 2 Linux CI job installs.
 install_hint() {

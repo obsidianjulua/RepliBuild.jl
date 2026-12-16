@@ -41,7 +41,7 @@ const _DOCTOR   = RepliBuild.EnvironmentDoctor
         # until someone's build failed with an empty floor.
         # Same pattern build.sh's sed uses; Julia so the suite does not need
         # sed/head (Windows).
-        env_jl = read(joinpath(dirname(_BUILD_SH), "..", "Builder", "LLVMEnvironment.jl"), String)
+        env_jl = read(joinpath(dirname(_BUILD_SH), "..", "Builder", "Toolchain", "LLVMEnvironment.jl"), String)
         m = match(r"^const MIN_LLVM_VERSION = ([0-9][0-9]*)"m, env_jl)
         @test m !== nothing
         @test parse(Int, m.captures[1]) == RepliBuild.LLVMEnvironment.MIN_LLVM_VERSION

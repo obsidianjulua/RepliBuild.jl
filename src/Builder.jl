@@ -1,18 +1,18 @@
 # Builder.jl — Build mechanics: config, environment, compile, link, metadata
 # Each file defines its own module; this shim just orchestrates include order.
 
-include("Builder/Tools.jl")
-include("Builder/LLVMEnvironment.jl")
+include("Builder/Toolchain/Tools.jl")
+include("Builder/Toolchain/LLVMEnvironment.jl")
 include("Builder/ConfigurationManager.jl")
-include("Builder/BuildBridge.jl")
+include("Builder/Toolchain/BuildBridge.jl")
 include("Builder/DependencyResolver.jl")
 include("Builder/ASTWalker.jl")
 include("Builder/Discovery.jl")
 include("Builder/LibDW.jl")
 include("Builder/Compiler.jl")
 include("Builder/DWARFParser.jl")
-include("Builder/JLCSLibrary.jl")
-include("Builder/EnvironmentDoctor.jl")
+include("Builder/Toolchain/JLCSLibrary.jl")
+include("Builder/Toolchain/EnvironmentDoctor.jl")
 include("Builder/MultiLib/SysConfigGen.jl")
 include("Builder/MultiLib/BuildGraph.jl")
 include("Builder/MultiLib/CMakeGraph.jl")
