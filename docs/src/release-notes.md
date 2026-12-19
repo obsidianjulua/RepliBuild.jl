@@ -23,7 +23,7 @@ registered release, which can be older than what is described here;
 - **On Windows**, build the JLCS dialect again: the new version lives in a new
   folder ([Set up](install.md#Building-libJLCS-yourself)).
 
-## v4.6.1 (2026-11-29)
+## v5.0.0
 
 **For Julia 1.13 and 1.14, on Linux x86-64. Calls that gave a wrong value or
 ran the wrong C++ function with no error are now right or refused. A C++

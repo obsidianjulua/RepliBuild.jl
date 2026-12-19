@@ -40,6 +40,11 @@ there (`RepliBuild.host_support`; the user-facing statement is
 as the record of what last ran on Windows. Open: CI on the release commit
 and the registration.
 
+**The version is 5.0.0** (John, 2026-12-19). A recipe line that wrapped on
+4.6.0, `"Any"` in `[wrap.varargs]`, is refused now (#185), and the support
+page allows that only in a major release. The 4.6.1 sections of
+`CHANGELOG.md` and `docs/src/release-notes.md` are headed 5.0.0.
+
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
 unless John strikes the line. It is a gate, not a roadmap: what waits until
@@ -338,7 +343,7 @@ of 2026-12-07: the dialect's ABI is 3 and the published library is 3.0.2.
 ## Decisions that are John's
 
 - ~~The ownership model (section 2).~~ Decided 2026-11-27.
-- ~~The version number.~~ 4.6.1 (2026-11-29).
+- ~~The version number.~~ 5.0.0 (2026-12-19; slated as 4.6.1 on 2026-11-29).
 - boostmath's export-table check: the engine keeps hidden records out of the
   generated unit, or the recipe excludes them.
 - ~~Whether the Windows matrix measurement is a gate or only a reading.~~

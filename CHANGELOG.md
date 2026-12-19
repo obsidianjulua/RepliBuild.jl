@@ -4,9 +4,9 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
-## v4.6.1 (2026-11-29)
+## v5.0.0
 
-Version 4.6.0 → 4.6.1; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
+Version 4.6.0 → 5.0.0; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 1.12 stays on the 4.5 line.
 
 Everything merged since 4.6.0, #140 to #249.
@@ -33,14 +33,20 @@ three C wrappers were audited, the LLVM floor is 22, the wrapper-load path
 is precompiled, Windows x86-64 and Linux AArch64 are paused, and `src/` is
 reorganised by moves that change no behaviour.
 
-@@VERSION_NOTE@@
+**Why 5.0.0.** This release was slated as 4.6.1 on 2026-11-29 and not
+registered then. The support page allows only a major release to change
+what a `replibuild.toml` that worked before does, and one recipe line that
+wrapped on 4.6.0 is refused now: `"Any"` in `[wrap.varargs]` (#185), which
+passed the Julia object's address. How RepliBuild is called does not
+change: the exported names, their methods and their keyword arguments are
+those of 4.6.0. Wrappers change too:
 
-The support page promises the same of a minor and of a patch release, "add
-and fix". How RepliBuild is called does not change. One recipe line that
-wrapped before is refused now: `"Any"` in `[wrap.varargs]` (#185), which
-passed the Julia object's address. C++ wrappers change what some functions
-return and accept, which the support page allows for C++; each change is
-under "Names and return types that change" below.
+- A Julia `String` at a `char*` that is not `const` is refused (#140 to
+  #175).
+- A small C struct whose padding Julia's alignment already makes loses its
+  padding fields (#164).
+- C++ functions return and accept different Julia types. Each is under
+  "Names and return types that change" below.
 
 **Calls that were wrong with no error (#140 to #175).** Each of these is in
 registered 4.6.0:
@@ -1197,7 +1203,7 @@ struct holder  { struct Float64 two[2]; };
 
 The wrap reports each one: ``type `Float64` is bound as `c_Float64`: the wrapper spells C types with Julia's own `Float64`, and a member of the library's type of that name would be measured as Julia's``.
 
-**What changes for users.** A struct or enum named like a Julia number type has a new name (`docs/src/release-notes.md`, under 4.6.1's "Wrapper names that change"). Under the old name, any struct holding one was wrong. None of the 3,846 types in the 31 Hub metadata files on the Windows box has such a name, so no Hub wrapper changes.
+**What changes for users.** A struct or enum named like a Julia number type has a new name (`docs/src/release-notes.md`, under 5.0.0's "Wrapper names that change"). Under the old name, any struct holding one was wrong. None of the 3,846 types in the 31 Hub metadata files on the Windows box has such a name, so no Hub wrapper changes.
 
 **Also fixed.** `test/identifier_names_test/probe.jl` stated LP64's offset (16) for the member after `long _anon1[2]`. It is `2 * sizeof(Clong)`. This was the one red line of `test_identifier_names_live.jl` on Windows.
 

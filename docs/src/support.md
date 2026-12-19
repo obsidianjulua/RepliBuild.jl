@@ -60,10 +60,10 @@ platform is welcome, and is kept for the platform's return.
 
 ## What a version number means
 
-- **A major release** (5.0) is the only one that may change how you call
+- **A major release** (5.0, 6.0) is the only one that may change how you call
   RepliBuild (`build`, `wrap`, `use` and the rest) or what a `replibuild.toml`
   that worked before does. The [Changelog](release-notes.md) says what to change.
-- **Minor and patch releases** (4.7, 4.6.1) add and fix. Code that calls
+- **Minor and patch releases** (5.1, 5.0.1) add and fix. Code that calls
   RepliBuild and recipes that worked keep working. A minor release may need a
   newer Julia; the package manager then keeps you on the release your Julia can
   run.
