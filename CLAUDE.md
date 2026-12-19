@@ -4990,11 +4990,37 @@ Where the time goes was measured on Jolt, the largest Hub package
   21 s). Its cost at oneDNN's size is memory (Not Yet Built), not the scans.
 - The first `build` in a process spends about 25 s compiling RepliBuild's
   own code and the first `wrap` about as long, whatever the library's size.
-  Nothing is precompiled. `precompile(Compiler.compile_project,
+  Neither is precompiled. `precompile(Compiler.compile_project,
   (RepliBuildConfig,))` and `precompile(build, (String,))` recover the
   build's share, at that cost per precompile of the package; a directive on
   `wrap` recovers nothing (the generators are reached by dynamic dispatch),
   so wrap would need a workload that runs one. Not done: John's call.
+- **The wrapper-load path is precompiled** (2026-12-19,
+  `src/PrecompileWorkload.jl`). Loading a C++ wrapper runs
+  `JITManager.initialize_global_jit`, and its Julia half (the JSON read,
+  `JLCSIRGenerator`, the checks on the module text) was compiled from nothing
+  in every process: about 10 s on Julia 1.13 and 3.4 s on 1.14 per test child
+  and per user session, which is why CI's 1.13 dev cells ran 1.5 to 2 times
+  longer than the 1.14 ones. The workload runs that half at precompile time
+  on vendored metadata (`src/precompile/`, written by
+  `test/tools/gen_precompile_workload.jl` from a built fixture) through
+  PrecompileTools, which also keeps the JSON reader's specializations; the
+  half that calls libJLCS is `precompile`d without being run. It adds 5 to
+  7 s to every precompile of the package (about 14 s before).
+  - It swallows its own errors, so it can never fail a precompile, and
+    `test_precompile_workload.jl` is what says when the vendored set has
+    stopped generating. A change to the metadata's format that breaks it
+    regenerates the set.
+  - It needs no libJLCS, compiler or library, and must stay that way: it runs
+    wherever the package precompiles.
+  - Measure a change to it in fresh child processes
+    (`julia --project=. -e 'import RepliBuild; include(wrapper)'`), on both
+    Julias: the test process itself shows nothing, and the two Julias cache
+    different things.
+  - What a loaded wrapper still compiles is its own generated code, and code
+    of RepliBuild that the wrapper's method definitions invalidate (marked
+    `# recompile` under `--trace-compile`): about a second on 1.13, not
+    looked into.
 - **A function that only sometimes calls `build`, `wrap` or `register` must
   not make them part of its own compile** (2026-11-19). `discover` ends in
   `_build_and_wrap`, whose calls were known at compile time, so the first
