@@ -116,6 +116,11 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
   (`aot_thunks = true`, and every Rust crate) must be generated again, and
   says so when it is loaded before that; `use()` does it by itself. A
   `libJLCS` you built yourself must be built again.
+- **Windows and Linux AArch64 are paused.** RepliBuild still loads on both,
+  with a warning, but is not tested on either at present: changes are checked
+  on Linux x86-64 only. Every test last ran on Windows on 30 November 2026,
+  and what was added after that has not run there
+  ([Where it runs](support.md#Where-it-runs)).
 - **Windows.** `libJLCS` builds again: 4.6.0's did not compile on Windows, so
   C++ wrapping did not work there. Run `Pkg.build("RepliBuild")` after
   updating; every package is then compiled again on its next build. A C++
