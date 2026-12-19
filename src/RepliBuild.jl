@@ -1427,4 +1427,7 @@ end
 # MODULE INITIALIZATION
 # ============================================================================
 
+# Last: it calls into the modules above.
+include("PrecompileWorkload.jl")
+
 end # module RepliBuild

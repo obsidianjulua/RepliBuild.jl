@@ -269,6 +269,7 @@ const TESTS = TestFile[
     T("test_llvm_prefix_search.jl", :unit, [:build]),
     T("test_doctor_llvm_probe.jl", :unit, [:build]),
     T("test_host_support.jl", :unit, [:build]),
+    T("test_precompile_workload.jl", :unit, [:build, :dialect, :cpp]),
     T("test_llvm_env_isolation.jl", :unit, [:build]),
     T("test_toolchain_advice.jl", :unit, [:build]),
     T("test_project_hash.jl", :unit, [:build, PIPELINE...]),
