@@ -43,10 +43,18 @@ together.
 | Platform | Status |
 |:---------|:-------|
 | Linux, x86-64 | Supported. Every test runs on each pull request, with LLVM 22 and 23. |
-| Linux, AArch64 | Supported, but no longer run in the tests (since December 2026). Its rules for passing structs are still checked on x86-64 against the compiler's AArch64 output. |
-| Windows, x86-64 with MSYS2 | Supported for C and C++. The tests that need no compiler run on each pull request. [Rust crates](rust.md) are not run on Windows yet. |
+| Linux, AArch64 | Paused. It last ran in the tests on 11 December 2026. Its rules for passing structs are still checked on x86-64 against the compiler's AArch64 output. |
+| Windows, x86-64 with MSYS2 | Paused. Every test last ran there on 30 November 2026, for C and C++. [Rust crates](rust.md) have never been run on Windows. |
 | macOS | Not supported. `using RepliBuild` refuses to load. |
 | Windows on ARM, other architectures | Not supported. |
+
+**Paused** means that the platform's code is still in the package and
+`using RepliBuild` still loads there, with a warning, but nothing is tested on
+it: no test runs there on a pull request, and a release is not checked there.
+What worked on the dates above may still work; what was added since has never
+run there. For now the work goes into C++ support on Linux, and a paused
+platform comes back when that has settled. A report of a failure on a paused
+platform is welcome, and is kept for the platform's return.
 
 [Set up](install.md) lists what each platform needs installed.
 

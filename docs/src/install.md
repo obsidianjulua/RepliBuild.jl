@@ -28,8 +28,10 @@ yours to install ([Rust crates](rust.md)).
 
 ## What you need
 
-RepliBuild runs on **Linux** (x86-64 and AArch64) and **Windows** (x86-64, with
-MSYS2). macOS is not supported: `using RepliBuild` refuses to load there.
+RepliBuild runs on **Linux**, x86-64. On Windows (x86-64, with MSYS2) and on
+Linux AArch64 it is paused: it still loads, with a warning, but is not tested
+there at present ([Where it runs](support.md#Where-it-runs)). macOS is not
+supported: `using RepliBuild` refuses to load there.
 
 **Julia 1.13 or 1.14.** Julia 1.12 is served by the RepliBuild 4.5 releases,
 which `Pkg.add` picks there by itself.
@@ -145,6 +147,12 @@ the same as none: build `libJLCS` yourself, as below.
     `pkgversion(RepliBuild)` says which version you have.
 
 ## Windows
+
+!!! warning "Windows is paused"
+    RepliBuild is not tested on Windows at present, and `using RepliBuild`
+    says so when it loads there. The steps below are as they were when its
+    tests last ran on Windows, on 30 November 2026.
+    [Where it runs](support.md#Where-it-runs) says what paused means.
 
 RepliBuild on Windows builds with **MSYS2**, in its **CLANG64** environment.
 Not MSVC, and not the MINGW64 or UCRT64 environments: CLANG64 is the one whose

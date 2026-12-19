@@ -9,8 +9,9 @@ crate's name, and the few things only you can decide (how optimized, which
 features, which types a generic function is wanted for).
 
 !!! note "Where this runs"
-    Rust crates are wrapped on **Linux**, x86-64 and AArch64. Windows has not
-    been run yet.
+    Rust crates are wrapped on **Linux**, x86-64. Linux AArch64 and Windows
+    are paused ([Where it runs](support.md#Where-it-runs)), and Rust crates
+    have never been run on Windows.
 
 ## What you need
 

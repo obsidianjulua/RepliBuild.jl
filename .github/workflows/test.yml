@@ -1,11 +1,10 @@
 name: Tests
 
 # runtests.jl is the toolchain-free suite: it needs only Julia and the JLL clang
-# RepliBuild depends on. Run it on both supported hosts so a Linux-only or
-# Windows-only assumption fails here instead of on the other developer's box,
-# and on both supported Julia releases, since RepliBuild keeps a two-release
+# RepliBuild depends on. It runs on the one supported host, Linux x86-64, and
+# on both supported Julia releases, since RepliBuild keeps a two-release
 # window. (devtests.jl needs system LLVM/MLIR, a built libJLCS and GNU
-# binutils; Hub builds are the integration test.)
+# binutils: tier2-linux.yml. Hub builds are the integration test.)
 
 on:
   push:
@@ -25,12 +24,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No AArch64 host since 2026-12-11 (John's call: the compute was not
-        # worth it). The Julia-side AAPCS64 classifier is still exercised here
-        # through its `abi` argument; what no longer runs is
-        # `host_record_abi() == :aapcs64` and the load gate on a real AArch64
-        # machine. To bring it back, add `ubuntu-24.04-arm` to this list.
-        os: [ubuntu-latest, windows-latest]
+        # One host. Windows (shelved 2026-12-19) and Linux AArch64 (no cell
+        # since 2026-12-11) are paused: `RepliBuild.host_support` calls them
+        # `:paused` and loading there warns. Their Julia-side rules still run
+        # here, through the classifiers' `abi` argument; what no longer runs
+        # is anything that needs the host itself. This list and the hosts
+        # `host_support` calls `:supported` are held equal by
+        # test/test_host_support.jl, so a host comes back in one change: its
+        # verdict there, its cell here (`windows-latest`, `ubuntu-24.04-arm`)
+        # and its row in docs/src/support.md.
+        os: [ubuntu-latest]
         # Exact versions: the C bucket runs on each Julia's own libLLVM
         # (1.13 has LLVM 20, 1.14 has LLVM 23). 1.14 is its beta until it is
         # released; move this to the release then. Julia 1.12 (LLVM 18) ended

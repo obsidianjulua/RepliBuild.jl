@@ -248,10 +248,9 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
   `DW_AT_producer` (`…jl`) to prove a C artifact came from the JLL. `_clang_for_c_bucket` uses the system clang only
   when the JLL cannot be loaded (`_jll_clang()` is `nothing`); a JLL clang that
   does not start is reported as `BuildBridge.SPAWN_FAILED`, never replaced.
-- **C++ / Tier 2 uses system LLVM+MLIR 22+** (23.1.3 under MSYS2 CLANG64 on the
-  reference host, which is Windows; on Linux, CI's `tier2-linux.yml` runs devtests
-  against apt.llvm.org's LLVM/MLIR 22 and 23 on x86-64) for the dialect and the external
-  pipeline. The floor is one constant, `LLVMEnvironment.MIN_LLVM_VERSION`,
+- **C++ / Tier 2 uses system LLVM+MLIR 22+** (the dev box's own, and in CI
+  `tier2-linux.yml` runs devtests against apt.llvm.org's LLVM/MLIR 22 and 23
+  on x86-64) for the dialect and the external pipeline. The floor is one constant, `LLVMEnvironment.MIN_LLVM_VERSION`,
   which `build.sh` and the doctor read. It was 21 until 2026-12-04 (John:
   "Yes, raise to 22"): clang 21 writes no linkage name on a constructor's or
   destructor's in-class declaration (`C2`/`D2` definitions only, where 22
@@ -3777,8 +3776,10 @@ the test named when you touch the area.
   (`test.yml`'s two, `tier2-linux.yml`'s one) as compute not worth spending.
   The two test files above still run on x86-64, through the `abi` argument
   and the dialect's probe seam; the lowering on a real AArch64 machine, the
-  JIT fixes and the Rust front end there are unverified from that date. To
-  run them again, add `ubuntu-24.04-arm` back to both workflows' matrices.
+  JIT fixes and the Rust front end there are unverified from that date. The
+  host is shelved since 2026-12-19 (Hosts): to run it again, add
+  `ubuntu-24.04-arm` back to both workflows' matrices and move its verdict
+  in `host_support` and its row in the manual with them.
 - **A 16-byte vector is (SSE, SSEUP) and merges like any class** (2026-11-16,
   the `:vec16` leaf). The classifier refused any record holding one as "one
   SSE register no call statement states", which is true of a vector alone.
@@ -4738,9 +4739,10 @@ Start here for any ABI question: register state is observable.
 - A background command's exit code is the wrapper's. Write `echo "EXIT=$?" >> log` and
   read that. Under `--processes` the runner's own logs are `test/.logs/<job>.log`
   and `test/.logs/summary.tsv`.
-- A test that states one host's answer instead of the invariant goes red on the other
-  hosts (Linux x86-64, Linux AArch64, Windows). Drive host-conditional code with
-  every spelling, through the `abi` argument, never `Sys.iswindows()`.
+- A test that states one host's answer instead of the invariant is wrong for the
+  other conventions, and only Linux x86-64 runs now (Hosts), so no CI cell shows
+  it. Drive host-conditional code with every spelling, through the `abi`
+  argument, never `Sys.iswindows()`.
 - A regression check for a generator change is the change's own regression test plus
   runtests and devtests. For ABI work, also run `test/tools/abi_fuzz.jl` on the same
   seeds before and after.
@@ -4791,16 +4793,49 @@ Start here for any ABI question: register state is observable.
   reads the module empties the directory first, never takes the newest by
   mtime.
 
-## Windows (`x86_64-w64-windows-gnu`, MSYS2 CLANG64) — since v4.0.0
+## Hosts
 
-Linux x86-64 and Windows x86-64 are supported: CI runs every suite on Linux
-and the pkg and unit suites on Windows. Linux AArch64 still loads, has its own
-rules (AAPCS64) and a prebuilt libJLCS, and the load message and the user docs
-still name it as supported, but nothing has run there since 2026-12-11 (the
-AAPCS64 entry under JLCS dialect and ABI). macOS is refused
-at load (Mach-O plumbing and Apple's arm64 PCS, see Not Yet Built).
-Setup and full findings: `docs/updates/WINDOWS_PORT.md`. The rules that bite code
-changes:
+**Linux x86-64 is the one supported host. Windows x86-64 and Linux AArch64
+are shelved** (John, 2026-12-19) until C++ calling and wrapping have settled
+on Linux. macOS is refused at load (Mach-O plumbing and Apple's arm64 PCS,
+see Not Yet Built).
+
+- **The shelving ends when John says so, and not before.** Do not bring
+  either host back, add a Windows or AArch64 CI cell, change a verdict in
+  `host_support`, soften "paused" in the manual, or put a Windows or AArch64
+  run back into `NEXT_RELEASE.md` unless he asks. "Until C++ has settled" is
+  his reason, not a condition a session judges met; a change that happens to
+  look portable is no cause either. Do not propose it unasked.
+- **Shelved means not run and not claimed, with nothing deleted.** No CI
+  cell, no box in `NEXT_RELEASE.md`, and the manual says "paused"
+  (`docs/src/support.md`). `RepliBuild.host_support` is the one verdict
+  (`:supported`, `:paused`, `:unsupported`): `__init__` warns on a paused
+  host and refuses an unsupported one. `test_host_support.jl` holds the
+  verdict, `test.yml`'s host list and the manual's table equal, so a host
+  comes back, or another is paused, in one change to all three.
+- **New work is designed, run and judged on Linux x86-64.** It adds no
+  Windows or AArch64 arm that nothing can run, and "not run on Windows" is
+  not open work for a change or a release. Where a feature would need new
+  host-specific code, leave it out and add a line under Not Yet Built.
+  Shared code that already answers for every host (a link flag through
+  `_self_binding_link_flags`, a path through `_posix`, a classifier's `abi`
+  argument) is still called the same way: that costs nothing.
+- **The arms that exist stay**: the Windows code paths, the AAPCS64
+  classifier and its lowering, the `[platform.<host>]` overlay, the prebuilt
+  AArch64 libJLCS. A change that has to edit one keeps it consistent by
+  reading; never remove one to simplify a change. The tests that reach
+  `:win64` and `:aapcs64` through an `abi` argument or the dialect's probe
+  seams run on Linux x86-64 and stay green.
+- Last runs: every suite on a Windows machine on 2026-11-30
+  (`NEXT_RELEASE.md`, section 1), and CI's pkg and unit suites there until
+  2026-12-19, so nothing merged after that run has compiled or called a
+  library on Windows; CI on AArch64 until 2026-12-11.
+
+## Windows (`x86_64-w64-windows-gnu`, MSYS2 CLANG64) — v4.0.0 to 2026-12-19, shelved
+
+The rules the Windows code was written to, kept for the code that is there
+and for the day the host comes back (Hosts, above). Setup and full findings:
+`docs/updates/WINDOWS_PORT.md`.
 
 - `check_environment` judges the MSYS2 environment by where `clang++` lives, never
   by `MSYSTEM`: Julia usually runs outside any MSYS2 shell, and Git Bash sets
@@ -5318,8 +5353,7 @@ DWARF-resolved destructors — **is** built.)
   Linux x86-64 is measured on the dev box. Linux AArch64 ran only in CI
   (tier2-linux's arm cell: the three live tests passed there, compiled and
   JIT'd, from 2026-11-20 until the cell was removed on 2026-12-11) and is
-  not run now. Windows is not run: CI's Windows cells run the pkg and unit suites
-  only.
+  not run now. Windows was never run, and is shelved (Hosts).
 - **Handing the calling-convention rules to LLVM** (measured 2026-11-20
   against the LLVM 23.1.5 sources and `main`). LLVM's ABI library
   (`llvm/ABI`) is what `test_sysv_abi_oracle.jl` already diffs the SysV rules

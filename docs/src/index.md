@@ -133,8 +133,10 @@ Running a command again when nothing changed does no work.
 
 ## Requirements
 
-- **Linux** (x86-64 or AArch64) or **Windows** (x86-64, with MSYS2). macOS is
-  not supported.
+- **Linux**, x86-64. Windows (x86-64, with MSYS2) and Linux AArch64 are
+  paused: RepliBuild still loads there, with a warning, but is not tested on
+  them at present ([Where it runs](support.md#Where-it-runs)). macOS is not
+  supported.
 - **Julia 1.13 or 1.14.** For Julia 1.12, use the RepliBuild 4.5 releases.
 - For C++ libraries, `clang++` and LLVM 22 or newer.
 

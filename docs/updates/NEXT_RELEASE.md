@@ -32,6 +32,14 @@ release commit. Open: #175 on the Windows box
 and the type-matrix box (section 1), CI on the release commit (section 5),
 and the registration.
 
+**State on 2026-12-19:** Windows and Linux AArch64 are paused (John): no CI
+cell, no check before a registration, and a warning when RepliBuild loads
+there (`RepliBuild.host_support`; the user-facing statement is
+`docs/src/support.md`). Section 1's two open boxes are struck, and the CI box
+(section 5) asks for Linux x86-64 alone. The runs recorded in section 1 stay
+as the record of what last ran on Windows. Open: CI on the release commit
+and the registration.
+
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
 unless John strikes the line. It is a gate, not a roadmap: what waits until
@@ -48,8 +56,11 @@ after the release is at the end.
 
 ## 1. A full run on a Windows box
 
-CI's Windows cells run the two suites that need no compiler. The suite that
-compiles and calls libraries does not run there.
+**Paused 2026-12-19: no further run is made here before a registration.** What
+follows is the record of the two runs that were made.
+
+CI's Windows cells ran the two suites that need no compiler, until
+2026-12-19. The suite that compiles and calls libraries never ran there.
 
 **Run once, on `main` at `67ce2f7` with #155 (2026-11-28; Windows 11, MSYS2
 CLANG64, Julia 1.13.3, system LLVM/MLIR 23.1.4):** the pkg suite 137 of 137,
@@ -114,20 +125,24 @@ FAIL on 5,508 checks, and seeds 1 to 60 unchanged.
       `test_placeholder_references_live.jl`); the fourth,
       `test_template_arg_records_live.jl`, is in the expected red above.
       (#154.)
-- [ ] The type matrix measured there once, with its table in
-      `CPP_TYPE_MATRIX.md` beside Linux's. Measured again on the release
-      commit: 161 cases with the verdicts of 2026-11-28 (57 work, 24 opaque,
+- ~~[ ] The type matrix measured there once, with its table in
+      `CPP_TYPE_MATRIX.md` beside Linux's.~~ Struck 2026-12-19 (Windows is
+      paused); the measurement stands as a reading. Measured again on the
+      release commit: 161 cases with the verdicts of 2026-11-28 (57 work, 24 opaque,
       18 not taken, 3 refused, 18 no way, 5 wrong, 28 error, 8 absent), none
       kills the process. The five "wrong" are the probes' reading: four
       expect a `String` where a returned `std::string` is the C++ object
       there (a limit the release notes name), one decodes a tuple in
       libstdc++'s order. The table is not in the document, because about 28
       of its cases measure the probes, which spell types the libstdc++ way
-      (#155). Whether this is a gate or a reading is John's call (below).
-- [ ] #175 on the Windows box. Every build there now starts a child
-      process for the load check, and the two questions #174 and the STL
-      table ask of a library are read from its export table. Nothing of it
-      has run on a Windows host beyond CI's pkg and unit cells:
+      (#155). Whether this was a gate or a reading was John's call; it is a
+      reading since the pause.
+- ~~[ ] #175 on the Windows box.~~ Struck 2026-12-19 (Windows is paused).
+      The run was never made, so this is what no Windows host has shown:
+      every build there starts a child process for the load check, and the
+      two questions #174 and the STL table ask of a library are read from
+      its export table. Nothing of it has run on a Windows host beyond CI's
+      pkg and unit cells:
   - `test_sret_in_caller_buffer.jl` and `test_tier2_pointer_args_live.jl`,
     which #174 made pass;
   - `test_single_load_live.jl`, whose fixture's Windows half has never been
@@ -282,8 +297,10 @@ to 120.
       two entries were added on 2026-12-01.)
 - [x] The version number is chosen (John) and `Project.toml` carries it.
       (4.6.1, 2026-11-29.)
-- [ ] CI is green on the release commit: Tests on all three hosts, Tier 2 on
-      LLVM 22, LLVM 23 and AArch64, and Docs. (On #168 at `3b3f6898`: 12 of
+- [ ] CI is green on the release commit: Tests on Linux x86-64, Tier 2 on
+      LLVM 22 and LLVM 23, and Docs. (Until 2026-12-19 this box also asked
+      for Tests on Windows and, until 2026-12-11, for both on AArch64; the
+      counts that follow are from then. On #168 at `3b3f6898`: 12 of
       12 green, 2026-11-29. On #170 at `34ac144`, since then the last commit
       that touches `src/` or `test/`: 12 of 12 green, and its merge,
       `404ff02`, has the same files. On `main` at `ed7d8438`, #174's merge,
@@ -316,6 +333,7 @@ of 2026-12-07: the dialect's ABI is 3 and the published library is 3.0.2.
 - A 4.5.x release carrying the same fixes: decided on its own.
 - Building a `std::function` from a Julia function, two types with one name,
   Rust on Windows, macOS.
+- Windows and Linux AArch64, while they are paused (2026-12-19).
 
 ## Decisions that are John's
 
@@ -323,7 +341,8 @@ of 2026-12-07: the dialect's ABI is 3 and the published library is 3.0.2.
 - ~~The version number.~~ 4.6.1 (2026-11-29).
 - boostmath's export-table check: the engine keeps hidden records out of the
   generated unit, or the recipe excludes them.
-- Whether the Windows matrix measurement is a gate or only a reading.
+- ~~Whether the Windows matrix measurement is a gate or only a reading.~~
+  A reading: Windows is paused (2026-12-19).
 - ~~Whether bullet3's old `Int128` names stay as aliases.~~ They do not
   (2026-12-02, "Accept rename"). #170 binds
   `btConvexHullInternal::Int128` as `c_Int128`, and eight top-level names
