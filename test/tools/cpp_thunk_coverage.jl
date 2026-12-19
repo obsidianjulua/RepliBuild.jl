@@ -337,6 +337,8 @@ The libraries of a package: itself, or each C++ library of its graph with the
 function libraries(p)
     dir = joinpath(HUB, "packages", p)
     toml = _toml(p)
+    # An indexed package this Hub does not hold (a copy made without it).
+    isfile(toml) || return [(; row = p, note = "not in this Hub (no packages/$p/replibuild.toml)")]
     out = NamedTuple[]
     if _is_graph(p)
         gpath = joinpath(dir, "julia", "graph.toml")
@@ -344,7 +346,14 @@ function libraries(p)
         g = TOML.parsefile(gpath)
         earlier = Set{String}()
         skipped = String[]
+        unwrapped = String[]
         for lib in g["libraries"]
+            # A library with nothing to call is built and loaded and has no
+            # wrapper, so its entry has no `wrapper` key (`GraphMode.no_surface`).
+            if !haskey(lib, "wrapper")
+                push!(unwrapped, lib["name"])
+                continue
+            end
             ldir = joinpath(dir, "julia", dirname(lib["wrapper"]))
             if lib["bucket"] != "cpp"
                 push!(skipped, lib["name"])
@@ -358,6 +367,7 @@ function libraries(p)
             isfile(tm) && union!(earlier, String.(get(RepliBuild._read_json(tm), "bound_symbols", String[])))
         end
         isempty(skipped) || push!(out, (; row = p, note = "C libraries skipped (the C tool's): " * join(skipped, ", ")))
+        isempty(unwrapped) || push!(out, (; row = p, note = "libraries with nothing to call (no wrapper): " * join(unwrapped, ", ")))
         return out
     end
     wrapper = joinpath(dir, "julia", RepliBuild.ConfigurationManager.wrapper_module_name(toml) * ".jl")

@@ -510,7 +510,60 @@ and the toolchain set on the other three, and a push to `main` runs every
 cell whole (#237); the dev suite starts for every file under `src/` (#206);
 the three AArch64 cells are removed (#205).
 
-@@VERIFICATION@@
+**Measured before registration, on `main` at `5a8a22d2` (2026-12-19, Linux
+x86-64).** Windows x86-64 and Linux AArch64 are paused and are not part of
+this release, so nothing below was run on either.
+
+- **CI** on that commit, the push to `main`, 7 of 7: the pkg and unit suites
+  on Julia 1.13.2 and 1.14.0-beta1; the whole dev suite on LLVM 22 and on
+  LLVM 23 with both Julias; Docs.
+- **The installed copy:** `Pkg.add` of the repository at that commit into a
+  throwaway environment, with no local libJLCS (3.0.2 from the artifact),
+  then a C, a C++ and a Rust project discovered, built, wrapped, registered
+  and used. 37 of 37 checks on Julia 1.13.4 and on 1.14.0-beta1. Three checks
+  of the script were brought up to date first: a `std::vector` returned by
+  value is a Julia `Vector` since #186, with the object under `<name>_held`.
+- **The type matrix:** 22 of 22 families, 223 cases; 157 work, 26 are opaque
+  handles, 14 take no plain Julia value, 4 are refused, 19 have nothing to
+  pass, 3 are errors. None is wrong and none kills the process. (At the
+  2026-11-29 measurement: 193 cases, 111 working.)
+- **`abi_fuzz`**, seeds 1 to 120, as C and as C++: shape mode, 5,506 checks,
+  no FAIL, 136 expected refusals; identifier mode, 5,512 checks, no FAIL, 150
+  expected refusals.
+- **The Hub sweep, as a rebuild**, on a copy of the Hub's 62 packages (oneDNN
+  left out; the Hub checkout itself was not touched): 56 clean, with every
+  deep test passing, a compiled thunks library wherever one is expected, and
+  no source fetched again. Six are red, and none is a defect of this release:
+  - boostmath: its own check of its export table, 8 of 9, as at 4.6.0 (its
+    deep test passes, 70 of 70).
+  - bullet3 and jolt: each `test.jl` pins the number of compiled sources, and
+    the build compiles one more since the ownership unit (156 and 147).
+    Jolt's deep test also allocates a 64-byte-aligned class with `malloc`,
+    which the alignment check of #203 refuses, as it should.
+  - jsoncpp: three expectations in its tests pin gaps that have been closed
+    (a destructor wrapper that now exists, a postfix `++` that is no longer
+    refused and was being run on zeroed memory, a `@test_broken` that now
+    passes). With those three updated, `test.jl` is 29 of 29 and the deep
+    test 106 passing and 1 broken of 107.
+  - concurrencpp (not indexed): its deep test keeps a raw pointer to an
+    executor after its last use of the runtime object that owns it, so
+    Julia's collector can delete the runtime under it. With the collector
+    off it passes as on 2026-12-13 (69 passing, 6 broken of 75), four runs
+    of four. The manual now says to hold the owner.
+  - abseil (not indexed, never wrapped): the build stops on a library that
+    exports three constants and no function, a gap recorded in the Hub on
+    2026-12-13 and listed under "Not Yet Built".
+- **Coverage on the swept copy**, by `test/tools/`'s two tools. C: 10,745 of
+  10,747 exported functions callable, net of recipe exclusions, over 30
+  packages (99.98%); the two left are micropython's `mp_decimal_exp`, a
+  refusal, and mpack's `mpack_expect_cstr_match`, reached through a sibling.
+  C++: 38,984 of 39,471 over the 39 libraries measured (98.77%), with 373
+  refusals, 114 drops and no thunk in a manifest that nothing invokes. The
+  surface is three times the 2026-11-22 reading (13,210) because thirteen C++
+  libraries were added to the Hub; 234 of the refusals are Eigen functions
+  that pass a 256-bit SIMD vector by value, 68 are `long double` by value,
+  and 74 of the drops are overload sets that come out as one Julia signature
+  (64 in POCO).
 
 What a package needs to pick this release up:
 

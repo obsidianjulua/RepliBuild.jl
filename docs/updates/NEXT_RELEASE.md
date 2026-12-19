@@ -45,6 +45,34 @@ and the registration.
 page allows that only in a major release. The 4.6.1 sections of
 `CHANGELOG.md` and `docs/src/release-notes.md` are headed 5.0.0.
 
+**The release pass of 2026-12-19**, on `main` at `5a8a22d2`, Linux x86-64
+only. Everything the earlier sections checked on the December commits was
+measured again on the code being released; the numbers are in
+`CHANGELOG.md`'s verification block.
+
+- CI on that commit, the push: 7 of 7 (pkg and unit on two Julias, the whole
+  dev suite on LLVM 22 and 23 with both, Docs).
+- The installed copy: 37 of 37 checks on Julia 1.13.4 and on 1.14.0-beta1.
+- The type matrix: 223 cases, none wrong, none crashing.
+- `abi_fuzz`, seeds 1 to 120, as C and as C++: no FAIL in shape mode (5,506
+  checks) or identifier mode (5,512).
+- The Hub sweep as a rebuild, on a copy of 62 packages without oneDNN: 56
+  clean, six red, none a defect of this release:
+  - Hub tests that are behind the engine, to be updated in the Hub before it
+    is rebuilt on this release: bullet3 and jolt (the count of compiled
+    sources, 156 and 147; jolt's deep test also allocates a 64-byte-aligned
+    class with `malloc`), jsoncpp (three expectations that pin gaps now
+    closed), concurrencpp (a raw pointer used after its owner's last use).
+  - boostmath: its export-table check, as at 4.6.0, the open decision below.
+  - abseil, not indexed and never wrapped: a graph library that exports only
+    constants stops the build. Not a gate; listed under "Not Yet Built" in
+    `CLAUDE.md`.
+- Coverage on the swept copy: C 99.98% of 10,747; C++ 98.77% of 39,471 over
+  39 libraries.
+
+Open after the pass: CI on the release commit (this branch's merge), and the
+registration.
+
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
 unless John strikes the line. It is a gate, not a roadmap: what waits until
@@ -314,7 +342,10 @@ to 120.
       release commit. On #175 at `5b709ef`, the last commit that touches
       `src/` or `test/`: 12 of 12 green. The box is checked on #175's merge
       commit on `main`, where Tests run on the push and Tier 2 is dispatched
-      by hand.)
+      by hand. On `main` at `5a8a22d2`, the push, 2026-12-19: Tests 2 of 2,
+      Tier 2 4 of 4 with the whole dev suite on every cell, Docs. The release
+      commit is the merge of the release branch, which adds documents, the
+      version and one hand-run tool's fix; the box is checked on that merge.)
 - [x] The installed copy works: `Pkg.add` from the repository at the release
       commit into a throwaway environment, then build, wrap and use a small
       C, C++ and Rust project. (2026-11-29, the release branch, no local
