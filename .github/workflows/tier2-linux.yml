@@ -2,8 +2,8 @@ name: Tier 2 (Linux)
 
 # devtests.jl on Linux: the suite runtests.jl (test.yml) cannot run, because it
 # needs the JLCS dialect (libJLCS.so, built by src/mlir/build.sh), system
-# LLVM/Clang/MLIR and GNU binutils. Development happens on Windows, so this is
-# what exercises Tier 2 on Linux between runs on a Linux box.
+# LLVM/Clang/MLIR and GNU binutils. The dev box has one LLVM and one Julia, so
+# this is what runs Tier 2 on the other cells of the support window.
 #
 # Every cell of the support window: system LLVM/MLIR 22 and 23 from apt.llvm.org,
 # times Julia 1.13 and 1.14 at test.yml's exact versions, on x86-64. There is
@@ -304,9 +304,9 @@ jobs:
         timeout-minutes: 120
         run: julia --project=. test/devtests.jl ${{ steps.scope.outputs.args }}
 
-      # Linux failures are rarely reproducible on the Windows dev box, so keep
-      # what the fixtures produced: wrappers, metadata, libraries and the MLIR a
-      # thunk's debug info points at.
+      # A failure on another LLVM or Julia is rarely reproducible on the dev
+      # box, so keep what the fixtures produced: wrappers, metadata, libraries
+      # and the MLIR a thunk's debug info points at.
       - name: Upload fixture outputs
         if: failure()
         uses: actions/upload-artifact@v4

@@ -1,5 +1,11 @@
 # Windows Port — working notes
 
+**Paused since 2026-12-19.** Windows has no CI cell and no release check, and
+loading RepliBuild there warns (`RepliBuild.host_support`). Nothing below was
+removed from the code; these notes and the Windows section of `CLAUDE.md` are
+what to read when the port is taken up again. The last full run on a Windows
+machine was 2026-11-30 (`NEXT_RELEASE.md`, section 1).
+
 Status as of 2026-09-05, against `main` @ `65a8b37`. Target is
 **`x86_64-w64-windows-gnu`** (mingw), native host build — not a cross-compile from
 Linux, and not MSVC.

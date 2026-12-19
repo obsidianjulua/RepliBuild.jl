@@ -111,8 +111,10 @@ Julia module with a submodule per library
 
 ## Requirements
 
-- **Linux (x86-64 or AArch64) or Windows (x86-64, with MSYS2 CLANG64).** macOS
-  is not supported.
+- **Linux, x86-64.** Windows (x86-64, with MSYS2 CLANG64) and Linux AArch64
+  are paused: RepliBuild still loads there, with a warning, but is not tested
+  on them at present ([Where it runs](https://obsidianjulua.github.io/RepliBuild.jl/stable/support/#Where-it-runs)).
+  macOS is not supported.
 - **Julia 1.13 or 1.14**, the versions CI tests. Julia 1.12 is served by the
   4.5 line, which `Pkg.add` picks there by itself.
 - **C libraries:** on Linux, nothing but the C library's development files

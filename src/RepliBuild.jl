@@ -336,19 +336,65 @@ end
 #
 # The gate stays because the alternative is four confusing failures deep in the
 # pipeline instead of one clear message at load.
-function __init__()
-    supported = (Sys.islinux() && Sys.ARCH in (:x86_64, :aarch64)) ||
-                (Sys.iswindows() && Sys.ARCH === :x86_64)
-    if !supported
-        why = Sys.isapple() ?
-            "macOS is unsupported: its Mach-O plumbing (DWARF in a .dSYM, no dynamic symbol " *
-            "table, no GNU binutils dumper) and Apple's arm64 PCS are not built." :
-            "no ABI classifier is built for $(Sys.KERNEL) on $(Sys.ARCH) (x86-64 SysV, " *
-            "Microsoft x64 and AAPCS64 are)."
-        error("RepliBuild supports Linux (x86-64, AArch64) and Windows (x86-64); detected " *
-              "$(Sys.KERNEL) on $(Sys.ARCH). " * why)
-    end
+#
+# Built is not the same as supported. Since 2026-12-19 Linux x86-64 is the one
+# host every change is run on. Windows x86-64 and Linux AArch64 are paused:
+# their code is all here and they load, but nothing runs there (no CI cell, no
+# release check), so loading says so once. `host_support` is the one verdict;
+# `__init__`, the docs' platform table and CI's host list follow it
+# (test/test_host_support.jl holds CI's list equal to the supported hosts).
+
+"The date of the last full run of every suite on a Windows machine."
+const WINDOWS_LAST_RUN = "2026-11-30"
+"The last day CI ran on a Linux AArch64 machine."
+const AARCH64_LAST_RUN = "2026-12-11"
+
+"""
+    host_support(kernel = Sys.KERNEL, arch = Sys.ARCH) -> (status, message)
+
+Whether RepliBuild runs on a host, and what to tell a person loading it there.
+
+- `:supported`: every change is tested on this host. `message` is empty.
+  Linux x86-64.
+- `:paused`: the host's code is in the package and loads, but it is not tested
+  at present and new work is not checked there. `__init__` warns with
+  `message`. Windows x86-64 and Linux AArch64.
+- `:unsupported`: something the pipeline needs is not built for this host.
+  `__init__` raises `message`. macOS, and every other host.
+
+The host is an argument so that a test asks about every host from one
+(`test/test_host_support.jl`).
+"""
+function host_support(kernel::Symbol = Sys.KERNEL, arch::Symbol = Sys.ARCH)
+    Sys.islinux(kernel) && arch === :x86_64 && return (:supported, "")
+    paused(host, last_run) = (:paused,
+        "RepliBuild is not tested on $host at present. It still loads here, but its tests " *
+        "last ran on $host on $last_run and work since then is checked on Linux x86-64 " *
+        "only, so a build or a call may fail. See " *
+        "https://obsidianjulua.github.io/RepliBuild.jl/stable/support/")
+    Sys.iswindows(kernel) && arch === :x86_64 && return paused("Windows", WINDOWS_LAST_RUN)
+    Sys.islinux(kernel) && arch === :aarch64 && return paused("Linux AArch64", AARCH64_LAST_RUN)
+    why = Sys.isapple(kernel) ?
+        "macOS is unsupported: its Mach-O plumbing (DWARF in a .dSYM, no dynamic symbol " *
+        "table, no GNU binutils dumper) and Apple's arm64 PCS are not built." :
+        "No ABI classifier is built for $kernel on $arch (x86-64 SysV, " *
+        "Microsoft x64 and AAPCS64 are)."
+    return (:unsupported,
+        "RepliBuild runs on Linux x86-64 (Windows x86-64 and Linux AArch64 load, untested); " *
+        "detected $kernel on $arch. " * why)
 end
+
+# What loading does with a verdict. A paused host is told once per session: not
+# again in each precompile worker that loads the package on the way to
+# compiling something else (`generating_output`).
+function _host_gate(status::Symbol, message::AbstractString;
+                    generating_output::Bool = ccall(:jl_generating_output, Cint, ()) != 0)
+    status === :unsupported && error(message)
+    status === :paused && !generating_output && @warn message
+    return nothing
+end
+
+__init__() = _host_gate(host_support()...)
 
 """
     _read_json(path)
