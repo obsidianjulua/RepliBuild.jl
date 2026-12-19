@@ -4800,6 +4800,12 @@ are shelved** (John, 2026-12-19) until C++ calling and wrapping have settled
 on Linux. macOS is refused at load (Mach-O plumbing and Apple's arm64 PCS,
 see Not Yet Built).
 
+- **The shelving ends when John says so, and not before.** Do not bring
+  either host back, add a Windows or AArch64 CI cell, change a verdict in
+  `host_support`, soften "paused" in the manual, or put a Windows or AArch64
+  run back into `NEXT_RELEASE.md` unless he asks. "Until C++ has settled" is
+  his reason, not a condition a session judges met; a change that happens to
+  look portable is no cause either. Do not propose it unasked.
 - **Shelved means not run and not claimed, with nothing deleted.** No CI
   cell, no box in `NEXT_RELEASE.md`, and the manual says "paused"
   (`docs/src/support.md`). `RepliBuild.host_support` is the one verdict
