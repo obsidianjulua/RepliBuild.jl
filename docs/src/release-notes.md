@@ -25,10 +25,17 @@ registered release, which can be older than what is described here;
 
 ## v4.6.1 (2026-11-29)
 
-**For Julia 1.13 and 1.14. Calls that gave a wrong value with no error are
-now right or refused, a C++ object returned by value is the object itself,
-and no name in a library can stop its wrapper from loading.** After
-upgrading, generate every wrapper again; rebuild a C++ project as well.
+**For Julia 1.13 and 1.14, on Linux x86-64. Calls that gave a wrong value or
+ran the wrong C++ function with no error are now right or refused. A C++
+object returned by value is the object itself, and a class can be made from
+Julia with `new`. `std::string`, `std::vector`, `std::array` and
+`std::function` cross as Julia strings, vectors, tuples and functions. A
+CMake project that compiles its own code generators can be wrapped, and no
+name in a library can stop its wrapper from loading.** After upgrading,
+generate every wrapper again; rebuild a C++ project as well. Some C++
+functions then return a different Julia type: read "Wrapper names, return
+types and arguments that change" below before running old code against a
+new wrapper.
 
 - **Calls that were wrong, and are now right or refused:**
   - **A small C struct with a gap beside a `float` or `double`**, such as
@@ -58,6 +65,102 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
     a class is an error that says so.
   - **A C++ struct with a member typed by a library struct or enum named like
     a Julia type** (`NTuple`, `Ptr`) had the wrong size.
+  - **A struct the library aligns to 16 bytes or more** could reach the
+    library at an address its aligned stores crash on. That is xxHash's
+    `XXH3_state_t` (aligned to 64), a SIMD type such as Jolt's `Vec3` or
+    box2d3's `b2Vec2W`, an `alignas(16)` struct, or a struct holding a
+    `long double`, when it is a field of a struct of your own; one aligned
+    above 16 also as an array element. An address that is not aligned is now
+    an `ArgumentError` before the library runs. For a struct aligned above
+    16, `Ref(x)`, `Ref{T}()` and `Ref{T}(x)` are storage at its alignment
+    ([Structs](calling.md#Structs)).
+  - **A library that installs its own signal handlers when it is opened**
+    (CERN ROOT's `libCore`) ended the process at Julia's first garbage
+    collection on more than one thread, or at exit. On Linux, Julia's
+    handlers are put back once the library is open, with one warning per
+    library that names the signals. A handler a library installs later,
+    inside a call, is not covered.
+  - **In a C wrapper:** a variadic argument listed as `"Any"` in
+    `[wrap.varargs]` passed the address of the Julia object, not its value:
+    lua's `lua_pushfstring` with `%p` printed a heap address. `"Any"` is
+    refused there now (see the keys below). An enum that only a header
+    declares read a negative value as unsigned: `4294967295` for `-1`.
+- **C++ calls that ran the wrong function, or read the wrong object:**
+  - **A method declared for `const` objects and for others**
+    (`Cell& at(int)` beside `const Cell& at(int) const`): the wrapper called
+    the `const` one. Where the other one adds a missing entry, as
+    `operator[]` does on a map-like class, the call from Julia never added
+    it: on yaml-cpp `m[1] = 5` raised, and on nlohmann/json a missing key
+    aborted. The wrapper now calls the one that is not `const`, as C++ does
+    for an object that can be changed. The `const` one is still called where
+    it gives Julia more than the other: a number, a `String` or a vector
+    where the other gives a struct or an address, or a struct where the
+    other gives an address
+    ([Overloads and default arguments](calling.md#Overloads-and-default-arguments)).
+  - **Two C++ names that differ only in underscores**, such as `flush()` and
+    `flush_()`, shared one Julia name, and with the same parameters the
+    wrapper called the helper (11 pairs in spdlog). Each has a name of its
+    own now.
+  - **An untyped pointer to an object** (`Ptr{Cvoid}`), passed as a method's
+    object, went to a static function of the same name that takes a
+    `std::string` at that position (POCO's `match`). It goes to the member
+    function now.
+  - **Two overloads that take different C++ types Julia holds the same way**
+    (tinygltf's `Value(const Array&)` beside `Value(const Object&)`) were
+    one Julia method, which called one of them for both. Neither is called
+    now: the method raises an error naming both, until `[wrap.rename]` gives
+    one a name of its own.
+  - **Members of different classes given one name with `[wrap.rename]`**
+    were one method, which ran one class's member on every class's objects.
+    Each now takes its own class's object, or an object of a class derived
+    from it. Where the types cannot tell two of them apart, none is bound
+    and the method says so.
+  - **A call that leaves arguments out** was offered wherever it compiled,
+    also where the function has no default arguments and a different
+    overload took the shorter call by a conversion: the shorter form of
+    Imath's `half(FromBitsTag, unsigned short)` ran `half(float)`. A shorter
+    call is now offered only where it calls its own function.
+  - **A virtual method that takes or returns a class by value**
+    (`virtual std::string name() const`) ran the base class's version on an
+    object of a derived class. It now runs the version of the object's own
+    class, and a pure virtual method of that shape is a call where it was
+    refused. Where that cannot be done, `wrap` and the function's docstring
+    say that the call is not virtual.
+  - **A smart pointer Julia holds**, passed where C++ takes the object it
+    points at, was accepted, and the function read the smart pointer's own
+    bytes as the object. It now passes as that object (below).
+  - **A parameter declared `X*&`**, a reference to a pointer, refused the
+    right argument and read an object given there as a pointer. It takes a
+    `Ref` of a pointer now.
+  - **A function with a lambda or a local class in its body** could be
+    wrapped without its parameters: they were named `arg1`, `arg2`, and a
+    struct taken by value was typed `Any`. In seven of the Hub's C++
+    libraries that was 59 functions, and the parameter names of 149 more.
+  - **Reading a member of a class with virtual methods that the wrapper
+    keeps as bytes** raised `UndefVarError` (concurrencpp, llama.cpp).
+  - **A Julia string given to a function that keeps it** was freed when the
+    call returned, and the function was left with freed memory. Where the
+    class marks such a function, a Julia string is refused now, and
+    `std_string` makes one that lasts (below).
+  - **C++ objects that were never freed:** everything returned by value from
+    a library with a class whose inline members are defined in a second
+    header (yaml-cpp's `Node`); an instance of a library's class template
+    listed in `[types] templates`, returned by value; and a `std::string`
+    with its own allocator, returned by value.
+- **C++ libraries whose wrapper was refused, or did not load:**
+  - a class with a member function and a static function of one name
+    (CERN ROOT's `TDataType::GetTypeName`). Both are callable now (below);
+  - a class derived from a base with the same short name
+    (`nlohmann::detail::exception`, derived from `std::exception`);
+  - a function that returns a `std::vector` iterator by value. It returns
+    the wrapper's struct for the iterator, which can be passed back to the
+    library;
+  - a parameter `X*&` whose `X` is declared inside a class (ReactPhysics3D);
+  - a variadic member function of a class template (the constructor of
+    ROOT's `TVectorT<double>`);
+  - a library's own class template listed in `[types] templates`: every
+    call of that library that goes through a call stub failed with "JIT not
+    initialized".
 - **A C++ object returned by value is the object.** After a rebuild, a
   function that returns a `std::vector`, a `std::map`, a smart pointer or a
   class with a destructor by value gives Julia the object where C++ built it,
@@ -68,7 +171,150 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
   takes one by value, the object is copied as C++ copies it; one C++ cannot
   copy is moved, and using it afterwards is an error; `RepliBuild.move(x)`
   hands it over without a copy
+  ([Objects returned by value](calling.md#Objects-returned-by-value)). A
+  `std::vector` of plain data is now copied into a Julia `Vector` instead,
+  and the object is under the function's name with `_held` (below).
+- **C++ standard types cross as Julia values.** None of these needs a
+  recipe key.
+  - **`std::function`.** A function that takes one by value, by `const&` or
+    by `&&` takes a Julia function, a closure or anything callable. The
+    library may keep it and call it later: it lives as long as any C++ copy
+    of it does. An error your function throws comes back out of the call as
+    the error it was, or is kept where C++ cannot throw (a `noexcept`
+    function, a thread of the library's own). A `std::function` that a
+    library returns by value, refused until now, is held by Julia and called
+    like a function, `a(10)`, and so is one behind a pointer. Calling an
+    empty one is a Julia exception, not the end of the process.
+    `M.<type name>(f)` makes one to keep. The call carries numbers, enums,
+    pointers and references, and a `std::string` in it is a Julia `String`
+    on both sides. A signature with any other class by value, or a
+    `long double`, is refused by name. Two `std::function` types that differ
+    only in a `&` have one name in the wrapper; that name makes neither, and
+    `wrap` says so ([std::function](calling.md#std::function)).
+  - **`std::string_view`.** A parameter declared `std::string_view`, by
+    value or by `const&`, takes a Julia `String`. So does a library's own
+    view type, such as `fmt::string_view`. Nothing is copied, and a NUL
+    inside the string is a character. Beside a `const char*` or
+    `std::string` overload of the same name the string goes there, as before
+    ([std::string_view](calling.md#std::string_view)).
+  - **A string with its own allocator** (a `std::basic_string` whose
+    allocator is the library's) takes and returns a Julia `String`.
+  - **A function returning `const std::string&`** returns a Julia `String`,
+    a copy of the library's string as it is at the call
+    ([A string the library keeps](calling.md#A-string-the-library-keeps)).
+  - **A `std::string` member of a struct** reads as a `String`: `o.name` on
+    an object Julia holds, and `RepliBuild.member(x, :a, :b)` for C++'s
+    `x.a.b` through a pointer the library returned or a struct inside a
+    struct. The `first` of a `std::pair` reads the same way. A struct copied
+    out of C++ still holds the string's bytes. Wide strings, arrays of
+    strings and pointers to strings are not read
+    ([A string inside a struct](calling.md#A-string-inside-a-struct)).
+  - **A string the function keeps.** Where a class deletes the overload that
+    takes a temporary (`void hold(const std::string&&) = delete;`), a Julia
+    string is an `ArgumentError`. `M.std_string(text)` makes a `std::string`
+    that lives until Julia releases it. It passes as the object itself at
+    `const std::string&` and at `std::string&`, and is copied where the
+    string is taken by value
+    ([A string the function keeps](calling.md#A-string-the-function-keeps)).
+  - **`std::string` under `-Xclang -fno-use-ctor-homing`.** A library built
+    with that flag had no `std::string` crossing as text. It has now.
+  - **`std::vector`.** A parameter declared `std::vector<T>`,
+    `const std::vector<T>&` or `std::vector<T>&&` takes a Julia vector, and
+    a function returning `std::vector<T>` or `const std::vector<T>&` returns
+    a Julia `Vector`. `T` is a number, an enum, a pointer, a plain struct of
+    the library, another such vector, or a `std::string`. The elements are
+    copied each way. A parameter declared `std::vector<T>&`, which the
+    function fills or changes, takes a Julia `Vector`: when the call returns,
+    that vector is resized and holds what the function left, and if the call
+    throws it is unchanged. A range or a view there is an error that says to
+    `collect` it, and so is one Julia vector at two such parameters of one
+    call. A C++ vector object still passes and is written in place. Two
+    overloads that differ only in what their vector holds are told apart by
+    the Julia vector's element type. `std::vector<bool>`, a vector of what
+    is not plain data, and a pointer to a vector are what they were
+    ([std::vector](calling.md#std::vector)).
+  - **`std::array`.** A parameter declared `std::array<T, N>`, by value, by
+    `const&` or by `&&`, takes a tuple of `N` elements or a `Ref` of one. An
+    element that does not fit is an `InexactError` before any C++ runs. One
+    the function writes takes a `Ref{NTuple{N, T}}`, written in place. A
+    function returning a `std::array` returns the tuple. A
+    `std::vector<std::array<T, N>>` is a `Vector{NTuple{N, T}}`, taken,
+    filled and returned: earcut's polygon argument takes
+    `[[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]]`. A `std::array` taken only by
+    reference had no usable Julia argument before
+    ([std::array](calling.md#std::array)).
+- **Make a C++ object from Julia with `new`.** For a class that is not plain
+  data, `ManagedX(args...)` makes the object with C++ `new`, through the
+  class's own `operator new`, and owns it. The object is deleted once: by
+  `RepliBuild.release!(x)`, or when Julia collects it. A class that is plain
+  data stays a Julia value
+  ([Make an object with `new`](calling.md#Make-an-object-with-new)).
+- **A smart pointer passes as the object it points at.** A
+  `std::shared_ptr<T>` or `std::unique_ptr<T>` that Julia holds passes as
+  the object of a `T` method, at a `T*` or a `T&`, and at a base class that
+  `T` begins with. `RepliBuild.pointee(x)` gives the object's address, typed.
+  An object Julia holds, given where the function takes a pointer to a
+  different struct, is an `ArgumentError`
   ([Objects returned by value](calling.md#Objects-returned-by-value)).
+- **A reference to a base class takes an object of a derived class.** A
+  `const Base&` parameter refused a pointer to a derived object, a `Ref` of
+  one, and a derived object that Julia holds or owns, although a `Base*`
+  parameter and a method's object took them. It takes them now, checked when
+  you call. A base that is not at the start of the object is found by the
+  wrapper; for a virtual base the error names the `<Derived>_as_<Base>`
+  function to call. Those functions take the object in every form you hold
+  it, one a function returned by value included
+  ([What a pointer argument accepts](calling.md#What-a-pointer-argument-accepts)).
+- **A member function and a static function of one name are both callable**,
+  as two methods of one Julia function: `name(object)` calls the member and
+  `name(kInt)` the static function. Where the static function takes a
+  pointer to the class itself, or a `void*`, nothing tells its argument from
+  an object: there is one method, and `wrap` names the function that is not
+  reachable. A static member function can also be called with its default
+  arguments left out (`TFile::Open(path)`).
+- **More of a C++ library is callable:**
+  - member functions defined `inline` in another header than their class
+    (yaml-cpp's `Node`). Where the build cannot tell which header that is,
+    it says to name the header in `[wrap] shim_headers`;
+  - inline member functions that return a `std::string` (73 in POCO, 10 in
+    reactphysics3d, 9 in yaml-cpp, 3 in simdjson);
+  - a function with a function template of the same name beside it;
+  - constructors marked `always_inline` (reactphysics3d's 17 math
+    constructors), and the inline constructors of a class template whose
+    argument is an enumerator (360 constructors in Boost.Multiprecision).
+    An instance of a class template made with `new` also has its owning
+    `Managed` type, which none had;
+  - the constructor of a `final` class that overrides every pure virtual
+    method, which was refused as abstract (concurrencpp's
+    `manual_executor`);
+  - templates constrained with `enable_if`, which were named by their raw
+    symbol (Imath's `Vec3<T>::length`), and their member functions that
+    nothing in the library used;
+  - a function whose return type is `void` through a typedef, an alias or
+    `enable_if` (77 in Boost.Multiprecision);
+  - a function that takes or returns by value a struct with a base or a
+    member templated on a `const` type (35 in Eigen), or a struct holding an
+    enum that is only declared (45 in Abseil);
+  - a function that takes by value a class whose copy constructor the
+    library never compiled. The wrapper makes the copy, and frees it after
+    the call;
+  - the rest of a library's header-defined constructors and methods, when
+    one of them calls something that is defined nowhere. That one is
+    skipped, with the missing name; it used to cost the library all of them
+    (ROOT's MathCore).
+- **Two types with one name are two types.** Where two classes each declare
+  a type or an enum of the same name (`sn::Directory::Context` and
+  `sn::Pad::Context`), the wrapper had one type for both, a function passing
+  either by value was refused, and one enum's values were missing. Each is
+  now a type of its own, named with its namespace and class in front
+  (`sn_Directory_Context`, `sn_Pad_Context`), and each enum has all its
+  values. The short name still works: it names the type it named before. The
+  values of an unnamed `enum { … }` declared inside a class are constants
+  with the class in front (`Directory_kMaxDepth`), and under their own name
+  too where every class gives that name one value. Two types of one name
+  that nothing tells apart (two C files that each define a `struct state`,
+  two unnamed namespaces) still cannot be passed by value, and the call says
+  why ([Two types with one name](calling.md#Two-types-with-one-name)).
 - **A Julia string is refused where a function may write into it.** A
   parameter declared `char *` (not `const char *`) no longer takes a
   `String`, a `SubString`, a `Symbol` or `codeunits(s)`: the function could
@@ -77,6 +323,18 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
   `buf = Vector{UInt8}("text\0")`, and read it back with
   `GC.@preserve buf unsafe_string(pointer(buf))`. A `const char *` takes a
   `String` as before ([Strings](calling.md#Strings)).
+- **C wrappers:**
+  - A parameter whose type is a bit-flag enum takes any integer that fits.
+    libvterm's `vterm_keyboard_key(vt, KEY_ENTER, 0)` was a `MethodError`.
+  - The values of an enum with no name (`enum { A, B };`) are constants in
+    the module, each a `Cint` unless a value of its enum does not fit one.
+    They are read from the project's own headers. libvterm's 16
+    `VTERM_PROP_*`, `VTERM_UNDERLINE_*` and `VTERM_BASELINE_*` constants
+    were missing. A name the module already uses is left out, and `wrap`
+    says which ([Enums](calling.md#Enums)).
+  - `member_offset` and `STRUCT_OFFSETS` know a member by the name the
+    struct's field has (`type_`) as well as by its C name (`type`), in C and
+    in C++ wrappers ([Sizes and offsets](calling.md#Sizes-and-offsets)).
 - **Names in a library can no longer break its wrapper.** A parameter named
   `ccall`, `Base`, `Ptr` or `_`, an enumerator named `ccall` or `Union`, a
   struct named `Tuple`, an enum named `quote`, a member named `baremodule`:
@@ -102,6 +360,161 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
     name (`btConvexHullInternal_c_Int128_mul`), the old names are gone, and
     `Rational128`, which holds two of them, is a struct with fields where it
     was bytes.
+- **New and changed `replibuild.toml` keys:**
+  - **`[types] instantiate`** names C++ functions that exist only in
+    headers, so that the build compiles them into the library and the
+    wrapper has them: an instance of a function template, a member of a
+    class template's instance, an inline function nothing in the library
+    calls. Each entry is one C++ spelling, with the parameter list where the
+    name is several overloads. An entry that cannot be compiled is a build
+    error naming it. A header-only library such as Boost.Math no longer
+    needs a hand-written file of explicit instantiations. A function in
+    namespace `std` can be an entry (`std::make_shared<T, A...>`), and so
+    can one whose type names `std::string`, or one with a function template
+    of the same name beside it. An entry the wrapper ends up not calling is
+    named in the output of `build` or `wrap`
+    ([C++ functions only the headers define](toml.md#C-functions-only-the-headers-define)).
+  - **`[compile] header_sources`** lists headers that define functions and
+    are meant to be compiled by one file, when none of the library's own
+    files is that file (Clipper2's `clipper.export.h`). The build compiles
+    them once, in the order listed, and such a library no longer needs a
+    hand-written file of `#include`s. Listing one of them in
+    `[wrap] shim_headers` or `[types] template_headers` as well is an error
+    ([A header that defines functions](header-only.md#A-header-that-defines-functions)).
+  - **`[graph] project_targets`** names targets of a CMake project's own
+    build for `build` to have made as well, when they make files the
+    libraries read as they run. CERN ROOT's `move_artifacts` is one: it
+    copies the plugin lists into place. `build` says which targets the
+    project's build system makes, and a name that is not a target of the
+    project is an error ([`[graph]`](config.md#[graph])).
+  - **`"Any"` is refused in `[wrap.varargs]`.** It passed the Julia object's
+    address, not a value. Write `"Ptr{Cvoid}"` for a pointer; the error says
+    so ([`[wrap.varargs]`](config.md#[wrap.varargs])).
+  - **`[types] templates`** works with `[compile] visibility = "hidden"`:
+    the member functions of a listed template were hidden with everything
+    else, and none was wrapped. On Imath the wrapped functions go from 189 to 952. An
+    instance of a library's own class template that only this list makes
+    can be made with `new`, and is held and freed when a function returns it
+    by value; its headers are the ones in `[types] template_headers`.
+  - **`[types] records`** no longer reports a class as having no definition
+    when the entry is an alias, or spells its template arguments differently
+    than the compiler does.
+  - **`[wrap] exclude_symbols`** takes a pattern for a member function that
+    only a header defines. It stopped the wrap as "matched nothing".
+- **CMake projects** ([CMake projects](graph.md)). Most of this was found
+  wrapping CERN ROOT's libraries as one project.
+  - **A project that compiles its own code generator.** A source file that
+    one of the project's own programs writes during the build (ROOT's
+    `rootcling`), or a step that reads one of the project's libraries,
+    stopped `build` before anything ran. The project's own build system now
+    makes exactly those programs and libraries first, and `build` prints
+    which; nothing else of the project is built that way. If one does not
+    compile, `build` stops with the project's own compiler output
+    ([Files the project generates while it builds](graph.md#Files-the-project-generates-while-it-builds)).
+  - **Every C++ library of the project is wrapped as a single C++ library
+    is:** constructors and member functions its headers define, calls with
+    default arguments left out, objects returned by value that Julia holds
+    and frees, `std::string`, `std::string_view`, `std::vector`,
+    `std::array` and `std::function`, and thread-local variables
+    ([C++ libraries](graph.md#C-libraries)).
+  - **A library finds the files beside it.** On Linux each library is loaded
+    from `julia/run/`, which is laid out like the project's own build
+    folder, so a library that looks for data, plugins or other libraries
+    from where it is finds them. `build` lays it out again each time. If a
+    library was linked again and `run/` was not, the module stops with an
+    error that says to build again ([What you get](graph.md#What-you-get)).
+  - **Library file names.** A target with `OUTPUT_NAME`, or with a versioned
+    file name, stopped the build. So did a library with no function to
+    call: it is now built and loaded for the libraries that link it, and has
+    no wrapper of its own.
+  - **Types shared between libraries.** A name that two types of one library
+    share (ROOT's `TDirectory::TContext` and `TVirtualPad::TContext`) no
+    longer stops the wrap of the next library. A struct with a member whose
+    class one of the libraries only declares was reported as one type with
+    two layouts, and the wrap stopped; it is one type.
+- **Wrapper names, return types and arguments that change.** Each line says
+  whether it comes with `wrap` alone or needs a rebuild, where that is
+  known, and what became of the old name.
+  - **A function returning `std::vector<T>` by value** returns a Julia
+    `Vector`, where it returned the C++ object. The object is under the same
+    name with `_held`. **One returning `const std::vector<T>&`** returns a
+    `Vector`, a copy, where it returned the address. The address is under
+    the name with `_ptr`. Rebuild.
+  - **A function returning `std::array<T, N>` by value** returns a tuple,
+    where it returned the wrapper's struct. The struct is under
+    `<name>_struct`. **One returning `const std::array<T, N>&`** returns a
+    tuple, a copy, and the address is under `<name>_ptr`. Neither second
+    name is written where the library has a function of that name. Rebuild.
+  - **A function returning `const std::string&`** returns a `String`, where
+    it returned the address. The address is under `<name>_ptr`. `wrap`
+    alone.
+  - **A `std::string` with its own allocator, returned by value,** is a
+    `String`, where it was its bytes. Rebuild.
+  - **A `std::string` member** read from an object Julia holds (`o.name`) is
+    a `String`, where it was the string's bytes. `wrap` alone.
+  - **Where one function reads a `std::vector` and another of the same name
+    writes it** (`f(const std::vector<T>&)` beside `f(std::vector<T>&)`),
+    the wrapper has the one that writes. Rebuild.
+  - **A `const` and non-`const` pair of methods** is one Julia function,
+    which now calls the non-`const` one. Where the two return different
+    struct types, it returns the non-`const` one's: toml++'s `begin()`
+    returned the `const` iterator. The `const` one has no name of its own
+    unless `[wrap.rename]` gives it one, keyed by its symbol. `wrap` alone.
+  - **Names that differed only in underscores.** The function whose C++ name
+    is the shared Julia name keeps it, and every other keeps its own
+    underscores: spdlog's `flush_()` is `spdlog_logger_flush_`. The old
+    shared name still calls a renamed function wherever nothing else has
+    that name with those arguments, so zlib's three-argument `inflateInit`
+    works as before. Where two different C++ names still come out as one
+    name with the same arguments, the one spelled that way keeps it; where
+    neither is, both are left out and `wrap` reports them. `wrap` alone.
+  - **Functions that were named by their raw symbol** have their C++ names:
+    templates constrained with `enable_if`, such as Imath's
+    `Vec3<T>::length` and 51 functions of fmt inside spdlog. Rebuild.
+  - **Function templates that return a SIMD vector type** each have their
+    own name and class. In Eigen 228 of them shared the name `_vector`,
+    which is gone: it was never one function's name. Rebuild.
+  - **An enum whose values count up past a gap** (Abseil's `StatusCode`) is
+    an enum type, where it was a plain integer type with named constants.
+    `wrap` alone.
+  - **Types that shared a name** have a name each, with namespace and class
+    in front (above). The short name still works and names the type it
+    named before, and no enum value an older wrapper had loses its name. A
+    struct field of such a type has that type, where it was bytes.
+  - **The types a compiler makes for C++20 coroutines** are no longer in the
+    wrapper (108 structs in the one for concurrencpp).
+  - **A parameter declared `X*&`** is `Ref{Ptr{X}}` and takes a `Ref` of a
+    pointer, where it was typed as a reference to the object. `wrap` alone.
+  - **A function with a lambda or a local class in its body** has its real
+    parameter names and types, where it had `arg1`, `arg2` and `Any`.
+    Rebuild.
+  - **The short constructor call of a class with a virtual base** names its
+    parameters as the header does (POCO's stream constructors). Rebuild.
+  - **A shorter method that called a different overload** is gone (Imath's
+    `half`, tinygltf's `Value`). Rebuild.
+  - **Two overloads Julia cannot tell apart** are one method that raises an
+    error naming both, where it called one of them. Give one a name with
+    `[wrap.rename]` to call each. `wrap` alone.
+  - **A static function's `std::string` parameter** takes no untyped pointer
+    (`Ptr{Cvoid}`) where a member function of the same name takes its object
+    at that position. `wrap` alone.
+  - **Members of different classes given one name with `[wrap.rename]`**
+    each take only their own class's objects. `wrap` alone.
+  - **New errors where a call used to go wrong:** a Julia string where a
+    function keeps it and its class deletes the overload for a temporary
+    (pass `M.std_string(text)`; `wrap` alone); an object Julia holds, a
+    smart pointer included, where the function takes a pointer to a
+    different struct; an address that is not aligned, for a struct the
+    library aligns to 16 bytes or more.
+  - **In a C wrapper:** an enum that only a header declares has its negative
+    values negative, and a bit-flag enum parameter takes any integer that
+    fits.
+  - **In a recipe:** `"Any"` in `[wrap.varargs]` is an error. Write
+    `"Ptr{Cvoid}"`.
+- **The first C++ wrapper of a session loads sooner.** It is ready in about
+  1 to 2.5 seconds on Julia 1.13, where it took 10, and in under a second on
+  Julia 1.14, where it took 3.4. Precompiling RepliBuild after an install or
+  an update takes 4 to 7 seconds longer.
 - **`clean` keeps what was downloaded.** `clean(toml)` asks before it deletes
   downloaded sources when you run it at the REPL, and keeps them in a script;
   `clean(toml; deps=true)` deletes them. `build(toml; clean=true)` always
@@ -116,31 +529,82 @@ upgrading, generate every wrapper again; rebuild a C++ project as well.
   (`aot_thunks = true`, and every Rust crate) must be generated again, and
   says so when it is loaded before that; `use()` does it by itself. A
   `libJLCS` you built yourself must be built again.
-- **Windows and Linux AArch64 are paused.** RepliBuild still loads on both,
-  with a warning, but is not tested on either at present: changes are checked
-  on Linux x86-64 only. Every test last ran on Windows on 30 November 2026,
-  and what was added after that has not run there
-  ([Where it runs](support.md#Where-it-runs)).
-- **Windows.** `libJLCS` builds again: 4.6.0's did not compile on Windows, so
-  C++ wrapping did not work there. Run `Pkg.build("RepliBuild")` after
-  updating; every package is then compiled again on its next build. A C++
-  function that returns a `std::string` gives a Julia `String` there, and one
-  that takes a `std::string` or a `const std::string &` takes a Julia
-  `String`, as on Linux ([std::string](calling.md#std::string)). Still
-  missing on Windows: Rust crates are not run.
+- **An installed `JLCS_jll` is used.** When your Julia environment has the
+  `JLCS_jll` package in a version this RepliBuild can use, with a library
+  for your machine, RepliBuild takes `libJLCS` from it. Otherwise it uses
+  its own download, as before. RepliBuild does not depend on `JLCS_jll`.
+  `REPLIBUILD_JLCS=jll` asks for that copy, and `check_environment()` says
+  which copy is in use ([Set up](install.md)).
+- **C++ libraries need LLVM 22 or newer.** RepliBuild asked for LLVM 21 and
+  was tested on 22 and 23. With clang 21, a `std::string` parameter took no
+  Julia `String`. With an older LLVM, `check_environment()` now says so
+  instead of building. C libraries are not affected
+  ([What you need](install.md#What-you-need)).
+- **`wrap` always says when it could not compile the call stubs ahead of
+  time** (`aot_thunks = true`). In one case nothing was printed, and the
+  wrapper compiled them at load instead. The failure is reported once, with
+  its reason, in `wrap`'s output and at the top of the wrapper file.
 - **`long double`** has a section in [Call the wrapper](calling.md#long-double):
   what a call does today, and how to wrap such a function with a small
-  converting shim.
+  converting shim. A C++ function that takes or returns one by value was
+  refused with a message about a missing struct layout, and advice that
+  could not help. The message now names the type and the parameter, and
+  says what you can do.
+- **Windows x86-64 and Linux AArch64 are paused, and are not part of this
+  release.** RepliBuild still loads on both, with a warning, but nothing is
+  tested on either: every change is checked on Linux x86-64 only. On AArch64
+  the tests stopped running on 11 December 2026. On Windows every test last
+  ran on 30 November 2026, and nothing added after that has run there. Work
+  done for Windows before the pause is in the package, and ran there then:
+  `libJLCS` compiles again (4.6.0's did not, so C++ wrapping did not work on
+  Windows in 4.6.0; `Pkg.build("RepliBuild")` builds it), and a C++ function
+  that returns or takes a `std::string` gave and took a Julia `String`, as
+  on Linux. Rust crates were never run on Windows
+  ([Where it runs](support.md#Where-it-runs)).
 - **After updating:**
   - Generate every wrapper again with `wrap(toml)`. Packages loaded through
-    `use()` do it by themselves.
-  - Rebuild a C++ project (`clean(toml; deps=false)`, `build`, `wrap`) for
-    objects returned by value, the `std::vector<bool>` and
-    `std::unique_ptr<T[]>` returns, and thread-local globals; a C project
-    with thread-local globals too.
+    `use()` do it by themselves. Rebuild a C++ project as well
+    (`clean(toml; deps=false)`, `build`, `wrap`): a rebuild followed by
+    `wrap` brings everything in this section.
+  - `wrap(toml)` alone is enough for:
+    - which of a `const` and non-`const` pair of methods is called, the
+      names that differed in underscores, overloads Julia could not tell
+      apart, members of different classes under one `[wrap.rename]` name,
+      and an enum that counts past a gap;
+    - `const std::string&` returns, `std::string` members, the refusal of a
+      Julia string where a function keeps it, and `std_string`;
+    - a reference to a base class taking a derived object, a `X*&`
+      parameter, a function returning a `std::vector` iterator, and a
+      struct with a base or member templated on a `const` type;
+    - the `long double` message, and the report of call stubs that could
+      not be compiled ahead of time.
+  - A rebuild is needed for:
+    - objects returned by value, the `std::vector<bool>` and
+      `std::unique_ptr<T[]>` returns, and thread-local globals; a C project
+      with thread-local globals too;
+    - `std::function`, `std::string_view`, strings with their own
+      allocator, `std::vector` and `std::array`;
+    - a smart pointer passing as the object it points at, and
+      `RepliBuild.pointee`;
+    - virtual methods that take or return a class by value, and the check
+      on calls that leave arguments out;
+    - the constructors, methods and functions listed under "More of a C++
+      library is callable" (of those, only the struct with a base or member
+      templated on a `const` type comes with `wrap` alone);
+    - `[types] templates` with `visibility = "hidden"`, an instance of a
+      listed class template returned by value, and the fixes to
+      `[types] records` and to `[types] instantiate` for a `std` function
+      and for a function beside a template of its name;
+    - the parameters of a function with a lambda or a local class, the C++
+      names of functions that were named by their raw symbol, and the names
+      of function templates returning a SIMD vector type;
+    - `std::string` as text under `-Xclang -fno-use-ctor-homing`.
   - Check your callers for: a `String` passed to a `char *` parameter; a
     struct built with a value for a `_pad_N` field that is gone; a C++
-    by-value return used as bytes (`x[]` now); and the names above.
+    by-value return used as bytes (`x[]` now); the names moved under "Names
+    in a library can no longer break its wrapper"; and every line of
+    "Wrapper names, return types and arguments that change".
+  - Check your recipes for `"Any"` in `[wrap.varargs]`.
 
 ## v4.6.0 (2026-11-21)
 
