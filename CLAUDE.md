@@ -190,6 +190,15 @@ skill drives adding a package.
 - **Consumer compensation is a feature request.** A workaround hand-rolled in several
   Hub consumers is evidence of a missing generator feature. When a policy moves into
   the generator, grep the consumers for the workaround.
+- **A red Hub test after a sweep is read for a closed gap before it is read
+  as a regression** (2026-12-19, the 5.0.0 release pass: five of six reds).
+  Hub tests pin the engine's gaps as well as its behaviour: a `@test_throws`
+  on a refusal, `!isdefined` of a wrapper, a `@test_broken`, a count of
+  compiled sources. When the engine closes the gap the test goes red, and one
+  that expected a refusal and handed the call zeroed memory then crashes
+  (jsoncpp's postfix `++`). A test that keeps a raw pointer past the last use
+  of the object that owns it passes or aborts by the collector's timing
+  (concurrencpp): rerun it with `GC.enable(false)` before blaming a change.
 
 ### SysConfigGen — generated headers (`src/Builder/MultiLib/SysConfigGen.jl`)
 
@@ -5047,7 +5056,9 @@ Where the time goes was measured on Jolt, the largest Hub package
   presence of a float). Count `ccall` targets in parsed code, not emitted
   names: a trap stub is not coverage, and a name a recipe's `exclude_symbols`
   drops (glfw's `_glfw*`) is excluded, not missed. Not an open problem any
-  more; kept for the method. Read again 2026-11-28 on a copy rebuilt with
+  more; kept for the method. Read again 2026-12-19 on the 5.0.0 release
+  pass's swept copy: 99.98% of 10,747 over 30 packages, the same two names
+  left. Read again 2026-11-28 on a copy rebuilt with
   `main`: the same numbers per package, and the thirteen recipes that turn
   slicing on read the same with it off. A Hub deep test asserts that slices
   exist where its recipe turns them on, so a plain-call run of those
@@ -5116,7 +5127,14 @@ Where the time goes was measured on Jolt, the largest Hub package
   buffer (`<m>_thunk_inplace`) was counted as dropped, 59 on this
   measurement, under a cause ("dispatch collision") that sent the reader to
   the generator's dedup. Its "thunks in a manifest nothing invokes" line is
-  the check: it is 0 when the tool and the generator agree.
+  the check: it is 0 when the tool and the generator agree. Read again
+  2026-12-19 on the 5.0.0 release pass's swept copy, after thirteen C++
+  libraries were added to the Hub: 98.77% of 39,471 over 39 libraries, 373
+  traps and 114 drops, of which 234 are Eigen functions passing a 256-bit
+  SIMD vector by value, 68 `long double` by value, and 74 overload sets that
+  come out as one signature (64 in POCO). A graph manifest's library with no
+  `wrapper` key, and an indexed package the Hub copy does not hold, are note
+  rows since that day; both stopped the tool before.
 - **C++ standard-library types** are measured by
   `test/tools/cpp_type_matrix.jl` (2026-11-23; hand-run, reads no Hub, about
   ten minutes). `test/tools/cpp_type_matrix/<family>/` is one small library
@@ -5555,6 +5573,14 @@ DWARF-resolved destructors — **is** built.)
 - STL factories size containers from `get_stl_container_size`'s table. GeneratorCpp's
   DWARF `byte_size` lookup never matches: STL records are not in
   `struct_definitions` (0 hits across 57 metadata files, 2026-10-02).
+- Graph mode, a library that exports only constants (2026-12-13, abseil's
+  `log_internal_nullguard`; read again on the 2026-12-19 release pass): the
+  build stops with "the wrappable surface is EMPTY", because
+  `verify_wrap_surface`'s R1 counts functions and STL tables and not the
+  globals the metadata lists, although `GraphMode.no_surface` rightly says
+  the library has a surface. Behind it on abseil: a whole-call helper
+  (`replibuild_default::d<id>`) defined strongly in two libraries of one
+  graph, which the type import refuses.
 - Graph mode (2026-10-30) runs end to end for a CMake project configured with
   Ninja, from a directory of the project or from a `[dependencies]` checkout
   (`[graph] dependency`, 2026-11-10). Not built: other

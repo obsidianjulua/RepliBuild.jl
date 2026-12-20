@@ -402,6 +402,20 @@ Wrap a pointer only if you own the object and it came from the library's
 allocator. Do not wrap an object the library still owns (a body that belongs
 to a physics world, for example), and do not also free it yourself.
 
+A pointer does not keep its owner alive. Julia may delete an object it owns
+as soon as your code no longer mentions it, which can be before its variable
+goes out of scope. That holds for a pointer to the object, and for a pointer
+to anything the object owns (an executor that belongs to a runtime, a node
+that belongs to a document). While you use such a pointer, hold the owner:
+
+```julia
+rt = M.ManagedRuntime()
+ex = M.runtime_executor(rt)          # a pointer into what rt owns
+GC.@preserve rt begin
+    M.executor_run(ex)               # rt cannot be deleted in here
+end
+```
+
 For an `extern "C"` function, or a `noexcept` C++ function, that returns a
 pointer to such a class, the wrapper also defines `<function>_safe`, which
 returns the `Managed` object directly.

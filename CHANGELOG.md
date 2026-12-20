@@ -4,23 +4,52 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
-## v4.6.1 (2026-11-29)
+## v5.0.0
 
-Version 4.6.0 → 4.6.1; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
+Version 4.6.0 → 5.0.0; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 1.12 stays on the 4.5 line.
 
-Everything merged since 4.6.0 (#140 to #167), what the release branch adds
-(#168), the fix for the one defect the Windows run of the release commit
-found (#170), `std::string` under libc++, which is Windows (#174), and a
-build that no longer loads the library it built (#175), which is the fix for
-what #174 broke on Linux before any release had it. It is
-numbered as a patch release by John's choice. The support
-page promises the same of a minor and of a patch release, "add and fix", and
-nothing here changes how RepliBuild is called or what a recipe that worked
-does.
+Everything merged since 4.6.0, #140 to #249.
 
-**Calls that were wrong with no error.** Each of these is in registered
-4.6.0:
+The first part (#140 to #175) is what was merged up to #167, what the
+release branch adds (#168), the fix for the one defect the Windows run of
+the release commit found (#170), `std::string` under libc++, which is
+Windows (#174), and a build that no longer loads the library it built
+(#175), which is the fix for what #174 broke on Linux before any release
+had it.
+
+The later work (#176 to #249) is mostly C++. The standard library's types
+cross as Julia values: a Julia function for `std::function`, text for
+`std::string_view` and for string members, a Julia `Vector` for
+`std::vector`, a tuple for `std::array`. A class is made from Julia with
+`new`, a held smart pointer passes as its pointee, and types that share a
+bare name are keyed by scope. A run of fixes decides which C++ function a
+Julia method calls: `const` twins, overload sets that collapse, a member
+beside a static, names that differ in underscores, virtual members with
+record signatures. Graph mode builds a project's own code generators, runs
+the generated units for every library and loads libraries from a run tree,
+work driven by CERN ROOT. Two recipe keys replace hand-written shim files,
+three C wrappers were audited, the LLVM floor is 22, the wrapper-load path
+is precompiled, Windows x86-64 and Linux AArch64 are paused, and `src/` is
+reorganised by moves that change no behaviour.
+
+**Why 5.0.0.** This release was slated as 4.6.1 on 2026-11-29 and not
+registered then. The support page allows only a major release to change
+what a `replibuild.toml` that worked before does, and one recipe line that
+wrapped on 4.6.0 is refused now: `"Any"` in `[wrap.varargs]` (#185), which
+passed the Julia object's address. How RepliBuild is called does not
+change: the exported names, their methods and their keyword arguments are
+those of 4.6.0. Wrappers change too:
+
+- A Julia `String` at a `char*` that is not `const` is refused (#140 to
+  #175).
+- A small C struct whose padding Julia's alignment already makes loses its
+  padding fields (#164).
+- C++ functions return and accept different Julia types. Each is under
+  "Names and return types that change" below.
+
+**Calls that were wrong with no error (#140 to #175).** Each of these is in
+registered 4.6.0:
 
 - **C through `ccall`:** a record of 16 bytes or less with padding beside a
   `float` or a `double`, passed or returned by value on x86-64 SysV, went in
@@ -61,14 +90,117 @@ type, bullet3 (`btConvexHullInternal::Int128`; what moves is listed under
 "What a package needs" below). #170 read the 31 Hub metadata files on the
 Windows box, which do not include it.
 
-**Wrappers that did not load.** A library whose parameters, enumerators,
-enums, records or members are named with Julia's keywords, Base's names, the
-wrapper's own names or the names the generators make up (#159, #160, #165).
+**Wrappers that did not load (#140 to #175).** A library whose parameters,
+enumerators, enums, records or members are named with Julia's keywords,
+Base's names, the wrapper's own names or the names the generators make up
+(#159, #160, #165).
 `test/tools/abi_fuzz.jl --ident` on seeds 1 to 120, as C and as C++, has no
 failing check; on registered 4.6.0, 39 of 60 C units and 37 of 60 C++ units
 of seeds 1 to 60 did not load.
 
-**Added:**
+**Calls that were wrong with no error (#176 to #249).** The library each was
+found on is in parentheses, where its entry names one:
+
+- **The wrong C++ function ran:**
+  - of a `const` member and its twin that is not `const`, the wrapper bound
+    the `const` one, so `operator[]` on a map-like class never added an
+    entry from Julia (#188); the same in three more shapes, a pair of member
+    function templates (yaml-cpp's `operator[]<Key>`), a class parameter by
+    value beside by `const&` (nlohmann/json) and a pair returning two
+    different records (toml++'s `begin()`) (#220);
+  - `flush()` and `flush_()` shared one Julia name, and with equal
+    signatures the wrapper kept the helper (spdlog, 11 pairs) (#217);
+  - an untyped object handle went to a static member of the same name whose
+    `std::string` position also took `Ptr{Cvoid}` (POCO's `match`), and of
+    two overloads that both relaxed to `::Any` and read the argument as
+    different types one was kept (tinygltf's `Value(const Array&)` beside
+    `Value(const Object&)`) (#218);
+  - `[wrap.rename]` giving members of different classes one name left a
+    single `f(this::Any)`, which ran one class's member on every class's
+    objects (#221);
+  - a default-argument entry point, or a `new` row that leaves arguments
+    out, was kept whenever it compiled, also where another overload took the
+    call by an implicit conversion (Imath's
+    `half(FromBitsTag, unsigned short)` as `half(float)`, tinygltf's
+    `Value(const unsigned char*, size_t)` as `Value(bool)`) (#215);
+  - a virtual member that takes or returns a class by value was called by
+    symbol, so through a base pointer the base's function ran on a derived
+    object (#219);
+  - a member function and a static function of one name that return the
+    same kind of thing: the static overload was lost with no message (#191).
+- **The wrong bytes were read:**
+  - a held `std::shared_ptr<T>` or `std::unique_ptr<T>` was accepted where
+    C++ takes a `T`, and the call read the smart pointer's bytes as the
+    object (#216);
+  - `X*&` and `X* const&` were typed as a reference to the object, so the
+    correct argument was refused and an object given there was read as a
+    pointer (#213);
+  - `"Any"` in `[wrap.varargs]` passed the Julia object's address (lua's
+    `lua_pushfstring` with `%p`), and a header-only enum read `-1` as
+    `4294967295` (#185);
+  - a function whose body has a local class with member functions, or a
+    lambda, could be wrapped without its DWARF parameters and described
+    from its demangled name, with `arg1`, `arg2` and `Any` for a record by
+    value: 59 functions on seven of the Hub's C++ libraries, and the
+    parameter names of 149 more (#178).
+- **Memory:**
+  - a Julia `String` at a `const std::string&` is a temporary the wrapper
+    ends at return, so a function that keeps a view of it was left with
+    freed memory (#222);
+  - a class whose inline members are defined in a second header (yaml-cpp's
+    `Node`) made the build drop the whole ownership unit, so nothing the
+    library returned by value was ever ended (#236);
+  - an instance of a library class template listed in `[types] templates`,
+    returned by value, was never ended (#231), and a `std::basic_string`
+    with its own allocator returned by value came back as its bytes, and
+    what it owned was never freed (#183).
+- **The process ended, or a read raised:**
+  - a record aligned to 16 bytes or more, as a field of a caller's own
+    struct, could reach the library misplaced for its aligned stores
+    (xxHash's `XXH3_state_t` at 64; at 16, Jolt's `Vec3` and box2d3's
+    `b2Vec2W`) (#203, #207);
+  - a library that replaces Julia's signal handlers when it is opened (CERN
+    ROOT's `libCore`) ended the process at the first collection with more
+    than one thread, or at exit (#199);
+  - a byte blob's accessors named the vtable pointer `:_vptr$Base`, which
+    Julia reads as a call of `$`, so any member of a polymorphic blob raised
+    `UndefVarError` (concurrencpp, llama.cpp) (#228).
+
+**Wrappers and builds that were refused (#176 to #249).**
+
+- A member function and a static function of one name, where one of them
+  defines two Julia functions: the duplicate-method guard refused ROOT's
+  `libCore` wrapper, about 190,000 lines, for `TDataType::GetTypeName`
+  (#191).
+- A class whose base shares its short name (`nlohmann::detail::exception`,
+  derived from `std::exception`): the wrap was refused for a method defined
+  twice (#209).
+- A function returning a `std::vector` iterator by value: the `*` inside the
+  iterator's template arguments was read as a pointer return, the call was
+  left typed `Any`, and the module was refused (#212).
+- `X*&` with a pointee nested in a class named an undefined type, and the
+  wrapper did not load (ReactPhysics3D) (#213).
+- A variadic member of a class template put `Ptr{TVectorT<double>}` into a
+  `@ccall` type position, and the text did not parse (ROOT's Matrix) (#197).
+- A library's own class template listed in `[types] templates` had its
+  destructor written into the thunk module twice, and every thunked call of
+  the library failed with "JIT not initialized" (#210).
+- `[types] instantiate` refused every entry whose type names `std::string`,
+  under libstdc++, as "a virtual member function" (#208), and an entry in
+  namespace `std` was compiled, linked and then dropped with no message
+  (#223).
+- An `exclude_symbols` pattern naming a member only the build's unit would
+  define stopped the wrap as "matched nothing" (#233).
+- Two `std::function` types that differ only by `&` have one Julia name, and
+  the wrapper defined its maker and its call method twice; such a name now
+  defines neither, and `wrap` says so (#180).
+- In graph mode: a generated source whose step runs one of the project's own
+  programs or reads one of its libraries (#190, #193), a name several types
+  share in one library (#192), a member whose type one library only declares
+  (#198), and a target not named `lib<target>.so` or with nothing to call
+  (#211).
+
+**Added (#140 to #175):**
 
 - **C++ ownership.** An object that has to be ended is held where C++ built
   it, ended once by its own destructor, and copied only by its own copy
@@ -83,7 +215,238 @@ of seeds 1 to 60 did not load.
   called through plain calls (#157); its Set up page matches 4.6's toolchain
   (#151); and `long double` has a section (#145).
 
-**Windows.** The dev suite ran in full on a Windows box for the first time
+**Added for C++ (#176 to #249):**
+
+- **`std::function`.** A parameter taking one by value, by `const&` or by
+  `&&` takes a Julia function, which the library may keep. A Julia error
+  becomes a C++ exception and comes back as the error it was, or is kept
+  where C++ cannot throw (`noexcept`, a library thread). One returned by
+  value, refused until now, is built in the caller's buffer, held, and
+  called with call syntax; an empty one is a `CxxException` naming
+  `bad_function_call`. While C++ holds a Julia function, thunk calls are
+  collection-safe (#177). A `std::string` in the call is a Julia `String`
+  both ways: the convention number is 2, and a library built at 1 keeps
+  working without a rebuild (#180).
+- **Text.** `std::string_view`, and a library's own view type, take a Julia
+  `String` over the string's own bytes; a `std::basic_string` with its own
+  allocator takes and returns one; a `const std::string&` return is a
+  `String` (#183). A `std::string` member reads as a `String` from the
+  object in place, and `RepliBuild.member(x, :a, :b)` reads C++'s `x.a.b`
+  (#182). Where C++ deletes the overload taking a temporary, a Julia string
+  is an `ArgumentError`, and each module's `std_string(text)` makes a
+  `std::string` that lives until Julia releases it (#222). `std::string` is
+  text under `-Xclang -fno-use-ctor-homing` (#229).
+- **Arrays.** A Julia vector where C++ takes, fills or returns a
+  `std::vector` of numbers, enums, pointers, plain structs, such vectors or
+  `std::string`; a `std::vector<T>&` is copied in and written back (#186).
+  `std::array<T, N>` is an `NTuple`, alone, nested, and as the element of a
+  vector (#189).
+- **Objects.** `ManagedX(args...)` makes an object with `new`, through the
+  class's own `operator new`, and owns it; a class the compiler calls plain
+  data stays a Julia value (#202). A held smart pointer passes as the object
+  it points at, and `RepliBuild.pointee(x)` gives its typed address (#216).
+  A reference to a base class takes an object of a derived class, a base
+  that is not at offset 0 reached by its static offset (#226). A record
+  aligned to 16 bytes or more is declared to `RepliBuild.AlignedRecords`: a
+  misaligned address is an `ArgumentError` before the library runs, and
+  above 16 `Ref(x)`, `Ref{T}()` and `Ref{T}(x)` are storage at the record's
+  alignment (#203, #207). Two more by-value objects are copied and ended:
+  an instance of a `[types] templates` class template, and a class whose
+  copy constructor the library never emitted (#231).
+- **Dispatch.** A member function and a static function of one name are
+  both methods of one Julia function (#191). A virtual member that takes or
+  returns a class by value is called through a function the forced unit
+  compiles, which C++ dispatches, a pure one included (#219). A static
+  member called with its default arguments left out is a call of its own
+  (#200).
+- **Types.** Records and enums whose bare name has two or more shapes over
+  two or more known scopes are keyed `<scope>::<name>`, with the old names
+  bound and exported; an unnamed enum inside a class gives `<Class>_<name>`
+  constants, and `<name>` where it has one value across classes (#195). A
+  typedef with no target is `void` (#229). Two more records cross by value:
+  one with a base or member templated on a `const` type, and one holding an
+  enum that is only declared (#230). A polymorphic byte blob is readable,
+  and a C++20 coroutine's frame type is not wrapped (#228). A function with
+  a local class or a lambda keeps its DWARF parameters (#178).
+- **The generated units reach more of a header:** inline members defined in
+  another header than their class (#236), inline members whose symbols carry
+  an ABI tag (#224), a plain overload beside a function template of its name
+  (#214), `always_inline` constructors and an override the debug information
+  does not mark `virtual` (#233), inline constructors of a class template
+  specialised on an enumerator (#232), and names the in-process demangler
+  refuses, read through `llvm-cxxfilt` (#225). A row that needs a symbol
+  defined nowhere is skipped alone, before the relink, where it used to cost
+  the library its whole forced unit (#200), and a shorter call is kept only
+  where the probe unit's IR shows it calling its own member (#215).
+- **Messages.** The `long double` refusal names the type and the position,
+  and a failed ahead-of-time thunk stage is reported once with its reason
+  (#227).
+
+**C wrappers (#185),** from an audit of lua, cjson and libvterm:
+`[wrap.varargs]` refuses `"Any"`; `member_offset` and `STRUCT_OFFSETS` know
+a member by the struct's field name as well as its C name; a parameter of a
+bit-flag enum takes any integer, range-checked; a header-only enum reads a
+negative value as negative; the constants of anonymous enums are bound; and
+the generated text is laid out evenly, with the parsed code equal on 14
+regenerated wrappers.
+
+**Recipe keys:**
+
+- **`[types] instantiate`** (#176): functions the build compiles from the
+  headers, one C++ spelling per entry, an entry that cannot be compiled
+  being a build error naming it. Measured on boostmath: the 133-line shim
+  deleted and the same 90 functions bound. It takes a function whose type
+  names `std::string` (#208), a function beside a function template of its
+  name (#214), and a function in namespace `std`; an entry that ends up
+  uncalled is named in the build or wrap output (#223).
+- **`[compile] header_sources`** (#176): headers that define functions,
+  compiled once as a unit of their own and included by no other generated
+  file. Measured on clipper2: `src/export_tu.cpp` deleted, 5 more functions
+  and none fewer.
+- **`[graph] project_targets`** (#201): targets of the project's own build,
+  which `build` checks against the configured graph and makes with
+  `ninja <targets>` in the project's build tree, for files a library reads
+  at run time that no generator step needs.
+- **`[wrap.varargs]`** refuses `"Any"` and says to use `"Ptr{Cvoid}"`
+  (#185).
+- **`[types] templates`**: the members an entry instantiates are exported
+  under `visibility = "hidden"`, imath going from 189 wrapped functions to
+  952 (#235); only containers get a method table, so a library's own class
+  template listed there no longer breaks its thunk module (#210); an
+  instance is named for ownership, and for its `new` rows and owning type,
+  through `[types] template_headers` (#231, #235).
+- **`[types] records`**: the build asks the compiler which type each entry
+  names, so an alias or a differently spelled template-id is no longer
+  reported as having no definition (#223).
+- **`[wrap] exclude_symbols`**: a pattern naming a member only the build's
+  unit would define counts as a match (#233).
+- **`[wrap] shim_headers`**: where the build cannot know which header
+  defines a class's inline members, the skip reason says to name it there
+  (#236).
+
+**Graph mode (CMake projects):**
+
+- **Generators.** The project's own build makes the tools a generator step
+  runs and the libraries it reads, and nothing else, before the steps run
+  (#190); an object file that build makes on the way to a tool is no refusal
+  (#193).
+- **Generated units.** Every C++ library of a `[graph]` project gets the
+  units a single library gets: inline constructors and members, default
+  arguments, ownership, the standard library's types, thread-local
+  accessors (#196).
+- **The run tree.** On Linux a graph library is loaded from `<output>/run/`,
+  laid out as the project's build tree with each library a hard link of
+  RepliBuild's file, so a library that finds files by its own location
+  finds them (#194). The place is the target's own artifact, `OUTPUT_NAME`
+  and versioned files included, and a library whose sources compile to no
+  function is built and loaded for its dependents and gets no wrapper
+  (#211).
+- **`[graph] project_targets`** has the project's own build make targets no
+  generator step needs (#201).
+- **Types across libraries.** A name marked `conflict` on either side is
+  neither imported nor an error (#192); a member whose type one library only
+  declares is an unknown size, not a second layout (#198); a split name and
+  its bare twin in an earlier library are one type (#195).
+- **Also found there:** a variadic member of a class template no longer
+  refuses its whole wrapper (#197), and Julia's signal handlers are kept
+  across a library's open (#199).
+
+Seven of these entries (#192, #193, #194, #197, #198, #199, #201) give what
+was measured on CERN ROOT v6-40-04 when each was written: Core, Thread and
+RIO, and from #193 on MathCore, Matrix and Hist as well.
+
+**Names and return types that change (#176 to #249).** "Re-wrap" and
+"rebuild" are each entry's own statement; a line with neither has none:
+
+- A function returning `std::vector<T>` by value returns a `Vector`, and the
+  object is `<name>_held`. One returning `const std::vector<T>&` returns a
+  `Vector`, and the address is `<name>_ptr`. Of an overload that reads a
+  vector and its twin that writes it, the one that writes is wrapped.
+  Rebuild (#186).
+- A function returning `std::array<T, N>` by value returns its tuple, and
+  the struct is `<name>_struct`. One returning `const std::array&` returns a
+  copy as a tuple, and the address is `<name>_ptr`. Each second name is left
+  out where the library has a function of that name. Rebuild (#189).
+- A function returning `const std::string&` returns a `String`, and the
+  address is `<name>_ptr`: re-wrap. A `std::basic_string` with its own
+  allocator returned by value is a `String`, where it was bytes with a
+  warning: rebuild (#183).
+- `o.name` on an object Julia holds is a `String` for a `std::string`
+  member, where it was 32 bytes nothing could read. Re-wrap (#182).
+- Of a `const` member and its twin, the function calls the twin. Where the
+  two return different records, the Julia return type is the twin's
+  (toml++'s `begin()`). `[wrap.rename]` on the `const` one's symbol keeps
+  both. Re-wrap (#188, #220).
+- Names that differed only in underscores: the function whose spelling is
+  the shared name keeps it, and every other keeps its own underscores
+  (`spdlog_logger_flush_`). A renamed function still answers to the name it
+  shared wherever nothing else has that signature (zlib's three-argument
+  `inflateInit`). A tie is left out and reported. Re-wrap (#217).
+- Functions that were named by their raw symbol have their demangled names
+  (Imath's `Vec3<T>::length`, 51 fmt internals in spdlog). Rebuild (#225).
+- 228 of eigen's function templates returning a SIMD vector type shared the
+  name `_vector`; each has its own name and class, and `_vector` is gone
+  (rebuild). An enumeration that counts past a gap (abseil's `StatusCode`)
+  is an enum type, not an integer mask. A short constructor call of a class
+  with a virtual base names its parameters as the declaration does
+  (rebuild) (#234).
+- Types that share a bare name are `<scope>::<name>`. The old names stay
+  bound and exported, no bound enumerator name is taken away, and a field or
+  a `Ref`/`Ptr` position spelled by a scoped name takes the emitted type
+  where it was bytes (#195).
+- A coroutine's frame type and its member copies are no longer emitted and
+  exported as structs (108 on concurrencpp) (#228).
+- `X*&` and `X* const&` are `Ref{Ptr{X}}`. Re-wrap (#213).
+- A function with a local class or a lambda has its own parameter names and
+  types, where it had `arg1`, `arg2` and `Any`. Rebuild (#178).
+- A shorter call that another overload took is no longer offered. Rebuild
+  (#215).
+- Two overloads that relax to one signature and read an argument as
+  different types bind neither, and one method raises an error naming both.
+  A static member's `std::string` position drops the untyped pointer where a
+  member of the same name and arity takes its object there. Re-wrap (#218).
+- Members of different classes under one `[wrap.rename]` name are methods
+  typed by their class's object; where the types cannot tell two apart,
+  none is bound. Re-wrap (#221).
+- A static function beside a member function of its name takes its strict
+  type where the member has its object: an enum as itself, a pointer as the
+  Union of what callers pass for its target. The receiver stays `::Any`
+  (#191).
+- A `const Base&` position was typed `Ref{Base}` and takes any object,
+  checked at the call. Re-wrap (#226).
+- New refusals at the call: a Julia string where C++ deletes the overload
+  taking a temporary (re-wrap, #222); a held object at a pointer position of
+  a laid-out type it is not (#216); a misaligned address of a record aligned
+  to 16 bytes or more (#203, #207).
+- C: a parameter of a bit-flag enum takes any integer, and a header-only
+  enum's negative value is negative (#185).
+
+**Toolchain and loading:**
+
+- **The LLVM floor for C++ libraries is 22** (#181). RepliBuild asked for 21
+  and was tested on 22 and 23; clang 21 does not name a constructor on its
+  in-class declaration, which is where the build looks for `std::string`'s.
+  With an older LLVM `check_environment()` says so instead of building.
+- **An installed `JLCS_jll` is used for libJLCS** (#184) when it is of this
+  RepliBuild's dialect, not older than `src/mlir/JLCS_VERSION`, and has a
+  library for the machine. RepliBuild does not depend on it and never loads
+  its module; `REPLIBUILD_JLCS=jll` forces it.
+- **The wrapper-load path is precompiled** (#249). The first C++ wrapper a
+  session loads is ready in about 1 to 2.5 s on Julia 1.13 (10 s before) and
+  under 1 s on 1.14 (3.4 s before). Precompiling RepliBuild takes 4 to 7 s
+  longer, and `PrecompileTools` is a direct dependency.
+
+**Windows and Linux AArch64: paused, and not part of this release.** Both
+hosts were paused on 2026-12-19 (#248): `RepliBuild.host_support` gives the
+verdict, loading on either warns, CI's toolchain-free suites run on Linux
+x86-64 alone, and the manual, the README and the release gate say "paused".
+CI's three AArch64 cells were removed on 2026-12-11 (#205); the AAPCS64
+struct rules are still checked on x86-64 against the compiler's AArch64
+output, and nothing is built or called on an AArch64 machine. No run on
+either host is part of this release. What follows is what ran on Windows
+before the pause, kept as history.
+
+The dev suite ran in full on a Windows box for the first time
 since the 4.3 line (#154, #155). Registered 4.6.0's libJLCS does not compile
 there: `src/mlir/VERSION` is libc++'s `<version>` on a filesystem that folds
 case, so C++ wrapping did not work on Windows in 4.6.0. A Windows compile now
@@ -118,6 +481,11 @@ string. Measured on the same box with #174: the pkg suite 139 of 139, the
 unit suite 12,668 of 12,668, the dev suite 94 of 99 jobs. The five red jobs
 left are the two tests that pin libstdc++'s names and layouts, and Rust.
 
+#175 has not run on a Windows box, where every build starts the load
+check's child process and #174's two tests are what its questions could
+move. Nothing merged after it (#176 to #249) has had a full run there
+either.
+
 **libJLCS.** The library's soname is the dialect's (#150, dialect 3.0.1), and
 3.0.2 is 3.0.1 with #163's fix (#168, release `jlcs-v3.0.2`, the one
 `Artifacts.toml` names). Run against each published x86-64 library,
@@ -126,78 +494,76 @@ left are the two tests that pin libstdc++'s names and layouts, and Rust.
 **`clean` keeps downloaded sources** unless a person says to delete them
 (#144).
 
-Measured on the release branch before registration (Linux x86-64, Julia
-1.13.4 and 1.14.0-beta1, libJLCS 3.0.2 loaded from the artifact as an
-install has it):
+**Internal.** `src/` was reorganised by pure moves, with
+every module name unchanged: the runtime modules in `src/Runtime/` (#204),
+`Builder/Compiler.jl` as a header that includes 24 files by build step
+(#238), graph mode and the CMake config generation in `Builder/MultiLib/`
+(#239), the Rust front end's build side in `Builder/Rust/` (#240),
+`Wrapper/Utils.jl` as 16 files by topic (#242), `ClangJLBridge.jl` in
+`src/Wrapper/` and `ThunkBuilder.jl` in `src/IRGen/` (#244), and the
+toolchain files in `Builder/Toolchain/` (#247); docs and comments name the
+files the code is now in (#245, #246). Test selection: each file of
+`module Compiler` is a test area of its own, held by the pkg suite (#241),
+and a change that only adds or edits entries of `test/suites.jl` selects
+those files (#237). CI: a pull request runs the whole dev suite on one cell
+and the toolchain set on the other three, and a push to `main` runs every
+cell whole (#237); the dev suite starts for every file under `src/` (#206);
+the three AArch64 cells are removed (#205).
 
-- **The three suites** at `3b3f6898`, the release branch's last commit that
-  touches `src/` or `test/`:
+**Measured before registration, on `main` at `5a8a22d2` (2026-12-19, Linux
+x86-64).** Windows x86-64 and Linux AArch64 are paused and are not part of
+this release, so nothing below was run on either.
 
-  | | Julia 1.13.4 | Julia 1.14.0-beta1 |
-  |:--|:--|:--|
-  | pkg (`test/runtests.jl`) | green | green |
-  | unit (`test/unit.jl`) | 12,456 of 12,456 | 12,458 of 12,458 |
-  | dev (`test/devtests.jl`) | 7,606 of 7,606 | 7,605 of 7,605 |
-
-  And on `main` at `496bba5` with a local libJLCS (system LLVM/MLIR 23.1.5),
-  Julia 1.13.4: unit 12,420 of 12,420, dev 7,608 of 7,608.
-- **CI** on the same commit, 12 of 12: pkg and unit on Ubuntu, AArch64 and
-  Windows with Julia 1.13.2 and 1.14.0-beta1; dev on LLVM 22 and 23 with both
-  Julias, and on AArch64; Docs. The Linux pkg cells download libJLCS 3.0.2,
-  which is the AArch64 build's first load.
-- **The installed copy:** `Pkg.add` of the branch into a throwaway
-  environment, with no local libJLCS, then `Pkg.test`, and a C, a C++ and a
-  Rust project built, wrapped and used. 35 of 35 checks on each Julia.
-- **The type matrix:** 193 cases; 111 work, 32 are opaque handles, 20 take no
-  plain Julia value, 5 are refused, 22 have nothing to pass, 3 are errors.
-  None is wrong and none kills the process.
-- **`abi_fuzz`**, as C and as C++: shape seeds 1 to 60, 2,804 checks, no
-  FAIL, and all 68 expected refusals are `long double`; identifier mode,
-  seeds 1 to 120, 5,512 checks, no FAIL.
-- **The Hub sweep, as a rebuild**, on a copy of the Hub's 46 packages (oneDNN
-  left out; the Hub checkout itself was not touched): 45 clean, with every
-  deep test passing, a compiled thunks library wherever a recipe asks for
-  one, and no source fetched again. One is red, as at 4.6.0: boostmath's own
-  check of its export table (8 of 9; its deep test passes, 70 of 70).
-- **Coverage on the swept copy**, by `test/tools/`'s two tools: C, 10,315 of
-  10,316 exported functions callable over 30 packages (99.99%), the same
-  functions as at 4.6.0; C++, 12,754 of 12,799 over the indexed libraries
-  without oneDNN (99.65%), with 38 traps and 7 drops, and no thunk in a
-  manifest that nothing invokes.
-- **#170 and #174 were merged after these runs**, and both change `src/`
-  and `test/`. So the Linux checks were made again on `main` at `ed7d8438`
-  (2026-12-02), with libJLCS 3.0.2 from the artifact:
-  - the three suites: pkg green, unit 12,656 of 12,656 and dev 7,618 of
-    7,618, on Julia 1.13.4 and on 1.14.0-beta1;
-  - CI on that commit: Tests 6 of 6 on the push, Docs, and Tier 2
-    dispatched by hand, 5 of 5;
-  - the installed copy: `Pkg.test`, and 35 of 35 checks on each Julia;
-  - `abi_fuzz`: 2,804 checks on shape seeds 1 to 60 and 5,512 on identifier
-    seeds 1 to 120, no FAIL. It is the identifier seeds' first Linux run
-    with #170;
-  - the type matrix: the 193 cases of 2026-11-29, cell for cell;
-  - a rebuild, on the copy of the Hub, of the nine C++ packages whose
-    metadata records a `std::string` layout (bullet3, clipper2, fmt, imgui,
-    jolt, llamacpp, pugixml, stl, tinyxml2). Eight are clean, their
-    libraries the same bytes as on 2026-11-29; seven wrappers differ in
-    their generation stamp alone, and bullet3's in the `Int128` names
-    listed below. **llama.cpp's build ended in `abort()`**, which is #175.
-- **With #175** (`5b709ef`, the last commit that touches `src/` or `test/`):
-  - the suites: pkg green, unit 12,709 of 12,709 and dev 7,641 of 7,641, on
-    Julia 1.13.4 and on 1.14.0-beta1;
-  - CI's 12 cells green;
-  - llama.cpp, pugixml, stl and clipper2 rebuilt on the copy (the package
-    that aborted, and three whose tables the changed questions fill): all
-    clean, their libraries the same bytes as before and their wrappers the
-    same apart from the generation stamp, llama.cpp's deep test 33 of 33;
-  - the fuzzer, the matrix, the installed copy, the coverage tools and the
-    other Hub packages were not run again with it. What it changes is where
-    the load check runs and how two questions are answered, and on the nine
-    libraries the answer is the one a load gives, symbol for symbol.
-
-  **It has not run on a Windows box**, where every build now starts the
-  check's child process and #174's two tests are what the questions could
-  move.
+- **CI** on that commit, the push to `main`, 7 of 7: the pkg and unit suites
+  on Julia 1.13.2 and 1.14.0-beta1; the whole dev suite on LLVM 22 and on
+  LLVM 23 with both Julias; Docs.
+- **The installed copy:** `Pkg.add` of the repository at that commit into a
+  throwaway environment, with no local libJLCS (3.0.2 from the artifact),
+  then a C, a C++ and a Rust project discovered, built, wrapped, registered
+  and used. 37 of 37 checks on Julia 1.13.4 and on 1.14.0-beta1. Three checks
+  of the script were brought up to date first: a `std::vector` returned by
+  value is a Julia `Vector` since #186, with the object under `<name>_held`.
+- **The type matrix:** 22 of 22 families, 223 cases; 157 work, 26 are opaque
+  handles, 14 take no plain Julia value, 4 are refused, 19 have nothing to
+  pass, 3 are errors. None is wrong and none kills the process. (At the
+  2026-11-29 measurement: 193 cases, 111 working.)
+- **`abi_fuzz`**, seeds 1 to 120, as C and as C++: shape mode, 5,506 checks,
+  no FAIL, 136 expected refusals; identifier mode, 5,512 checks, no FAIL, 150
+  expected refusals.
+- **The Hub sweep, as a rebuild**, on a copy of the Hub's 62 packages (oneDNN
+  left out; the Hub checkout itself was not touched): 56 clean, with every
+  deep test passing, a compiled thunks library wherever one is expected, and
+  no source fetched again. Six are red, and none is a defect of this release:
+  - boostmath: its own check of its export table, 8 of 9, as at 4.6.0 (its
+    deep test passes, 70 of 70).
+  - bullet3 and jolt: each `test.jl` pins the number of compiled sources, and
+    the build compiles one more since the ownership unit (156 and 147).
+    Jolt's deep test also allocates a 64-byte-aligned class with `malloc`,
+    which the alignment check of #203 refuses, as it should.
+  - jsoncpp: three expectations in its tests pin gaps that have been closed
+    (a destructor wrapper that now exists, a postfix `++` that is no longer
+    refused and was being run on zeroed memory, a `@test_broken` that now
+    passes). With those three updated, `test.jl` is 29 of 29 and the deep
+    test 106 passing and 1 broken of 107.
+  - concurrencpp (not indexed): its deep test keeps a raw pointer to an
+    executor after its last use of the runtime object that owns it, so
+    Julia's collector can delete the runtime under it. With the collector
+    off it passes as on 2026-12-13 (69 passing, 6 broken of 75), four runs
+    of four. The manual now says to hold the owner.
+  - abseil (not indexed, never wrapped): the build stops on a library that
+    exports three constants and no function, a gap recorded in the Hub on
+    2026-12-13 and listed under "Not Yet Built".
+- **Coverage on the swept copy**, by `test/tools/`'s two tools. C: 10,745 of
+  10,747 exported functions callable, net of recipe exclusions, over 30
+  packages (99.98%); the two left are micropython's `mp_decimal_exp`, a
+  refusal, and mpack's `mpack_expect_cstr_match`, reached through a sibling.
+  C++: 38,984 of 39,471 over the 39 libraries measured (98.77%), with 373
+  refusals, 114 drops and no thunk in a manifest that nothing invokes. The
+  surface is three times the 2026-11-22 reading (13,210) because thirteen C++
+  libraries were added to the Hub; 234 of the refusals are Eigen functions
+  that pass a 256-bit SIMD vector by value, 68 are `long double` by value,
+  and 74 of the drops are overload sets that come out as one Julia signature
+  (64 in POCO).
 
 What a package needs to pick this release up:
 
@@ -206,7 +572,15 @@ What a package needs to pick this release up:
   again in any case: the library's soname changed after 4.6.0, RepliBuild
   refuses a thunks library linked against the old one and says so, and
   thunks compiled before #163 keep the old code. `use()` wraps again by
-  itself.
+  itself. Of the later work, the entries that say a re-wrap is enough: the
+  `const` twin (#188, #220), the underscore names (#217), the overload sets
+  (#218), receivers of different classes (#221), a string the function
+  keeps and `std_string` (#222), a reference to a base class (#226), the
+  `long double` message and the report of a failed thunk stage (#227), a
+  `std::vector` iterator return (#212), the typing of `X*&` and its load
+  failure (#213), a record templated on a `const` type (#230), a
+  `std::string` member (#182), and a `const std::string&` return (#183).
+  Coroutine frame types are left out of older metadata at wrap (#228).
 - **A rebuild** (delete `.replibuild_cache/project_hash`) for what the build
   makes: the ownership facts and their three functions per type (#153), the
   accessors of thread-local globals (#143), the by-value facts of a class
@@ -214,12 +588,30 @@ What a package needs to pick this release up:
   of a nameless member beside a member called `_anon1` (#160), and, where
   the C++ runtime exports no constructor for it (libc++), the function that
   builds a `std::string` parameter (#174). A returned `std::string` under
-  libc++ 23 is read on a re-wrap.
+  libc++ 23 is read on a re-wrap. Of the later work, the entries that say a
+  rebuild is needed: `std::function` (#177) and text in its call (#180),
+  string views and strings with their own allocator (#183), `std::vector`
+  (#186), a smart pointer's pointee (#216), virtual members with record
+  signatures (#219), shorter calls (#215), the forced unit's new rows (#214,
+  #224, #232, #233, #236), names read through `llvm-cxxfilt` (#225), a
+  typedef of `void` and `std::string` under `-fno-use-ctor-homing` (#229), a
+  record holding a declared-only enum (#230), the two by-value objects of
+  #231, `[types] templates` members under hidden visibility (#235),
+  `[types] records` and `std` entries of `[types] instantiate` (#223),
+  the parameters of a function with a local class or a lambda (#178), and
+  two of #234's three naming fixes. `std::array` (#189) says so indirectly:
+  metadata built before it wraps as before, and its reason says to rebuild.
 - **A local `libJLCS` is built again** (`src/mlir/build.sh` or `Pkg.build`),
-  for the soname and for #163. On Windows that is `Pkg.build("RepliBuild")`,
-  and every package is compiled again on its next build, because the compile
-  fingerprint has the DWARF version in it (#154).
+  for the soname and for #163. On Windows, as of its last runs before the
+  pause, that was `Pkg.build("RepliBuild")`, and every package was compiled
+  again on its next build, because the compile fingerprint has the DWARF
+  version in it (#154).
+- **A C++ library needs LLVM 22 or newer** (#181).
+- **A recipe** with `"Any"` in `[wrap.varargs]` does not wrap until the
+  entry is `"Ptr{Cvoid}"` (#185).
 - **Names and calls to check for in callers:**
+  - everything under "Names and return types that change (#176 to #249)"
+    above;
   - a parameter declared `char*`, not `const char*`, refuses a `String`, a
     `SubString`, a `Symbol` and `codeunits` of a string, and takes a byte
     buffer (#145);
@@ -259,20 +651,499 @@ What a package needs to pick this release up:
 
 Left as it is, and known:
 
-- boostmath's own check of its export table still fails, as at 4.6.0: the
-  forced unit exports constructors of `boost::math::detail::` classes the
-  recipe means to hide. The wrapper works.
-- On Windows: Rust crates are not run, and two dev tests state libstdc++'s
-  member names and layouts, so they are red under libc++
-  (`test_toolchain_byvalue_live.jl`, `test_template_arg_records_live.jl`).
-  On every host a wide string, a `std::string*` and a non-`const`
-  `std::string&` are not converted.
+- boostmath's own check of its export table failed when #140 to #175 were
+  measured, as at 4.6.0: the forced unit exports constructors of
+  `boost::math::detail::` classes the recipe means to hide. The wrapper
+  works. #176 measured boostmath with its shim deleted, and its entry does
+  not say what this check gave.
+- On Windows, at its last runs before the pause: Rust crates were not run,
+  and two dev tests state libstdc++'s member names and layouts, so they
+  were red under libc++ (`test_toolchain_byvalue_live.jl`,
+  `test_template_arg_records_live.jl`).
+- On every host a wide string and a `std::string*` are not converted. A
+  non-`const` `std::string&` takes a module's `std_string` (#222) and no
+  Julia `String`, and in a `std::function`'s call it is still an address
+  (#180).
 - A C++ wrapper still writes the padding fields a C wrapper now leaves out,
   so the two wrappers of one header differ in a struct's field list; every
   call is right either way.
+- From the later entries' own limits: `std::vector<bool>`, a vector of what
+  is not plain data and a pointer to a vector are what they were (#186); a
+  `std::function` whose call takes or returns a class by value other than a
+  `std::string`, or a `long double`, is refused by name (#177, #180); a
+  signal handler a library installs later, inside a call, is not put back
+  (#199); a vendored graph whose libraries read files beside themselves
+  needs the project's build tree, and the run tree is Linux only (#194);
+  types that share their name and their scope, or whose scope is not known,
+  still trap by value, and `DWARFParser` still keys virtual classes by bare
+  name (#195).
 
 The sections below are compiled from the merged pull requests' `## Changelog`
 headings, newest first.
+
+### 2026-12-19: The wrapper-load path is precompiled (#249)
+
+- Shipped: a precompile workload for the Julia half of `JITManager.initialize_global_jit`, on vendored fixture metadata. The first C++ wrapper a session loads is ready in about 1 to 2.5 s on Julia 1.13 (10 s before) and under 1 s on 1.14 (3.4 s before). Precompiling RepliBuild takes 4 to 7 s longer. `PrecompileTools` is a direct dependency.
+- Found: CI's Julia 1.13 dev cells were slow because every test child compiled that path again, and Julia 1.13 takes about three times as long as 1.14 to do it in a fresh process. With optimization lowered both Julias take the same time, and the two write different kinds of cache for the package, so 1.14 appears to reuse work that 1.13 repeats; that part is a reading, not proven.
+- Tests: `test_precompile_workload.jl` (unit) runs the workload, requires real thunk text from it, and carries its own control (an empty set writes next to nothing), since the workload's errors are swallowed at precompile time. The pkg suite and the unit tests that scan the source tree pass locally.
+
+### 2026-12-19: Windows and Linux AArch64 are paused (#248)
+
+- Shipped: `RepliBuild.host_support` and a load-time warning on Windows x86-64 and Linux AArch64; CI's toolchain-free suites run on Linux x86-64 alone; the manual, README and release gate say "paused".
+- Found while writing the warning: it cannot point a Windows user at 4.6.0, whose `libJLCS` did not compile there, so it names dates and no version.
+- Tests: `test_host_support.jl` (unit) asks the verdict about every host through its arguments, checks what loading does with each verdict, and holds three places equal: the verdict, `test.yml`'s host list and the manual's platform table. Negative-checked three ways (a Windows cell put back, the manual's row set to "Supported", the verdict set to `:supported`): each is red. The pkg suite passes locally; the unit and dev suites are CI's.
+
+### 2026-12-15: the toolchain files are in `src/Builder/Toolchain/` (#247)
+
+- `Tools.jl`, `LLVMEnvironment.jl`, `BuildBridge.jl`, `JLCSLibrary.jl` and `EnvironmentDoctor.jl` moved there byte for byte, with the same module names. `src/mlir/build.sh` reads the LLVM floor from the new path.
+
+### 2026-12-14: comments in `src/` name the file the code is in (#246)
+
+- Nine comments and docstrings that named `Compiler.jl` or `Wrapper/Utils.jl` for a function now in a file of `src/Builder/Compiler/` or `src/Wrapper/Utils/` name that file.
+- Three wrap-time error messages (the raw-Cstring refusal, the bound-name refusal, the virtual-base refusal) name the file to look in.
+
+### 2026-12-14: docs and test comments name the files the code is in (#245)
+
+- `docs/src/internals.md` describes `Wrapper` as the one module it is and gives the file of `src/Builder/Compiler/` for each build step.
+- `docs/src/inheritance-abi.md` and `docs/src/mlir.md` name functions that exist, and two dead links to deleted update notes are permalinks.
+- An audit of every reference from the tests into the modules (8,516 of them) found all of them resolving, and no test reading an emptied header.
+
+### 2026-12-14: `ClangJLBridge.jl` and `ThunkBuilder.jl` live where their work is (#244)
+
+- `src/Builder/ClangJLBridge.jl` is `src/Wrapper/ClangJLBridge.jl` and `src/Builder/ThunkBuilder.jl` is `src/IRGen/ThunkBuilder.jl`, byte for byte, with the same module names.
+- A change to `ThunkBuilder.jl` or `LibDW.jl` now selects that file's own tests under `--changed` (`test/suites.jl`, held by the pkg suite).
+
+### 2026-12-14: `Wrapper/Utils.jl` split into files by topic (#242)
+
+The 5,832 lines both generators share are now 16 files under `src/Wrapper/Utils/` (function names, enums, the surface filters, record layout, signatures, the Cstring policy, the layout tables, aliases, the method dedup, traps, blob setters), included by `Utils.jl`. A pure move inside `module Wrapper`, shown by comparing the parsed top-level forms and the source lines before and after, and by re-wrapping four Hub packages to identical wrappers. Tests: the pkg suite's change-map check for the folder.
+
+### 2026-12-13: each file of `module Compiler` is its own test area (#241)
+
+`areas_of_path` maps a file of `src/Builder/Compiler/` to an area named as the file and to `:pipeline` (the fixture jobs), where every file selected all of `dwarf`, `build`, `c` and `cpp` (172 of 182 unit files, 130 of 147 dev jobs). 164 entries of `test/suites.jl` list the files they reach, computed from the sources for the tests that call into the module and by hand for the live tests. The pkg suite recomputes the reach and refuses an entry that leaves a file out. Tests: "A test lists the Compiler files its calls can reach" in `test/runtests.jl`.
+
+### 2026-12-13: the Rust front end's build side in `Builder/Rust/` (#240)
+
+`RustBuild.jl`, `RustABI.jl`, `RustDWARF.jl` and `RustGlue.jl` moved from `src/Builder/` to `src/Builder/Rust/`. Module names are unchanged; git shows four byte-identical renames. Tests: the pkg suite's change-map guards; the Rust unit tests.
+
+### 2026-12-13: graph mode and the CMake config generation in `Builder/MultiLib/` (#239)
+
+`BuildGraph.jl`, `CMakeGraph.jl`, `GraphGenerators.jl`, `GraphBuild.jl`, `GraphRunTree.jl`, `GraphMode.jl` and `SysConfigGen.jl` moved from `src/Builder/` to `src/Builder/MultiLib/`. Module names are unchanged; git shows seven renames, six with their one-line path comment updated. Tests: the pkg suite's change-map guards; the graph unit tests.
+
+### 2026-12-13: `Builder/Compiler.jl` split into files by build step (#238)
+
+`module Compiler` is unchanged; its 17,859-line file is now a header that includes 24 files from `src/Builder/Compiler/` (cache and keys, compile, link, library, symbols, demangling, type maps, the generated units, the DWARF dump and parser, metadata). A pure move, shown by comparing the parsed top-level forms and the source lines before and after. Tests that read the module's source read `TestSupport.compiler_source()`. Tests: the pkg suite's change-map guard; the ten source-reading unit tests.
+
+### 2026-12-13: test selection and the CI split (#237)
+
+`test/run.jl --changed` selected every job whenever `test/suites.jl` changed, which is every change that adds a test; a change that only adds or edits entries of `TESTS` now selects those files. On a pull request CI runs the whole dev suite on one cell (the newest LLVM with the newest Julia) and the toolchain set (`devtests.jl --toolchain`: the fixtures and the files marked `toolchain = true`) on the other three; a push to `main` runs every cell whole. Tests: the pkg suite's two new testsets.
+
+### 2026-12-13: inline members defined in another header than their class (#236)
+
+A class whose inline members are defined in a second header (yaml-cpp's `Node`) had no member functions bound, and its undefined destructor made the build drop the whole ownership unit, so nothing the library returned by value was ever ended. The build now reads from the debug information which header defines a class's members and includes it; where it cannot know, the skip reason says to name the header in `[wrap] shim_headers`. One type that needs a symbol defined nowhere is refused alone. Needs a rebuild. Tests: `test_inline_other_header_live.jl`, `test_dwarf_attribution.jl`, `test_ownership_unit.jl`.
+
+### 2026-12-13: `[types] templates` members under hidden visibility (#235)
+
+A library built with `visibility = "hidden"` got none of the members a `[types] templates` entry instantiates: they were hidden like everything else, and nothing exported them. The build now reads which definitions the explicit instantiations made and exports those. A specialization only the templates unit names also gets its `new` rows and owning type, through `[types] template_headers`. On imath, wrapped functions go from 189 to 952. Needs a rebuild. Tests: `test_template_members_hidden.jl`, `test_template_members_hidden_live.jl`.
+
+### 2026-12-13: three naming fixes (#234)
+
+A short constructor call of a class with a virtual base names its parameters as the declaration does, not after the VTT (POCO's stream constructors). An enumeration that counts past a gap (abseil's `StatusCode`) is an enum type, not an integer mask. A function template returning a SIMD vector type has its own name and class, where 228 of eigen's shared the name `_vector`; that name, which never was any function's, is gone. The first and third need a rebuild. Tests: `test_default_args.jl`, `test_c_generator_policies.jl`, `test_local_entity_names.jl`, `test_vector_return_names_live.jl`.
+
+### 2026-12-13: three build-side fixes (#233)
+
+An override the debug information does not mark `virtual` now counts, so a `final` class that overrides every pure virtual is no longer called abstract and its constructor is callable (concurrencpp's `manual_executor`). A header constructor marked `always_inline`, which leaves no symbol even in the build's own unit, is bound through a function of that unit that makes the whole call (reactphysics3d's 17 math constructors). An `exclude_symbols` pattern naming a member only the build's unit would define no longer stops the wrap as "matched nothing". Needs a rebuild. Tests: `test_override_virtuality_live.jl`, `test_always_inline_ctors_live.jl`, `test_exclude_inline_live.jl`.
+
+### 2026-12-12: inline constructors of a class template specialised on an enumerator (#232)
+
+A template argument the demangler writes as a cast (`Box<(e::Kind)1>`, `(short)-16382`) made both spellers of the build's generated unit refuse the class, so it had no inline constructor and could not be made from Julia: 360 constructors of Boost.Multiprecision. The cast is now written as printed, which names the same specialization. The deleter of a class template's specialization made with `new` was also never matched to its class (a space in the demangled name), so no such class had an owning type. Needs a rebuild. Tests: `test_inline_constructors.jl`, `test_inline_methods.jl`, `test_enum_template_args_live.jl`.
+
+### 2026-12-12: two more by-value objects are copied and ended (#231)
+
+An instance of a library class template listed in `[types] templates`, returned by value, was not held and never ended, because the build had no header to name it under; it is now named under `[types] template_headers`. A class passed by value whose copy constructor the library never emitted was refused although the build had compiled its copy; the wrapper now makes the temporary with the build's function and ends it after the call. Needs a rebuild. Tests: `test_template_instance_ownership_live.jl`, `test_unemitted_copy_live.jl`.
+
+### 2026-12-12: two more records cross by value (#230)
+
+A record with a base or member templated on a `const` type was refused because the SysV classifier cut the `const` out of the template arguments and then found no record of that name (35 functions in Eigen); a qualifier is now cut only outside template arguments. A record holding an enum that is only declared was refused for having no layout (45 functions in Abseil); such a member is now the integer of the declaration's size. The first reaches a package on a re-wrap, the second on a rebuild. Tests: `test_const_tmplarg_records_live.jl`, `test_declared_enum_members_live.jl`, `test_sysv_record_abi.jl`, `test_by_value_crossing.jl`.
+
+### 2026-12-12: a typedef of `void` is `void`, and `std::string` is text under `-fno-use-ctor-homing` (#229)
+
+A return spelled through a typedef, alias or `enable_if` that resolves to `void` was refused as an unknown record (77 functions in Boost.Multiprecision); a typedef with no target is now `void`. Under `-Xclang -fno-use-ctor-homing` the library only declares `std::string`, so no string crossed as text; the build now has its own compiler describe a string the surface names and the library only declares, and says so in one line where it cannot. Needs a rebuild. Tests: `test_dwarf_attribution.jl`, `test_void_typedef_live.jl`, `test_std_strings.jl`.
+
+### 2026-12-12: polymorphic byte blobs are readable, and coroutine frame types are not wrapped (#228)
+
+A byte blob's accessors named the vtable pointer `:_vptr$Base`, which Julia reads as a call of `$`, so any member of a polymorphic blob raised `UndefVarError` (concurrencpp, llama.cpp); one function now names a blob's members for every emitter, and generated text with a stray `$` is refused at write time. A C++20 coroutine's compiler-made frame type and its member copies were emitted and exported as structs (108 on concurrencpp); they are left out, in the build and for older metadata at wrap. Tests: `test_blob_member_names.jl`, `test_vptr_blob_live.jl`, `test_coroutine_frames.jl`, `test_coroutine_frames_live.jl`.
+
+### 2026-12-12: the `long double` refusal says why, and a failed thunk stage is always reported (#227)
+
+A C++ function crossing `long double` by value was refused with a message about a missing record layout and advice that could not help; it now names the type and the position and says what a caller can do. When `wrap` generated a wrapper twice and the ahead-of-time thunk stage failed in the first generation, nothing was printed and a JIT wrapper was written; the failure is now reported once with its reason, in the output and in the wrapper's header. Reaches a package on a re-wrap. Tests: `test_unheld_float_traps.jl`, `test_thunk_manifest.jl`.
+
+### 2026-12-12: a reference to a base class takes an object of a derived class (#226)
+
+A `const Base&` parameter was typed `Ref{Base}` and refused a derived pointer, `Ref`, held object or `Managed` object, where a `Base*` parameter and a method's object took them. Such a position now takes any object, checked at the call, and a base that is not at offset 0 is reached by its static offset; a virtual base names the upcast helper. The `<Derived>_as_<Base>` helpers take every object a caller holds, a held by-value return included. Reaches a package on a re-wrap. Tests: `test_derived_refs.jl`, `test_derived_refs_live.jl`.
+
+### 2026-12-12: templates constrained by `enable_if` get their names (#225)
+
+Clang mangles a template parameter of dependent type with `Tn`, which `nm -C` and the in-process demangler do not read, so such functions were named by their raw symbol (Imath's `Vec3<T>::length`, 51 fmt internals in spdlog) and the forced unit skipped the members nothing had instantiated. A name the in-process demangler refuses now goes to `llvm-cxxfilt` in one batch, respelled to the same form, and a name that is still the symbol is the whole symbol. Needs a rebuild. Tests: `test_demangle_fallback.jl`, `test_tn_names_live.jl`.
+
+### 2026-12-12: inline members whose symbols carry an ABI tag are defined (#224)
+
+On libstdc++ every inline member returning a `std::string` has `[abi:cxx11]` in its name, and the forced unit skipped all of them as unnameable (POCO 73, reactphysics3d 10, yaml-cpp 9, simdjson 3). The member is now spelled without the tag, which the compiler adds back, and the readers of the unit's IR allow for a tag in a row's function name. Needs a rebuild. Tests: `test_abi_tagged_inline_methods.jl`, `test_abi_tagged_inline_methods_live.jl`.
+
+### 2026-12-12: `[types] records` no longer warns about defined classes, and a `std` function named in `[types] instantiate` is wrapped (#223)
+
+A `records` entry written as an alias or as a differently spelled template-id was reported as having no definition; the build now asks the compiler which type each entry names. A `[types] instantiate` entry in namespace `std` (`std::make_shared<T, A...>`, `std::numeric_limits<T>::max`) was compiled, linked and then dropped by the standard-library screen with no message; a symbol the recipe names now passes that screen, and an entry that ends up uncalled is named in the build or wrap output. Needs a rebuild. Tests: `test_visible_records.jl`, `test_visible_records_live.jl`, `test_instantiate.jl`, `test_instantiate_live.jl`.
+
+### 2026-12-12: a Julia string is refused where the function keeps it, and `std_string` makes one that lasts (#222)
+
+A Julia `String` at a `const std::string&` is a temporary the wrapper ends at return, so a function that keeps a view of it was left with freed memory. Where C++ deletes the overload taking a temporary (`f(const std::string&&) = delete`), a Julia string is now an `ArgumentError`. Each module gets `std_string(text)`, a `std::string` that lives until Julia releases it: passed as the object at `const std::string&` and `std::string&`, copied at a by-value position. Reaches a package on a re-wrap. Tests: `test_string_keep.jl`, `test_string_keep_live.jl`.
+
+### 2026-12-12: members of different classes under one Julia name take their own class's object (#221)
+
+`[wrap.rename]` giving members of different classes one name left a single method `f(this::Any)`, which ran one class's member on every class's objects. Each such receiver is now typed as its class's object (derived classes included), so the members are methods told apart by the object. Where the types cannot tell two apart, none is bound and one method says so. Wrappers without such a collision are unchanged. Reaches a package on a re-wrap. Tests: `test_member_receivers.jl`, `test_member_receivers_live.jl`.
+
+### 2026-12-12: the `const` twin is no longer bound in three more shapes (#220)
+
+A `const` member was still bound in place of its non-`const` twin for a pair of member function templates (yaml-cpp's `operator[]<Key>`: `m[1] = 5` raised), for a class parameter by value beside by `const&` (nlohmann/json: a missing key aborted), and for a pair returning two different records (toml++'s `begin()` returned the `const` iterator). The twin is now paired by the member as the demangler spells it, and the `const` one stays only where it hands Julia more than the twin does: a native value beside a record or an address, or a record beside an address. Reaches a package on a re-wrap. Tests: `test_const_twin_shapes.jl`, `test_const_twins.jl`, `test_const_twins_live.jl`.
+
+### 2026-12-12: a virtual member that takes or returns a class by value is called through the vtable (#219)
+
+Such a member was called by symbol, so through a base pointer the base's function ran on a derived object (`virtual std::string name() const`). The build's forced unit now compiles, for each such public member, a function that makes the call on the object, which C++ dispatches; the wrapper binds the member's name to it. A pure virtual of that shape is a call instead of a refusal. Where no function can be made the static call stays and is named in the wrap report and the docstring. Needs a rebuild. Tests: `test_virtual_record_dispatch.jl`, `test_virtual_record_dispatch_live.jl`, `test_pure_virtual_live.jl`.
+
+### 2026-12-12: an overload set no longer runs the wrong C++ function (#218)
+
+An untyped object handle was dispatched to a static member of the same name whose `std::string` position also took `Ptr{Cvoid}` (POCO's `match`); that position now drops the untyped pointer where a member of the same name and arity takes its object there. Two overloads that both relaxed to `::Any` and read the argument as different types kept one (tinygltf's `Value(const Array&)` beside `Value(const Object&)`); neither is bound now, and one method raises an error naming both, until `[wrap.rename]` names one. Reaches a package on a re-wrap. Tests: `test_overload_dispatch.jl`, `test_overload_dispatch_live.jl`.
+
+### 2026-12-12: C++ names that differ only in underscores get a Julia name each (#217)
+
+`flush()` and `flush_()` shared one Julia name, and with equal signatures the wrapper kept the helper (spdlog, 11 pairs). Names are now planned over the whole function list: the function whose spelling is the shared name keeps it and every other keeps its own underscores (`spdlog_logger_flush_`). A renamed function still answers to the name it shared wherever nothing else has that signature (zlib's three-argument `inflateInit`). Where two different C++ names still give one name and one signature, the function whose own spelling the name is keeps it, and a tie is left out and reported; sort order no longer decides. Reaches a package on a re-wrap. Tests: `test_underscore_names.jl`, `test_underscore_names_live.jl`.
+
+### 2026-12-12: a held smart pointer passes as the object it points at (#216)
+
+A held `std::shared_ptr<T>` or `std::unique_ptr<T>` was accepted where C++ takes a `T`, and the call read the smart pointer's bytes as the object. A held object at a pointer position of a laid-out type it is not is now an `ArgumentError`. Where the build's compiler says what a type points at, the smart pointer passes as that object (as `this`, at `T*` or `T&`, at a base at offset 0), and `RepliBuild.pointee(x)` gives its typed address. The second part needs a rebuild. Tests: `test_cxx_objects.jl`, `test_ownership_unit.jl`, `test_smart_pointee_live.jl`.
+
+### 2026-12-12: a shorter call is offered only where it is the member's own (#215)
+
+A default-argument entry point, or a `new` row that leaves arguments out, was kept whenever it compiled, also where the member has no defaults and another overload took the call by an implicit conversion (Imath's `half(FromBitsTag, unsigned short)` as `half(float)`, tinygltf's `Value(const unsigned char*, size_t)` as `Value(bool)`). A row is now kept only when the probe unit's IR shows it calling its own member; a member row is read through a qualified twin that exists in the probe compile only. Needs a rebuild. Tests: `test_default_arg_overloads.jl`, `test_default_arg_overloads_live.jl`.
+
+### 2026-12-12: a plain overload beside a function template of its name is named (#214)
+
+A member or free function with a function template of the same name beside it is now defined by the forced unit and accepted by `[types] instantiate`. Both units took the function's address through a helper that deduces a return type from the overload set, which C++ cannot do when the set holds a template. A row that fails so is rewritten to take the return type from a call with arguments of exactly the parameter types. Units with no such row are unchanged. Needs a rebuild. Tests: `test_instantiate.jl`, `test_inline_methods.jl`, `test_overload_template_live.jl`.
+
+### 2026-12-12: a reference to a pointer is passed as the address of a pointer (#213)
+
+A parameter such as `X*&` or `X* const&` was typed as a reference to the object, so the correct argument was refused and an object given there was read as a pointer. With a pointee nested in a class the wrapper also named an undefined type and did not load (ReactPhysics3D). The position is now `Ref{Ptr{X}}` and takes a `Ref` of a pointer. The load failure and the typing are fixed on a re-wrap; the metadata's own spelling on a rebuild. Tests: `test_pointer_references.jl`, devtests `test_pointer_references_live.jl`.
+
+### 2026-12-12: a function that returns a `std::vector` iterator by value no longer stops the wrap (#212)
+
+The `*` inside the iterator's template arguments was read as a pointer return, the call was left typed `Any`, and the whole module was refused. The return is now the wrapper's own struct, which can be passed back to the library. Reaches a package on a re-wrap. Tests: `test_iterator_returns.jl`, devtests `test_iterator_returns_live.jl`.
+
+### 2026-12-12: graph mode builds projects whose libraries are not named `lib<target>.so`, and ones with a library that has nothing to call (#211)
+
+A CMake target with `OUTPUT_NAME` or a versioned file stopped the build at the run tree; the library is now placed at the target's own artifact, at the end of the project's link chain where one exists. A library whose sources compile to no function stopped the build as a "format mismatch"; in a graph it is now built and loaded for its dependents and gets no wrapper. Tests: `test_graph_run_tree.jl`, `test_graph_mode.jl`, devtests `test_graph_names_live.jl`.
+
+### 2026-12-12: a class template listed in `[types] templates` no longer breaks its library's thunks (#210)
+
+A library's own class template listed there got a container method table, and its destructor was then written into the thunk module twice, which made every thunked call of the library fail with "JIT not initialized". Only containers get a method table now, a member already in the module is not written again, and a module that defines a symbol twice is refused by name before it is parsed. Tests: `test_template_dtor_thunks.jl`, devtests `test_template_dtor_thunks_live.jl`.
+
+### 2026-12-12: a base class that shares its short name with the class is not taken for the class (#209)
+
+A class such as `nlohmann::detail::exception`, derived from `std::exception`, made the C++ wrap refuse the whole wrapper for a method defined twice. The build now records where each base is declared, and the generator takes a struct for a base only when it is another type declared in that scope. A base it cannot name gets no pointer conversion and none of its members, and the wrap says so. Tests: `test_base_same_name.jl`, devtests `test_base_same_name_live.jl`.
+
+### 2026-12-11: `[types] instantiate` takes a function whose type names `std::string` (#208)
+
+Under libstdc++ every such entry was refused as "a virtual member function", because the build read the entry's symbol through a pattern that did not allow for the ABI tag in the name of the constant holding it. The entries are emitted, exported and wrapped like any other. Tests: `test_instantiate.jl`, devtests `test_instantiate_live.jl`.
+
+### 2026-12-11: a record aligned to 16 bytes is never handed to the library misplaced (#207)
+
+A C or C++ record aligned to exactly 16 bytes whose Julia struct is aligned less is declared to `RepliBuild.AlignedRecords` at 16. That covers a SIMD type such as Jolt's `Vec3` or box2d3's `b2Vec2W`, an `alignas(16)` record, and a record holding a `long double`. An address of one that is not a multiple of 16 is an `ArgumentError` before the library runs. Before, a field of a caller's own struct could sit 8 bytes off and crash the library's aligned stores. `Ref(x)` and arrays were already placed at 16 and are unchanged. Tests: `test_over_aligned_records.jl`, devtests `test_over_aligned_records_live.jl`.
+
+### 2026-12-11: the dev suite starts for every source file (#206)
+
+`tier2-linux.yml` named the folders of `src/` one by one, so the runtime modules, moved into `src/Runtime/` by #204, started no dev suite on a pull request. The trigger is `src/**` now, and the pkg suite matches every source file, every listed test file and `Project.toml` against both workflows' `pull_request` filters (`runtests.jl`, "Every source file starts the suites on a pull request").
+
+### 2026-12-11: CI no longer runs on AArch64 (#205)
+
+The pkg, unit and dev suites ran on GitHub's `ubuntu-24.04-arm` runner; those three cells are removed. The AAPCS64 struct rules are still checked on x86-64 against the compiler's AArch64 output; nothing is built or called on an AArch64 machine. The support page says so.
+
+### 2026-12-11: the runtime modules have a folder (#204)
+
+`OpenEnums`, `StdStrings`, `CxxObjects`, `CxxFunctions`, `CxxArrays` and `RustRuntime`, the modules a generated wrapper calls at run time, moved from the top of `src/` to `src/Runtime/`. Nothing a wrapper or a user names changes. The test runner's change map has a rule for the folder, and the pkg suite checks that every file the map names exists.
+
+### 2026-12-10: a record aligned above 16 bytes is never handed to the library misplaced (#203)
+
+A C or C++ record whose alignment is above 16 bytes (xxHash's `XXH3_state_t`: 64) is declared to the new `RepliBuild.AlignedRecords` by its wrapper. `Ref(x)`, `Ref{T}()` and `Ref{T}(x)` are now storage at the record's alignment. An address of one that is not aligned is an `ArgumentError` before the library runs, wherever it comes from: a field of a caller's own struct, an array element, a `Base.RefValue`, a hand-computed pointer, or a call through a thunk. Found by the audit of the Hub's xxhash, where a struct holding the state crashed in the library's aligned stores. Tests: `test_over_aligned_records.jl`, devtests `test_over_aligned_records_live.jl`.
+
+### 2026-12-10: C++ objects made from Julia with `new` (#202)
+
+`ManagedX(args...)` makes a C++ object with `new`, through the class's own `operator new`, and owns it. A class the compiler calls plain data stays a Julia value. Every `Managed` type ends its object once, at `RepliBuild.release!` or by the collector. The build's `delete` for such a class never adopts a pointer a library function returns. Tests: `test_heap_objects.jl`, `test_graph_units_live.jl`, `test_tier2_pointer_args.jl`.
+
+### 2026-12-10: Graph mode: `[graph] project_targets`, made by the project's own build (#201)
+
+A library may read files at run time that its project's build makes with a target no generator step needs. CERN ROOT's `move_artifacts` copies `etc/plugins/` (the plugin manager's handler files), `gdb-backtrace.sh` and `pdg_table.txt` into the build tree. Graph mode asks the project's build only for what generator steps need (#190, #193), so those files were never made. Without them a ROOT user loses the plugin handlers (minimizers a fit asks for by name, remote `TFile::Open` of `http://` or `root://` URLs, the streamer-info factory in a process that has not loaded RIO), ROOT's crash backtrace and the particle table.
+
+`[graph] project_targets` names such targets. `build` checks each against the configured graph, prints `project targets: <names>, made by the project's own build system`, and runs `ninja <targets>` in the project's build tree (`GraphGenerators.make_project_targets`, as the generator needs are made). The files land where the project's build puts them, which is where the run tree (#194) takes the build tree's files from. `discover` keeps the key: the whole `[graph]` section is in `PRESERVED_TOML_KEYS` already. It is in `docs/src/config.md` and the graph guide.
+
+Measured on ROOT v6-40-04 (graph mode, six libraries, with the other graph PRs merged locally). With the `etc/plugins` an earlier hand run had made removed, `TPluginManager::FindHandler("ROOT::Math::Minimizer", "Minuit2")` through the wrappers returned null. With `project_targets = ["move_artifacts"]`, `build` (83 s, everything else cached) had ROOT's build copy the 48 plugin directories back, and the same call returned a handler whose class is `ROOT::Minuit2::Minuit2Minimizer`.
+
+Tests:
+- `test_graph_project_targets.jl` (unit): the key read, written back by `save_config`, absent by default, refused as a non-list; the positional `GraphConfig` without it; names resolved by name or id; unknown names refused, all named.
+- `test_graph_project_targets_live.jl` (dev, on a new fixture `test/project_targets_test`: a library and a target nobody depends on that copies a data file into the build tree): without the key the file is not made; with it, `build` says so, the file is there and the library builds, wraps and answers; an unknown name is refused before anything is compiled. With the call in GraphMode removed, four checks fail.
+- `test_config_surface.jl`, `test_graph_mode.jl` and `test/runtests.jl` pass. Not run: the dev suite.
+
+`GraphMode.jl` is touched in one place (the call after `check_targets`); it rebases trivially over graph-units' #196.
+
+### 2026-12-10: the forced unit skips a row that needs a symbol defined nowhere, before the relink, binds a static member's short call, and leaves a hidden member unbound (#200)
+
+One row whose definition reached a symbol nothing defines used to cost a library its whole forced unit (ROOT's MathCore: `IntRndm()` calling `IntRndm_impl()`); the row is now skipped with the symbol named, decided from the unit's IR against what the library loads with, and every other row stays. A static member called with its default arguments left out (`TFile::Open(path)`) is a call of its own. A member the library defines out of line and keeps hidden is not bound: counted as provided, llama.cpp's 445 hidden members shadowed ten C API functions. Every C++ library with default-argument rows builds different bytes once (the unit's preamble). Tests: `test_forced_unit_reach.jl`, `test_default_args.jl`, `test_graph_units_live.jl`, `test_default_args_live.jl`.
+
+### 2026-12-10: Julia's signal handlers are kept across a library's open (#199)
+
+A library may install its own signal handlers when it is opened. CERN ROOT's `libCore` does in its static initializers: it takes SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV, SIGUSR2 and SIGSYS from Julia (and SIGCHLD, SIGALRM, SIGURG and SIGWINCH, which Julia does not handle). Julia's collector stops threads through SIGSEGV at a safepoint, so the first collection with more than one thread, or the one at exit, ended the process in ROOT's handler ("*** Break *** segmentation violation"). A ROOT user had to set `Root.ErrorHandlers: 0` in a `.rootrc` ROOT reads before the module loaded.
+
+JITManager now saves Julia's handlers in its `__init__` (`_rb_save_julia_signals!`). `initialize_global_jit` opens the library first (`_rb_open_keeping_signals`), before the JIT setup, so the loader runs its initializers there. It then gives any of those signals whose handler was replaced Julia's back, and warns once per library, naming the signals. It also catches a library opened earlier by something else, since it compares against what Julia had and not against the moment before the open. Linux only; elsewhere it does nothing.
+
+Measured on ROOT v6-40-04 (six libraries, graph mode, all the graph PRs merged locally, the wrappers as they were): `test_deep.jl` with no `.rootrc` and no `ROOTENV_USER_PATH`, on four threads, passes every step (a TH1D written to a TFile and read back), collects hard and exits 0. The one warning reads "libCore.so replaced Julia's handler for SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV, SIGUSR2, SIGSYS when it was opened; Julia's are back."
+
+Not covered: a handler a library installs later, inside a call. ROOT's interpreter (LLVM) installs a one-shot crash handler the first time it writes a temporary file, which happens when it has to build a C++ module on the fly. With the modules the project's build makes, it doesn't.
+
+Tests:
+- `test_signal_guard.jl` (unit, in a child): the saved set; a replaced SIGUSR2 put back; a signal Julia never set (SIGALRM) left alone; one warning.
+- `test_signal_guard_live.jl` (dev, needs clang), on a fixture library whose initializer takes SIGSEGV, SIGBUS and SIGUSR2. Opened with a plain `dlopen`, a four-thread collection ends the process in its handler. Opened through `initialize_global_jit`, the handler is Julia's again, the library's function answers, and the child exits 0. With the guard's check removed from the open, that child dies.
+- `test/runtests.jl` passes. Not run: the dev suite.
+
+### 2026-12-10: Graph types: a member whose type one library only declares is an unknown size, not a second layout (#198)
+
+Wrapping CERN ROOT's Hist after MathCore in graph mode stopped with: "`Fitter` has one scope (ROOT::Fit) and two layouts". It is one type. `ROOT::Fit::Fitter` holds a `ROOT::Fit::FitConfig fConfig` at offset 0x18. Under constructor homing a class's definition is in the debug information of the library that constructs it (MathCore), and a library that only holds one (Hist) has a declaration, so the member reads as size 0 there. MathCore's type manifest has the real size, 168 bytes. Hist's metadata has 58 placed members of size 0 like it.
+
+Where two libraries' layout signatures differ, `_layouts_agree` now compares the two definitions: the same kind, record size, alignment and bases, the same placed members at the same offsets (a bitfield at the same bits), and each member's size equal where both libraries know it. A placed member that is no bitfield and has size 0 is an unknown size, skipped for size and nothing else. The owner's definition comes from its metadata, and only when it is the one its manifest's signature was made from.
+
+Measured on ROOT v6-40-04's real metadata (Hist checked against the type manifests of Core, Thread, RIO, MathCore and Matrix, the check Hist's wrap makes): `main` refuses with the Fitter error; this branch resolves, 167 types imported, `Fitter` among them.
+
+Tests: `test_cross_library_types.jl` gets a testset: a size-0 member on the importer's side and on the owner's side are imported; the counter-cases stay two layouts (same offsets with a known size that differs, on either side; an offset that differs; a record size that differs; a member more; a bitfield of size 0, whose bits decide). With the comparison neutered the testset fails at its first import. `test_cross_library_types.jl` (155) and `test/runtests.jl` pass. Not run: the dev suite.
+
+### 2026-12-10: A variadic member of a class template no longer refuses its whole wrapper (#197)
+
+Found wrapping CERN ROOT's Matrix library in graph mode (session `root-runtime`): `TVectorT<double>::TVectorT(Int_t lwb, Int_t upb, Double_t iv1, ...)`. GeneratorCpp's variadic interception passed the fixed parameters to the `@ccall` emitter as the metadata spells them, and the metadata spells a class template's receiver `Ptr{TVectorT<double>}`. That is a `@ccall` type position, so the text did not parse and `_assert_wrapper_parses` refused the whole wrapper (Matrix: every function, and Hist after it in the graph).
+
+A fixed parameter whose spelling has `<`, `>` or `::` now goes through the plain path's own `_ccall_param_type` and `_resolve_forward_ptr`: the struct the module emits (`Ptr{TVectorT_double}`), or the empty struct it declares for a class it does not lay out (`Ptr{Bag_int}`). Every other spelling is left as it was, so no other variadic wrapper's text moves. Graph mode has no `[wrap.varargs]`, so such a function gets its base wrapper (the fixed arguments only), as before.
+
+Tests: `test_cpp_varargs_byvalue.jl` gets two rows, a variadic member of `Box<double>` (laid out) and of `Bag<int>` (not), and checks the module parses and each `@ccall` names the emitted struct. Without the fix the module does not parse and three checks fail. Not run: the dev suite. Measured on ROOT: the Matrix wrapper is written (numbers in the run-tree PR's ROOT account).
+
+### 2026-12-10: a graph library gets the generated units a single library gets (#196)
+
+Inline constructors and member functions its headers define, calls with default arguments left out, objects returned by value held and ended, the standard library's strings, views, vectors, fixed arrays and functions, and thread-local accessors, for every C++ library of a `[graph]` project (`Compiler.run_generated_units!`, `GraphBuild.unit_group`). A library leaves to the libraries it links what they define, and asks about a class it only declares with their description of it. Tests: `test_graph_units.jl`, `test_graph_units_live.jl`.
+
+### 2026-12-10: Types that share a bare name get their scoped names (#195)
+
+**What shipped**
+- `Compiler._scope_shared_names!` (parser, before any name is read): every record and enum whose bare name has two or more shapes over two or more known scopes is renamed `<scope>::<name>`, declarations included, keeping `bare_name`. The shape (`_die_shape`) is what one Julia type standing for them would state: size, alignment, call convention, each member's name, place and type, each base; an enum's integer type and enumerators. It runs to a fixed point, so a record holding a split type is split too. One at global scope keeps the bare name. Toolchain types are left out (`_dropped_by_provenance`, now shared with the provenance gate).
+- `_legacy_picks` / `_mark_shared_names!`: the entry the old rule kept gets `legacy_name`; definitions the old rule saw as one Julia type are resolved so that the old `Row` is the one holding the old `Cell`.
+- `GeneratorCpp`: `_shared_name_aliases` / `_shared_enumerator_aliases` bind and export the old names; a field or `Ref`/`Ptr` position spelled by a scoped name takes the emitted type (`_library_field_type`, `_record_name_as_emitted`) where it was bytes.
+- `Generator.jl`: a header enum (Clang.jl names `alpha::Mode` `Mode`) whose bare name the DWARF has as a split enum is dropped, as when the DWARF kept the bare name; emitted, it was a third enum.
+- `TypeImports.jl`: a bare key with one known scope matches an earlier library's split entry of that scope and bare name, and the other way round (`_scope_alternates`, `_is_scoped_twin`, `_effective_scopes`); the importer binds both names; `type_imports.json` records `owner_key`.
+- Unnamed enums inside a class: `_collect_class_anon_enum!` (parser, onto the class's entry as `anon_enum_constants`), `_class_anon_enum_constants` (GeneratorCpp, after the header's constants): `<Class>_<name>` always, `<name>` only where it has one value across classes (negative check: the first build's rule bound `kLimit` to the first class).
+- The conflict trap's note says what is left: "share their name and their scope, or their scope is not known".
+- No bound name is taken away: `_render_enum_chunks` takes `fresh` (`_split_new_enum_names`, from `legacy_name`, which is now set even where the bare name stays an entry of its own), so an enum the split newly emits gives way to the enum that had the name. `_legacy_enumerator_aliases` keeps the old prefixed names of a kept enum's moved members. In the import section, `_type_imports_chunk`'s `reserved` and the `split_here` mark make a split import give way.
+
+**What was found**
+- The experiment's shape (size, member names and offsets) left two types that differ only in a member's type as one entry, and a record holding a split type then crossed by value with the kept member's type and no trap, where the old rule trapped it. Comparing member types and running to a fixed point fixes both.
+- In C++, two units' global types of one name are merged into ONE DWARF type at the link (LLVM merges C++ types by mangled name), so the DWARF is wrong for one of them and nothing can tell. A C++ same-scope conflict comes only from anonymous namespaces and local classes; the fixture uses anonymous namespaces.
+- `DWARFParser` (the llvm-dwarfdump reader for virtual classes) still keys classes by bare name, so two virtual classes of one name are one type info. A virtual call is still right (each method's own slot; vptr at 0 under Itanium): the live fixture's `virtual_calls` probe reaches an override through it. Not changed.
+
+**Tests**
+- `test/test_scoped_names.jl` (unit, new): synthetic DWARF for every case above, the old-name picks, the alias functions, unnamed enums in a class.
+- `test/test_scoped_names_live.jl` (dev, new fixture `test/scoped_names_test`): built, wrapped and called from compiled functions in a child: by-value returns, references, methods, both enums, int/float `Cell`s, constants, virtual calls, the old names.
+- `test/test_conflict_trap_fixture.jl` rewritten: the cross-scope functions are called and checked by value; anonymous-namespace types and C's case still trap and say why.
+- `test_cross_library_types.jl` and `test_cross_library_types_live.jl` (xa has `Dir::Ctx` and `Pad::Ctx`, xb uses `Dir::Ctx` alone): one Julia type, the by-value call right.
+- `test_anon_enum_constants.jl`, `test_conflicted_names.jl`, `test_determinism_fixture.jl` updated.
+- ROOT's enum shapes in the fixture and the unit tests, with negative checks: `sn::EObjBits` beside the newly emitted `Pad::EStatusBits` (with nothing fresh, `kCanDelete` and `kNone` are `UndefVarError`); `Tone` and `Pad::Mode` sharing `kShared` (`Mode_kShared`, as `main`'s wrapper binds it); RIO's `kSTLstring` import shape in `test_cross_library_types.jl`.
+
+**Run here** (Linux x86-64, Julia 1.13.4), after the rebase onto main 0824c8bf (#196, #198):
+- unit: `test_scoped_names.jl` (63), `test_cross_library_types.jl` (180), `test_conflicted_names.jl` (131), `test_anon_enum_constants.jl`, `runtests.jl`;
+- dev: `test_scoped_names_live.jl` (59), `test_cross_library_types_live.jl` (88), `test_conflict_trap_fixture.jl` (79), `test_graph_units_live.jl` (49);
+- `unit.jl --changed`: 14,485 checks before the last three fixes.
+- **Not run:** the whole dev suite, Julia 1.14, AArch64 and Windows (CI), any Hub rebuild, a ROOT build or wrap.
+
+### 2026-12-10: Graph run tree: a graph library is loaded from where the project's own build puts it (#194)
+
+A library may find files by its own location at run time (`dladdr`, `realpath`, a path from its directory). CERN ROOT finds its whole tree that way from where `libCore.so` is: `lib/*.pcm`, `../etc`, `../include`, and `libCling`, which it opens by name. A graph library sits at `<output>/<target>/lib/`, where none of that is, so ROOT could not start from Julia: "libCling … does not exist", then "cannot load symbol …/bin/julia: undefined symbol: CreateInterpreter", and the process ended.
+
+`GraphRunTree.lay_out_graph` lays out `<output>/run/` as the project's build tree: every entry a symlink into it, the directories on the way to a wrapped library real, and each library a **hard link** of RepliBuild's file at the place the project's build gives its artifact (the File API's artifact path, so nothing assumes `lib/`). A hard link is the same file, so the loader keeps one copy whatever path opens it; a copy would be a second library with its own globals, and a symlink resolves back to `<target>/lib`. A relative link beside a library (`libfoo.so.1 -> libfoo.so.1.2.3`) is kept relative so it names the placed library. `preload_text` is the graph module's first submodule: its `__init__` checks that each run path is still the library's file (a library linked again after the tree was laid out is refused with "build again") and opens it, so the process knows each library by its run-tree name before a wrapper opens it.
+
+Linux only. Elsewhere `lay_out_graph` places nothing and says nothing: Windows needs privileges for a symlink, its loader tells DLLs apart by name, and a graph library there is preloaded another way.
+
+Measured on ROOT v6-40-04 (Linux x86-64) with a run tree laid out by hand and `Root.ErrorHandlers: 0`: `ROOT_GetROOT()` returns, `TObject_ClassName` of a `TNamed` is "TNamed", `TFile_Open` writes and closes a file, collections on four threads survive, the process exits 0, and `dl_iterate_phdr` shows one copy of each library.
+
+**Measured on ROOT v6-40-04 with this branch** (plus #193 and #197, and a local, unpushed patch to the cross-library layout check in `TypeImports.jl`, whose real fix is another session's: a member whose type a library only declares reads as size 0 there): `build` of Core, Thread, RIO, MathCore, Matrix and Hist lays out `julia/run/`, six run paths that are the libraries' own files; `wrap` writes the graph module with the preload. With `Root.ErrorHandlers: 0` read through `ROOTENV_USER_PATH`, a Julia session on four threads loads all six (67 s), starts ROOT, makes a `TH1D`, fills it, reads `GetMean` (2.625), writes it to a `TFile`, reads it back as a `TH1D` with the same mean and entries, collects hard and exits 0. ROOT's own build reads that file (key `h`, `TH1D`, 14 streamer infos).
+
+**When it is laid out, and where it can fail.** The run tree is laid out again at the end of every `build`, after the last link: a library linked again, or a file the project's build rewrites, is a new file (a new inode), and the old hard link would keep the old one. The graph module refuses to load when a run path is not its library's file, saying to build again. Each library's hard link is made inside the output folder (`<output>/run` beside `<output>/<target>/lib`), and a refused hard link there is an error naming both paths, never a copy. The files beside a library come from the project's build tree, which may be on another filesystem: there they fall back to symlinks, and ROOT then prints the "ROOT PCM … file does not exist" lines below and does without that data, as before this PR.
+
+A ROOT run found one more rule, the commit before the hook: files beside a placed library are hard links of the build tree's, not symlinks. ROOT keys a C++ module's embedded dictionary data (`lib<X>_rdict.pcm`) by the module file's real directory and then looks beside the loaded library; with symlinks, "ROOT PCM … file does not exist" for MathCore, Matrix and Hist, and that data unused. With hard links, no such line.
+
+**Alternative not taken: an install view.** Lay out `<output>/install/` from the File API's install rules instead. It would vendor as a self-contained copy, but the File API carries no `install(DIRECTORY … PATTERN)` filters (ROOT's `install(DIRECTORY lib/)` would copy cling's static archives), no RPATH fix-up and no script installers, it is not what the project runs its own tests from, and it was not measured.
+
+Tests: `test_graph_run_tree.jl` (unit: placement by artifact path, one inode per library, links into the build tree, versioned links, refusals, `relink!` after a copy, the preload and its stale-tree refusal). `test_graph_run_tree_live.jl` on a new fixture, `test/runtree_test`: `greet` reads `<its dir>/../share/greet/greeting.txt` when it loads and opens `<its dir>/libplug.so` by path. Through the graph module as `wrap` writes it today, `greet` finds neither; opened through the run tree first, it reads the project's greeting, and its `dlopen` reaches the one copy of `plug` the wrapper calls (a shared counter, one loaded copy each). `test/runtests.jl` passes.
+
+**The last commit is the GraphMode hooks**, at four points of `GraphMode.jl` (the coordinating session lifted graph-units' ownership for exactly these lines): `build_graph_project` lays the tree out once every library is linked for good and records each library's place (`run` in `graph.toml`); `wrap_graph_project` lays it out again and hands the pairs to `graph_module_text(…; preload)`, which puts the preload submodule first; `vendored_paths` vendors `run/`. The registry's `_store_graph_build` then makes each run-tree library its library's file again (`relink!`): a copy is a second file. The links into the project's build tree stay links, so a vendored graph whose libraries read files beside themselves needs the project's build tree. That commit is to be rebased over graph-units' PR (relinks in graph mode), which should merge first; everything before it stands without it.
+
+The live test runs the user's flow on the fixture: build, wrap, the module `wrap` writes; an edit to `greet.c` and a second build that links greet again (each run path is still its library's file; with the build-time layout neutered, that check and the preload's own refusal both fail); `register`, and `use` from the vendored copy (one file per library there too). `test_graph_mode.jl` (150) and `test_graph_mode_live.jl` (50 + 53) pass with the hooks.
+
+### 2026-12-10: Graph generators: an object file the project's build makes on the way to a tool is no refusal (#193)
+
+Adding MathCore, Matrix and Hist to the ROOT graph project stopped before anything ran, with `GeneratorNeedsCompile` for three object files of `clangCppInterOp`. Hist's dependency closure reaches `rootcling` (its dictionary's tool) and, through it, `Cling` (libCling). libCling takes 31 object files as sources through `$<TARGET_OBJECTS:…>` (the File API's "Object Libraries" group). 28 come from OBJECT libraries, which `requested_sources` already leaves out; 3 come from `clangCppInterOp`, a STATIC library, so they were requested, and since a compile writes them, the plan refused the build.
+
+The project's own build compiles those objects when it makes the tool the steps need. So a requested file in the closure of what the steps need (the same walk that decides which steps are the project's own) is that build's, and it exists once that build has run. Any other requested compile or link output is still refused, as #190 has it.
+
+Measured on ROOT v6-40-04 (Linux x86-64): `build` with targets Core, Thread, RIO, MathCore, Matrix, Hist runs the generators (ROOT's own build makes rootcling, libCling and the libraries the dictionaries declare), links MathCore, Matrix and Hist, and extracts their metadata, in 184 s.
+
+**Not covered.** A WRAPPED library that itself takes `$<TARGET_OBJECTS:s>` of a STATIC library `s`, and sits in a tool's closure, now reaches GraphBuild instead of the refusal, with `s`'s object files listed among its generated sources. From reading `GraphBuild._reach` (not measured): the File API lists `s` among the library's `dependencies` (it does for ROOT's libCling and `clangCppInterOp`), so `s` is a static target reached through dependencies and its IR is folded into the library, which is what CMake's link does with those objects; `_compile_reads` skips the object files themselves. The one difference: when a shared library the wrapped one links has folded `s` already, `_reach` leaves `s` out of the second (it is "behind" that library), where CMake would link the objects into both.
+
+Tests: `test_graph_generators.jl` gets ROOT's shape (a tool linking a shared library that takes a static library's objects; the object is not refused, the tool is the one need) and the counter-case (an object nothing the steps need is built from: still refused). Neutering the new filter fails the first. `test/runtests.jl` passes. Not run: the dev suite.
+
+### 2026-12-10: a name several types share in one library no longer refuses the next library's wrap (#192)
+
+**What shipped.**
+
+- In graph mode, each library's types are checked against the libraries wrapped before it: same scope and two layouts is an error, since two libraries compiled with different views of one type must not both be wrapped. A name marked `conflict` on either side is now left out of that check: it is neither imported nor an error, and stays the importing library's own, with a report line (`_resolve_type_imports`).
+
+**What was found.**
+
+- ROOT's `libCore` has two classes named `TContext`, nested in `TDirectory` (32 bytes) and in `TVirtualPad` (16 bytes). The build keeps one definition per bare name and marks it `conflict`; it kept the pad's. `libRIO` knows only the directory's. The check read that as "one scope (TDirectory), two layouts" and refused RIO's whole wrap, for what is no ODR violation: the mismatch is the bare-name key, not the libraries.
+- Six more names in ROOT's Core and RIO are in the same position (`EStatusBits`, `EState`, `ELogLevel`, `EMode`, `ESTLType`, `EValues`).
+
+**ROOT with this branch** (v6-40-04, Core, Thread and RIO): all three wrappers are written and the top module loads them in 46 s in a process of its own; `TROOT::RootVersionCode()` is 403460, a `TNamed` built from Julia reads back its name and title, RIO has 12,123 functions, and `TContext` is 32 bytes in RIO and 16 in Core. The process then ends badly at exit: ROOT tries to start its interpreter and cannot find `libCling` beside `libCore`. That is the next item, not this change's.
+
+**What this does not do.** The two types still share one entry inside Core: a by-value crossing of either is a trap, and one enum's enumerators are bound nowhere. Giving each its scoped name (`TDirectory::TContext`) is a separate change, in progress.
+
+**Tests.** `test/test_cross_library_types.jl` (146 checks; new: the owner has several types of the name, this library has, and a conflicted name with equal layouts is still not imported; the plain two-layouts error is unchanged).
+
+### 2026-12-10: a member function and a static function of one name are both callable (#191)
+
+**What shipped.**
+
+- A class with `Text name()` and `static const char* name(Kind)` now has both as methods of one Julia function: `name(object)` calls the member, `name(kInt)` the static. The static's first parameter takes its strict type (the enum as itself; a pointer as the Union of what callers pass for its target); the receiver stays `::Any`, as it always has (`_integer_width_overloads`).
+- Where nothing tells the static's argument from an object (it takes a pointer to the class itself, or a `void*`), there is still one method, and `wrap` names the function that is not reachable, as before.
+- The dedup drops a wrapper chunk when ANY of the functions it defines is taken by a later chunk, not only when all are (`_dedup_method_chunks`). A chunk is one C++ function and may define two Julia functions (`f` and `f_ptr`).
+
+**What was found.**
+
+- ROOT's `libCore` wrapper, about 190,000 lines, was refused by `_assert_no_duplicate_methods` for a single signature: `TDataType::GetTypeName()` returns a `TString` (one function), and the static `GetTypeName(EDataType)` returns a C string (two functions: the `String` one and `_ptr`). Both were `(::Any)`; the member's chunk claimed the name, and the static's chunk was kept whole because `_ptr` was still free, so the name was defined twice.
+- Reproduced without ROOT on a 20-line library before anything in `src/` changed; with both functions returning the same kind of thing the same pair was a silent loss of the static overload instead of a refusal.
+- The prediction skipped every position where any function of the set had its receiver, so a receiver beside an ordinary parameter was never compared.
+- No Hub package is affected: their C++ metadata has one member/static pair of equal arity (msdfgen's `DistanceMapping::inverse`), whose static takes a record by value and was never grouped with the member.
+
+**Tests.** `test/test_member_static.jl` (unit, 25 checks: the prediction on synthetic rows, the dedup on synthetic chunks, the C++ generator on synthetic metadata). `test/test_member_static_live.jl` (dev, 27 checks on the new fixture `test/member_static_test`: every function says which of the two ran, called from compiled functions in a child). Negative checks: with the receiver branch skipped, 10 unit checks fail and the fixture's wrap is refused; with the dedup asking `all` again, 2 fail.
+
+### 2026-12-09: graph mode builds a project's own code generators (#190)
+
+**What shipped.**
+
+- A generated source whose build step runs one of the project's own programs (ROOT's `rootcling`), or reads one of its libraries, was refused before anything ran (`GeneratorNeedsCompile`). `GraphGenerators.run_generators` now has the project's own build make exactly those artifacts first (`ninja <artifacts>` in the build tree: its compiler, its flags, its link), then runs the generator steps as before. Nothing else of the project is compiled or linked that way.
+- A need is a tool a command runs (`:tool`), a file a step declares that a compile or a link writes (`:input`), or a library the command names (`:named`). One need per artifact: cmake writes a tool a command `DEPENDS` on twice, and the declaration is kept.
+- A step the project's build runs on the way (a header the tool is compiled against, the dictionary of a library another dictionary reads) is that build's own (`GeneratorPlan.project`). It is found by walking what the needs are built from, order-only inputs included, and left out of the narrowed manifest.
+- Still refused before anything runs: a file the graph itself lists as a generated source that a compile or a link writes (`:requested`). A project build that fails is `GeneratorNeedFailed`, with the project's own compiler output, and no generator step has run.
+- `build` prints which targets the project's build system will make before it starts (`GraphMode._announce_generators`).
+
+**What was found.**
+
+- Running such a step from both builds is not harmless. With the walk that finds the project's own steps disabled, the second `build` rebuilt the tool and the library every time (`[1/5] Building C object … gg_dictgen` where it now says `no work to do`): the narrowed manifest rewrote the dictionary, and the project's ninja saw it newer than everything built from it.
+- Graph mode's scope for a selected library is its whole dependency closure, the tool included, so a header the tool is compiled against is requested too. It comes back as one of the project's own steps.
+
+**Tests.** `test/test_graph_generators.jl` (unit, 96 checks; new: a tool as a need with ninja's spelling, a declared and a named library, the refusal that remains, a step reached through an order-only input of the tool's compile, rootcling's shape, one need per artifact). `test/test_graph_generators_live.jl` (dev, 60 checks with cmake, ninja and a C compiler; new: the tool made by the project's build and nothing else, rootcling's shape with the values each dictionary must hold, a second run that builds nothing, a tool that does not compile, and the fixture built, wrapped and called as a `[graph]` project). The fixture `test/graph_generators_test` gains a dictionary tool compiled against a generated header and two libraries whose dictionaries it writes, the second reading the first's library and side file.
+
+Negative check: with `_closure!` redefined to return nothing (exact signature), 4 unit checks fail and 2 error, and 5 live checks fail.
+
+### 2026-12-08: `std::array` as a Julia tuple, and a vector of them as a Julia vector of tuples (#189)
+
+**What shipped.**
+
+- `std::vector<std::array<T, N>>` takes and returns a Julia `Vector{NTuple{N, T}}`, at one and two levels, out-parameters included: earcut's `const std::vector<std::vector<std::array<double, 2>>>&` takes `[[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]]`. Nested arrays (`NTuple{3, NTuple{3, Cdouble}}`), and elements that are an enum, `bool`, a pointer or a library struct.
+- A `std::array<T, N>` parameter by value, `const&` or `&&` also takes a tuple of `N` (converted element by element; one that does not fit is an `InexactError` before any C++ runs) or a `Ref` of one; by a reference the function writes, a `Ref{NTuple{N, T}}`, written in place. What it took before still passes. Where two overloads take a tuple of as many elements of different types (`pick(const std::array<int, 2>&)` beside `pick(const std::array<double, 2>&)`), each takes its own exact tuple.
+- A `std::array` taken only by reference had no usable Julia argument before (`Ref{array_int_4UL}` of an empty placeholder struct); it now takes a tuple.
+- A function returning a `std::array` by value returns its tuple (`NTuple{N, T}`, the bytes of the struct the call returns), and one returning `const std::array&` returns a copy read from the address. What it returned before is `<name>_struct` (the struct) and `<name>_ptr` (the address), each left out where the library has a function of that name. Such a function takes the thunk path.
+- The wrapper's struct for a `std::array` converts to its tuple and back (`Base.convert`, by its bytes), so the struct from `<name>_struct` or a member goes wherever the tuple is taken. A `Vector` of the struct passed where a function rewrites a `std::vector<std::array<T, N>>&` gets back what was written; before the conversion back existed it failed with a `MethodError` after the C++ call had run.
+
+**How, by concept.** The name `array<…>` only nominates. The build's ownership unit (step 4d) gets a new block, `OwnershipUnit.FIXED_PREAMBLE`, written only into a unit that has such a row, which asks the compiler, at compile time, whether a value of the type has its first element at its own address (`data()`, or `[0]` before C++17) and says how many (`size()`), and whether the type is exactly that many elements and nothing else. The answer is stated in instantiation names (`fixed_facts`, `fixed_leaf`) and lands in the metadata as `ownership.fixed_arrays` and an array entry's `leaf.fixed`. The block compiles no function: a fixed array's bytes are its elements, and an `NTuple` is those bytes. Nothing in Julia reads `_M_elems` or `__elems_`. Checked against clang and gcc at C++14, 17 and 20: `std::array` of every kind is one; `std::span<char, 8>`, `std::vector`, a zero-length array, a class whose `data()` points elsewhere, and a class named `array` with one more member than it counts are none.
+
+**What was found.**
+
+- The element-name match in `_array_leaf_struct` squashed spaces only, and the compiler writes `std::array<double, 2ul>` where the debug information writes `array<double, 2UL>`; its message then said the layout was not in the debug information, which was false where the struct existed. It now matches modulo an integer literal suffix's case (`_same_type_spelling`); the message says what it knows (a standard-library layout is kept only where crossed by value; a spelling that differs in `const` or `*` placement is the case still open). For metadata built before this change, an `array<…>` element is matched as it always was, so a re-wrap of old metadata is byte for byte, and its reason says to rebuild.
+- `_promote_toolchain_records!` was not widened: the element type does not need a struct, so no other package's wrapper moves.
+
+**Tests.** `test/test_stdarray.jl` (unit, 159 checks: nomination, plan, unit text, facts, metadata, the Julia types, the name match, the wrapper text, old metadata, the runtime; negative checks by redefining `_fixed_type_plan`, `_fixed_overload_positions`, `_same_type_spelling` and `_fixed_convert_chunk` with their exact signatures). `test/test_stdarray_live.jl` (dev, 74 checks on the new fixture `test/stdarray_test`: the compiler's facts, the wrapper, metadata stripped of the new keys wrapping as before, the C++ guard compiled with each of its two conditions removed, and a probe in a child through the JIT and through thunks compiled ahead of time). `test_toolchain_byvalue_live.jl`'s probe reads `std::array<double, 2>` returned as a tuple and, under `arr2_struct`, as the struct whose layout the build keeps. Every function in the fixture returns what C++ received (a sum, a count, a code).
+
+### 2026-12-07: a method declared for const and for non-const objects calls the non-const one (#188)
+
+- Where a C++ class has two forms of one member function, one `const` and one not, the wrapper's function now calls the one that is not `const`, as C++ does for an object that can be changed. It called the `const` one, so a form that adds a missing entry (`operator[]` on a map-like class) never added it from Julia.
+- The `const` form is still the one called where it returns a value and the other an address: a number, a `String`, a vector.
+- To call both, give the `const` one a name with `[wrap.rename]`, keyed by its symbol.
+- A package gets this on a re-wrap.
+- Tests: `test_const_twins.jl`, devtests `test_const_twins_live.jl` on `test/const_twin_test`.
+
+### 2026-12-07: a Julia vector where C++ takes, fills or returns a `std::vector` (#186)
+
+- A parameter declared `std::vector<T>`, `const std::vector<T>&` or `std::vector<T>&&` takes a Julia vector, and a function returning `std::vector<T>` or `const std::vector<T>&` returns a Julia `Vector`, where `T` is a number, an enum, a pointer, a plain struct of the library, another such vector, or a `std::string`. No recipe key. The elements are copied each way by functions the build compiles into the library.
+- A parameter declared `std::vector<T>&`, which the function fills or changes, takes a Julia `Vector`: C++ gets a vector built from it, and when the call returns the Julia vector is resized and overwritten with what the function left. If the call throws, the Julia vector is unchanged. A range or a view is refused with an error that says to `collect` it, and one Julia vector at two such parameters of one call is refused. A C++ vector object still passes there and is written in place.
+- A function that returned a vector by value now returns a `Vector` instead of the C++ object; the object is under the same name with `_held`. A `const&` return has its address under the name with `_ptr`.
+- Where two C++ overloads differ only in what their vector holds, both are wrapped and told apart by the Julia vector's element type. Where one overload reads a vector and its twin writes it, the one that writes is wrapped.
+- `std::vector<bool>`, a vector of what is not plain data and a pointer to a vector are what they were.
+- The ownership unit no longer includes `<memory>` for a `std::vector`'s allocator, which under `-fstandalone-debug` had put `_Lock_policy` into wrappers.
+- A package gets this on a rebuild, not a re-wrap.
+- Tests: `test_vectors.jl`, devtests `test_vectors_live.jl` on `test/vectors_test`.
+
+### 2026-12-06: C wrapper audit fixes (lua, cjson, libvterm under 4.6.1) (#185)
+
+- `[wrap.varargs]` refuses `"Any"` and says to use `"Ptr{Cvoid}"`: a variadic slot typed `Any` passed the Julia object's address, so lua's `lua_pushfstring_Any(L, "%p", Ptr{Cvoid}(0x1234))` printed a heap address. `_assert_no_any_ccall_argument` no longer exempts the variadic tail. (`test_varargs_any_refused.jl`, `test_wrapper_type_bindings.jl`.)
+- `member_offset` and `STRUCT_OFFSETS` know a member by the field name the struct has (`type_`) as well as its C name (`type`), C and C++; the error lists the struct's own names (`STRUCT_MEMBER_C_NAMES`). (`test_member_offset_names.jl`, devtests `test_member_offset_names_live.jl`.)
+- Generated text: `__init__` at one indentation (`_init_function`), Tier-1/LTO conversion lines indented once, byte-blob `getproperty` branches indented, no empty "Forward Declarations" banner, no empty `# Arguments`, a blob's comment names members it cannot read. Parsed code equal on 14 regenerated wrappers. (`test_wrapper_text_layout.jl`.)
+- A C wrapper's parameter of a bit-flag enum takes any integer, range-checked (`_bitflag_enum_type_bases`); libvterm's `vterm_keyboard_key(vt, KEY_ENTER, 0)` was a `MethodError`. Also the variadic path's fixed parameters. (`test_bitflag_enum_params.jl`.)
+- Header-only enums read a negative value as negative (was `4294967295` for `-1`). (`test_header_enum_provenance.jl`.)
+- Constants of anonymous enums are bound, each a `Cint` unless a value of its enum does not fit one (then the integer type Clang gives the enum), from the project's headers only; a taken name is left out and reported. libvterm's 16 `VTERM_PROP_*`/`VTERM_UNDERLINE_*`/`VTERM_BASELINE_*` constants were missing. (`test_anon_enum_constants.jl`, devtests `test_header_enums_live.jl`.)
+
+### 2026-12-06: an installed `JLCS_jll` is used for libJLCS (#184)
+
+When the Julia environment has `JLCS_jll` of this RepliBuild's dialect, not older than RepliBuild's own dialect version (`src/mlir/JLCS_VERSION`), with a library for the machine, RepliBuild uses that copy. Otherwise it uses its own download, as before. RepliBuild does not depend on `JLCS_jll`, never loads its module, and does not change how the dialect is released. `REPLIBUILD_JLCS=jll` forces it, and `check_environment()` names the source. Tests: `test_jlcs_library.jl`, `test_jlcs_abi_version.jl`, `test_deps_build_gate.jl`, devtests `test_jlcs_artifact_live.jl`.
+
+### 2026-12-05: a Julia string where C++ takes a string view (#183)
+
+- **Added:** a parameter declared `std::string_view`, by value or by `const&`, takes a Julia `String`. So does a library's own view type (fmt's `fmt::string_view`): the build's compiler says whether a type is a view of characters. The view is over the Julia string's own bytes for the length of the call, so nothing is copied and a NUL inside is a character. Beside a `const char*` or `std::string` overload of the same name the string goes there, as before. Needs a rebuild.
+- **Added:** a `std::basic_string` with its own allocator takes and returns a Julia `String`, built and freed by functions the build compiles with the library's allocator. Needs a rebuild.
+- **Changed:** a function returning `const std::string&` returns a Julia `String`, a copy of the library's string as it is at the call. The address it used to return is `<name>_ptr`. Reaches a package on a re-wrap.
+- **Fixed:** a `std::basic_string` with its own allocator returned by value came back as its bytes with a warning, and what it owned was never freed.
+- **Tests:** `test_text_views.jl`, `test_text_views_live.jl`.
+
+### 2026-12-04: A `std::string` member of a struct reads as a `String` (#182)
+
+A struct member declared `std::string` was 32 bytes nothing could read. On an object Julia holds, `o.name` is now a `String`; through a pointer the library returned, and through a struct inside a struct, `RepliBuild.member(x, :a, :b)` reads C++'s `x.a.b` where the object is. A string with its own allocator and the `first` of a `std::pair` read the same way. A struct copied out of C++ keeps the bytes: a string points at its own characters, and a copy is stale once the string changes. Wide strings, arrays of strings and pointers to strings are not read. A wrapper gets this on a re-wrap. Tests: `test_string_members.jl`, `test_string_members_live.jl`.
+
+### 2026-12-04: The LLVM floor for C++ libraries is 22 (#181)
+
+RepliBuild asked for LLVM 21 or newer and was tested on 22 and 23. With clang 21 a `std::string` parameter of a wrapped function took no Julia `String`: that compiler does not name a constructor on its in-class declaration, which is where the build looks for one. The floor is now 22, and with an older LLVM `check_environment()` says so instead of building. C libraries are unaffected. Tests: `test_doctor_llvm_probe.jl`, `test_llvm_prefix_search.jl`.
+
+### 2026-12-04: A `std::string` in a `std::function`'s call is a Julia `String` (#180)
+
+A Julia function C++ calls through a `std::function` gets a `String` where the signature takes `std::string` by value, by `const&` or by `&&`, and returns any Julia string where it returns `std::string`; Julia calling a held `std::function` passes a string and gets a `String`. The characters are copied by C++ the build compiles, so nothing reads a `std::string`'s layout and a string with its own allocator is the same. A string the callee writes (`std::string&`) is still an address. The convention number is 2, and a library built at 1 keeps working without a rebuild. Found on the way: two `std::function` types that differ only by `&` have one Julia name, and the wrapper defined its maker and its call method twice, which refused the wrap; such a name now defines neither, and `wrap` says so. A package gets text on a rebuild. Tests: `test_std_function.jl`, `test_std_function_calls.jl`, `test_std_function_live.jl`.
+
+### 2026-12-03: a function with a local class or a lambda keeps its parameters (#178)
+
+- **Fixed:** a C++ function whose body has a local class with member functions, or a lambda, could be wrapped without its DWARF parameters. It was then described from its demangled name, with parameters named `arg1`, `arg2` and typed `Any` where it takes a record by value, or as a member function with unnamed parameters. Such functions now get their own names and types. On seven of the Hub's C++ libraries this is 59 functions and the parameter names of 149 more. Needs a rebuild.
+- **Tests:** `test_dwarf_attribution.jl`.
+
+### 2026-12-02: A Julia function where C++ takes a `std::function` (#177)
+
+A wrapped function that takes `std::function<R(A...)>` by value, by `const&` or by `&&` takes a Julia function, a closure or any callable. The library may keep it: it lives as long as any C++ copy does and is released once. The build compiles a maker per type and its compiler states the call's types; the wrapper has one plain C function per signature. A Julia error becomes a C++ exception and comes back as the error it was, or is kept where C++ cannot throw (`noexcept`, a library thread). While C++ holds a Julia function, thunk calls are collection-safe: a callback from a library thread otherwise hung at its first collection. `M.<type>(f)` makes one to keep. Carried: numbers, enums, pointers and references; refused by name: a class by value, `long double`. Found on the way: a generated unit's standard headers put their enums into every wrapper, and a helper the demangler could not read was wrapped as a function. One type has one row under every spelling a signature gives it: a function described from its demangled name spells `std::function<int (int)>` where the DWARF spells `function<int (int)>`, the unit's compiler says the two are one type, and the wrapper has one C function for it (CI's LLVM 22 cells had two; clang 21 and 22 leave a function with a lambda without DWARF parameters, which is logged as an open problem). A package gets this on a rebuild. Tests: `test_std_function.jl`, `test_std_function_live.jl`.
+
+### 2026-12-02: A `std::function` Julia holds, and calls (#177)
+
+A `std::function` returned by value, refused until now, is built in the caller's buffer and held where C++ built it, ended once. It, and one behind a pointer, are called from Julia with call syntax; an empty one is a `CxxException` naming `bad_function_call`, not the end of the process, and a Julia function C++ holds throws its own error when called this way. Where the build did not describe the type the call stays refused. Tests: `test_std_function_calls.jl`, `test_std_function_live.jl`.
+
+### 2026-12-02: `[types] instantiate`: functions the build compiles from the headers (#176)
+
+A function template has no code until something names one of its instances, and an inline function none until something calls it, so a header-only library (Boost.Math) or a function the library never calls (Jolt's `JPH::RegisterTypes`) needed a hand-written file of explicit instantiations. `[types] instantiate` names the functions, one C++ spelling per entry, with the parameter list of the overload meant where the name is several. A generated unit takes each one's address; the functions reach the wrapper under their own names and the export table under `visibility = "hidden"`. An entry that cannot be compiled is a build error naming it. Measured on boostmath: the 133-line shim deleted, the same 90 functions bound, `test_deep.jl` 70/70. Tests: `test_instantiate.jl`, `test_instantiate_live.jl`.
+
+### 2026-12-02: `[compile] header_sources`: headers compiled once, as a unit of their own (#176)
+
+A header that defines functions and is meant for one file, which none of the library's files is (Clipper2's `clipper.export.h`), needed a hand-written file of `#include`s. `[compile] header_sources` lists such headers in include order; the build compiles them once, as one generated file, and no other file RepliBuild generates includes them, so nothing is defined twice. Listing one also in `[wrap] shim_headers` or `[types] template_headers` is an error naming it, and so is a header that does not compile in its place. Measured on clipper2: `src/export_tu.cpp` deleted, the C API bound, 5 more functions and none fewer, tests 12/12 and 233/233. Tests: `test_header_sources.jl`, `test_header_sources_live.jl`.
 
 ### 2026-12-02: the build does not load the library it built; llama.cpp builds again (#175)
 
@@ -385,7 +1256,7 @@ struct holder  { struct Float64 two[2]; };
 
 The wrap reports each one: ``type `Float64` is bound as `c_Float64`: the wrapper spells C types with Julia's own `Float64`, and a member of the library's type of that name would be measured as Julia's``.
 
-**What changes for users.** A struct or enum named like a Julia number type has a new name (`docs/src/release-notes.md`, under 4.6.1's "Wrapper names that change"). Under the old name, any struct holding one was wrong. None of the 3,846 types in the 31 Hub metadata files on the Windows box has such a name, so no Hub wrapper changes.
+**What changes for users.** A struct or enum named like a Julia number type has a new name (`docs/src/release-notes.md`, under 5.0.0's "Wrapper names that change"). Under the old name, any struct holding one was wrong. None of the 3,846 types in the 31 Hub metadata files on the Windows box has such a name, so no Hub wrapper changes.
 
 **Also fixed.** `test/identifier_names_test/probe.jl` stated LP64's offset (16) for the member after `long _anon1[2]`. It is `2 * sizeof(Clong)`. This was the one red line of `test_identifier_names_live.jl` on Windows.
 
