@@ -620,9 +620,9 @@ The six red packages were taken up one by one.
   the first of three, with a name collision between libraries behind them
   (#252); and jsoncpp's last broken test was the ambiguous string (#253).
 - **Each pull request's CI:** 7 of 7.
-- **On the merge of all three:** `runtests.jl` passes; CI's pkg and unit
-  suites on both Julias and Docs pass on the push. The dev suite's run on
-  that commit is the one to read before registration.
+- **On the merge of all three:** CI on the push, 7 of 7: the pkg and unit
+  suites on both Julias, the whole dev suite on LLVM 22 and on LLVM 23 with
+  both Julias, and Docs.
 - **The Hub packages they touch, again on the copy with that commit:** abseil
   rebuilt, 25 of 25 and 73 passing with 16 broken of 89; jsoncpp, tinygltf,
   yamlcpp, boostmath and earcut wrapped again, every test passing or broken
