@@ -685,7 +685,14 @@ If you are asked to work on it:
   config per library** for link, metadata and wrap: `GraphBuild._library_config`
   with `module_name` and `graph`. **Library module names come from
   `library_module_names` only** (`Core` → `RCore`; a submodule named `Core`, or
-  like its parent, is unreachable). A vendored graph must bind its own copies:
+  like its parent, is unreachable). **In a graph the module gives way to a
+  type** (2026-12-19, its `bound`: `Wrapper._graph_type_names` of the
+  library's metadata): a name its wrapper may bind takes the same `R`/`_2`
+  rule, so Abseil's `status` is `RStatus` and `Status` stays the type. The
+  final names exist only once every library is extracted: `graph.toml` and
+  `wrap` use them (`module_names(…; bound = true)`), and nothing `build`
+  writes before carries one. A single library keeps the screen's `c_X` and
+  the `[wrap] module_name` error. A vendored graph must bind its own copies:
   ELF graph libraries carry a soname, and a graph library's PE preload opens
   dependencies relative to the wrapper (`_link_dir_preload_snippet`, gated on
   `config.graph`). `wrap` hands each library the type manifests of the ones
