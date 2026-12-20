@@ -37,8 +37,7 @@ cell, no check before a registration, and a warning when RepliBuild loads
 there (`RepliBuild.host_support`; the user-facing statement is
 `docs/src/support.md`). Section 1's two open boxes are struck, and the CI box
 (section 5) asks for Linux x86-64 alone. The runs recorded in section 1 stay
-as the record of what last ran on Windows. Open: CI on the release commit
-and the registration.
+as the record of what last ran on Windows. Open: the registration.
 
 **The version is 5.0.0** (John, 2026-12-19). A recipe line that wrapped on
 4.6.0, `"Any"` in `[wrap.varargs]`, is refused now (#185), and the support
@@ -85,8 +84,8 @@ red packages were taken up, and three engine changes came out of them.
   giving way to a type of its name (#252).
 - jsoncpp's last broken test: a Julia string reaches the `std::string`
   overload where a `const char*` one stands beside it (#253).
-- Each pull request's CI was 7 of 7. On the merge of all three, the push's
-  pkg and unit suites and Docs pass.
+- Each pull request's CI was 7 of 7. On the merge of all three, the push:
+  7 of 7, with the whole dev suite on each of its four cells.
 - On that commit, on the Hub copy: abseil rebuilt, jsoncpp, tinygltf,
   yamlcpp, boostmath and earcut wrapped again, re2 tested again; all ok.
 - Measured again on that commit: the installed copy, 37 of 37 checks on
@@ -94,7 +93,7 @@ red packages were taken up, and three engine changes came out of them.
   as on the pass.
 - Not run again on that commit: the fuzzer and the whole Hub sweep.
 
-Open: CI's dev suite on the release commit, and the registration.
+Open: the registration.
 
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
@@ -353,7 +352,7 @@ to 120.
       two entries were added on 2026-12-01.)
 - [x] The version number is chosen (John) and `Project.toml` carries it.
       (4.6.1, 2026-11-29.)
-- [ ] CI is green on the release commit: Tests on Linux x86-64, Tier 2 on
+- [x] CI is green on the release commit: Tests on Linux x86-64, Tier 2 on
       LLVM 22 and LLVM 23, and Docs. (Until 2026-12-19 this box also asked
       for Tests on Windows and, until 2026-12-11, for both on AArch64; the
       counts that follow are from then. On #168 at `3b3f6898`: 12 of
@@ -369,11 +368,15 @@ to 120.
       Tier 2 4 of 4 with the whole dev suite on every cell, Docs. The release
       commit is the merge of the release branch, which adds documents, the
       version and one hand-run tool's fix; the box is checked on that merge.
-      On `main` at `689609a6`, the merge of #251 to #253, 2026-12-20: Tests
-      2 of 2 and Docs on the push; Tier 2 had not finished when this was
-      written. Those three change `src/`, so the box is checked on the last
-      commit of `main` before the tag, where every cell runs the whole dev
-      suite.)
+      On `main` at `689609a6`, the merge of #251 to #253, 2026-12-20, the
+      push: Tests 2 of 2, Tier 2 4 of 4 with the whole dev suite on every
+      cell (LLVM 22 and 23, Julia 1.13.2 and 1.14.0-beta1), Docs. That is
+      the last commit that changes `src/` or `test/`. What `main` has on top
+      of it is documents: `afa2c157`, #254's merge (the changelog, the
+      release notes, the CMake page and this file; its Docs run passes, and
+      no test run starts for it, since no test's input changes), and the
+      commit that checks this box. The box is checked on that. A later merge
+      that changes `src/` or `test/` opens it again.)
 - [x] The installed copy works: `Pkg.add` from the repository at the release
       commit into a throwaway environment, then build, wrap and use a small
       C, C++ and Rust project. (2026-11-29, the release branch, no local
