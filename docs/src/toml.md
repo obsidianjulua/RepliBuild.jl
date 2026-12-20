@@ -634,6 +634,16 @@ signature, `shapes::Rect::scale(double)`, so end the pattern with `*`:
 `shapes::Rect::scale*` for one function's overloads, `vk::*` for a namespace.
 Its symbol name in the library (`_ZN6shapes4Rect5scaleEd`) matches too.
 
+The signature of a function template begins with its return type
+(`ns::detail::traits<double>::type ns::bessel<double>(double)`), so
+`ns::detail::*` also leaves out every function that returns a type from that
+namespace. To name what is inside a namespace and nothing else, use the start
+of its symbol names: `_ZN`, then each part of the namespace as its length and
+its name, then `*`. For `boost::math::detail` that is
+`"_ZN5boost4math6detail*"`. Member functions declared `const` begin with
+`_ZNK` and need a pattern of their own. Each function's docstring in the
+wrapper shows its symbol name.
+
 A pattern that matches nothing is an error. It means the library changed or
 the pattern has a typo, and either way the recipe is no longer doing what you
 wrote it to do.
@@ -681,6 +691,16 @@ Some libraries only mark their functions when a define is set (cJSON needs
 `-DCJSON_API_VISIBILITY`, ggml needs `-DGGML_SHARED`). The probe uses your
 recipe's flags, so run it again after changing them, and after upgrading the
 library.
+
+`visibility = "hidden"` does not hide what `build` compiles for the wrapper.
+A constructor or member function that a class defines in its header, and
+that none of the library's own files compiles, is compiled by `build` and
+exported so that Julia can call it, whatever the visibility. For a library's
+internal classes that is not wanted: the wrapper gets a function for each
+constructor (Boost.Math's `boost::math::detail::log1p_series<long double>`),
+and keeps the class as a type even with `surface_types_only`. Name them in
+`exclude_symbols`, as above, and build again. `wrap` then lists the classes
+a pattern left out.
 
 ### `surface_types_only`: drop types the API never uses
 

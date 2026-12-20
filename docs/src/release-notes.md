@@ -605,6 +605,16 @@ new wrapper.
     in a library can no longer break its wrapper"; and every line of
     "Wrapper names, return types and arguments that change".
   - Check your recipes for `"Any"` in `[wrap.varargs]`.
+  - Check a C++ recipe that sets `visibility = "hidden"`: look in the wrapper
+    for constructors of the library's internal classes. `build` compiles the
+    constructors and member functions that a class defines in its header,
+    and exports them whatever the visibility, so that Julia can call them
+    (since 4.5.1, and more of them in this release). Leave the unwanted ones
+    out with a pattern in `[wrap] exclude_symbols`, then build again. To
+    name a whole namespace, use the start of its symbol names, such as
+    `"_ZN5boost4math6detail*"`: the readable form `boost::math::detail::*`
+    also matches every function that returns a type from that namespace
+    ([Leaving things out](toml.md#Leaving-things-out)).
 
 ## v4.6.0 (2026-11-21)
 

@@ -908,6 +908,17 @@ the test named when you touch the area.
   `_excluded_spellings`) and `_apply_symbol_filter!` counts them as hits
   (2026-12-12, tomlplusplus's `path::begin*`; `test_exclude_symbols.jl`,
   devtests `test_exclude_inline_live.jl`).
+  **A recipe that hides its internals names them here, and the engine adds no
+  rule for it** (John, 2026-12-19, chosen over having `surface_types_only`
+  keep such records out of the forced unit). `visibility = "hidden"` does not
+  keep the forced unit's rows out: it writes and exports the constructors and
+  members of every class the debug information describes, a library's
+  internal helpers included, each becomes a wrapper function, and its class
+  comes back into the surface. The Hub's boostmath excludes
+  `"_ZN5boost4math6detail*"`. **A namespace is named by its mangled prefix**:
+  a function template's demangled name begins with its return type, so
+  `boost::math::detail::*` also dropped `cyl_bessel_j`, `cyl_bessel_k` and
+  `cyl_neumann`, which return `detail::bessel_traits<…>::result_type`.
 - `[wrap] surface_types_only` is **opt-in and must stay default-off**. The reachability
   walk cannot see types used only through function-pointer members (md4c) or
   constant-only enums (argon2). `surface_types_extra` is the hatch, and an unmatched
@@ -5318,13 +5329,6 @@ struct. Still open:
   was not looked at. CI runs LLVM 22 and 23, where
   `test_sret_in_caller_buffer.jl` passes, so the stated minimum of 21 is
   not what is measured.
-- **The forced unit exports constructors of records a recipe keeps out of its
-  surface** (found 2026-11-21, the release sweep): boostmath hides everything
-  but its shim, and its dynamic table now has 19 constructors of
-  `boost::math::detail::` classes, so the package's own export-table check
-  fails. The engine does what the inline-constructor pass says. Whether
-  `surface_types_only` should keep such records out of the forced unit, or
-  the recipe should exclude them, is John's call.
 
 ### Confirmed defects — 2026-11-23 type matrix
 
