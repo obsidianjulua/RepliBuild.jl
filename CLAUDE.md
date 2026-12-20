@@ -190,6 +190,15 @@ skill drives adding a package.
 - **Consumer compensation is a feature request.** A workaround hand-rolled in several
   Hub consumers is evidence of a missing generator feature. When a policy moves into
   the generator, grep the consumers for the workaround.
+- **No workaround goes into a recipe or into the manual: the engine is fixed
+  first** (John, 2026-12-19). One recipe coping with an engine gap is enough to stop and fix the
+  gap; it does not take several. A recipe line that only works because of how
+  the engine happens to read something (earcut's second pattern for a return
+  type printed in front; a mangled prefix standing in for a namespace) is a
+  workaround, and so is documentation that teaches one. A recipe line that
+  states what the recipe's author wants (`exclude_symbols` naming internals)
+  is not. A session that writes such a line reports the gap instead of
+  leaving it in a comment.
 - **A red Hub test after a sweep is read for a closed gap before it is read
   as a regression** (2026-12-19, the 5.0.0 release pass: five of six reds).
   Hub tests pin the engine's gaps as well as its behaviour: a `@test_throws`
@@ -908,6 +917,35 @@ the test named when you touch the area.
   `_excluded_spellings`) and `_apply_symbol_filter!` counts them as hits
   (2026-12-12, tomlplusplus's `path::begin*`; `test_exclude_symbols.jl`,
   devtests `test_exclude_inline_live.jl`).
+  **A recipe that hides its internals names them here, and the engine adds no
+  rule for it** (John, 2026-12-19, chosen over having `surface_types_only`
+  keep such records out of the forced unit). `visibility = "hidden"` does not
+  keep the forced unit's rows out: it writes and exports the constructors and
+  members of every class the debug information describes, a library's
+  internal helpers included, each becomes a wrapper function, and its class
+  comes back into the surface. The Hub's boostmath excludes
+  `"boost::math::detail::*"`.
+- **A pattern is tried on a function's own signature, never on the
+  demangler's raw text** (`Compiler._own_signature`, 2026-12-19). The Itanium
+  ABI writes a return type into the symbol of a function template's instance
+  and of no other function, and the demangler prints it in front
+  (`ns::detail::traits<double>::type ns::bessel<double>(double)`). Matched
+  raw, `boost::math::detail::*` dropped `cyl_bessel_j`, `cyl_bessel_k` and
+  `cyl_neumann` for their return type, and a namespace's own function
+  templates needed a second pattern (earcut's `"* mapbox::detail::*"`).
+  - Every place that tries a pattern on a function asks the one function:
+    `_apply_symbol_filter!`, the no-metadata wrap path in `Generator.jl`,
+    `_without_excluded_symbols` (the build, the forced unit's plans),
+    `_excluded_spellings`, and `test/tools/cpp_thunk_coverage.jl`. A new
+    reader of the list does too, or the build and the wrap disagree about
+    what a pattern took.
+  - A pattern that matches nothing and would have matched a raw spelling is
+    reported as one written for a return type (`return_type_only`,
+    `_return_type_pattern_note`), since it matched up to 4.6.x.
+  - The cut is `_qualified_name_parts`' own, so a function is matched by the
+    name it is given; text with no parameter list is left as it is.
+
+  (`test_exclude_symbols.jl`, devtests `test_exclude_inline_live.jl`.)
 - `[wrap] surface_types_only` is **opt-in and must stay default-off**. The reachability
   walk cannot see types used only through function-pointer members (md4c) or
   constant-only enums (argon2). `surface_types_extra` is the hatch, and an unmatched
@@ -5318,13 +5356,6 @@ struct. Still open:
   was not looked at. CI runs LLVM 22 and 23, where
   `test_sret_in_caller_buffer.jl` passes, so the stated minimum of 21 is
   not what is measured.
-- **The forced unit exports constructors of records a recipe keeps out of its
-  surface** (found 2026-11-21, the release sweep): boostmath hides everything
-  but its shim, and its dynamic table now has 19 constructors of
-  `boost::math::detail::` classes, so the package's own export-table check
-  fails. The engine does what the inline-constructor pass says. Whether
-  `surface_types_only` should keep such records out of the forced unit, or
-  the recipe should exclude them, is John's call.
 
 ### Confirmed defects — 2026-11-23 type matrix
 

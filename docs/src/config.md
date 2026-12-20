@@ -50,7 +50,7 @@ folder holding `replibuild.toml` unless they are absolute.
 | `module_name` | CamelCase of the project name | The Julia module's name, and the wrapper file's (`julia/<module_name>.jl`). |
 | `shim_headers` | none | Headers that define the macros in `[wrap.macros]`, written as in an `#include`. Used only together with `[wrap.macros]` or `shim_defines`. |
 | `shim_defines` | none | `#define`s placed before those headers, in that one generated file: `"NAME"` or `"NAME=VALUE"`. Compiles a single-header library's implementation. Needs `shim_headers`. |
-| `exclude_symbols` | none | Patterns for functions and globals to leave out of the wrapper. One that matches nothing is an error. |
+| `exclude_symbols` | none | Patterns for functions and globals to leave out of the wrapper. A C++ function is matched on its name, on its full name with its parameters (never its return type), or on its symbol name. `build` reads the list too: it does not compile a header-defined constructor or member function that a pattern names. One that matches nothing is an error. |
 | `surface_types_only` | `false` | Emit only the types that wrapped functions and globals use. |
 | `surface_types_extra` | none | Patterns for types to keep when `surface_types_only` is on. One that matches nothing is an error. |
 | `headers` | every header at the top of each include folder | The headers read for enums and callback types that the compiled library does not record. An entry that is not found is an error. |

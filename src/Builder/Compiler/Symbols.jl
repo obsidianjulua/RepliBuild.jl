@@ -299,22 +299,24 @@ end
     _excluded_spellings(mangled, demangled) -> Vector{String}
 
 Every spelling a forced row's exclusion was matched on (`_without_excluded_symbols`:
-the mangled names, the demangled name and its function name), written on the
+the mangled names, the function's own signature (`_own_signature`: no return
+type) and its function name), written on the
 plan's skipped row as `excluded`. Wrap reads them (`Wrapper._apply_symbol_filter!`):
 a member the build left out for a pattern is in neither the library nor the
 metadata, and the pattern that dropped it still matched something.
 """
 _excluded_spellings(mangled, demangled::AbstractString) =
-    unique!(vcat(String[String(m) for m in mangled], String[String(demangled), extract_function_name(String(demangled))]))
+    unique!(vcat(String[String(m) for m in mangled], String[_own_signature(demangled), extract_function_name(String(demangled))]))
 
 """
     _without_excluded_symbols(exported, symbols, patterns) -> AbstractSet{String}
 
 `exported` less every symbol that `[wrap] exclude_symbols` drops, matched the
 way wrap matches it (`Wrapper._apply_symbol_filter!`). A function, from
-`symbols`, on its mangled spelling, its demangled spelling, or its function
-name (`extract_function_name`, which `parse_function_signatures` records as
-`name`). A global on the exported name itself: `symbols` holds code symbols
+`symbols`, on its mangled spelling, its own signature (`_own_signature`: the
+demangled spelling without the return type a template instance carries), or
+its function name (`extract_function_name`, which `parse_function_signatures`
+records as `name`). A global on the exported name itself: `symbols` holds code symbols
 only (`extract_symbols_from_binary`), and an unmangled global's symbol is its
 name, which is what wrap matches a global on.
 
@@ -334,7 +336,7 @@ function _without_excluded_symbols(exported::AbstractSet{String}, symbols, patte
         demangled = get(s, "demangled", nothing)
         mangled isa AbstractString || continue
         if matches(mangled) ||
-           (demangled isa AbstractString && (matches(demangled) || matches(extract_function_name(String(demangled)))))
+           (demangled isa AbstractString && (matches(_own_signature(demangled)) || matches(extract_function_name(String(demangled)))))
             push!(dropped, String(mangled))
         end
     end

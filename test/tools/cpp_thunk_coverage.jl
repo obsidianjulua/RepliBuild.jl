@@ -21,8 +21,9 @@
 #   surface   the functions in `compilation_metadata.json`, one per mangled
 #             symbol (DWARF lists a definition once per compilation unit),
 #             less what the recipe's `[wrap] exclude_symbols` drops, matched
-#             on name, demangled and mangled with RepliBuild's own
-#             `_glob_matcher` as wrap matches them, less functions the
+#             on name, own signature (the demangled name without a return
+#             type) and mangled with RepliBuild's own `_glob_matcher` as
+#             wrap matches them, less functions the
 #             metadata marks not exported, and, in a graph, less the
 #             functions an earlier library's wrapper already binds (its
 #             `type_manifest.json` `bound_symbols`; the generator drops them
@@ -414,10 +415,12 @@ function measure(lib)
     end
     patterns = String[String(x) for x in get(get(TOML.parsefile(lib.toml), "wrap", Dict()), "exclude_symbols", String[])]
     (matches, _) = RepliBuild._glob_matcher(patterns)
+    # As wrap matches: the demangled name without a template's return type.
+    _own(x) = x isa AbstractString ? RepliBuild.Compiler._own_signature(x) : x
     excluded = 0; unexported = 0; earlier = 0
     surface = String[]
     for (m, f) in byman
-        if matches(get(f, "name", nothing)) || matches(get(f, "demangled", nothing)) || matches(m)
+        if matches(get(f, "name", nothing)) || matches(_own(get(f, "demangled", nothing))) || matches(m)
             excluded += 1
         elseif get(f, "exported", true) == false
             unexported += 1

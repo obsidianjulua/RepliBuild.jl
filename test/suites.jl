@@ -435,7 +435,7 @@ const TESTS = TestFile[
       locks = ["inline_method_test"]),
     # [wrap] exclude_symbols naming members only the forced unit defines (tomlplusplus's path::begin*).
     T("test_exclude_inline_live.jl", :dev,
-      [:build, :dwarf, :cpp, :Symbols, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
+      [:build, :dwarf, :cpp, :Symbols, :Demangle, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["exclude_inline_test"]),
     # A class template specialised on an enumerator, a `short`, a `bool`, an `unsigned` (Boost.Multiprecision's number<>).
     T("test_enum_template_args_live.jl", :dev,
