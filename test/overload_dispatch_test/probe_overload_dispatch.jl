@@ -100,4 +100,81 @@ probe("a_name_of_its_own_calls_it") do p
     check(p, "count_of(vector)", M.od_count_of(M.od_make_array()), Int32(303))
 end
 
+# A const char* overload and a std::string overload at one position, beside
+# an enum overload (od.hpp, section 3). C++: Table("abc") is the
+# std::string one only for a std::string argument; from Julia a string goes
+# there (which() 3), whole ("a\0b" is 3 characters), and a Cstring or a byte
+# vector still reaches the const char* one (which() 2).
+function table_which(args...)
+    h = Libc.malloc(M.struct_size(:Table))
+    try
+        M.od_Table_Table(h, args...)
+        r = (M.od_Table_which(h), M.od_Table_size(h))
+        M.od_Table_destroy_Table(h)
+        return r
+    finally
+        Libc.free(h)
+    end
+end
+
+probe("string_beside_char_pointer") do p
+    check(p, "Table(\"abc\")", table_which("abc"), (Int32(3), Int32(3)))
+    check(p, "Table(SubString)", table_which(SubString("xabcx", 2, 4)), (Int32(3), Int32(3)))
+    check(p, "Table(\"a\\0b\")", table_which("a\0b"), (Int32(3), Int32(3)))
+    s = "abcd"
+    check(p, "Table(Cstring)", GC.@preserve(s, table_which(Base.unsafe_convert(Cstring, s))), (Int32(2), Int32(4)))
+    bytes = UInt8['x', 'y', 0x00]
+    check(p, "Table(bytes)", table_which(bytes), (Int32(2), Int32(2)))
+    check(p, "Table(pointer)", GC.@preserve(bytes, table_which(pointer(bytes))), (Int32(2), Int32(2)))
+    check(p, "Table(kNamed)", table_which(M.kNamed)[1], Int32(1))
+    # made with new: the same overloads
+    t = M.ManagedTable("hello")
+    check(p, "ManagedTable(\"hello\")", (M.od_Table_which(t), M.od_Table_size(t)), (Int32(3), Int32(5)))
+    check(p, "put(t, \"abc\")", M.od_Table_put(t, "abc"), Int32(33))
+    check(p, "put(t, Cstring)", GC.@preserve(s, M.od_Table_put(t, Base.unsafe_convert(Cstring, s))), Int32(24))
+    check(p, "put(t, kEmpty)", M.od_Table_put(t, M.kEmpty), Int32(10))
+    RepliBuild.release!(t)
+end
+
+probe("without_an_enum_nothing_changes") do p
+    h = Libc.malloc(M.struct_size(:Label))
+    try
+        M.od_Label_Label(h, "abc")
+        check(p, "Label(\"abc\")", M.od_Label_which(h), Int32(3))
+        s = "abc"
+        GC.@preserve s M.od_Label_Label(h, Base.unsafe_convert(Cstring, s))
+        check(p, "Label(Cstring)", M.od_Label_which(h), Int32(2))
+    finally
+        Libc.free(h)
+    end
+end
+
+probe("a_kept_string_is_refused_not_ambiguous") do p
+    # Keeper::hold keeps what it is given and deletes the overload for a
+    # temporary: a Julia string goes to the std::string overload, which
+    # refuses it, never to the const char* one.
+    h = Libc.malloc(M.struct_size(:Keeper))
+    try
+        M.od_Keeper_Keeper(h)
+        e = raised(() -> M.od_Keeper_hold(h, "abc"))
+        check(p, "hold(\"abc\") raised", e isa ArgumentError, true)
+        e isa ArgumentError && check(p, "the error names std_string", occursin("std_string", e.msg), true)
+        s = M.std_string("abcde")
+        check(p, "hold(std_string)", M.od_Keeper_hold(h, s), Int32(3))
+        check(p, "held_size", M.od_Keeper_held_size(h), Int32(5))
+        c = "xy"
+        check(p, "hold(Cstring)", GC.@preserve(c, M.od_Keeper_hold(h, Base.unsafe_convert(Cstring, c))), Int32(2))
+        check(p, "hold(kNamed)", M.od_Keeper_hold(h, M.kNamed), Int32(1))
+        RepliBuild.release!(s)
+    finally
+        Libc.free(h)
+    end
+end
+
+probe("told_apart_by_another_position") do p
+    check(p, "pick(\"abc\", 5)", M.od_pick("abc", 5), Int32(205))
+    check(p, "pick(\"abc\", 2.5)", M.od_pick("abc", 2.5), Int32(303))
+    check(p, "pick(kNamed, 5)", M.od_pick(M.kNamed, 5), Int32(105))
+end
+
 println("PROBE_DONE")
