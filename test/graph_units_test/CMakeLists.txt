@@ -12,6 +12,8 @@
 #   scene   C++ shared library linking shapes: its own inline members and
 #           defaults, and shapes' classes described by its debug info too,
 #           whose inline members are shapes' to define
+#   table   C++ shared library of constants and no function, which scene
+#           links: its surface is its globals
 cmake_minimum_required(VERSION 3.20)
 project(gu_fixture CXX)
 
@@ -22,6 +24,10 @@ target_compile_features(shapes PUBLIC cxx_std_17)
 # generated unit must not take for errors.
 target_compile_options(shapes PRIVATE -fdiagnostics-color=always -Wall -Wextra -Wshadow)
 
+add_library(table SHARED table/table.cpp table/table.h)
+target_include_directories(table PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/table)
+target_compile_features(table PUBLIC cxx_std_17)
+
 add_library(scene SHARED scene/scene.cpp scene/scene.h)
 target_include_directories(scene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/scene)
-target_link_libraries(scene PUBLIC shapes)
+target_link_libraries(scene PUBLIC shapes table)

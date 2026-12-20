@@ -1440,7 +1440,10 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # see the binary's dynamic table; this only catches metadata that was already
     # empty on disk — a stale artifact from a build that predates that guard, or
     # one whose binary has since been replaced.
-    if isempty(metadata["functions"])
+    # A graph library whose surface is its globals alone (the build's guard
+    # counted them, `Compiler._exported_globals`) wraps their accessors.
+    graph_data = config.graph !== nothing && !isempty(get(metadata, "globals", ()))
+    if isempty(metadata["functions"]) && !graph_data
         error("""
         No functions in compilation metadata — the wrapper would be empty.
 
@@ -1874,7 +1877,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
     _report_uncalled_instances(config, wrapper_content, metadata)
-    _assert_module_name_free(wrapper_content, module_name, config.config_file)
+    _assert_module_name_free(wrapper_content, module_name, config.config_file; graph = config.graph !== nothing)
     let report = _screen_report(screen)
         isempty(report) ||
             println("  names: $(length(report)) library name(s) bound under another name:\n    ",

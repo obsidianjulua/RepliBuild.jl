@@ -45,7 +45,8 @@ Two rules, neither carrying a threshold:
 
   * **R1 — collapse.** The wrap surface is empty while promotion renamed symbols. That
     is the failure above, observed rather than inferred: something was compiled, and
-    all of it left under a different name.
+    all of it left under a different name. A graph library's exported globals
+    count as a surface (`_exported_globals`); a single library's do not.
   * **R2 — reachability.** Every wrappable function appears in the dynamic table under
     its `mangled` name. Measured across all 31 built Hub packages 2026-09-15 —
     **0 offenders**, including every C++ package (constructor clones and weak template
@@ -100,10 +101,17 @@ function verify_wrap_surface(config::RepliBuildConfig, binary_path::String,
     # surface there, and an empty table is the empty surface again.
     stl_table = get(metadata, "stl_methods", nothing)
     stl_bound = stl_table isa Dict && any(v -> v isa Vector && !isempty(v), values(stl_table))
+    # A graph library's surface may be its exported globals alone (Abseil's
+    # `log_internal_nullguard`: three constants, no function), which the
+    # project's other libraries link and its wrapper reads through accessors
+    # (`GraphMode.no_surface` counts them too). A single library keeps the
+    # rule as it was: there an empty function list is what `-fvisibility=hidden`
+    # leaves of an API, and a global that stayed exported proves nothing.
+    graph_data = config.graph === nothing ? String[] : _exported_globals(metadata, reachable)
     # A pure virtual's row (`_is_vtable_only`) names no symbol of the library.
     # It does not make a surface (a library whose whole API is hidden must not
     # pass on its interfaces' declarations alone), and R2 has no name to find.
-    if all(_is_vtable_only, functions) && !stl_bound
+    if all(_is_vtable_only, functions) && !stl_bound && isempty(graph_data)
         cause = promoted_count > 0 ? """
         $(promoted_count) of those symbols are `__rb_*` promoted internals, so the
         API was RENAMED away: `-fvisibility=hidden` made every unannotated function
@@ -182,6 +190,26 @@ function verify_wrap_surface(config::RepliBuildConfig, binary_path::String,
         export macro into a bare `extern`;
       • [link] promote_statics, which renames hidden definitions to `__rb_*`.
     """)
+end
+
+"""
+    _exported_globals(metadata, reachable) -> Vector{String}
+
+The symbols of the metadata's `globals` the dynamic table `reachable` has,
+sorted: a global is keyed by the symbol the loader binds, or names it under
+`symbol` (`_library_variables`). What `verify_wrap_surface` counts as a
+graph library's surface beside its functions.
+"""
+function _exported_globals(metadata::AbstractDict, reachable)::Vector{String}
+    globals = get(metadata, "globals", nothing)
+    globals isa AbstractDict || return String[]
+    out = String[]
+    for (key, entry) in globals
+        sym = entry isa AbstractDict ? get(entry, "symbol", key) : key
+        sym isa AbstractString || (sym = key)
+        String(sym) in reachable && push!(out, String(sym))
+    end
+    return sort!(out)
 end
 
 # =============================================================================

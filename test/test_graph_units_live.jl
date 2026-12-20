@@ -8,7 +8,8 @@
 # (GraphBuild.unit_group) and linked in.
 #
 # test/graph_units_test/ (copied to a temp dir; see its CMakeLists.txt):
-# shapes, and scene, which links it. Checks: the metadata of each library says
+# shapes, table (constants and no function), and scene, which links both.
+# Checks: the metadata of each library says
 # what its units defined; scene leaves to shapes what shapes defines
 # (Compiler._left_to_linked) and plans its ownership with shapes' records
 # (Compiler._with_linked_records); a header that compiles only after another
@@ -84,11 +85,16 @@ else
         ctors = sh["inline_constructors"]
         # Hidden's is defined out of line and kept hidden: the unit keeps it,
         # and its link makes the definition exportable.
+        # Cell() = default has no symbol of its own: bound through a whole
+        # call the unit writes (`inlined`), which scene then leaves to shapes.
         @test sort([(f["class"], f["symbol"], f["emitted"]) for f in ctors["forced"]]) ==
-              [("Hidden", "_ZN2gu6HiddenC4Ei", true), ("Rect", "_ZN2gu4RectC4Eii", true)]
+              [("Cell", "_ZN2gu4CellC4El", true), ("Cell", "_ZN2gu4CellC4Ev", false),
+               ("Hidden", "_ZN2gu6HiddenC4Ei", true), ("Rect", "_ZN2gu4RectC4Eii", true)]
+        @test any(f -> f["symbol"] == "_ZN2gu4CellC4Ev" && get(f, "inlined", false) == true, ctors["forced"])
         methods = sh["inline_methods"]
         @test sort([(f["symbol"], f["emitted"]) for f in methods["forced"]]) ==
-              [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true), ("_ZNK2gu5Gauge4readEv", true)]
+              [("_ZNK2gu4Cell3getEv", true), (rect_area, true), ("_ZNK2gu4Rect5widthEv", true),
+               ("_ZNK2gu5Gauge4readEv", true)]
         # Made with new: a class that is not plain data (Node, Label), not one
         # that is (Rect); Label has no deleting destructor, so the build's
         # delete is its deleter.
@@ -106,7 +112,7 @@ else
               ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
         bound = sh["default_arguments"]["bound"]
         @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true]) ==
-              ["gu::Node::Node(int)", "gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()",
+              ["gu::Cell::Cell()", "gu::Node::Node(int)", "gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()",
                "gu::Store::open(char const*)"]
         # A static member's short call takes no object.
         sopen = only(f for f in sh["functions"] if get(get(f, "default_arguments", Dict()), "static", false) == true &&
@@ -132,8 +138,19 @@ else
         manifest = TOML.parsefile(out * "/shapes/graph_target.toml")
         @test sort(basename.(manifest["generated_units"])) ==
               ["replibuild_ctors.cpp", "replibuild_own.cpp", "replibuild_tls.cpp"]
-        @test occursin(r"ctors: 2 inline constructor\(s\) of 2 class\(es\)", log)
+        @test occursin(r"ctors: 4 inline constructor\(s\) of 3 class\(es\)", log)
         @test occursin(r"tls: 1 thread-local global\(s\)", log)
+    end
+
+    # table exports two constants and no function (Abseil's
+    # log_internal_nullguard): the build's guard counts its globals as its
+    # surface (Compiler.verify_wrap_surface), and it gets a wrapper of them.
+    @testset "table: a library of constants alone" begin
+        tb = meta("table")
+        @test isempty(tb["functions"])
+        @test sort(collect(keys(tb["globals"]))) == ["_ZN2gu10kNullCharsE", "_ZN2gu12kAnswerTableE"]
+        @test "_ZN2gu12kAnswerTableE" in dynamic("table")
+        @test !occursin("is EMPTY", log)
     end
 
     @testset "scene: its own rows, and shapes' left to shapes" begin
@@ -144,6 +161,22 @@ else
         @test all(r -> r["library"] == "libshapes.so", linked)
         @test "_ZN2gu4RectC4Eii" in [r["symbol"] for r in linked]
         @test rect_area in [r["symbol"] for r in linked]
+        # Cell's whole call is shapes': scene, whose debug info describes
+        # Cell as well, writes no second one (two strong definitions of one
+        # call were Abseil's `int128` refusal in graph types).
+        @test "_ZN2gu4CellC4Ev" in [r["symbol"] for r in linked]
+        @test !any(n -> startswith(n, "_ZN18replibuild_default") && occursin("4CellE", n), dynamic("scene"))
+        @test any(n -> startswith(n, "_ZN18replibuild_default") && occursin("4CellE", n), dynamic("shapes"))
+        # The functions each library's unit writes are named by row, and each
+        # library of a graph numbers its rows in a range of its own
+        # (GraphMode.row_base): shapes' Acc and scene's Abc each have a heap
+        # row taking a double, which were both replibuild_new::n0(double), and
+        # scene's was then dropped from its wrapper as bound by shapes'.
+        rows(n) = Set(filter(s -> any(p -> startswith(s, p), ("_ZN18replibuild_default", "_ZN14replibuild_new",
+                                                            "_ZN18replibuild_virtual")), dynamic(n)))
+        @test !isempty(rows("shapes")) && !isempty(rows("scene"))
+        @test isempty(intersect(rows("shapes"), rows("scene")))
+        @test any(h -> h["class"] == "Abc" && h["emitted"] == true, sc["heap_constructors"]["bound"])
         @test !any(in(dynamic("scene")), rect_ctor) && !(rect_area in dynamic("scene"))
         @test "_ZN2gu5StageC2Eii" in dynamic("scene") || "_ZN2gu5StageC1Eii" in dynamic("scene")
         @test occursin("forced unit: left to libshapes.so, which this library links", log)
@@ -158,6 +191,10 @@ else
     scene_text = read(out * "/scene/lib/Scene.jl", String)
     @test !occursin("function gu_Rect_area(", scene_text)
     @test !occursin("nothing ends", scene_text)
+    table_text = read(out * "/table/lib/Table.jl", String)
+    @test occursin("function gu_kAnswerTable()", table_text)
+    @test TOML.parsefile(out * "/graph.toml")["libraries"][findfirst(l -> l["name"] == "table",
+        TOML.parsefile(out * "/graph.toml")["libraries"])]["wrapper"] == "table/lib/Table.jl"
 
     @testset "called through the graph module, from a child" begin
         r = run_isolated(`--threads=2 $(GU_FIXTURE * "/probe.jl") $graph_file`; timeout = 900)
@@ -166,7 +203,7 @@ else
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
                  "hidden_constructor", "member_beside_undefined", "static_defaults", "made_with_new", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
-                 "cross_library_by_value", "one_owner"]
+                 "cross_library_by_value", "one_owner", "constants_alone", "whole_call", "rows_apart"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end
@@ -174,17 +211,17 @@ else
     end
 
     @testset "caches" begin
-        files = [out * "/$n/lib/$f" for n in ("shapes", "scene") for f in ("libshapes.so", "libscene.so",
-                 "compilation_metadata.json") if isfile(out * "/$n/lib/$f")]
+        files = [out * "/$n/lib/$f" for n in ("shapes", "scene", "table") for f in ("libshapes.so", "libscene.so",
+                 "libtable.so", "compilation_metadata.json") if isfile(out * "/$n/lib/$f")]
         stamps = Dict(f => mtime(f) for f in files)
         log2 = gu_build(toml)
         @test all(f -> mtime(f) == stamps[f], files)                 # nothing relinked or re-extracted
-        @test occursin("metadata: 2 cached", log2)
+        @test occursin("metadata: 3 cached", log2)
         # A library whose steps after the link did not finish is linked again
         # from its own sources, and its units run again; shapes is untouched.
         rm(out * "/scene/metadata.key")
         log3 = gu_build(toml)
-        @test occursin("link: 1/2 libraries (1 cached)", log3)
+        @test occursin("link: 1/3 libraries (2 cached)", log3)
         @test occursin("metadata: scene", log3) && !occursin("metadata: shapes", log3)
         @test mtime(out * "/shapes/lib/libshapes.so") == stamps[out * "/shapes/lib/libshapes.so"]
         @test occursin(r"ctors: 1 inline constructor\(s\) of 1 class\(es\)", log3)

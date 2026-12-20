@@ -156,6 +156,81 @@ gulib(plan, n) = only(filter(l -> l.name == n, plan.libraries))
         @test GUC._with_linked(unchanged, plan) === unchanged
     end
 
+    # A constructor with no symbol of its own (`Num() = default`, an
+    # `always_inline` one) is bound through a whole call the forced unit
+    # writes, `replibuild_default::d<id>(T*)`. A library linking the one that
+    # wrote it must leave the constructor to it: planned again, the call was a
+    # second strong definition (Abseil's `int128()`, which graph types refused).
+    # The linked library names it by its C4 key (GraphMode.provided_symbols).
+    @testset "a whole call a linked library makes is left to it" begin
+        c4 = "_ZN2gu4CellC4Ev"
+        plan = Dict{String,Any}("forced" => Any[Dict{String,Any}("class" => "Cell", "symbol" => c4),
+                                               Dict{String,Any}("class" => "Stage", "symbol" => "_ZN2gu5StageC4Eii")],
+                                "skipped" => Any[])
+        empty_m = Dict{String,Any}("forced" => Any[], "skipped" => Any[])
+        empty_d = Dict{String,Any}("candidates" => Any[])
+        (p, _, _, left) = GUC._left_to_linked(plan, empty_m, empty_d, Dict(c4 => "libshapes.so"))
+        @test left == 1 && [f["class"] for f in p["forced"]] == ["Stage"]
+        @test [(r["symbol"], r["library"]) for r in p["linked"]] == [(c4, "libshapes.so")]
+        # A member's own symbol is asked as before; a C4 key names no member.
+        (p2, _, _, l2) = GUC._left_to_linked(plan, empty_m, empty_d, Dict("_ZN2gu4CellC4Ei" => "libshapes.so"))
+        @test l2 == 0 && length(p2["forced"]) == 2
+
+        # The linked library's metadata says which constructors it binds so.
+        t1 = gutarget("wa", :shared; sources = [gusource("wa.cxx", 1)], groups = [gugroup("CXX")])
+        t2 = gutarget("wb", :shared; sources = [gusource("wb.cxx", 1)], groups = [gugroup("CXX")], deps = ["wa"])
+        wplan = GUG.plan_graph(gugraph(t1, t2), GU_ROOT * "/whole"; windows = false)
+        (wa, wb) = (gulib(wplan, "wa"), gulib(wplan, "wb"))
+        mkpath(wa.dir * "/lib")
+        write(wa.dir * "/lib/compilation_metadata.json", """{"functions": [
+            {"mangled": "_ZN18replibuild_default2d3EPN2gu4CellE",
+             "default_arguments": {"of": "$c4", "omitted": 0, "inlined": true}},
+            {"mangled": "_ZN18replibuild_default2d4EPN2gu4CellEi",
+             "default_arguments": {"of": "_ZN2gu4CellC4Eii", "omitted": 1}}]}""")
+        @test GUM._whole_call_constructors(wa) == [c4]
+        @test GUM._whole_call_constructors(wb) == String[]       # no metadata yet
+    end
+
+    # The functions a forced unit writes are named by row
+    # (`replibuild_new::n<id>`), and numbered from 0 in every library two
+    # libraries of a graph gave one name to two functions: on Abseil
+    # `replibuild_new::n0()` made five different classes in eight libraries,
+    # and a later wrapper dropped its own as bound by an earlier one. Each
+    # C++ library of a graph numbers its rows in a range of its own.
+    @testset "each C++ library of a graph numbers its rows apart" begin
+        ts = [gutarget("rb", :shared; sources = [gusource("rb.cxx", 1)], groups = [gugroup("CXX")]),
+              gutarget("ra", :shared; sources = [gusource("ra.cxx", 1)], groups = [gugroup("CXX")], deps = ["rb"]),
+              gutarget("rc", :shared; sources = [gusource("rc.c", 1)], groups = [gugroup("C")])]
+        rplan = GUG.plan_graph(gugraph(ts...), GU_ROOT * "/rows"; windows = false)
+        S = GUC.ROW_ID_STRIDE
+        bases = Dict(l.name => GUM.row_base(rplan, l) for l in rplan.libraries)
+        @test bases == Dict("ra" => 0, "rb" => S, "rc" => 0)          # by id; a C library has no unit
+        @test GUM.metadata_key("k"; row_base = 0) == GUM.metadata_key("k")   # a graph's first, and a single library's
+        @test GUM.metadata_key("k"; row_base = S) != GUM.metadata_key("k")
+
+        d = Dict{String,Any}("candidates" => Any[Dict{String,Any}("id" => 0, "class" => "A"),
+                                                 Dict{String,Any}("id" => 3, "class" => "B")])
+        @test GUC._rows_from(d, 0) === d
+        moved = GUC._rows_from(d, S)
+        @test [f["id"] for f in moved["candidates"]] == [S, S + 3]
+        @test [f["id"] for f in d["candidates"]] == [0, 3]             # the input is not changed
+        far = Dict{String,Any}("candidates" => Any[Dict{String,Any}("id" => S)])
+        @test occursin("ROW_ID_STRIDE", try GUC._rows_from(far, S); "" catch e; sprint(showerror, e) end)
+        @test GUC._default_shim_prefix(S + 3) == "_ZN18replibuild_default8d1000003E"
+        @test GUC._forced_row_function("_ZN14replibuild_new8n1000000Ed") == ("replibuild_new", 'n', S)
+
+        # The range is part of the metadata key: a library whose range moved
+        # is linked again from its own units and extracted again.
+        lib = gulib(rplan, "rb")
+        mkpath(lib.dir * "/lib")
+        write(GUG.link_key_path(lib), "lk")
+        write(lib.dir * "/lib/compilation_metadata.json", "{}")
+        write(lib.dir * "/metadata.key", GUM.metadata_key("lk"))     # numbered from 0, as before
+        @test GUM._metadata_current(lib) && !GUM._metadata_current(lib; row_base = S)
+        GUM._forget_unfinished_links(rplan)
+        @test !isfile(GUG.link_key_path(lib))
+    end
+
     @testset "records a linked library describes" begin
         here_s = Dict{String,Any}("Stage" => Dict{String,Any}("byte_size" => "4"))
         here_a = Dict{String,Any}("Stage" => Dict{String,Any}("pass" => "value"))

@@ -1427,7 +1427,7 @@ function _screened_generations(generate, metadata::AbstractDict, sanitize;
 end
 
 """
-    _assert_module_name_free(text, module_name, config_file)
+    _assert_module_name_free(text, module_name, config_file; graph = false)
 
 Refuse a module whose own name is one its text uses or binds. Inside
 `module String`, `String` is the module, so `::Union{String,Nothing}` on every
@@ -1438,10 +1438,12 @@ module (CamelCase of `[project] name`) and one that failed to load or to call.
 The name is not changed here: the registry, a scaffolded package and `use`
 find the wrapper's file by it. The error says what to set, as graph mode's
 does for a graph module. A library identifier of that name is not this case:
-the screen has moved it by now.
+the screen has moved it by now. A graph library (`graph`) has no such key: its
+module gives way to its types (`GraphMode.library_module_names`), and one
+that still meets a name its wrapper binds is an error that says so.
 """
 function _assert_module_name_free(text::AbstractString, module_name::AbstractString,
-                                  config_file::AbstractString = "replibuild.toml")
+                                  config_file::AbstractString = "replibuild.toml"; graph::Bool = false)
     uses = _name_uses(text)
     uses === nothing && return nothing
     name = String(module_name)
@@ -1450,6 +1452,14 @@ function _assert_module_name_free(text::AbstractString, module_name::AbstractStr
     (isempty(kinds) && !used) && return nothing
     what = !isempty(kinds) ? "binds `$name` itself (" * join(unique(_describe_binding.(kinds)), ", ") * ")" :
                              "uses `$name` for what Julia means by it"
+    # A graph library's module name is RepliBuild's choice, made to avoid the
+    # names its wrapper binds (`GraphMode.library_module_names`), and no key
+    # sets it: one that still meets one is RepliBuild's to fix.
+    graph && error("""
+    RepliBuild: the module of this graph library is named `$name`, and its
+    generated wrapper $what. Graph mode names a library's module so that its
+    wrapper does not bind that name; this one was not foreseen, which is a
+    RepliBuild bug. Please report it with the library's name.""")
     error("""
     The wrapper module would be named `$name`, and the generated wrapper $what.
     Inside `module $name` that name is the module, so the wrapper would not load,

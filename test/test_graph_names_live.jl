@@ -7,7 +7,8 @@
 # `world` is libhelloworld.so (OUTPUT_NAME), `ver` is libabsl_ver.so.1.2 with
 # its links (OUTPUT_NAME, VERSION, SOVERSION) and is made by the project's own
 # build too (`[graph] project_targets`), `blank` compiles to no function, and
-# `user` links the three.
+# `user` links the three. `log_entry` and `point` are C++ libraries whose
+# target names are a class each binds: one only declared there, one defined.
 #
 # Checks: the build lays each library out at the project's file for it, the
 # same file as RepliBuild's own; in a child, the graph module loads, `user`
@@ -15,6 +16,8 @@
 # and a dlopen of the project's versioned name (libabsl_ver.so.1) in the run
 # tree is the copy the wrapper calls: one counter, one loaded copy of each.
 # `blank` builds, is laid out and loaded, and has no wrapper and no module.
+# `log_entry` and `point` get the modules RLogEntry and RPoint, and their
+# types keep their names (GraphMode.library_module_names' `bound`).
 #
 # Needs cmake, ninja, clang and llvm-link. The layout half is
 # test_graph_run_tree.jl.
@@ -48,6 +51,10 @@ gnl_probe(module_file, verlink) = """
     blank = count(endswith("/libblank.so"), _loaded)
     println("PROBE copies: ", (world, ver, blank))
     println("PROBE modules: ", Base.names(M))
+    println("PROBE types: ", (isdefined(M.RLogEntry, :LogEntry), isdefined(M.RPoint, :Point),
+                              isdefined(M.RPoint, :c_Point)))
+    println("PROBE point: ", M.RPoint.gn_point_x(Ref(M.RPoint.Point(Cint(7)))))
+    println("PROBE entry: ", M.RLogEntry.gn_is_entry(C_NULL))
     println("PROBE_DONE")
     """
 
@@ -71,7 +78,7 @@ else
 
         [graph]
         source = "."
-        targets = ["user"]
+        targets = ["user", "log_entry", "point"]
         project_targets = ["ver"]
         """)
     withenv("REPLIBUILD_HOME" => joinpath(work, "home"), "REPLIBUILD_JULIA_ENV" => "none") do
@@ -83,7 +90,7 @@ else
     module_file = joinpath(out, "GraphNamesFixture.jl")
 
     @testset "each library is laid out at the project's file for it" begin
-        @test sort(collect(keys(libs))) == ["blank", "user", "ver", "world"]
+        @test sort(collect(keys(libs))) == ["blank", "log_entry", "point", "user", "ver", "world"]
         # RepliBuild's own files keep RepliBuild's names
         @test libs["world"]["library"] == "world/lib/libworld.so"
         @test libs["ver"]["library"] == "ver/lib/libver.so"
@@ -110,7 +117,22 @@ else
         @test get(v, "sum", "") == "41"
         @test get(v, "counter", "") == "(2, 3, 3)"
         @test get(v, "copies", "") == "(1, 1, 1)"
-        @test get(v, "modules", "") == "[:GraphNamesFixture, :User, :Ver, :World]"
+        @test get(v, "modules", "") == "[:GraphNamesFixture, :RLogEntry, :RPoint, :User, :Ver, :World]"
+        @test get(v, "types", "") == "(true, true, false)"
+        @test get(v, "point", "") == "7"
+        @test get(v, "entry", "") == "0"
+    end
+
+    # In `module LogEntry` no type LogEntry can be bound. A graph library's
+    # module name is RepliBuild's own choice, so it gives way: the type is
+    # what a caller names, and one Julia type across the graph.
+    @testset "a module named like a type its library binds gives way" begin
+        @test libs["log_entry"]["module"] == "RLogEntry"                # a class only declared there
+        @test libs["point"]["module"] == "RPoint"                       # a class defined there
+        @test libs["log_entry"]["wrapper"] == "log_entry/lib/RLogEntry.jl"
+        @test occursin(r"(?m)^struct Point$", read(joinpath(out, libs["point"]["wrapper"]), String))
+        @test occursin(r"(?m)^struct LogEntry end$", read(joinpath(out, libs["log_entry"]["wrapper"]), String))
+        @test libs["user"]["module"] == "User" && libs["world"]["module"] == "World"
     end
 
     @testset "a library with nothing to call: built, laid out, no wrapper" begin

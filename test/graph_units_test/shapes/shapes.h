@@ -135,6 +135,34 @@ std::string shout(const std::string &s);
 int vsum(const std::vector<int> &v);
 std::vector<int> iota(int n);
 
+/* A defaulted default constructor has no symbol of its own (Abseil's
+   int128): the forced unit binds it through a whole call it writes, and
+   scene, whose debug info describes Cell too, leaves that call to shapes. */
+class Cell {
+public:
+    Cell() = default;
+    constexpr Cell(long v) : v_(v) {}
+    long get() const { return v_; }
+
+private:
+    long v_;
+};
+
+long cell_twice(Cell c);
+
+/* Made with new from Julia (it has a destructor: not plain data). Its heap
+   row takes what scene's Abc's takes: each library of a graph numbers its
+   rows in a range of its own, or both were replibuild_new::n0(double). */
+class Acc {
+public:
+    explicit Acc(double x);
+    ~Acc();
+    double get() const;
+
+private:
+    double x_;
+};
+
 /* One instance per thread. */
 extern thread_local int tls_hits;
 int bump_hits();

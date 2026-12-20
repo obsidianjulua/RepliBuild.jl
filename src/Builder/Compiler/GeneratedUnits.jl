@@ -24,6 +24,12 @@ the forced unit leaves it out (`_left_to_linked`). `linked_records` is their
 `struct_definitions` and `record_abi`: the ownership unit plans with a record
 this library's debug info only declares as they describe it
 (`_with_linked_records`). Both empty for a single library.
+
+`row_base` is where the forced unit's row ids start (`_rows_from`): the
+functions it writes are named by row (`replibuild_default::d<id>`,
+`replibuild_new::n<id>`), and a graph gives each C++ library a range of its
+own (`GraphMode.row_base`), so no two libraries of one graph give one name to
+two functions. 0 for a single library and the graph's first.
 """
 mutable struct GeneratedUnits
     config::RepliBuildConfig
@@ -38,14 +44,46 @@ mutable struct GeneratedUnits
     relink::Any
     provided::Dict{String,String}
     linked_records::Dict{String,Any}
+    row_base::Int
 end
 
 GeneratedUnits(config::RepliBuildConfig, sources, ir_files, linked_ir, binary_path, nounwind, byval,
                thread_locals, compile, relink; provided::AbstractDict = Dict{String,String}(),
-               linked_records::AbstractDict = Dict{String,Any}()) =
+               linked_records::AbstractDict = Dict{String,Any}(), row_base::Integer = 0) =
     GeneratedUnits(config, Vector{String}(sources), Vector{String}(ir_files), linked_ir, String(binary_path),
                    nounwind, byval, thread_locals, compile, relink, Dict{String,String}(provided),
-                   Dict{String,Any}(linked_records))
+                   Dict{String,Any}(linked_records), Int(row_base))
+
+"""
+How many row ids one library of a graph has (`GeneratedUnits`' `row_base`,
+`GraphMode.row_base`): the default-argument and virtual-call rows, and apart
+from them the heap rows. Bullet tries about 4,000 default-argument rows.
+"""
+const ROW_ID_STRIDE = 1_000_000
+
+"""
+    _rows_from(plan, base) -> plan
+
+`plan` (a default-argument or heap plan: `candidates`, ids from 0) with every
+candidate's id moved up by `base`; `plan` itself when `base` is 0. A plan
+with more rows than `ROW_ID_STRIDE` would reach the next library's range and
+is an error.
+"""
+function _rows_from(plan, base::Integer)
+    (base == 0 || !(plan isa AbstractDict)) && return plan
+    rows = get(plan, "candidates", Any[])
+    out = Dict{String,Any}(plan)
+    moved = Any[]
+    for f in rows
+        id = Int(f["id"])
+        id < ROW_ID_STRIDE ||
+            error("forced unit: row $id is past the $ROW_ID_STRIDE rows a library of a graph numbers " *
+                  "(Compiler.ROW_ID_STRIDE); the next library's functions would take its names")
+        push!(moved, merge(Dict{String,Any}(f), Dict{String,Any}("id" => id + Int(base))))
+    end
+    out["candidates"] = moved
+    return out
+end
 
 """
     _with_linked_records(structs, record_abi, linked) -> (structs, record_abi)
@@ -123,8 +161,10 @@ end
 
 The forced unit's three plans without the rows a library this one links
 already defines (`provided`: symbol => library): an inline constructor any of
-whose variants it exports, an inline member function it exports, and a
-default-argument call of a member it exports (a constructor: any variant).
+whose variants it exports, or whose whole call it exports (`provided` then
+names its `C4` key, `GraphMode.provided_symbols`), an inline member function
+it exports, and a default-argument call of a member it exports (a
+constructor: any variant, or its whole call).
 Those are that library's to wrap, and its wrapper binds them; a graph wraps
 a library after the ones it links and drops a function an earlier wrapper
 binds (Wrapper/TypeImports.jl), so a second copy here would be compiled for
@@ -137,7 +177,7 @@ function _left_to_linked(plan::AbstractDict, mplan::AbstractDict, dplan::Abstrac
     left = 0
     function by(f, ctor::Bool)
         sym = String(f["symbol"])
-        names = ctor ? _constructor_variants(sym) : [sym]
+        names = ctor ? push!(_constructor_variants(sym), sym) : [sym]
         k = findfirst(n -> haskey(provided, n), names)
         return k === nothing ? nothing : provided[names[k]]
     end
@@ -217,6 +257,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
     hplan = something(get(first_meta, "heap_constructors", nothing), Dict{String,Any}("candidates" => Any[]))
     hplan isa AbstractDict || (hplan = Dict{String,Any}("candidates" => Any[]))
     hplan = Dict{String,Any}(hplan)
+    # ...numbered in this library's range of a graph (`row_base`), so the
+    # functions they become are named apart from another library's.
+    dplan = _rows_from(dplan, u.row_base)
+    hplan = _rows_from(hplan, u.row_base)
     # ...less what a library this one links defines already (graph mode).
     left = 0
     if plan isa AbstractDict && mplan isa AbstractDict && dplan isa AbstractDict
@@ -237,6 +281,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                     "a row's undefined references are left to the link")
         (sources_b, plan, mplan, dplan) = generate_inline_definitions(config, u.sources, plan, mplan, dplan;
                                                                       provides = provides, heap = hplan,
+                                                                      first_row = u.row_base,
                                                                       late_headers = _late_headers(get(first_meta, "struct_definitions", Dict{String,Any}())))
         if length(sources_b) > length(u.sources)
             nforced = length(plan["forced"])

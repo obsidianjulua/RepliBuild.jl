@@ -694,7 +694,14 @@ If you are asked to work on it:
   config per library** for link, metadata and wrap: `GraphBuild._library_config`
   with `module_name` and `graph`. **Library module names come from
   `library_module_names` only** (`Core` → `RCore`; a submodule named `Core`, or
-  like its parent, is unreachable). A vendored graph must bind its own copies:
+  like its parent, is unreachable). **In a graph the module gives way to a
+  type** (2026-12-19, its `bound`: `Wrapper._graph_type_names` of the
+  library's metadata): a name its wrapper may bind takes the same `R`/`_2`
+  rule, so Abseil's `status` is `RStatus` and `Status` stays the type. The
+  final names exist only once every library is extracted: `graph.toml` and
+  `wrap` use them (`module_names(…; bound = true)`), and nothing `build`
+  writes before carries one. A single library keeps the screen's `c_X` and
+  the `[wrap] module_name` error. A vendored graph must bind its own copies:
   ELF graph libraries carry a soname, and a graph library's PE preload opens
   dependencies relative to the wrapper (`_link_dir_preload_snippet`, gated on
   `config.graph`). `wrap` hands each library the type manifests of the ones
@@ -707,9 +714,14 @@ If you are asked to work on it:
   (`no_functions_ok`); for a single library it stays an error, and a dump
   that names a subprogram the parser did not read stays a format mismatch
   (`Compiler._empty_parse_verdict`). Such a library's `graph.toml` entry has
-  no `wrapper`, so a reader of the manifest asks `haskey`.
+  no `wrapper`, so a reader of the manifest asks `haskey`. **A graph library
+  whose surface is exported globals alone builds and wraps their accessors**
+  (2026-12-19, Abseil's `log_internal_nullguard`): R1 of
+  `verify_wrap_surface` counts the globals the dynamic table has
+  (`Compiler._exported_globals`) for a graph library only, and wrap's
+  backstop the same.
   (`test_graph_mode.jl`, devtests `test_graph_mode_live.jl`,
-  `test_graph_names_live.jl`.)
+  `test_graph_names_live.jl`, `test_graph_units_live.jl`'s `table`.)
 - `Builder/MultiLib/GraphRunTree.jl` — **a graph library is loaded from where the
   project's own build puts it** (2026-12-10, Linux only, silent elsewhere). A
   library may find files by its own location (dladdr, realpath): CERN ROOT
@@ -839,7 +851,8 @@ the test named when you touch the area.
   PE export directory).** `verify_wrap_surface` runs before the project hash is saved.
   **R1**: an empty surface is a hard error, with or without promotion; a
   templates-only package has no `functions`, so its STL method table stands
-  for its surface, and a table with no member is empty too. **R2**: every
+  for its surface, and a table with no member is empty too; a graph
+  library's exported globals count, a single library's do not. **R2**: every
   wrappable function must be in the dynamic table under its mangled name.
   (`test_wrap_surface_guard.jl`, devtests §6c.)
 - **A thunk calls its target by name, so the target must be in that runtime set**,
@@ -1658,7 +1671,21 @@ the test named when you touch the area.
     **the ownership unit plans with the linked libraries' records** for a
     class this library only declares (`_with_linked_records`): constructor
     homing puts a class's definition in the library that compiles its
-    constructors, so a dependent returning one by value had no facts.
+    constructors, so a dependent returning one by value had no facts. A
+    constructor the linked library binds through a whole call (no symbol of
+    its own) is named in `provided` by its `C4` key, read off that library's
+    metadata (`_whole_call_constructors`, 2026-12-19): asked by its variants
+    alone, Abseil's `int128()` was planned again in each dependent.
+  - **No two libraries of a graph give one name to two functions**
+    (2026-12-19, `GraphMode.row_base`, `Compiler._rows_from`). The forced
+    unit names its functions by row (`d<id>`, `s<id>`, `v<id>`, `n<id>`),
+    and numbered from 0 in every library, Abseil's `replibuild_new::n0()`
+    was five classes' constructors in eight libraries: the wrap drops a
+    function an earlier wrapper binds by symbol, and the thunk cache is
+    keyed by name. Each C++ library of a graph numbers from its own base
+    (`ROW_ID_STRIDE` ids, in library-id order; the first from 0, as a
+    single library), part of its metadata key. A new generated function
+    named by a per-unit counter takes the base too, or is internal.
   - **Libraries go in load order**, so a dependency's units ran before its
     dependents read its exports. `metadata.key` is `metadata_key(link key)`
     (with `METADATA_STEPS`); a library whose key does not match is linked
@@ -5604,14 +5631,6 @@ DWARF-resolved destructors — **is** built.)
 - STL factories size containers from `get_stl_container_size`'s table. GeneratorCpp's
   DWARF `byte_size` lookup never matches: STL records are not in
   `struct_definitions` (0 hits across 57 metadata files, 2026-10-02).
-- Graph mode, a library that exports only constants (2026-12-13, abseil's
-  `log_internal_nullguard`; read again on the 2026-12-19 release pass): the
-  build stops with "the wrappable surface is EMPTY", because
-  `verify_wrap_surface`'s R1 counts functions and STL tables and not the
-  globals the metadata lists, although `GraphMode.no_surface` rightly says
-  the library has a surface. Behind it on abseil: a whole-call helper
-  (`replibuild_default::d<id>`) defined strongly in two libraries of one
-  graph, which the type import refuses.
 - Graph mode (2026-10-30) runs end to end for a CMake project configured with
   Ninja, from a directory of the project or from a `[dependencies]` checkout
   (`[graph] dependency`, 2026-11-10). Not built: other

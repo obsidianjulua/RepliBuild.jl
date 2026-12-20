@@ -226,14 +226,48 @@ probe("made_with_new") do p
     isdefined(S, :ManagedRect) && hasmethod(S.ManagedRect, Tuple{Int,Int}) && push!(p, "Rect is made with new")
 end
 
+# table exports constants and no function: its wrapper reads them, and scene,
+# which links it, reads them too.
+probe("constants_alone") do p
+    T = G.Table
+    check(p, "kAnswerTable", T.gu_kAnswerTable(), (Cint(40), Cint(1), Cint(1)))
+    check(p, "kNullChars", unsafe_string(Ptr{UInt8}(T.gu_kNullChars_ptr())), "(null)")
+    check(p, "scene reads them", W.gu_table_answer(), 42)
+end
+
 # What shapes defines is shapes' alone: one Julia type, and Rect's inline
 # members bound by shapes' wrapper, never again by scene's.
 probe("one_owner") do p
     check(p, "Rect", W.Rect === S.Rect, true)
     check(p, "Label", W.Label === S.Label, true)
-    for f in (:gu_Rect_area, :gu_Rect_width, :gu_Rect_Rect, :gu_Rect_scaled)
+    for f in (:gu_Rect_area, :gu_Rect_width, :gu_Rect_Rect, :gu_Rect_scaled, :gu_Cell_Cell)
         isdefined(W, f) && push!(p, "scene binds $f")
     end
+end
+
+# Cell() = default, bound through the whole call shapes' unit writes; Cell by
+# value into each library's function.
+probe("whole_call") do p
+    with_storage(S, :Cell) do c
+        S.gu_Cell_Cell(c)                               # makes nothing: trivial
+        S.gu_Cell_Cell(c, 4)
+        check(p, "get", S.gu_Cell_get(c), 4)
+    end
+    check(p, "cell_twice", S.gu_cell_twice(S.Cell(Clong(5))), 10)
+    check(p, "cell_thrice", W.gu_cell_thrice(S.Cell(Clong(5))), 15)
+    check(p, "one Cell", W.Cell === S.Cell, true)
+end
+
+# A heap row of each library with the same parameters: each library's own
+# class, made by its own function.
+probe("rows_apart") do p
+    a = S.ManagedAcc(1.5)
+    b = W.ManagedAbc(1.5)
+    check(p, "types", (typeof(a), typeof(b)), (S.ManagedAcc, W.ManagedAbc))
+    check(p, "shapes' Acc", S.gu_Acc_get(a), 1.5)
+    check(p, "scene's Abc", W.gu_Abc_get(b), 3.0)
+    RepliBuild.release!(a)
+    RepliBuild.release!(b)
 end
 
 println("PROBE_DONE")

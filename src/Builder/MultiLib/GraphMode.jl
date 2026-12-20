@@ -118,17 +118,30 @@ order, so the answer is a function of the graph). One rule, applied in order:
    host, so the names do not depend on which file system wrapped the graph. A
    submodule named like its graph module would be unreachable: in `module X`,
    `X` is `X` itself.
+
+`bound`, when given, is per target the names its wrapper may bind at top
+level (`Wrapper._graph_type_names` of its metadata). A name in it is unusable
+for that library too, under 2 and 3: the module gives way, the type keeps its
+name. Abseil's `log_entry` declares `absl::LogEntry` and is `RLogEntry`; its
+`log_severity` defines the enum `LogSeverity` and is `RLogSeverity`. In
+`module X` a type `X` cannot be bound, and a single library's answer, moving
+the type (`c_X`) or asking for `[wrap] module_name`, is no answer in a graph:
+the type is what a caller names, one Julia type across the graph, and no key
+names a graph library's module.
 """
 function library_module_names(target_names::AbstractVector{<:AbstractString},
-                              graph_module::AbstractString)::Vector{String}
+                              graph_module::AbstractString;
+                              bound::Union{Nothing,AbstractVector} = nothing)::Vector{String}
     taken = Set{String}([lowercase(graph_module)])
     out = String[]
-    for t in target_names
+    for (i, t) in enumerate(target_names)
+        binds = bound === nothing ? Set{String}() : bound[i]
+        unusable(n) = unusable_module_name(n) || n in binds
         base = module_name_for(t)
-        unusable_module_name(base) && (base = "R" * base)
+        unusable(base) && (base = "R" * base)
         name = base
         k = 1
-        while lowercase(name) in taken || unusable_module_name(name)
+        while lowercase(name) in taken || unusable(name)
             k += 1
             name = string(base, "_", k)
         end
@@ -155,10 +168,35 @@ function graph_module_name(config::RepliBuildConfig)::String
     return name
 end
 
-"The `GraphBuild` id => module name table for `plan`'s libraries."
-function module_names(plan::GraphPlan, graph_module::AbstractString)::Dict{String,String}
-    names = library_module_names([lib.name for lib in plan.libraries], graph_module)
+"""
+    module_names(plan, graph_module; bound = false) -> Dict{String,String}
+
+The `GraphBuild` id => module name table for `plan`'s libraries. With `bound`
+the names are final: each library's module also avoids the type names its
+wrapper may bind, read off its metadata (`bound_type_names`), so they exist
+only once every library is extracted. `build` uses the names without it while
+it links and extracts (nothing it writes there carries a module name) and
+writes `graph.toml` with the final ones; `wrap` uses the final ones.
+"""
+function module_names(plan::GraphPlan, graph_module::AbstractString; bound::Bool = false)::Dict{String,String}
+    names = library_module_names([lib.name for lib in plan.libraries], graph_module;
+                                 bound = bound ? bound_type_names(plan) : nothing)
     return Dict(lib.id => n for (lib, n) in zip(plan.libraries, names))
+end
+
+"""
+    bound_type_names(plan) -> Vector{Set{String}}
+
+Per library of `plan`, in order, the type names its wrapper may bind
+(`Wrapper._graph_type_names` of its metadata); empty for a library with no
+metadata yet.
+"""
+function bound_type_names(plan::GraphPlan)::Vector{Set{String}}
+    # Wrapper loads after Builder; reached when a build finishes or a wrap runs.
+    W = getfield(parentmodule(@__MODULE__), :Wrapper)
+    return Set{String}[isfile(_metadata_path(lib)) ?
+                       W._graph_type_names(_read_json(_metadata_path(lib)), lib.bucket) : Set{String}()
+                       for lib in plan.libraries]
 end
 
 # ============================================================================
@@ -345,7 +383,7 @@ function configured_plan(config::RepliBuildConfig)
               "($(sprint(showerror, e))). Run RepliBuild.build($(repr(config.config_file))) first.")
     end
     plan = graph_plan(config, g)
-    return (plan, module_names(plan, graph_module_name(config)))
+    return (plan, module_names(plan, graph_module_name(config); bound = true))
 end
 
 # ============================================================================
@@ -363,31 +401,53 @@ extracted again (with its units) on its next build.
 const METADATA_STEPS = "replibuild-graph-metadata-v2: generated units"
 
 """
-    metadata_key(link_key) -> String
+    metadata_key(link_key; row_base = 0) -> String
 
 The key a library's metadata and generated units are current for: its link key
 (`GraphBuild._link_key`: its units' IR and arguments, its link arguments, the
-keys of the libraries it links) and `METADATA_STEPS`, as one SHA-256 through
+keys of the libraries it links), `METADATA_STEPS` and, where it is not 0, the
+first id of its forced unit's rows (`row_base`), as one SHA-256 through
 `Compiler._key_feed!`.
 """
-function metadata_key(link_key::AbstractString)::String
+function metadata_key(link_key::AbstractString; row_base::Integer = 0)::String
     ctx = SHA.SHA256_CTX()
     Compiler._key_feed!(ctx, METADATA_STEPS)
     Compiler._key_feed!(ctx, String(link_key))
+    row_base == 0 || Compiler._key_feed!(ctx, "rows from " * string(row_base))
     return bytes2hex(SHA.digest!(ctx))
 end
 
 """
-    _metadata_current(lib) -> Bool
+    row_base(plan, lib) -> Int
+
+Where the ids of `lib`'s forced-unit rows start (`Compiler.GeneratedUnits`'
+`row_base`): the functions the unit writes are named by row
+(`replibuild_default::d<id>`, `replibuild_new::n<id>`), and numbered from 0
+in every library, two libraries of a graph gave one name to two functions
+(Abseil: `replibuild_new::n0()` made five different classes in eight
+libraries), so a later wrapper dropped its own as bound by an earlier one
+and graph types refused a class whose two calls met. Each C++ library of the
+plan, in the order of its id, has `Compiler.ROW_ID_STRIDE` ids of its own;
+the first starts at 0, as a single library does. Part of the metadata key, so
+a library whose range moves is extracted again.
+"""
+function row_base(plan::GraphPlan, lib::LibraryPlan)::Int
+    lib.bucket == :cpp || return 0
+    ids = sort!(String[l.id for l in plan.libraries if l.bucket == :cpp])
+    return (something(findfirst(==(lib.id), ids)) - 1) * Compiler.ROW_ID_STRIDE
+end
+
+"""
+    _metadata_current(lib; row_base = 0) -> Bool
 
 Whether `lib`'s metadata, units and library are those of its last link: its
 link key and metadata key are on disk and agree, and its metadata is there.
 """
-function _metadata_current(lib::LibraryPlan)::Bool
+function _metadata_current(lib::LibraryPlan; row_base::Integer = 0)::Bool
     lk = GraphBuild.link_key_path(lib)
     mk = _metadata_key_path(lib)
     (isfile(lk) && isfile(mk) && isfile(_metadata_path(lib))) || return false
-    return strip(read(mk, String)) == metadata_key(strip(read(lk, String)))
+    return strip(read(mk, String)) == metadata_key(strip(read(lk, String)); row_base)
 end
 
 """
@@ -400,7 +460,7 @@ unit, and the steps start from the first.
 """
 function _forget_unfinished_links(plan::GraphPlan)
     for lib in plan.libraries
-        _metadata_current(lib) || rm(GraphBuild.link_key_path(lib); force = true)
+        _metadata_current(lib; row_base = row_base(plan, lib)) || rm(GraphBuild.link_key_path(lib); force = true)
     end
     return nothing
 end
@@ -440,8 +500,12 @@ end
 What the libraries `lib` links define (their dynamic symbol tables, read after
 their own units: libraries go in load order), as symbol => library file name,
 the first library in link order for a name two define. The forced unit of
-`lib` leaves those rows to them (`Compiler._left_to_linked`). Empty for a C
-library, which has no forced unit.
+`lib` leaves those rows to them (`Compiler._left_to_linked`). A constructor
+the library's forced unit made a whole call of (an `always_inline` or
+trivial one: no symbol of its own, `Compiler._inlined_constructor_rows`) is
+named by its `C4` key, which no symbol table has, from the library's
+metadata: Abseil's `int128()`, whose whole call two libraries of one graph
+each defined. Empty for a C library, which has no forced unit.
 """
 function provided_symbols(plan::GraphPlan, lib::LibraryPlan)::Dict{String,String}
     out = Dict{String,String}()
@@ -455,8 +519,31 @@ function provided_symbols(plan::GraphPlan, lib::LibraryPlan)::Dict{String,String
         for n in names
             haskey(out, n) || (out[n] = basename(dep.library))
         end
+        for c in _whole_call_constructors(dep)
+            c in names || haskey(out, c) || (out[c] = basename(dep.library))
+        end
     end
     return out
+end
+
+"""
+    _whole_call_constructors(lib) -> Vector{String}
+
+The `C4` keys of the constructors `lib`'s forced unit binds through a whole
+call (`default_arguments.inlined`: the constructor has no symbol of its own),
+which `lib` exports under the call's symbol, from its metadata.
+"""
+function _whole_call_constructors(lib::LibraryPlan)::Vector{String}
+    isfile(_metadata_path(lib)) || return String[]
+    out = String[]
+    for f in get(_read_json(_metadata_path(lib)), "functions", Any[])
+        f isa AbstractDict || continue
+        da = get(f, "default_arguments", nothing)
+        (da isa AbstractDict && get(da, "inlined", false) == true) || continue
+        of = get(da, "of", nothing)
+        of isa AbstractString && push!(out, String(of))
+    end
+    return sort!(unique!(out))
 end
 
 "The metadata file `Compiler.save_compilation_metadata` writes beside `lib`'s library."
@@ -504,8 +591,9 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
     for lib in plan.libraries   # load order: what a library links has its units first
         r = byid[lib.id]
         mkey = _metadata_key_path(lib)
-        !force && _metadata_current(lib) && continue
-        key = metadata_key(strip(read(GraphBuild.link_key_path(lib), String)))
+        base = row_base(plan, lib)
+        !force && _metadata_current(lib; row_base = base) && continue
+        key = metadata_key(strip(read(GraphBuild.link_key_path(lib), String)); row_base = base)
         # Gone before extraction, so a failed one leaves nothing claiming success.
         rm(mkey; force = true)
         cfg = library_config(config, lib, names)
@@ -522,7 +610,8 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
                                         files -> GraphBuild.units_ir(lib, files, build_dir),
                                         ir -> GraphBuild.relink(lib, cfg, ir);
                                         provided = provided_symbols(plan, lib),
-                                        linked_records = linked_records(plan, lib))
+                                        linked_records = linked_records(plan, lib),
+                                        row_base = base)
         metadata = Compiler.run_generated_units!(units, metadata)
         library = GraphBuild._posix(units.binary_path)
         library == lib.library ||
@@ -589,7 +678,9 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
     # Every library is linked for good: the run tree (GraphRunTree) places
     # each where the project's build puts it. Linux only; elsewhere no pairs.
     runs = GraphRunTree.lay_out_graph(gc.out_dir, g, [lib.id => _rel(gc, lib.library) for lib in plan.libraries])
-    write_manifest(config, plan, names, graph_module; runs)
+    # The final module names: each library's metadata now says what its
+    # wrapper binds (`module_names`' `bound`).
+    write_manifest(config, plan, module_names(plan, graph_module; bound = true), graph_module; runs)
     println("  done: $(round(time() - start, digits = 2))s")
     return gc.out_dir
 end

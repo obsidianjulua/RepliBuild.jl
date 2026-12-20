@@ -10,6 +10,11 @@
 #   blank  C++ shared library whose source compiles to no function (Abseil's
 #          source_location.cc under C++17): debug info, and nothing to call.
 #   user   C shared library linking the three.
+#   log_entry  C++ shared library whose target's module name, LogEntry, is a
+#          class it only declares (Abseil's absl_log_entry).
+#   point  C++ shared library defining the class Point, its target's module
+#          name (Abseil's status and absl::Status). In a graph the module gives
+#          way (RLogEntry, RPoint) and the types keep their names.
 #
 # The test makes `ver` with the project's own build too (`[graph]
 # project_targets`), so the versioned file and its links exist in the build
@@ -32,3 +37,6 @@ add_library(blank SHARED blank/blank.cc)
 add_library(user SHARED user/user.c user/user.h)
 target_include_directories(user PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/user)
 target_link_libraries(user PUBLIC world ver blank)
+
+add_library(log_entry SHARED log_entry/log_entry.cc)
+add_library(point SHARED point/point.cc)
