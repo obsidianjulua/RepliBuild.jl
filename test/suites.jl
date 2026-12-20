@@ -258,6 +258,7 @@ const TESTS = TestFile[
     T("test_member_receivers.jl", :unit, [:cpp]),
     T("test_derived_refs.jl", :unit, [:cpp]),
     T("test_overload_dispatch.jl", :unit, [:cpp]),
+    T("test_string_beside_char_pointer.jl", :unit, [:cpp]),
     T("test_base_same_name.jl", :unit, [:cpp]),
     T("test_argument_names.jl", :unit, [:c, :cpp]),
     T("test_identifier_names.jl", :unit, [:c, :cpp]),

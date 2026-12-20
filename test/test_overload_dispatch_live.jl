@@ -13,12 +13,24 @@
 #     `Value(const Array&)` beside `Value(const Object&)`): one was kept, and
 #     a `std::map` was read as a `std::vector`.
 #
+# And one call that was an error (2026-12-19): a `const char*` overload and a
+# `std::string` overload at one position, beside an enum overload that types
+# the `const char*` position strictly (jsoncpp's `Value(const char*)`,
+# `Value(const String&)` and `Value(ValueType)`): `Table(this, "x")` was a
+# `MethodError`, an ambiguity, and a string now goes to the `std::string`
+# overload (`_string_beside_char_pointer`). Where something else tells the two
+# apart (`pick(const char*, int)` beside `pick(const std::string&, double)`)
+# nothing moves.
+#
 # Negative checks: in `Wrapper._receiver_overload_positions` return an empty
 # Dict and wrap again: "untyped_handle_reaches_the_member" fails (101 comes
 # back 200, the static's answer). Make `Wrapper._crossings_differ` return
 # `false`: "containers_julia_cannot_tell_apart_call_neither" fails (the
 # vector's overload takes the map, and the null pointer kills the child in
-# `std::vector::size`).
+# `std::vector::size`). Make `Wrapper._string_beside_char_pointer` return an
+# empty list without changing its argument and wrap again:
+# "string_beside_char_pointer" and "a_kept_string_is_refused_not_ambiguous"
+# fail (a `MethodError`, ambiguous).
 
 using Test
 using RepliBuild
@@ -91,13 +103,33 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
         @test allunique(RepliBuild.Wrapper._method_sig_keys(code))
     end
 
+    @testset "a const char* overload takes no string beside a std::string one" begin
+        BYTES = RepliBuild.Wrapper._CHAR_POINTER_BYTES
+        CU = RepliBuild.Wrapper._CHAR_POINTER_UNION
+        STD = RepliBuild.Wrapper._STD_STRING_PARAM
+        # The argument types of each method (the names are DWARF's).
+        types(name) = sort!([join((strip(last(split(a, "::"; limit = 2))) for a in RepliBuild.Wrapper._split_toplevel_commas(h)), ", ")
+                             for h in heads(name)])
+        # Beside an enum overload: the const char* one takes bytes, not a string.
+        @test types("od_Table_Table") == sort!(["Any, Kind", "Any, $BYTES", "Any, $STD"])
+        @test types("_rb_new_Table") == sort!(["Kind", BYTES, STD])
+        @test types("od_Table_put") == sort!(["Any, Kind", "Any, $BYTES", "Any, $STD"])
+        @test types("od_Keeper_hold") == sort!(["Any, Kind", "Any, $BYTES", "Any, $STD"])
+        # With nothing beside them the const char* position is untyped, as before.
+        @test types("od_Label_Label") == sort!(["Any, Any", "Any, $STD"])
+        # Told apart by the second argument: the const char* one keeps strings.
+        @test types("od_pick") == sort!(["Kind, Integer", "$CU, Integer", "$STD, Cdouble"])
+    end
+
     @testset "called from Julia" begin
         r = run_isolated(`$(joinpath(ODL_DIR, "probe_overload_dispatch.jl")) $wrapper`; timeout = 900)
         v = probe_verdicts(r.output)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["untyped_handle_reaches_the_member", "typed_pointer_reaches_the_member",
                  "held_object_reaches_the_member", "julia_string_reaches_the_static",
-                 "containers_julia_cannot_tell_apart_call_neither", "a_name_of_its_own_calls_it"]
+                 "containers_julia_cannot_tell_apart_call_neither", "a_name_of_its_own_calls_it",
+                 "string_beside_char_pointer", "without_an_enum_nothing_changes",
+                 "a_kept_string_is_refused_not_ambiguous", "told_apart_by_another_position"]
         for c in cases
             @test (c, get(v, c, "no PROBE line")) == (c, "PASS")
         end

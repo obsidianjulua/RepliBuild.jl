@@ -1,4 +1,5 @@
 #include "od.hpp"
+#include <cstring>
 namespace od {
 Matcher::Matcher(const std::string& pattern) : label_("label"), pattern_(pattern) {}
 Matcher::~Matcher() {}
@@ -19,4 +20,28 @@ int count_of(const Node::Array& a) { return 300 + (int)a.size(); }
 int count_of(const Node::Object& o) { return 400 + (int)o.size(); }
 Node::Object make_object() { Node::Object o; o["a"] = Node(); o["b"] = Node(); return o; }
 Node::Array make_array() { return Node::Array(3); }
+
+Table::Table(Kind) : which_(1) {}
+Table::Table(const char* name) : which_(2), size_((int)std::strlen(name)), name_(name) {}
+Table::Table(const std::string& name) : which_(3), size_((int)name.size()), name_(name) {}
+Table::~Table() {}
+int Table::which() const { return which_; }
+int Table::size() const { return size_; }
+int Table::put(Kind) { return 10; }
+int Table::put(const char* s) { return 20 + (int)std::strlen(s); }
+int Table::put(const std::string& s) { return 30 + (int)s.size(); }
+
+Label::Label(const char*) : which_(2) {}
+Label::Label(const std::string&) : which_(3) {}
+int Label::which() const { return which_; }
+
+Keeper::Keeper() {}
+int Keeper::hold(Kind) { return 1; }
+int Keeper::hold(const char* s) { kept_ = s; return 2; }
+int Keeper::hold(const std::string& s) { kept_ = s.data(); return 3; }
+int Keeper::held_size() const { return kept_ ? (int)std::strlen(kept_) : -1; }
+
+int pick(Kind, int n) { return 100 + n; }
+int pick(const char*, int n) { return 200 + n; }
+int pick(const std::string& s, double) { return 300 + (int)s.size(); }
 }

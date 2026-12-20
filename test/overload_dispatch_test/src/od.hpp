@@ -49,4 +49,55 @@ int count_of(const Node::Array& a);   // 300 + size
 int count_of(const Node::Object& o);  // 400 + size
 Node::Object make_object();           // two members
 Node::Array make_array();             // three elements
+
+// 3. A `const char*` overload and a `std::string` overload at one position,
+//    beside an enum overload, which types the `const char*` position strictly
+//    (the shape of Json::Value's constructors): a Julia string goes to the
+//    `std::string` one. Each function records which overload ran (`which()`,
+//    or its return) and how many characters it was given (`size()`).
+enum Kind { kEmpty = 0, kNamed = 1 };
+class Table {
+public:
+    explicit Table(Kind k);                   // which() 1
+    explicit Table(const char* name);         // which() 2, size() strlen
+    explicit Table(const std::string& name);  // which() 3, size() name.size()
+    ~Table();
+    int which() const;
+    int size() const;
+    int put(Kind k);                // 10
+    int put(const char* s);         // 20 + strlen
+    int put(const std::string& s);  // 30 + size
+private:
+    int which_ = 0;
+    int size_ = 0;
+    std::string name_;
+};
+// The same two overloads with nothing else beside them: a Julia string
+// reached the `std::string` one already.
+class Label {
+public:
+    explicit Label(const char* s);          // which() 2
+    explicit Label(const std::string& s);   // which() 3
+    int which() const;
+private:
+    int which_ = 0;
+};
+// A function that keeps the `std::string` it is given, and says so by
+// deleting the overload for a temporary.
+class Keeper {
+public:
+    Keeper();
+    int hold(Kind k);                       // 1
+    int hold(const char* s);                // 2
+    int hold(const std::string& s);         // 3; keeps s.data()
+    int hold(const std::string&&) = delete;
+    int held_size() const;                  // strlen of what it keeps
+private:
+    const char* kept_ = nullptr;
+};
+// Told apart by the second argument: with an integer a string goes to the
+// `const char*` one, with a double to the `std::string` one.
+int pick(Kind k, int n);                    // 100 + n
+int pick(const char* s, int n);             // 200 + n
+int pick(const std::string& s, double x);   // 300 + s.size()
 }

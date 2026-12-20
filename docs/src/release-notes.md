@@ -272,6 +272,14 @@ new wrapper.
   an object: there is one method, and `wrap` names the function that is not
   reachable. A static member function can also be called with its default
   arguments left out (`TFile::Open(path)`).
+- **A `String` where one overload takes `const char*` and another
+  `std::string`** (jsoncpp's and tinygltf's `Value`, POCO's `File`, yaml-cpp's
+  `Emitter <<`) was a `MethodError` that called the two ambiguous, wherever
+  another overload, such as one taking an enum, stood beside them. It goes
+  to the `std::string` one now, as it already did where nothing else stood
+  beside them, so it arrives whole, zero bytes included. A `Cstring` or a
+  byte vector still calls the `const char*` one
+  ([Overloads and default arguments](calling.md#Overloads-and-default-arguments)).
 - **More of a C++ library is callable:**
   - member functions defined `inline` in another header than their class
     (yaml-cpp's `Node`). Where the build cannot tell which header that is,
