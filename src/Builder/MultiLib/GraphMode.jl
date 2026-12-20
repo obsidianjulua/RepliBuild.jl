@@ -440,8 +440,12 @@ end
 What the libraries `lib` links define (their dynamic symbol tables, read after
 their own units: libraries go in load order), as symbol => library file name,
 the first library in link order for a name two define. The forced unit of
-`lib` leaves those rows to them (`Compiler._left_to_linked`). Empty for a C
-library, which has no forced unit.
+`lib` leaves those rows to them (`Compiler._left_to_linked`). A constructor
+the library's forced unit made a whole call of (an `always_inline` or
+trivial one: no symbol of its own, `Compiler._inlined_constructor_rows`) is
+named by its `C4` key, which no symbol table has, from the library's
+metadata: Abseil's `int128()`, whose whole call two libraries of one graph
+each defined. Empty for a C library, which has no forced unit.
 """
 function provided_symbols(plan::GraphPlan, lib::LibraryPlan)::Dict{String,String}
     out = Dict{String,String}()
@@ -455,8 +459,31 @@ function provided_symbols(plan::GraphPlan, lib::LibraryPlan)::Dict{String,String
         for n in names
             haskey(out, n) || (out[n] = basename(dep.library))
         end
+        for c in _whole_call_constructors(dep)
+            c in names || haskey(out, c) || (out[c] = basename(dep.library))
+        end
     end
     return out
+end
+
+"""
+    _whole_call_constructors(lib) -> Vector{String}
+
+The `C4` keys of the constructors `lib`'s forced unit binds through a whole
+call (`default_arguments.inlined`: the constructor has no symbol of its own),
+which `lib` exports under the call's symbol, from its metadata.
+"""
+function _whole_call_constructors(lib::LibraryPlan)::Vector{String}
+    isfile(_metadata_path(lib)) || return String[]
+    out = String[]
+    for f in get(_read_json(_metadata_path(lib)), "functions", Any[])
+        f isa AbstractDict || continue
+        da = get(f, "default_arguments", nothing)
+        (da isa AbstractDict && get(da, "inlined", false) == true) || continue
+        of = get(da, "of", nothing)
+        of isa AbstractString && push!(out, String(of))
+    end
+    return sort!(unique!(out))
 end
 
 "The metadata file `Compiler.save_compilation_metadata` writes beside `lib`'s library."

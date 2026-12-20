@@ -10,6 +10,8 @@ int label_chars(Label l) { return l.size(); }
 
 int square_area(int side) { return Rect(side, side).scaled(1, 0); }
 
+long cell_thrice(Cell c) { return cell_twice(c) + c.get(); }
+
 int table_answer() { return kAnswerTable[0] + kAnswerTable[1] + kAnswerTable[2]; }
 
 }  // namespace gu

@@ -67,6 +67,8 @@ std::vector<int> iota(int n) {
 int Note::length() const { return static_cast<int>(s_.size()); }
 int note_length(const char *s) { return Note(s).length(); }
 
+long cell_twice(Cell c) { return 2 * c.get(); }
+
 thread_local int tls_hits = 0;
 int bump_hits() { return ++tls_hits; }
 

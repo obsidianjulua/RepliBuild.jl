@@ -240,9 +240,22 @@ end
 probe("one_owner") do p
     check(p, "Rect", W.Rect === S.Rect, true)
     check(p, "Label", W.Label === S.Label, true)
-    for f in (:gu_Rect_area, :gu_Rect_width, :gu_Rect_Rect, :gu_Rect_scaled)
+    for f in (:gu_Rect_area, :gu_Rect_width, :gu_Rect_Rect, :gu_Rect_scaled, :gu_Cell_Cell)
         isdefined(W, f) && push!(p, "scene binds $f")
     end
+end
+
+# Cell() = default, bound through the whole call shapes' unit writes; Cell by
+# value into each library's function.
+probe("whole_call") do p
+    with_storage(S, :Cell) do c
+        S.gu_Cell_Cell(c)                               # makes nothing: trivial
+        S.gu_Cell_Cell(c, 4)
+        check(p, "get", S.gu_Cell_get(c), 4)
+    end
+    check(p, "cell_twice", S.gu_cell_twice(S.Cell(Clong(5))), 10)
+    check(p, "cell_thrice", W.gu_cell_thrice(S.Cell(Clong(5))), 15)
+    check(p, "one Cell", W.Cell === S.Cell, true)
 end
 
 println("PROBE_DONE")

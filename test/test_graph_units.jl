@@ -156,6 +156,41 @@ gulib(plan, n) = only(filter(l -> l.name == n, plan.libraries))
         @test GUC._with_linked(unchanged, plan) === unchanged
     end
 
+    # A constructor with no symbol of its own (`Num() = default`, an
+    # `always_inline` one) is bound through a whole call the forced unit
+    # writes, `replibuild_default::d<id>(T*)`. A library linking the one that
+    # wrote it must leave the constructor to it: planned again, the call was a
+    # second strong definition (Abseil's `int128()`, which graph types refused).
+    # The linked library names it by its C4 key (GraphMode.provided_symbols).
+    @testset "a whole call a linked library makes is left to it" begin
+        c4 = "_ZN2gu4CellC4Ev"
+        plan = Dict{String,Any}("forced" => Any[Dict{String,Any}("class" => "Cell", "symbol" => c4),
+                                               Dict{String,Any}("class" => "Stage", "symbol" => "_ZN2gu5StageC4Eii")],
+                                "skipped" => Any[])
+        empty_m = Dict{String,Any}("forced" => Any[], "skipped" => Any[])
+        empty_d = Dict{String,Any}("candidates" => Any[])
+        (p, _, _, left) = GUC._left_to_linked(plan, empty_m, empty_d, Dict(c4 => "libshapes.so"))
+        @test left == 1 && [f["class"] for f in p["forced"]] == ["Stage"]
+        @test [(r["symbol"], r["library"]) for r in p["linked"]] == [(c4, "libshapes.so")]
+        # A member's own symbol is asked as before; a C4 key names no member.
+        (p2, _, _, l2) = GUC._left_to_linked(plan, empty_m, empty_d, Dict("_ZN2gu4CellC4Ei" => "libshapes.so"))
+        @test l2 == 0 && length(p2["forced"]) == 2
+
+        # The linked library's metadata says which constructors it binds so.
+        t1 = gutarget("wa", :shared; sources = [gusource("wa.cxx", 1)], groups = [gugroup("CXX")])
+        t2 = gutarget("wb", :shared; sources = [gusource("wb.cxx", 1)], groups = [gugroup("CXX")], deps = ["wa"])
+        wplan = GUG.plan_graph(gugraph(t1, t2), GU_ROOT * "/whole"; windows = false)
+        (wa, wb) = (gulib(wplan, "wa"), gulib(wplan, "wb"))
+        mkpath(wa.dir * "/lib")
+        write(wa.dir * "/lib/compilation_metadata.json", """{"functions": [
+            {"mangled": "_ZN18replibuild_default2d3EPN2gu4CellE",
+             "default_arguments": {"of": "$c4", "omitted": 0, "inlined": true}},
+            {"mangled": "_ZN18replibuild_default2d4EPN2gu4CellEi",
+             "default_arguments": {"of": "_ZN2gu4CellC4Eii", "omitted": 1}}]}""")
+        @test GUM._whole_call_constructors(wa) == [c4]
+        @test GUM._whole_call_constructors(wb) == String[]       # no metadata yet
+    end
+
     @testset "records a linked library describes" begin
         here_s = Dict{String,Any}("Stage" => Dict{String,Any}("byte_size" => "4"))
         here_a = Dict{String,Any}("Stage" => Dict{String,Any}("pass" => "value"))

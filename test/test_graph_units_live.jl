@@ -85,11 +85,16 @@ else
         ctors = sh["inline_constructors"]
         # Hidden's is defined out of line and kept hidden: the unit keeps it,
         # and its link makes the definition exportable.
+        # Cell() = default has no symbol of its own: bound through a whole
+        # call the unit writes (`inlined`), which scene then leaves to shapes.
         @test sort([(f["class"], f["symbol"], f["emitted"]) for f in ctors["forced"]]) ==
-              [("Hidden", "_ZN2gu6HiddenC4Ei", true), ("Rect", "_ZN2gu4RectC4Eii", true)]
+              [("Cell", "_ZN2gu4CellC4El", true), ("Cell", "_ZN2gu4CellC4Ev", false),
+               ("Hidden", "_ZN2gu6HiddenC4Ei", true), ("Rect", "_ZN2gu4RectC4Eii", true)]
+        @test any(f -> f["symbol"] == "_ZN2gu4CellC4Ev" && get(f, "inlined", false) == true, ctors["forced"])
         methods = sh["inline_methods"]
         @test sort([(f["symbol"], f["emitted"]) for f in methods["forced"]]) ==
-              [(rect_area, true), ("_ZNK2gu4Rect5widthEv", true), ("_ZNK2gu5Gauge4readEv", true)]
+              [("_ZNK2gu4Cell3getEv", true), (rect_area, true), ("_ZNK2gu4Rect5widthEv", true),
+               ("_ZNK2gu5Gauge4readEv", true)]
         # Made with new: a class that is not plain data (Node, Label), not one
         # that is (Rect); Label has no deleting destructor, so the build's
         # delete is its deleter.
@@ -107,7 +112,7 @@ else
               ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
         bound = sh["default_arguments"]["bound"]
         @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true]) ==
-              ["gu::Node::Node(int)", "gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()",
+              ["gu::Cell::Cell()", "gu::Node::Node(int)", "gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()",
                "gu::Store::open(char const*)"]
         # A static member's short call takes no object.
         sopen = only(f for f in sh["functions"] if get(get(f, "default_arguments", Dict()), "static", false) == true &&
@@ -133,7 +138,7 @@ else
         manifest = TOML.parsefile(out * "/shapes/graph_target.toml")
         @test sort(basename.(manifest["generated_units"])) ==
               ["replibuild_ctors.cpp", "replibuild_own.cpp", "replibuild_tls.cpp"]
-        @test occursin(r"ctors: 2 inline constructor\(s\) of 2 class\(es\)", log)
+        @test occursin(r"ctors: 4 inline constructor\(s\) of 3 class\(es\)", log)
         @test occursin(r"tls: 1 thread-local global\(s\)", log)
     end
 
@@ -156,6 +161,12 @@ else
         @test all(r -> r["library"] == "libshapes.so", linked)
         @test "_ZN2gu4RectC4Eii" in [r["symbol"] for r in linked]
         @test rect_area in [r["symbol"] for r in linked]
+        # Cell's whole call is shapes': scene, whose debug info describes
+        # Cell as well, writes no second one (two strong definitions of one
+        # call were Abseil's `int128` refusal in graph types).
+        @test "_ZN2gu4CellC4Ev" in [r["symbol"] for r in linked]
+        @test !any(n -> startswith(n, "_ZN18replibuild_default") && occursin("4CellE", n), dynamic("scene"))
+        @test any(n -> startswith(n, "_ZN18replibuild_default") && occursin("4CellE", n), dynamic("shapes"))
         @test !any(in(dynamic("scene")), rect_ctor) && !(rect_area in dynamic("scene"))
         @test "_ZN2gu5StageC2Eii" in dynamic("scene") || "_ZN2gu5StageC1Eii" in dynamic("scene")
         @test occursin("forced unit: left to libshapes.so, which this library links", log)
@@ -182,7 +193,7 @@ else
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
                  "hidden_constructor", "member_beside_undefined", "static_defaults", "made_with_new", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
-                 "cross_library_by_value", "one_owner", "constants_alone"]
+                 "cross_library_by_value", "one_owner", "constants_alone", "whole_call"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

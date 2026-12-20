@@ -26,6 +26,9 @@ int label_chars(Label l);
 /* Uses shapes' Rect, so this library's debug info describes Rect as well. */
 int square_area(int side);
 
+/* Takes shapes' Cell by value. */
+long cell_thrice(Cell c);
+
 /* Reads table's constants: 42. */
 int table_answer();
 

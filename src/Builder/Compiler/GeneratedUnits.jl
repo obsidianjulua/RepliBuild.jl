@@ -123,8 +123,10 @@ end
 
 The forced unit's three plans without the rows a library this one links
 already defines (`provided`: symbol => library): an inline constructor any of
-whose variants it exports, an inline member function it exports, and a
-default-argument call of a member it exports (a constructor: any variant).
+whose variants it exports, or whose whole call it exports (`provided` then
+names its `C4` key, `GraphMode.provided_symbols`), an inline member function
+it exports, and a default-argument call of a member it exports (a
+constructor: any variant, or its whole call).
 Those are that library's to wrap, and its wrapper binds them; a graph wraps
 a library after the ones it links and drops a function an earlier wrapper
 binds (Wrapper/TypeImports.jl), so a second copy here would be compiled for
@@ -137,7 +139,7 @@ function _left_to_linked(plan::AbstractDict, mplan::AbstractDict, dplan::Abstrac
     left = 0
     function by(f, ctor::Bool)
         sym = String(f["symbol"])
-        names = ctor ? _constructor_variants(sym) : [sym]
+        names = ctor ? push!(_constructor_variants(sym), sym) : [sym]
         k = findfirst(n -> haskey(provided, n), names)
         return k === nothing ? nothing : provided[names[k]]
     end
