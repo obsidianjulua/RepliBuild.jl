@@ -1440,7 +1440,10 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # see the binary's dynamic table; this only catches metadata that was already
     # empty on disk — a stale artifact from a build that predates that guard, or
     # one whose binary has since been replaced.
-    if isempty(metadata["functions"])
+    # A graph library whose surface is its globals alone (the build's guard
+    # counted them, `Compiler._exported_globals`) wraps their accessors.
+    graph_data = config.graph !== nothing && !isempty(get(metadata, "globals", ()))
+    if isempty(metadata["functions"]) && !graph_data
         error("""
         No functions in compilation metadata — the wrapper would be empty.
 

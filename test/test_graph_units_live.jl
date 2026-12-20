@@ -8,7 +8,8 @@
 # (GraphBuild.unit_group) and linked in.
 #
 # test/graph_units_test/ (copied to a temp dir; see its CMakeLists.txt):
-# shapes, and scene, which links it. Checks: the metadata of each library says
+# shapes, table (constants and no function), and scene, which links both.
+# Checks: the metadata of each library says
 # what its units defined; scene leaves to shapes what shapes defines
 # (Compiler._left_to_linked) and plans its ownership with shapes' records
 # (Compiler._with_linked_records); a header that compiles only after another
@@ -136,6 +137,17 @@ else
         @test occursin(r"tls: 1 thread-local global\(s\)", log)
     end
 
+    # table exports two constants and no function (Abseil's
+    # log_internal_nullguard): the build's guard counts its globals as its
+    # surface (Compiler.verify_wrap_surface), and it gets a wrapper of them.
+    @testset "table: a library of constants alone" begin
+        tb = meta("table")
+        @test isempty(tb["functions"])
+        @test sort(collect(keys(tb["globals"]))) == ["_ZN2gu10kNullCharsE", "_ZN2gu12kAnswerTableE"]
+        @test "_ZN2gu12kAnswerTableE" in dynamic("table")
+        @test !occursin("is EMPTY", log)
+    end
+
     @testset "scene: its own rows, and shapes' left to shapes" begin
         ctors = sc["inline_constructors"]
         @test [(f["class"], f["emitted"]) for f in ctors["forced"]] == [("Stage", true)]
@@ -158,6 +170,10 @@ else
     scene_text = read(out * "/scene/lib/Scene.jl", String)
     @test !occursin("function gu_Rect_area(", scene_text)
     @test !occursin("nothing ends", scene_text)
+    table_text = read(out * "/table/lib/Table.jl", String)
+    @test occursin("function gu_kAnswerTable()", table_text)
+    @test TOML.parsefile(out * "/graph.toml")["libraries"][findfirst(l -> l["name"] == "table",
+        TOML.parsefile(out * "/graph.toml")["libraries"])]["wrapper"] == "table/lib/Table.jl"
 
     @testset "called through the graph module, from a child" begin
         r = run_isolated(`--threads=2 $(GU_FIXTURE * "/probe.jl") $graph_file`; timeout = 900)
@@ -166,7 +182,7 @@ else
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
                  "hidden_constructor", "member_beside_undefined", "static_defaults", "made_with_new", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
-                 "cross_library_by_value", "one_owner"]
+                 "cross_library_by_value", "one_owner", "constants_alone"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end
@@ -174,17 +190,17 @@ else
     end
 
     @testset "caches" begin
-        files = [out * "/$n/lib/$f" for n in ("shapes", "scene") for f in ("libshapes.so", "libscene.so",
-                 "compilation_metadata.json") if isfile(out * "/$n/lib/$f")]
+        files = [out * "/$n/lib/$f" for n in ("shapes", "scene", "table") for f in ("libshapes.so", "libscene.so",
+                 "libtable.so", "compilation_metadata.json") if isfile(out * "/$n/lib/$f")]
         stamps = Dict(f => mtime(f) for f in files)
         log2 = gu_build(toml)
         @test all(f -> mtime(f) == stamps[f], files)                 # nothing relinked or re-extracted
-        @test occursin("metadata: 2 cached", log2)
+        @test occursin("metadata: 3 cached", log2)
         # A library whose steps after the link did not finish is linked again
         # from its own sources, and its units run again; shapes is untouched.
         rm(out * "/scene/metadata.key")
         log3 = gu_build(toml)
-        @test occursin("link: 1/2 libraries (1 cached)", log3)
+        @test occursin("link: 1/3 libraries (2 cached)", log3)
         @test occursin("metadata: scene", log3) && !occursin("metadata: shapes", log3)
         @test mtime(out * "/shapes/lib/libshapes.so") == stamps[out * "/shapes/lib/libshapes.so"]
         @test occursin(r"ctors: 1 inline constructor\(s\) of 1 class\(es\)", log3)

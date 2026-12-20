@@ -205,6 +205,46 @@ end
                 @test occursin("EMPTY", sprint(showerror, err))
             end
 
+            # A graph library that exports constants and no function (Abseil's
+            # log_internal_nullguard): its globals are its surface, and the
+            # build goes on to wrap their accessors. A single library's empty
+            # function list stays the R1 error, globals or not: there it is
+            # what `-fvisibility=hidden` leaves of an API. A graph library
+            # whose globals the dynamic table does not have is refused too.
+            @testset "R1 — a graph library's surface may be its globals" begin
+                data_c = joinpath(dir, "data.c")
+                write(data_c, "const int kAnswer = 42;\nconst int kTable[3] = {40, 1, 1};\n" *
+                              "__attribute__((visibility(\"hidden\"))) const int kHidden = 7;\n")
+                data_ll = joinpath(dir, "data.ll")
+                data_so = joinpath(dir, "libdata.so")
+                (_, rc) = C._clang_for_c_bucket("clang", ["-S", "-emit-llvm", "-g", "-O2", "-fPIC", "-o", data_ll, data_c])
+                (_, rc2) = rc == 0 ? C._clang_for_c_bucket("clang", ["-shared", "-fPIC", "-o", data_so, data_ll]) : (nothing, 1)
+                @test rc2 == 0 && isfile(data_so)
+                if isfile(data_so)
+                    syms = dynsym(data_so)
+                    @test "kAnswer" in syms && "kTable" in syms && !("kHidden" in syms)
+                    g(names...) = Dict{String,Any}(n => Dict{String,Any}("name" => n) for n in names)
+                    function data_md(globals)
+                        path = joinpath(dir, "compilation_metadata.json")
+                        open(io -> JSON.print(io, Dict("functions" => Any[], "globals" => globals)), path, "w")
+                        return path
+                    end
+                    gdir = joinpath(dir, "graph")
+                    mkpath(gdir)
+                    write(joinpath(gdir, "replibuild.toml"), "[project]\nname = \"wsgraph\"\nroot = \".\"\n\n[graph]\n")
+                    gcfg = CM.load_config(joinpath(gdir, "replibuild.toml"))
+                    @test gcfg.graph !== nothing
+                    @test C.verify_wrap_surface(gcfg, data_so, data_md(g("kAnswer", "kTable", "kHidden"))) === nothing
+                    for (c, md) in ((cfg, data_md(g("kAnswer", "kTable"))),       # a single library
+                                    (gcfg, data_md(g("kHidden"))))                # nothing exported
+                        err = try
+                            C.verify_wrap_surface(c, data_so, md); nothing
+                        catch e; e end
+                        @test err isa ErrorException && occursin("EMPTY", sprint(showerror, err))
+                    end
+                end
+            end
+
             @testset "must not fire" begin
                 md = write_metadata(dir, ["annotated_public"])
                 # An executable is not wrapped; the guard has no opinion.

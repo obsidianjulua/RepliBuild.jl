@@ -226,6 +226,15 @@ probe("made_with_new") do p
     isdefined(S, :ManagedRect) && hasmethod(S.ManagedRect, Tuple{Int,Int}) && push!(p, "Rect is made with new")
 end
 
+# table exports constants and no function: its wrapper reads them, and scene,
+# which links it, reads them too.
+probe("constants_alone") do p
+    T = G.Table
+    check(p, "kAnswerTable", T.gu_kAnswerTable(), (Cint(40), Cint(1), Cint(1)))
+    check(p, "kNullChars", unsafe_string(Ptr{UInt8}(T.gu_kNullChars_ptr())), "(null)")
+    check(p, "scene reads them", W.gu_table_answer(), 42)
+end
+
 # What shapes defines is shapes' alone: one Julia type, and Rect's inline
 # members bound by shapes' wrapper, never again by scene's.
 probe("one_owner") do p

@@ -517,6 +517,23 @@ gm_target(root, id, kind; deps = String[], sources = String[], generated = Strin
         end
     end
 
+    # Abseil's log_internal_nullguard: three exported constants and no
+    # function. Its surface is its globals, which the build's guard counts
+    # for a graph library (Compiler.verify_wrap_surface's R1); a global the
+    # dynamic table does not have is no surface.
+    @testset "a library of constants alone: its surface is its globals" begin
+        C = RepliBuild.Compiler
+        m = Dict{String,Any}("functions" => Any[], "globals" => Dict{String,Any}(
+            "_ZN2gu7kAnswerE" => Dict{String,Any}("name" => "kAnswer", "symbol" => "_ZN2gu7kAnswerE"),
+            "kTable" => Dict{String,Any}("name" => "kTable"),
+            "_ZN2gu6kSecretE" => Dict{String,Any}("name" => "kSecret", "symbol" => "_ZN2gu6kSecretE")))
+        dyn = Set(["_ZN2gu7kAnswerE", "kTable", "unrelated"])
+        @test C._exported_globals(m, dyn) == ["_ZN2gu7kAnswerE", "kTable"]
+        @test C._exported_globals(m, Set(["unrelated"])) == String[]
+        @test C._exported_globals(Dict{String,Any}("functions" => Any[]), dyn) == String[]
+        @test !GM.no_surface(m)
+    end
+
     @testset "Windows preload of a graph library's dependencies" begin
         # zeta's DLL where beta's config says it is, so `_link_dir_dlls` finds it.
         lz = only(filter(l -> l.name == "zeta", plan.libraries))
