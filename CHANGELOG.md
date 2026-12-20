@@ -9,7 +9,7 @@ All notable changes to RepliBuild.jl are documented in this file.
 Version 4.6.0 → 5.0.0; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 1.12 stays on the 4.5 line.
 
-Everything merged since 4.6.0, #140 to #249.
+Everything merged since 4.6.0, #140 to #253.
 
 The first part (#140 to #175) is what was merged up to #167, what the
 release branch adds (#168), the fix for the one defect the Windows run of
@@ -18,7 +18,7 @@ Windows (#174), and a build that no longer loads the library it built
 (#175), which is the fix for what #174 broke on Linux before any release
 had it.
 
-The later work (#176 to #249) is mostly C++. The standard library's types
+The later work (#176 to #253) is mostly C++. The standard library's types
 cross as Julia values: a Julia function for `std::function`, text for
 `std::string_view` and for string members, a Julia `Vector` for
 `std::vector`, a tuple for `std::array`. A class is made from Julia with
@@ -33,11 +33,21 @@ three C wrappers were audited, the LLVM floor is 22, the wrapper-load path
 is precompiled, Windows x86-64 and Linux AArch64 are paused, and `src/` is
 reorganised by moves that change no behaviour.
 
+The last three (#251 to #253) were merged after the release pass, and come
+from its six red Hub packages: an `exclude_symbols` pattern is matched on a
+function's own name, graph mode builds a library of globals and keeps its
+libraries' generated functions and module names apart, and a Julia string
+reaches the `std::string` overload where a `const char*` one stands beside
+it.
+
 **Why 5.0.0.** This release was slated as 4.6.1 on 2026-11-29 and not
 registered then. The support page allows only a major release to change
-what a `replibuild.toml` that worked before does, and one recipe line that
-wrapped on 4.6.0 is refused now: `"Any"` in `[wrap.varargs]` (#185), which
-passed the Julia object's address. How RepliBuild is called does not
+what a `replibuild.toml` that worked before does, and two recipe lines that
+wrapped on 4.6.0 are refused now: `"Any"` in `[wrap.varargs]` (#185), which
+passed the Julia object's address, and an `exclude_symbols` pattern written
+for the return type printed in front of a function template's name, which
+matches nothing now that a pattern is matched on the function's own name
+(#251). How RepliBuild is called does not
 change: the exported names, their methods and their keyword arguments are
 those of 4.6.0. Wrappers change too:
 
@@ -166,7 +176,7 @@ found on is in parentheses, where its entry names one:
     Julia reads as a call of `$`, so any member of a polymorphic blob raised
     `UndefVarError` (concurrencpp, llama.cpp) (#228).
 
-**Wrappers and builds that were refused (#176 to #249).**
+**Wrappers and builds that were refused (#176 to #253).**
 
 - A member function and a static function of one name, where one of them
   defines two Julia functions: the duplicate-method guard refused ROOT's
@@ -198,7 +208,15 @@ found on is in parentheses, where its entry names one:
   programs or reads one of its libraries (#190, #193), a name several types
   share in one library (#192), a member whose type one library only declares
   (#198), and a target not named `lib<target>.so` or with nothing to call
-  (#211).
+  (#211). A library that exports globals and no function stopped the build
+  as an empty surface, and a library named like a type its wrapper binds
+  (target `log_entry`, class `LogEntry`) was refused at wrap with advice no
+  graph recipe can follow (#252).
+- A Julia `String` where one C++ name has a `const char*` overload and a
+  `std::string` overload at one position, and a third overload (an enum, an
+  integer) makes that position strict, was an ambiguous `MethodError`:
+  jsoncpp's `Value(p, "text")`, and 11 overload sets in 6 Hub packages
+  (#253).
 
 **Added (#140 to #175):**
 
@@ -319,7 +337,12 @@ regenerated wrappers.
   names, so an alias or a differently spelled template-id is no longer
   reported as having no definition (#223).
 - **`[wrap] exclude_symbols`**: a pattern naming a member only the build's
-  unit would define counts as a match (#233).
+  unit would define counts as a match (#233). A pattern is matched on a C++
+  function's own name and parameters, never on the return type a demangler
+  prints in front of a function template's name: a pattern for a namespace
+  takes what is declared in it, its function templates included, and no
+  function that only returns one of its types. One written for the return
+  type in front matches nothing, and the error says so (#251).
 - **`[wrap] shim_headers`**: where the build cannot know which header
   defines a class's inline members, the skip reason says to name it there
   (#236).
@@ -350,10 +373,28 @@ regenerated wrappers.
 - **Also found there:** a variadic member of a class template no longer
   refuses its whole wrapper (#197), and Julia's signal handlers are kept
   across a library's open (#199).
+- **A library of globals** (Abseil's `log_internal_nullguard`, three
+  constants and no function) builds and gets a wrapper of their accessors.
+  For a single library an empty function list is still an error (#252).
+- **Generated functions keep to their library.** A constructor with no
+  symbol of its own, bound through a whole call, is left to the linked
+  library that made the call. And each C++ library numbers the rows of its
+  generated unit in a range of its own: numbered from zero in every library,
+  two libraries gave one symbol name to two functions (Abseil's
+  `replibuild_new::n0()` was the constructor of five classes in eight
+  libraries), and the later library's was dropped as bound earlier. An
+  existing graph relinks and re-extracts its second and later C++ libraries
+  once (#252).
+- **Module names.** A library whose module name is a type its wrapper binds
+  gets the module `R<Name>`, and the type keeps its name: Abseil's `status`
+  is `Abseil.RStatus`, and `Status` is `Status`. No module of an existing
+  Hub graph changes (#252).
 
 Seven of these entries (#192, #193, #194, #197, #198, #199, #201) give what
 was measured on CERN ROOT v6-40-04 when each was written: Core, Thread and
-RIO, and from #193 on MathCore, Matrix and Hist as well.
+RIO, and from #193 on MathCore, Matrix and Hist as well. #252 was measured
+on Abseil 20260817.0, which builds, wraps and loads with it: 58 libraries,
+57 wrappers.
 
 **Names and return types that change (#176 to #249).** "Re-wrap" and
 "rebuild" are each entry's own statement; a line with neither has none:
@@ -565,6 +606,37 @@ this release, so nothing below was run on either.
   and 74 of the drops are overload sets that come out as one Julia signature
   (64 in POCO).
 
+**After that pass: #251 to #253, and `main` at `689609a6` (2026-12-20).**
+The six red packages were taken up one by one.
+
+- **Four were their own tests**, updated in the Hub: bullet3 and jolt (the
+  count of compiled sources; jolt's 64-byte-aligned class is now made with
+  the wrapper's own `Managed` constructor, which runs C++ `new`), jsoncpp
+  (three closed gaps, now tested as working) and concurrencpp (each testset
+  keeps its runtime alive while it uses a pointer into it).
+- **Two were the engine's, and each led to more:** boostmath's hidden
+  classes are the recipe's to name, and the pattern that names them showed
+  that patterns were matched against return types (#251); abseil's stop was
+  the first of three, with a name collision between libraries behind them
+  (#252); and jsoncpp's last broken test was the ambiguous string (#253).
+- **Each pull request's CI:** 7 of 7.
+- **On the merge of all three:** `runtests.jl` passes; CI's pkg and unit
+  suites on both Julias and Docs pass on the push. The dev suite's run on
+  that commit is the one to read before registration.
+- **The Hub packages they touch, again on the copy with that commit:** abseil
+  rebuilt, 25 of 25 and 73 passing with 16 broken of 89; jsoncpp, tinygltf,
+  yamlcpp, boostmath and earcut wrapped again, every test passing or broken
+  as before (jsoncpp's deep test 158 of 158, none broken); re2, which links
+  abseil's libraries, 74 of 74 and 108 passing with 6 broken of 114.
+- **Measured again on that commit:** the installed copy, 37 of 37 checks on
+  Julia 1.13.4 and on 1.14.0-beta1 (5.0.0 from the repository, libJLCS 3.0.2
+  from the artifact, no local build); and the type matrix, 223 cases with
+  the same verdict in every cell as on the pass (157 work, 26 opaque, 14
+  take no plain Julia value, 4 refused, 19 with nothing to pass, 3 errors).
+- **Not run again on that commit:** the fuzzer and the whole Hub sweep. The
+  fuzzer's units are C headers with no `exclude_symbols`, no graph and no
+  `std::string`, so none of the three changes reaches them.
+
 What a package needs to pick this release up:
 
 - **A re-wrap** for everything the generators write. A package with a
@@ -608,7 +680,12 @@ What a package needs to pick this release up:
   version in it (#154).
 - **A C++ library needs LLVM 22 or newer** (#181).
 - **A recipe** with `"Any"` in `[wrap.varargs]` does not wrap until the
-  entry is `"Ptr{Cvoid}"` (#185).
+  entry is `"Ptr{Cvoid}"` (#185). One with an `exclude_symbols` pattern
+  written for a return type does not wrap until the pattern is removed, and
+  a pattern for a namespace no longer leaves out functions that only return
+  its types, so a wrapper can gain those (#251).
+- **A `[graph]` project** relinks every C++ library but its first, once
+  (#252).
 - **Names and calls to check for in callers:**
   - everything under "Names and return types that change (#176 to #249)"
     above;
@@ -651,11 +728,12 @@ What a package needs to pick this release up:
 
 Left as it is, and known:
 
-- boostmath's own check of its export table failed when #140 to #175 were
-  measured, as at 4.6.0: the forced unit exports constructors of
-  `boost::math::detail::` classes the recipe means to hide. The wrapper
-  works. #176 measured boostmath with its shim deleted, and its entry does
-  not say what this check gave.
+- The forced unit exports the constructors of every class the debug
+  information describes, whatever `[compile] visibility` says, and that is
+  left as it is: a recipe names the classes it means to hide in
+  `exclude_symbols`, and the guide says so (#251). boostmath's own check of
+  its export table failed for this when #140 to #175 were measured, as at
+  4.6.0, and passes with `"boost::math::detail::*"` in its recipe.
 - On Windows, at its last runs before the pause: Rust crates were not run,
   and two dev tests state libstdc++'s member names and layouts, so they
   were red under libc++ (`test_toolchain_byvalue_live.jl`,
@@ -680,6 +758,33 @@ Left as it is, and known:
 
 The sections below are compiled from the merged pull requests' `## Changelog`
 headings, newest first.
+
+### 2026-12-19: a Julia string goes to `std::string` beside a `const char*` overload (#253)
+
+**Found.** Where a C++ name has a `const char*` overload and a `std::string` overload at one position, and a third overload (an enum, an integer) makes that position strict, a Julia `String` was a `MethodError` (ambiguous): both methods named `AbstractString` and neither was more specific. jsoncpp's `Value(p, "text")` was the reported case (Finding 2 of the jsoncpp wrapper audit); on a Hub copy rebuilt today the same shape is in 11 sets of 6 packages (jsoncpp, tinygltf, POCO, yaml-cpp, simdjson, abseil). Where nothing else stood beside the pair, a `String` already reached the `std::string` overload.
+
+**Shipped.** `_string_beside_char_pointer` reads the wrapper's final text: where two methods of one name are the same at every position but one, and there one takes `const char*` and the other a `std::string` the wrapper builds, the `const char*` method takes a `Cstring`, a byte pointer or a byte vector there, and no longer a string. Methods told apart by another position are left alone, so no call that worked moves.
+
+**What a caller sees.** `Value(p, "text")`, `ManagedValue("text")`, `Emitter << "two"`, `File(p, path)` work, and a `String` with a zero byte inside arrives whole. A `Cstring` or a byte vector still calls the `const char*` overload. Where the class deletes the `std::string` overload for a temporary, the call is the existing `ArgumentError` that says to pass `std_string(text)`, which itself reaches the overload (it was ambiguous there too). No name or return type changes; a package gets it on a re-wrap.
+
+**Tests.** `test/test_string_beside_char_pointer.jl` (unit, new), `test/test_overload_dispatch_live.jl` with `overload_dispatch_test`'s new `Table`, `Label`, `Keeper` and `pick`.
+
+### 2026-12-19: graph mode builds a library of globals, its libraries' generated functions no longer share names, and a module gives way to a type (#252)
+
+- A graph library that exports globals and no function (Abseil's `log_internal_nullguard`) builds, and gets a wrapper of their accessors. For a single library, an empty function list is still the R1 error.
+- A constructor with no symbol of its own (`T() = default`, an `always_inline` one), which the forced unit binds through a whole call, is left to the linked library that made the call. Before, every library that linked it compiled the call again.
+- Each C++ library of a graph numbers its forced-unit rows in a range of its own. Two libraries gave one name to two functions: Abseil's `replibuild_new::n0()` was the constructor of five classes, and a later library's `Managed` constructor was dropped as bound by an earlier library. The second and later C++ libraries of an existing graph are relinked and re-extracted once.
+- In a graph, a library whose module name is a type it binds (a class it defines, or one it only declares) gets the module `R<Name>`, and the type keeps its name. Abseil's `status` is `Abseil.RStatus`, and `Status` is still `Status`. A single library is unchanged.
+- Found on the 5.0.0 release pass's Hub copy: abseil's three stops, and behind them the name collision. abseil now builds, wraps and loads.
+- Tests: `test_graph_mode.jl`, `test_graph_units.jl`, `test_wrap_surface_guard.jl`, `test_graph_units_live.jl`, `test_graph_names_live.jl`. graph_names_test gains `log_entry` and `point`; graph_units_test gains `table` (constants only), `Cell` (defaulted constructor, described by both libraries), and `Acc`/`Abc` (heap rows with the same parameters in two libraries).
+
+### 2026-12-19: `exclude_symbols` matches a function's own name, never its return type (#251)
+
+- **What was found.** A pattern was matched against the text a demangler prints, and for a function template's instance that text begins with the return type (the Itanium ABI writes it into the symbol of a template instance only). A pattern for a namespace therefore also left out every function returning a type of that namespace, and missed the namespace's own function templates. The Hub's boostmath would have lost `cyl_bessel_j`, `cyl_bessel_k` and `cyl_neumann` to `boost::math::detail::*`; earcut carried a second pattern, `"* mapbox::detail::*"`, for the templates.
+- **What shipped.** A pattern is matched against the function's own name and parameters (`Compiler._own_signature`) at wrap, at build and in the plans of the build's generated unit. A pattern that matches nothing and would have matched the old text is reported as one written for a return type. The guide says what a namespace pattern takes, and that `visibility = "hidden"` does not hide the constructors and member functions the build compiles from headers (since 4.5.1): name them in `exclude_symbols`.
+- **Changes a working recipe.** A pattern written for the return type in front of a template's name matches nothing and stops `wrap` with an error naming it. A pattern for a namespace no longer takes functions that only return its types, so a wrapper can gain those functions.
+- **Needs.** `wrap` for functions the library defines; a rebuild where a pattern names a constructor or member function the build compiles from a header.
+- **Tests.** `test_exclude_symbols.jl`, devtests `test_exclude_inline_live.jl` (its fixture gained a namespace of helpers, a function template in it, and a public template that returns one of its types).
 
 ### 2026-12-19: The wrapper-load path is precompiled (#249)
 

@@ -158,7 +158,9 @@ top module stops with an error saying to run `build` again.
 **Module names.** The top module is named after the project (or
 `[wrap] module_name`). Each library's submodule is the CamelCase of its CMake
 target name. A name Julia already uses gets an `R` in front (`Core` becomes
-`RCore`). `info(toml)` prints all of them.
+`RCore`). So does a library named like a type its own wrapper has, and the
+type keeps its name: Abseil's `status` library is the module `RStatus`, and
+its class is `Status`. `info(toml)` prints all of them.
 
 ## Types shared between libraries
 
