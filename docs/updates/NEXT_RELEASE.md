@@ -70,8 +70,31 @@ measured again on the code being released; the numbers are in
 - Coverage on the swept copy: C 99.98% of 10,747; C++ 98.77% of 39,471 over
   39 libraries.
 
-Open after the pass: CI on the release commit (this branch's merge), and the
-registration.
+**After the pass, 2026-12-20: #251 to #253, `main` at `689609a6`.** The six
+red packages were taken up, and three engine changes came out of them.
+
+- The Hub tests named above are updated (bullet3, jolt, jsoncpp,
+  concurrencpp).
+- boostmath: decided, the recipe names its internal namespace in
+  `exclude_symbols`. Writing that pattern showed that patterns were matched
+  against the return type printed in front of a function template's name;
+  they are matched on the function's own name now (#251). earcut's recipe
+  loses the second pattern it carried for this.
+- abseil builds, wraps and loads: a library of globals, a whole call left to
+  the linked library, generated rows numbered per library, and a module
+  giving way to a type of its name (#252).
+- jsoncpp's last broken test: a Julia string reaches the `std::string`
+  overload where a `const char*` one stands beside it (#253).
+- Each pull request's CI was 7 of 7. On the merge of all three, the push's
+  pkg and unit suites and Docs pass.
+- On that commit, on the Hub copy: abseil rebuilt, jsoncpp, tinygltf,
+  yamlcpp, boostmath and earcut wrapped again, re2 tested again; all ok.
+- Measured again on that commit: the installed copy, 37 of 37 checks on
+  Julia 1.13.4 and on 1.14.0-beta1; the type matrix, 223 cases, every cell
+  as on the pass.
+- Not run again on that commit: the fuzzer and the whole Hub sweep.
+
+Open: CI's dev suite on the release commit, and the registration.
 
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
@@ -345,7 +368,12 @@ to 120.
       by hand. On `main` at `5a8a22d2`, the push, 2026-12-19: Tests 2 of 2,
       Tier 2 4 of 4 with the whole dev suite on every cell, Docs. The release
       commit is the merge of the release branch, which adds documents, the
-      version and one hand-run tool's fix; the box is checked on that merge.)
+      version and one hand-run tool's fix; the box is checked on that merge.
+      On `main` at `689609a6`, the merge of #251 to #253, 2026-12-20: Tests
+      2 of 2 and Docs on the push; Tier 2 had not finished when this was
+      written. Those three change `src/`, so the box is checked on the last
+      commit of `main` before the tag, where every cell runs the whole dev
+      suite.)
 - [x] The installed copy works: `Pkg.add` from the repository at the release
       commit into a throwaway environment, then build, wrap and use a small
       C, C++ and Rust project. (2026-11-29, the release branch, no local
@@ -375,8 +403,9 @@ of 2026-12-07: the dialect's ABI is 3 and the published library is 3.0.2.
 
 - ~~The ownership model (section 2).~~ Decided 2026-11-27.
 - ~~The version number.~~ 5.0.0 (2026-12-19; slated as 4.6.1 on 2026-11-29).
-- boostmath's export-table check: the engine keeps hidden records out of the
-  generated unit, or the recipe excludes them.
+- ~~boostmath's export-table check: the engine keeps hidden records out of
+  the generated unit, or the recipe excludes them.~~ The recipe excludes
+  them (2026-12-19, #251).
 - ~~Whether the Windows matrix measurement is a gate or only a reading.~~
   A reading: Windows is paused (2026-12-19).
 - ~~Whether bullet3's old `Int128` names stay as aliases.~~ They do not

@@ -450,6 +450,20 @@ new wrapper.
     longer stops the wrap of the next library. A struct with a member whose
     class one of the libraries only declares was reported as one type with
     two layouts, and the wrap stopped; it is one type.
+  - **A library that exports only constants** stopped the build (Abseil's
+    `log_internal_nullguard`). It is built now, and its constants are read
+    through the wrapper like any other global.
+  - **In a project of several C++ libraries, a class could be missing its
+    constructor in Julia, with no message.** The small functions `build`
+    compiles for each library were given the same names in different
+    libraries, and the later library's were left out. On Abseil one such
+    name stood for the constructors of five classes. Each library's are its
+    own now. `build` links every C++ library of the project but the first
+    again, once.
+  - **A library named like one of its classes** (Abseil's `status` library
+    and its `Status` class) was refused, or had its class renamed to
+    `c_Status`. The library's module now gets an `R` in front (`RStatus`),
+    and the class keeps its name ([What you get](graph.md#What-you-get)).
 - **Wrapper names, return types and arguments that change.** Each line says
   whether it comes with `wrap` alone or needs a rebuild, where that is
   known, and what became of the old name.
