@@ -1824,6 +1824,29 @@ the test named when you touch the area.
   manifest is the set the FINAL text calls (`_thunks_named_in_text`), so a
   chunk the dedup dropped leaves no thunk; the 87 it left across the Hub
   were compiled for nothing. (`test_tier2_typed_dispatch.jl`.)
+- **A Julia string goes to the `std::string` overload where a `const char*`
+  one stands beside it** (2026-12-19, `_string_beside_char_pointer`). A
+  strict `const char*` position (`_CHAR_POINTER_UNION`) and
+  `_STD_STRING_PARAM` both name `AbstractString`, so where a third overload
+  makes the position strict (jsoncpp's `Value(ValueType)`) a string was an
+  ambiguity; where the position is `::Any` the `std::string` method already
+  won. Read off the FINAL text, after the dedup: two `function` definitions
+  of one name and arity, equal (`_concrete_sig_type`) at every position but
+  one, there `_CHAR_POINTER_UNION` and a built `std::string`
+  (`_builds_std_string`); the first takes `_CHAR_POINTER_BYTES` there, in
+  its definition and its docstring's line. Only then: a string call was
+  ambiguous or went to a third method, so nothing that worked moves. A pair
+  told apart by another position (`f(const char*, int)` beside
+  `f(const std::string&, double)`, two text positions) is left alone, since
+  narrowing it turns working calls into `MethodError`s. A kept-string
+  position (`_kept_string_positions`) then refuses the string with its
+  `ArgumentError`; an unbuilt `std::string` is not `_STD_STRING_PARAM` and
+  changes nothing. **A rule that takes a type away from a position is
+  decided on the methods as Julia sees them, and shows each call it moves
+  was an ambiguity** (the test calls every combination of argument kinds,
+  before and after). Reaches a package on a re-wrap.
+  (`test_string_beside_char_pointer.jl`, devtests
+  `test_overload_dispatch_live.jl`.)
 - **A receiver beside a parameter makes the parameter strict, and the
   receiver stays `::Any`** (2026-12-10, `_integer_width_overloads`; John:
   "fix the member static overload"). A member `Text name()` and a static

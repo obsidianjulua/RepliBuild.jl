@@ -553,12 +553,33 @@ must pass the right type:
 
 - an overload taking `const char*` takes a `String`; one taking `const void*`
   at the same position takes a pointer;
+- where one overload takes `const char*` and another `std::string` at the
+  same position, a `String` goes to the `std::string` one, which takes all
+  of it, zero bytes included. To call the `const char*` one, pass a
+  `Cstring` or a byte vector that ends in a zero byte (below);
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
   `Int64(1)`).
 
 An argument that fits no overload is a `MethodError`. It is never a call to
 the wrong overload.
+
+With jsoncpp, whose `Json::Value` has constructors taking `const char*`,
+`const std::string&` and an enum, among others:
+
+```julia
+J.Json_Value_Value(p, "text")      # Value(const std::string&)
+s = "text"
+GC.@preserve s J.Json_Value_Value(p, Base.unsafe_convert(Cstring, s))   # Value(const char*)
+J.Json_Value_Value(p, J.stringValue)                                    # Value(ValueType)
+```
+
+Where the two differ in another argument too (`f(const char*, int)` beside
+`f(const std::string&, double)`), that argument decides: `f("x", 1)` calls
+the first and `f("x", 1.5)` the second. Where the `std::string` overload
+belongs to a function that keeps the string it is given, a `String` there is
+an `ArgumentError` that says to pass a string made with `std_string`
+([A string the function keeps](@ref)).
 
 Some classes declare a method twice, once for an object that is `const` and
 once for one that is not (`Cell& at(int)` beside `const Cell& at(int) const`).
