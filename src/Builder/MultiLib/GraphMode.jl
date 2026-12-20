@@ -118,17 +118,30 @@ order, so the answer is a function of the graph). One rule, applied in order:
    host, so the names do not depend on which file system wrapped the graph. A
    submodule named like its graph module would be unreachable: in `module X`,
    `X` is `X` itself.
+
+`bound`, when given, is per target the names its wrapper may bind at top
+level (`Wrapper._graph_type_names` of its metadata). A name in it is unusable
+for that library too, under 2 and 3: the module gives way, the type keeps its
+name. Abseil's `log_entry` declares `absl::LogEntry` and is `RLogEntry`; its
+`log_severity` defines the enum `LogSeverity` and is `RLogSeverity`. In
+`module X` a type `X` cannot be bound, and a single library's answer, moving
+the type (`c_X`) or asking for `[wrap] module_name`, is no answer in a graph:
+the type is what a caller names, one Julia type across the graph, and no key
+names a graph library's module.
 """
 function library_module_names(target_names::AbstractVector{<:AbstractString},
-                              graph_module::AbstractString)::Vector{String}
+                              graph_module::AbstractString;
+                              bound::Union{Nothing,AbstractVector} = nothing)::Vector{String}
     taken = Set{String}([lowercase(graph_module)])
     out = String[]
-    for t in target_names
+    for (i, t) in enumerate(target_names)
+        binds = bound === nothing ? Set{String}() : bound[i]
+        unusable(n) = unusable_module_name(n) || n in binds
         base = module_name_for(t)
-        unusable_module_name(base) && (base = "R" * base)
+        unusable(base) && (base = "R" * base)
         name = base
         k = 1
-        while lowercase(name) in taken || unusable_module_name(name)
+        while lowercase(name) in taken || unusable(name)
             k += 1
             name = string(base, "_", k)
         end
@@ -155,10 +168,35 @@ function graph_module_name(config::RepliBuildConfig)::String
     return name
 end
 
-"The `GraphBuild` id => module name table for `plan`'s libraries."
-function module_names(plan::GraphPlan, graph_module::AbstractString)::Dict{String,String}
-    names = library_module_names([lib.name for lib in plan.libraries], graph_module)
+"""
+    module_names(plan, graph_module; bound = false) -> Dict{String,String}
+
+The `GraphBuild` id => module name table for `plan`'s libraries. With `bound`
+the names are final: each library's module also avoids the type names its
+wrapper may bind, read off its metadata (`bound_type_names`), so they exist
+only once every library is extracted. `build` uses the names without it while
+it links and extracts (nothing it writes there carries a module name) and
+writes `graph.toml` with the final ones; `wrap` uses the final ones.
+"""
+function module_names(plan::GraphPlan, graph_module::AbstractString; bound::Bool = false)::Dict{String,String}
+    names = library_module_names([lib.name for lib in plan.libraries], graph_module;
+                                 bound = bound ? bound_type_names(plan) : nothing)
     return Dict(lib.id => n for (lib, n) in zip(plan.libraries, names))
+end
+
+"""
+    bound_type_names(plan) -> Vector{Set{String}}
+
+Per library of `plan`, in order, the type names its wrapper may bind
+(`Wrapper._graph_type_names` of its metadata); empty for a library with no
+metadata yet.
+"""
+function bound_type_names(plan::GraphPlan)::Vector{Set{String}}
+    # Wrapper loads after Builder; reached when a build finishes or a wrap runs.
+    W = getfield(parentmodule(@__MODULE__), :Wrapper)
+    return Set{String}[isfile(_metadata_path(lib)) ?
+                       W._graph_type_names(_read_json(_metadata_path(lib)), lib.bucket) : Set{String}()
+                       for lib in plan.libraries]
 end
 
 # ============================================================================
@@ -345,7 +383,7 @@ function configured_plan(config::RepliBuildConfig)
               "($(sprint(showerror, e))). Run RepliBuild.build($(repr(config.config_file))) first.")
     end
     plan = graph_plan(config, g)
-    return (plan, module_names(plan, graph_module_name(config)))
+    return (plan, module_names(plan, graph_module_name(config); bound = true))
 end
 
 # ============================================================================
@@ -640,7 +678,9 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
     # Every library is linked for good: the run tree (GraphRunTree) places
     # each where the project's build puts it. Linux only; elsewhere no pairs.
     runs = GraphRunTree.lay_out_graph(gc.out_dir, g, [lib.id => _rel(gc, lib.library) for lib in plan.libraries])
-    write_manifest(config, plan, names, graph_module; runs)
+    # The final module names: each library's metadata now says what its
+    # wrapper binds (`module_names`' `bound`).
+    write_manifest(config, plan, module_names(plan, graph_module; bound = true), graph_module; runs)
     println("  done: $(round(time() - start, digits = 2))s")
     return gc.out_dir
 end

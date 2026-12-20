@@ -1156,3 +1156,69 @@ function _assert_no_imported_redefinition(wrapper_content::AbstractString, modul
     emits something per type asks `_emits_type`. One of them did not.
     """)
 end
+
+"""
+    _graph_type_names(metadata, language) -> Set{String}
+
+The type names a graph library's wrapper may bind at top level, read off its
+metadata before anything is generated: each record's and enum's Julia name
+(and its bare `legacy_name`), each enumerator, and the name of every type a
+member, parameter, return or global spells (forward declarations, imported
+types), through the generator's own sanitizer (`_sanitize_cpp_type_name`,
+`_sanitize_c_type_name`). A superset of what the text binds, never less:
+`GraphMode.library_module_names` keeps a library's module name out of it, so
+in a graph the module gives way and a type keeps its name.
+"""
+function _graph_type_names(metadata::AbstractDict, language::Symbol)::Set{String}
+    sanitize = language == :c ? _sanitize_c_type_name : _sanitize_cpp_type_name
+    norm(n) = replace(replace(replace(sanitize(String(n)), "*" => "Ptr"), "&" => "Ref"),
+                      r"[^a-zA-Z0-9_]" => "_")
+    out = Set{String}()
+    add!(n) = (isempty(n) || (push!(out, String(n)); push!(out, norm(n))); nothing)
+    function spelled!(jt)
+        jt isa AbstractString || return
+        t = strip(String(jt))
+        while true
+            if (startswith(t, "Ptr{") || startswith(t, "Ref{")) && endswith(t, "}")
+                t = strip(t[5:end-1])
+            elseif startswith(t, "NTuple{")
+                inner = peel_container_arg(t)
+                inner === nothing && break
+                t = strip(inner)
+            else
+                break
+            end
+        end
+        isempty(t) || push!(out, norm(t))
+        return
+    end
+    for (k, v) in get(metadata, "struct_definitions", Dict{String,Any}())
+        if startswith(k, "__enum__")
+            add!(k[9:end])
+            v isa AbstractDict || continue
+            for e in get(v, "enumerators", Any[])
+                e isa AbstractDict && add!(String(get(e, "name", "")))
+            end
+        else
+            add!(k)
+            v isa AbstractDict || continue
+            ln = get(v, "legacy_name", nothing)
+            ln isa AbstractString && add!(ln)
+            for m in get(v, "members", Any[])
+                m isa AbstractDict && spelled!(get(m, "julia_type", nothing))
+            end
+        end
+    end
+    for f in get(metadata, "functions", Any[])
+        f isa AbstractDict || continue
+        for p in get(f, "parameters", Any[])
+            p isa AbstractDict && spelled!(get(p, "julia_type", nothing))
+        end
+        r = get(f, "return_type", nothing)
+        r isa AbstractDict && spelled!(get(r, "julia_type", nothing))
+    end
+    for (_, g) in get(metadata, "globals", Dict{String,Any}())
+        g isa AbstractDict && spelled!(get(g, "julia_type", nothing))
+    end
+    return out
+end

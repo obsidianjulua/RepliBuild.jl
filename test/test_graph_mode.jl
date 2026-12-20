@@ -270,6 +270,38 @@ gm_target(root, id, kind; deps = String[], sources = String[], generated = Strin
         @test names(["rcore", "core"], "G") == ["Rcore", "RCore_2"]
         @test names(["b", "a", "Core"], "G") == names(["b", "a", "Core"], "G")
 
+        # A name the library's own wrapper binds: the module gives way, the
+        # type keeps its name (Abseil's `log_entry` declares absl::LogEntry,
+        # `status` defines absl::Status). `bound` is per target; another
+        # library's types do not rename this one.
+        b = [Set(["LogEntry"]), Set(["Status", "RStatus"]), Set(["Other"]), Set{String}()]
+        @test names(["log_entry", "status", "other_lib", "x"], "G"; bound = b) ==
+              ["RLogEntry", "RStatus_2", "OtherLib", "X"]
+        @test names(["log_entry", "status"], "G") == ["LogEntry", "Status"]        # nothing bound: as before
+        @test names(["log_entry", "x"], "G"; bound = [Set{String}(), Set(["LogEntry"])]) == ["LogEntry", "X"]
+
+        # What a library's wrapper may bind, read off its metadata before any
+        # text exists: records, enums and their enumerators, a type only a
+        # signature or a member spells (a forward declaration, an import).
+        tn = RepliBuild.Wrapper._graph_type_names(Dict{String,Any}(
+            "struct_definitions" => Dict{String,Any}(
+                "Status" => Dict{String,Any}("members" => Any[Dict{String,Any}("julia_type" => "Ptr{StatusRep}")]),
+                "__enum__LogSeverity" => Dict{String,Any}("enumerators" => Any[Dict{String,Any}("name" => "kInfo")]),
+                "Pad::Context" => Dict{String,Any}("legacy_name" => "Context")),
+            "functions" => Any[Dict{String,Any}(
+                "parameters" => Any[Dict{String,Any}("julia_type" => "Ref{LogEntry}")],
+                "return_type" => Dict{String,Any}("julia_type" => "NTuple{2, Ptr{Sink}}"))],
+            "globals" => Dict{String,Any}("g" => Dict{String,Any}("julia_type" => "Ptr{Table}"))), :cpp)
+        @test all(in(tn), ["Status", "StatusRep", "LogSeverity", "kInfo", "Context", "LogEntry", "Sink", "Table"])
+        @test !("Ref" in tn) && !("Ptr" in tn) && !("NTuple" in tn)
+        # A graph library that still meets such a name is RepliBuild's bug,
+        # never advice to set a key no graph library has; a single library's
+        # message is as it was.
+        text = "module LogEntry\nstruct LogEntry end\nend\n"
+        free(; kw...) = _gm_error(() -> RepliBuild.Wrapper._assert_module_name_free(text, "LogEntry", "x.toml"; kw...))
+        @test occursin("RepliBuild bug", free(graph = true)) && !occursin("[wrap]", free(graph = true))
+        @test occursin("`module_name` under `[wrap]` in x.toml", free())
+
         u = GM.unusable_module_name
         @test u("Core") && u("Base") && u("Libdl") && u("end") && u("3d") && u("a-b")
         @test !u("RCore") && !u("Cbase") && !u("_3d")
