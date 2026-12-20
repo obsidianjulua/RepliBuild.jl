@@ -167,6 +167,16 @@ else
         @test "_ZN2gu4CellC4Ev" in [r["symbol"] for r in linked]
         @test !any(n -> startswith(n, "_ZN18replibuild_default") && occursin("4CellE", n), dynamic("scene"))
         @test any(n -> startswith(n, "_ZN18replibuild_default") && occursin("4CellE", n), dynamic("shapes"))
+        # The functions each library's unit writes are named by row, and each
+        # library of a graph numbers its rows in a range of its own
+        # (GraphMode.row_base): shapes' Acc and scene's Abc each have a heap
+        # row taking a double, which were both replibuild_new::n0(double), and
+        # scene's was then dropped from its wrapper as bound by shapes'.
+        rows(n) = Set(filter(s -> any(p -> startswith(s, p), ("_ZN18replibuild_default", "_ZN14replibuild_new",
+                                                            "_ZN18replibuild_virtual")), dynamic(n)))
+        @test !isempty(rows("shapes")) && !isempty(rows("scene"))
+        @test isempty(intersect(rows("shapes"), rows("scene")))
+        @test any(h -> h["class"] == "Abc" && h["emitted"] == true, sc["heap_constructors"]["bound"])
         @test !any(in(dynamic("scene")), rect_ctor) && !(rect_area in dynamic("scene"))
         @test "_ZN2gu5StageC2Eii" in dynamic("scene") || "_ZN2gu5StageC1Eii" in dynamic("scene")
         @test occursin("forced unit: left to libshapes.so, which this library links", log)
@@ -193,7 +203,7 @@ else
         @test haskey(v, "PROBE_DONE")
         names = ["inline_constructor_and_members", "default_arguments", "held_and_ended",
                  "hidden_constructor", "member_beside_undefined", "static_defaults", "made_with_new", "strings_and_vectors", "thread_local", "scene_units", "scene_held",
-                 "cross_library_by_value", "one_owner", "constants_alone", "whole_call"]
+                 "cross_library_by_value", "one_owner", "constants_alone", "whole_call", "rows_apart"]
         for n in names
             @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
         end

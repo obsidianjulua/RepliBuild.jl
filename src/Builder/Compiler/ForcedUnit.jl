@@ -544,14 +544,17 @@ file this build does not compile): taking its address would leave the library
 with an undefined symbol, so the row is skipped. A C++ package only; nothing
 forced returns `cpp_files` as given and removes a stale unit's sidecar. The
 symbols of the kept rows are written beside the unit for the link
-(`_forced_exportable_ir`).
+(`_forced_exportable_ir`). A whole-call row (`_inlined_constructor_rows`)
+takes the next id after the default-argument rows', from `first_row` when
+there are none (a graph library's range, `GeneratedUnits`' `row_base`).
 """
 function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector{String},
                                      plan::AbstractDict, mplan::AbstractDict,
                                      dplan::AbstractDict = Dict{String,Any}("candidates" => Any[]);
                                      provides::Union{Nothing,AbstractSet{String}} = nothing,
                                      heap::Union{Nothing,AbstractDict} = nothing,
-                                     late_headers::AbstractSet{String} = Set{String}())
+                                     late_headers::AbstractSet{String} = Set{String}(),
+                                     first_row::Integer = 0)
     copyrows(p, k) = Dict{String,Any}[Dict{String,Any}(f) for f in get(p, k, Any[])]
     forced = copyrows(plan, "forced")
     skipped = copyrows(plan, "skipped")
@@ -804,7 +807,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # call becomes a function of the unit, judged next round like
             # any default-argument row (`_inlined_constructor_rows`).
             extra = _inlined_constructor_rows(probe_ir, forced,
-                                              maximum((Int(f["id"]) for f in dforced); init = -1) + 1, inlined_tried)
+                                              maximum((Int(f["id"]) for f in dforced); init = Int(first_row) - 1) + 1,
+                                              inlined_tried)
             isempty(extra) && break
             append!(dforced, extra)
             text = unit_text()

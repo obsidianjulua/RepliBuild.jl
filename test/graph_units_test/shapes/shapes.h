@@ -150,6 +150,19 @@ private:
 
 long cell_twice(Cell c);
 
+/* Made with new from Julia (it has a destructor: not plain data). Its heap
+   row takes what scene's Abc's takes: each library of a graph numbers its
+   rows in a range of its own, or both were replibuild_new::n0(double). */
+class Acc {
+public:
+    explicit Acc(double x);
+    ~Acc();
+    double get() const;
+
+private:
+    double x_;
+};
+
 /* One instance per thread. */
 extern thread_local int tls_hits;
 int bump_hits();

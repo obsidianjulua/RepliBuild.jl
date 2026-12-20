@@ -258,4 +258,16 @@ probe("whole_call") do p
     check(p, "one Cell", W.Cell === S.Cell, true)
 end
 
+# A heap row of each library with the same parameters: each library's own
+# class, made by its own function.
+probe("rows_apart") do p
+    a = S.ManagedAcc(1.5)
+    b = W.ManagedAbc(1.5)
+    check(p, "types", (typeof(a), typeof(b)), (S.ManagedAcc, W.ManagedAbc))
+    check(p, "shapes' Acc", S.gu_Acc_get(a), 1.5)
+    check(p, "scene's Abc", W.gu_Abc_get(b), 3.0)
+    RepliBuild.release!(a)
+    RepliBuild.release!(b)
+end
+
 println("PROBE_DONE")

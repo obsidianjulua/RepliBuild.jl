@@ -26,6 +26,17 @@ int label_chars(Label l);
 /* Uses shapes' Rect, so this library's debug info describes Rect as well. */
 int square_area(int side);
 
+/* shapes' Acc's twin: a heap row with the same parameters (get() doubles). */
+class Abc {
+public:
+    explicit Abc(double x);
+    ~Abc();
+    double get() const;
+
+private:
+    double x_;
+};
+
 /* Takes shapes' Cell by value. */
 long cell_thrice(Cell c);
 

@@ -363,31 +363,53 @@ extracted again (with its units) on its next build.
 const METADATA_STEPS = "replibuild-graph-metadata-v2: generated units"
 
 """
-    metadata_key(link_key) -> String
+    metadata_key(link_key; row_base = 0) -> String
 
 The key a library's metadata and generated units are current for: its link key
 (`GraphBuild._link_key`: its units' IR and arguments, its link arguments, the
-keys of the libraries it links) and `METADATA_STEPS`, as one SHA-256 through
+keys of the libraries it links), `METADATA_STEPS` and, where it is not 0, the
+first id of its forced unit's rows (`row_base`), as one SHA-256 through
 `Compiler._key_feed!`.
 """
-function metadata_key(link_key::AbstractString)::String
+function metadata_key(link_key::AbstractString; row_base::Integer = 0)::String
     ctx = SHA.SHA256_CTX()
     Compiler._key_feed!(ctx, METADATA_STEPS)
     Compiler._key_feed!(ctx, String(link_key))
+    row_base == 0 || Compiler._key_feed!(ctx, "rows from " * string(row_base))
     return bytes2hex(SHA.digest!(ctx))
 end
 
 """
-    _metadata_current(lib) -> Bool
+    row_base(plan, lib) -> Int
+
+Where the ids of `lib`'s forced-unit rows start (`Compiler.GeneratedUnits`'
+`row_base`): the functions the unit writes are named by row
+(`replibuild_default::d<id>`, `replibuild_new::n<id>`), and numbered from 0
+in every library, two libraries of a graph gave one name to two functions
+(Abseil: `replibuild_new::n0()` made five different classes in eight
+libraries), so a later wrapper dropped its own as bound by an earlier one
+and graph types refused a class whose two calls met. Each C++ library of the
+plan, in the order of its id, has `Compiler.ROW_ID_STRIDE` ids of its own;
+the first starts at 0, as a single library does. Part of the metadata key, so
+a library whose range moves is extracted again.
+"""
+function row_base(plan::GraphPlan, lib::LibraryPlan)::Int
+    lib.bucket == :cpp || return 0
+    ids = sort!(String[l.id for l in plan.libraries if l.bucket == :cpp])
+    return (something(findfirst(==(lib.id), ids)) - 1) * Compiler.ROW_ID_STRIDE
+end
+
+"""
+    _metadata_current(lib; row_base = 0) -> Bool
 
 Whether `lib`'s metadata, units and library are those of its last link: its
 link key and metadata key are on disk and agree, and its metadata is there.
 """
-function _metadata_current(lib::LibraryPlan)::Bool
+function _metadata_current(lib::LibraryPlan; row_base::Integer = 0)::Bool
     lk = GraphBuild.link_key_path(lib)
     mk = _metadata_key_path(lib)
     (isfile(lk) && isfile(mk) && isfile(_metadata_path(lib))) || return false
-    return strip(read(mk, String)) == metadata_key(strip(read(lk, String)))
+    return strip(read(mk, String)) == metadata_key(strip(read(lk, String)); row_base)
 end
 
 """
@@ -400,7 +422,7 @@ unit, and the steps start from the first.
 """
 function _forget_unfinished_links(plan::GraphPlan)
     for lib in plan.libraries
-        _metadata_current(lib) || rm(GraphBuild.link_key_path(lib); force = true)
+        _metadata_current(lib; row_base = row_base(plan, lib)) || rm(GraphBuild.link_key_path(lib); force = true)
     end
     return nothing
 end
@@ -531,8 +553,9 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
     for lib in plan.libraries   # load order: what a library links has its units first
         r = byid[lib.id]
         mkey = _metadata_key_path(lib)
-        !force && _metadata_current(lib) && continue
-        key = metadata_key(strip(read(GraphBuild.link_key_path(lib), String)))
+        base = row_base(plan, lib)
+        !force && _metadata_current(lib; row_base = base) && continue
+        key = metadata_key(strip(read(GraphBuild.link_key_path(lib), String)); row_base = base)
         # Gone before extraction, so a failed one leaves nothing claiming success.
         rm(mkey; force = true)
         cfg = library_config(config, lib, names)
@@ -549,7 +572,8 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
                                         files -> GraphBuild.units_ir(lib, files, build_dir),
                                         ir -> GraphBuild.relink(lib, cfg, ir);
                                         provided = provided_symbols(plan, lib),
-                                        linked_records = linked_records(plan, lib))
+                                        linked_records = linked_records(plan, lib),
+                                        row_base = base)
         metadata = Compiler.run_generated_units!(units, metadata)
         library = GraphBuild._posix(units.binary_path)
         library == lib.library ||
