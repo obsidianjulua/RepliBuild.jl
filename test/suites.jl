@@ -299,7 +299,7 @@ const TESTS = TestFile[
     T("test_graph_run_tree.jl", :unit, [:graph]),
     T("test_graph_project_targets.jl", :unit, [:graph]),
     T("test_graph_mode.jl", :unit, [:graph, :dwarf, :Cache, :DwarfDump, :Symbols]),
-    T("test_graph_units.jl", :unit, [:graph, :build, :Cache, :Demangle, :GeneratedUnits]),
+    T("test_graph_units.jl", :unit, [:graph, :build, :Cache, :Demangle, :GeneratedUnits, :ForcedUnitPlans]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :UnitTools, :ForcedUnit]),
     T("test_heap_objects.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
