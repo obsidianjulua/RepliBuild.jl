@@ -401,6 +401,16 @@ new wrapper.
     than the compiler does.
   - **`[wrap] exclude_symbols`** takes a pattern for a member function that
     only a header defines. It stopped the wrap as "matched nothing".
+  - **An `exclude_symbols` pattern is matched against a C++ function's own
+    name, never its return type.** Tools print a function template with its
+    return type in front, and patterns were matched against that text. So
+    `ns::detail::*` also left out every function that returns a type from
+    `ns::detail`, and missed the function templates declared in it, which
+    needed a second pattern (`"* ns::detail::*"`). A pattern for a
+    namespace now takes what is declared in the namespace, and nothing
+    else. A pattern written for the return type in front matches nothing
+    now; `wrap` stops and says which pattern and why
+    ([Leaving things out](toml.md#Leaving-things-out)).
 - **CMake projects** ([CMake projects](graph.md)). Most of this was found
   wrapping CERN ROOT's libraries as one project.
   - **A project that compiles its own code generator.** A source file that
@@ -605,15 +615,19 @@ new wrapper.
     in a library can no longer break its wrapper"; and every line of
     "Wrapper names, return types and arguments that change".
   - Check your recipes for `"Any"` in `[wrap.varargs]`.
+  - Check `[wrap] exclude_symbols` in your C++ recipes. A pattern for a
+    namespace, such as `ns::detail::*`, no longer leaves out functions that
+    only return one of that namespace's types, so the wrapper can gain
+    functions the pattern took by accident. A pattern written for the
+    return type in front of a template's name stops `wrap` with an error
+    naming it: remove it.
   - Check a C++ recipe that sets `visibility = "hidden"`: look in the wrapper
     for constructors of the library's internal classes. `build` compiles the
     constructors and member functions that a class defines in its header,
     and exports them whatever the visibility, so that Julia can call them
     (since 4.5.1, and more of them in this release). Leave the unwanted ones
-    out with a pattern in `[wrap] exclude_symbols`, then build again. To
-    name a whole namespace, use the start of its symbol names, such as
-    `"_ZN5boost4math6detail*"`: the readable form `boost::math::detail::*`
-    also matches every function that returns a type from that namespace
+    out with a pattern in `[wrap] exclude_symbols`, such as
+    `"boost::math::detail::*"`, then build again
     ([Leaving things out](toml.md#Leaving-things-out)).
 
 ## v4.6.0 (2026-11-21)

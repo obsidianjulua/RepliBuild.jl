@@ -630,19 +630,18 @@ matches any text and `?` one character; everything else is literal, including
 `*` for a prefix.
 
 A C function is matched by its name. A C++ function is matched by its full C++
-signature, `shapes::Rect::scale(double)`, so end the pattern with `*`:
-`shapes::Rect::scale*` for one function's overloads, `vk::*` for a namespace.
-Its symbol name in the library (`_ZN6shapes4Rect5scaleEd`) matches too.
+name with its parameters, `shapes::Rect::scale(double)`, so end the pattern
+with `*`: `shapes::Rect::scale*` for one function's overloads, `vk::*` for a
+namespace. Its symbol name in the library (`_ZN6shapes4Rect5scaleEd`) matches
+too.
 
-The signature of a function template begins with its return type
-(`ns::detail::traits<double>::type ns::bessel<double>(double)`), so
-`ns::detail::*` also leaves out every function that returns a type from that
-namespace. To name what is inside a namespace and nothing else, use the start
-of its symbol names: `_ZN`, then each part of the namespace as its length and
-its name, then `*`. For `boost::math::detail` that is
-`"_ZN5boost4math6detail*"`. Member functions declared `const` begin with
-`_ZNK` and need a pattern of their own. Each function's docstring in the
-wrapper shows its symbol name.
+A pattern for a namespace takes what is declared in that namespace, its
+function templates included, and nothing else. A pattern is never matched
+against a return type. Tools print a function template with its return type
+in front, so Boost.Math's `cyl_bessel_j` reads
+`boost::math::detail::bessel_traits<…>::result_type
+boost::math::cyl_bessel_j<double, double>(double, double)`. The function is
+`boost::math::cyl_bessel_j`, and `boost::math::detail::*` leaves it in.
 
 A pattern that matches nothing is an error. It means the library changed or
 the pattern has a typo, and either way the recipe is no longer doing what you
@@ -699,8 +698,8 @@ exported so that Julia can call it, whatever the visibility. For a library's
 internal classes that is not wanted: the wrapper gets a function for each
 constructor (Boost.Math's `boost::math::detail::log1p_series<long double>`),
 and keeps the class as a type even with `surface_types_only`. Name them in
-`exclude_symbols`, as above, and build again. `wrap` then lists the classes
-a pattern left out.
+`exclude_symbols` (`"boost::math::detail::*"`) and build again. `wrap` then
+lists the classes a pattern left out.
 
 ### `surface_types_only`: drop types the API never uses
 

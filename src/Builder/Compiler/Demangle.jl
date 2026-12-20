@@ -944,6 +944,36 @@ function _qualified_name_parts(demangled::AbstractString)::Vector{String}
 end
 
 """
+    _own_signature(demangled) -> String
+
+A function's printed C++ name as its own: qualified name, parameter list and
+trailing qualifiers, WITHOUT a return type. The Itanium ABI writes the return
+type into the symbol of a function template's instance and of no other
+function, so a demangler prints
+`ns::detail::traits<double>::type ns::bessel<double>(double)` where an
+ordinary function is `ns::bessel(double)`.
+
+**A `[wrap] exclude_symbols` pattern is matched against this spelling, never
+against the demangler's raw text** (2026-12-19). Matched raw, `ns::detail::*`
+also took every function RETURNING a type of that namespace (the Hub's
+boostmath: `cyl_bessel_j`, `cyl_bessel_k` and `cyl_neumann` return
+`detail::bessel_traits<…>::result_type`), and a namespace's own function
+templates needed a second pattern for the return type printed in front
+(earcut's `"* mapbox::detail::*"`).
+
+The cut is `_qualified_name_parts`' own (`_param_list_paren`,
+`_strip_return_type`), so a function is matched by the name it is given. Text
+with no parameter list (a C name, `vtable for X`) comes back unchanged.
+"""
+function _own_signature(demangled::AbstractString)::String
+    s = String(demangled)
+    open, local_open = _param_list_paren(s)
+    open == 0 && return s
+    cut = local_open == 0 ? open : local_open
+    return _strip_return_type(s[1:prevind(s, cut)]) * s[cut:end]
+end
+
+"""
 Extract function name from demangled signature.
 Example: "Calculator::compute(int, int, char)" -> "compute"
 Example: "sum_vector(std::vector<int, std::allocator<int> > const&)" -> "sum_vector"

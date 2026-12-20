@@ -16,6 +16,14 @@ A function matches on any of its three spellings (`name`, `demangled`,
 a C function is all three at once, while a C++ method is legible only demangled
 and addressable only mangled.
 
+**The demangled spelling is the function's own signature, without a return
+type** (`Compiler._own_signature`, 2026-12-19). A function template's symbol
+carries its return type and the demangler prints it first, so matched raw a
+pattern for a namespace also took every function returning a type of that
+namespace, and the namespace's own templates needed a second pattern. A
+pattern that matches nothing now and would have matched a raw spelling is
+returned in `return_type_only`, so the caller's error can say why.
+
 A pattern also matches what the build left out for it: a constructor or
 member function defined in a class body is compiled only by the build's
 forced unit, which skips one a pattern names, so it is in neither the library
@@ -24,14 +32,19 @@ nor `functions` (tomlplusplus's `path::begin*`). Those rows of
 matched (`excluded`, `Compiler._excluded_spellings`), and each is matched here
 against every pattern, for the count alone.
 
-Returns `(functions_dropped, globals_dropped, unmatched)`. `unmatched` is the
+Returns `(functions_dropped, globals_dropped, unmatched, return_type_only)`.
+`unmatched` is the
 caller's problem to report — a pattern matching nothing is the stale-filter
 failure and is treated as an error there, not silently tolerated here.
 """
 function _apply_symbol_filter!(metadata::Dict{String,Any}, patterns::Vector{String})
-    isempty(patterns) && return (functions_dropped=0, globals_dropped=0, unmatched=String[])
+    isempty(patterns) && return (functions_dropped=0, globals_dropped=0, unmatched=String[],
+                                 return_type_only=String[])
 
     (_matches, hit) = _glob_matcher(patterns)
+    # A spelling a demangler printed loses its return type; a name or a symbol
+    # has no parameter list and comes back as it is.
+    own(x) = x isa AbstractString ? _own_signature(x) : x
 
     functions = get(metadata, "functions", nothing)
     fdropped = 0
@@ -39,7 +52,7 @@ function _apply_symbol_filter!(metadata::Dict{String,Any}, patterns::Vector{Stri
         kept = similar(functions, 0)
         for f in functions
             drop = f isa Dict && (_matches(get(f, "name", nothing)) ||
-                                  _matches(get(f, "demangled", nothing)) ||
+                                  _matches(own(get(f, "demangled", nothing))) ||
                                   _matches(get(f, "mangled", nothing)))
             drop ? (fdropped += 1) : push!(kept, f)
         end
@@ -70,12 +83,41 @@ function _apply_symbol_filter!(metadata::Dict{String,Any}, patterns::Vector{Stri
         plan isa AbstractDict || continue
         for s in get(plan, "skipped", Any[])
             s isa AbstractDict || continue
-            foreach(_matches, get(s, "excluded", Any[]))
+            # `own`: metadata built before 2026-12-19 lists the raw spelling.
+            foreach(x -> _matches(own(x)), get(s, "excluded", Any[]))
         end
     end
 
     unmatched = [p for p in patterns if hit[p] == 0]
-    return (functions_dropped=fdropped, globals_dropped=gdropped, unmatched=unmatched)
+    # Of those, the ones a raw demangled spelling would have matched: a
+    # pattern written for a return type, which matched up to 4.6.x.
+    return_type_only = String[]
+    if functions isa Vector
+        for p in unmatched
+            (raw, _) = _glob_matcher([p])
+            any(f -> f isa Dict && raw(get(f, "demangled", nothing)), functions) && push!(return_type_only, p)
+        end
+    end
+    return (functions_dropped=fdropped, globals_dropped=gdropped, unmatched=unmatched,
+            return_type_only=return_type_only)
+end
+
+"""
+    _return_type_pattern_note(patterns) -> String
+
+The paragraph of the "matched nothing" error for the patterns that matched
+only a function template's return type up to 4.6.x (`_apply_symbol_filter!`'s
+`return_type_only`): what changed, and that the pattern goes. Empty when there
+is none, so the error reads as it always did.
+"""
+function _return_type_pattern_note(patterns::Vector{String})
+    isempty(patterns) && return ""
+    return string("\n", length(patterns), " of them matched only the return type that a function template's\n",
+                  "name is printed with:\n  ", join(patterns, "\n  "), "\n",
+                  "A pattern is matched against a function's own name and parameters\n",
+                  "(`ns::f<int>(double)`), never the return type in front of it, so `ns::*` is\n",
+                  "everything in the namespace, its function templates included. Such a\n",
+                  "pattern is no longer needed: remove it.\n")
 end
 
 """

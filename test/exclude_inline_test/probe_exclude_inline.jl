@@ -39,4 +39,15 @@ probe("kept_members_are_called") do p
     check(p, "pt_sum", M.ex_pt_sum(Ref(M.Pt(4, 6))), 10)
 end
 
+# `ex::detail::*`: the namespace's functions are gone, its function template
+# included, and the public template that returns `detail::traits<int>::type`
+# is called. C++: api(4) = twice(4) + helper(4) = 8 + 5.
+probe("a_namespace_pattern_takes_the_namespace_only") do p
+    gone = [n for n in names(M; all = true) if occursin("detail_helper", String(n)) || occursin("detail_twice", String(n))]
+    check(p, "functions of ex::detail in the module", gone, Symbol[])
+    kept = [n for n in names(M; all = true) if startswith(String(n), "ex_api")]
+    check(p, "ex::api<int> is bound", length(kept) >= 1, true)
+    isempty(kept) || check(p, "api(4)", getfield(M, first(sort(kept)))(Cint(4)), 13)
+end
+
 println("PROBE_DONE")

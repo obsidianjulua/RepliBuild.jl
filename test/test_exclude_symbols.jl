@@ -185,6 +185,116 @@ const CM = RepliBuild.ConfigurationManager
         @test !any(s -> haskey(s, "excluded"), C._inline_method_plan(sd, ra, Any[], String[])["skipped"])
     end
 
+    # A function template's symbol carries its return type (the Itanium ABI
+    # writes it for a template instance and for no other function), and a
+    # demangler prints it in front of the name. A pattern is matched against
+    # the function's OWN signature (`Compiler._own_signature`): matched against
+    # the printed text, `ns::detail::*` also took every function that RETURNS a
+    # type of that namespace (the Hub's boostmath lost `cyl_bessel_j`,
+    # `cyl_bessel_k` and `cyl_neumann` to it), and the namespace's own function
+    # templates needed a second pattern for the return type in front (earcut's
+    # `"* mapbox::detail::*"`). 2026-12-19.
+    @testset "a pattern is matched on the function's own name, never its return type" begin
+        C = RepliBuild.Compiler
+        api   = "ns::detail::traits<double, double>::type ns::bessel<double, double>(double, double)"
+        fill_ = "void ns::detail::Pool<unsigned int>::fill<std::vector<int, std::allocator<int> > >(std::vector<int, std::allocator<int> > const&)"
+        call  = "void ns::detail::Pool<unsigned int>::operator()<int>(int const&)"
+        link  = "ns::detail::Node* ns::detail::Pool<unsigned int>::link<int>(int)"
+        plain = "ns::detail::helper(int)"
+        keep  = "ns::keep(int)"
+
+        @testset "the cut" begin
+            @test C._own_signature(api)   == "ns::bessel<double, double>(double, double)"
+            @test C._own_signature(fill_) == "ns::detail::Pool<unsigned int>::fill<std::vector<int, std::allocator<int> > >(std::vector<int, std::allocator<int> > const&)"
+            @test C._own_signature(call)  == "ns::detail::Pool<unsigned int>::operator()<int>(int const&)"
+            @test C._own_signature(link)  == "ns::detail::Pool<unsigned int>::link<int>(int)"
+            @test C._own_signature("bool geo::V::operator< <int>(int const&) const") == "geo::V::operator< <int>(int const&) const"
+            @test C._own_signature("void foo()::Bar::baz<int>()") == "foo()::Bar::baz<int>()"
+            @test C._own_signature("decltype ({parm#1}(0)) fmt::v12::loc_value::visit<fmt::v12::detail::loc_writer<char> >(fmt::v12::detail::loc_writer<char>&&)") ==
+                  "fmt::v12::loc_value::visit<fmt::v12::detail::loc_writer<char> >(fmt::v12::detail::loc_writer<char>&&)"
+            @test C._own_signature("std::enable_if<std::is_integral<unsigned int>::value, bool>::type ns::check<unsigned int>(unsigned int)") ==
+                  "ns::check<unsigned int>(unsigned int)"
+            # Nothing to cut: an ordinary function, an operator whose name has
+            # a space of its own, a scope in parentheses, a local entity, text
+            # with no parameter list.
+            unchanged = [plain, keep, "llama_decode", "vk::DeviceLostError::~DeviceLostError()",
+                         "ex::Bag::cbegin() const", "geo::V::operator bool() const",
+                         "ns::C::operator new(unsigned long)", "ns::(anonymous namespace)::f(int)",
+                         "ns::write<int>(int)::{lambda(int)#1}::operator()(int) const",
+                         "ns::Conv::operator ns::detail::View<int><int>() const", "vtable for ns::C"]
+            checked = 0
+            for s in unchanged
+                @test C._own_signature(s) == s
+                checked += 1
+            end
+            @test checked == length(unchanged) == 11
+        end
+
+        row(name, dem, man) = Dict{String,Any}("name" => name, "demangled" => dem, "mangled" => man)
+        rows() = Any[row("bessel<double, double>", api, "_ZN2ns6besselIddEENS_6detail6traitsIT_T0_E4typeES3_S4_"),
+                     row("fill<std::vector<int, std::allocator<int> > >", fill_, "_ZN2ns6detail4PoolIjE4fillISt6vectorIiSaIiEEEEvRKT_"),
+                     row("operator()<int>", call, "_ZN2ns6detail4PoolIjEclIiEEvRKT_"),
+                     row("link<int>", link, "_ZN2ns6detail4PoolIjE4linkIiEEPNS0_4NodeET_"),
+                     row("helper", plain, "_ZN2ns6detail6helperEi"),
+                     row("keep", keep, "_ZN2ns4keepEi")]
+        md() = Dict{String,Any}("functions" => rows(), "globals" => Dict{String,Any}(), "function_count" => 6)
+
+        @testset "wrap: a namespace pattern takes the namespace, templates included, and nothing else" begin
+            m = md()
+            r = W._apply_symbol_filter!(m, ["ns::detail::*"])
+            @test r.functions_dropped == 4
+            @test isempty(r.unmatched) && isempty(r.return_type_only)
+            # The public template that returns `ns::detail::traits<…>::type` stays.
+            @test [f["demangled"] for f in m["functions"]] == [api, keep]
+            # Its own name is what a pattern for it is written against.
+            m = md()
+            r = W._apply_symbol_filter!(m, ["ns::bessel<*"])
+            @test r.functions_dropped == 1 && isempty(r.unmatched)
+            @test !any(f -> f["demangled"] == api, m["functions"])
+        end
+
+        @testset "a pattern for the return type in front matches nothing, and is reported as that" begin
+            m = md()
+            r = W._apply_symbol_filter!(m, ["ns::detail::*", "void ns::detail::*", "ns::detail::traits<*"])
+            @test r.functions_dropped == 4
+            @test r.unmatched == ["void ns::detail::*", "ns::detail::traits<*"]
+            @test r.return_type_only == ["void ns::detail::*", "ns::detail::traits<*"]
+            note = W._return_type_pattern_note(r.return_type_only)
+            @test occursin("2 of them matched only the return type", note)
+            @test occursin("void ns::detail::*", note) && occursin("ns::detail::traits<*", note)
+            # A pattern that never matched anything is stale, not this.
+            r = W._apply_symbol_filter!(md(), ["nope_*"])
+            @test r.unmatched == ["nope_*"] && isempty(r.return_type_only)
+            @test W._return_type_pattern_note(String[]) == ""
+            # No patterns: the same fields.
+            @test W._apply_symbol_filter!(md(), String[]).return_type_only == String[]
+        end
+
+        @testset "the build asks the same question" begin
+            syms = [Dict{String,Any}("mangled" => f["mangled"], "demangled" => f["demangled"]) for f in rows()]
+            exported = Set{String}(String(s["mangled"]) for s in syms)
+            kept = C._without_excluded_symbols(exported, syms, ["ns::detail::*"])
+            @test kept == Set(["_ZN2ns6besselIddEENS_6detail6traitsIT_T0_E4typeES3_S4_", "_ZN2ns4keepEi"])
+            # The return type in front is no spelling of the function.
+            @test C._without_excluded_symbols(exported, syms, ["void ns::detail::*"]) == exported
+            # A forced row records the own signature, so wrap counts the same pattern.
+            @test C._excluded_spellings(["_Zx"], link) == ["_Zx", "ns::detail::Pool<unsigned int>::link<int>(int)", "link<int>"]
+        end
+
+        @testset "metadata built before lists the printed spelling on a skipped row" begin
+            # Wrap cuts it the same way, so the pattern that dropped the row
+            # still counts and one for its return type does not.
+            old = Dict{String,Any}("class" => "Pool<unsigned int>", "symbol" => "_Zx", "reason" => "dropped by [wrap] exclude_symbols",
+                                   "excluded" => ["_Zx", link, "link<int>"])
+            with() = merge(md(), Dict{String,Any}("inline_methods" => Dict{String,Any}("forced" => Any[], "skipped" => Any[old])))
+            r = W._apply_symbol_filter!(with(), ["ns::detail::Pool<unsigned int>::link*"])
+            @test isempty(r.unmatched)
+            m = with(); m["functions"] = Any[row("keep", keep, "_ZN2ns4keepEi")]
+            r = W._apply_symbol_filter!(m, ["ns::keep*", "ns::detail::Node*"])
+            @test r.unmatched == ["ns::detail::Node*"]
+        end
+    end
+
     @testset "config parse and round-trip" begin
         mktempdir() do dir
             toml = joinpath(dir, "replibuild.toml")

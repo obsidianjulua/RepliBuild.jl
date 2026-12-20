@@ -1117,7 +1117,7 @@ function wrap_basic(config::RepliBuildConfig, library_path::String; generate_doc
     if !isempty(config.wrap.exclude_symbols)
         (matches, hit) = _glob_matcher(config.wrap.exclude_symbols)
         before = length(symbols)
-        symbols = filter(s -> !(matches(s.name) || matches(s.demangled_name) ||
+        symbols = filter(s -> !(matches(s.name) || matches(_own_signature(s.demangled_name)) ||
                                 matches(s.julia_name)), symbols)
         unmatched = [p for p in config.wrap.exclude_symbols if hit[p] == 0]
         if !isempty(unmatched)
@@ -1466,7 +1466,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             error("""
             [wrap] exclude_symbols: $(length(filt.unmatched)) pattern(s) matched nothing:
               $(join(filt.unmatched, "\n  "))
-
+            $(_return_type_pattern_note(filt.return_type_only))
             Every pattern must match at least one exported function or global.
             A pattern that matches nothing is either stale — the symbol was
             renamed or dropped upstream — or mistyped, and in both cases the

@@ -23,4 +23,17 @@ struct Pt {
 };
 
 int pt_sum(const Pt &p);
+
+// A namespace of helpers, excluded as `ex::detail::*`, and a public function
+// template that RETURNS one of its types. A template instance's symbol carries
+// its return type, so a demangler prints `ex::detail::traits<int>::type
+// ex::api<int>(int)` and `int ex::detail::twice<int>(int)`: a pattern is
+// matched on the function's own name, so the first is kept and the second
+// goes with the namespace it is in.
+namespace detail {
+template <class T> struct traits { typedef T type; };
+int helper(int x);                       // an ordinary function of the namespace
+template <class T> T twice(T x);         // a function template of the namespace
+}  // namespace detail
+template <class T> typename detail::traits<T>::type api(T x);
 }  // namespace ex

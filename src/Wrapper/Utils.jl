@@ -16,6 +16,8 @@ import ..Compiler: _pe_exported_names, _nm_dynamic_names, _runtime_defined_names
                    _pe_crt_dll, _link_dir_dlls, _canon_path
 # The operator-aware reading of a demangled name (`_operator_spelling`).
 import ..Compiler: _operator_token_at, _qualified_name_parts, _demangle
+# What an `exclude_symbols` pattern is matched against (no return type).
+import ..Compiler: _own_signature
 const _INTERNAL_TYPE_BLOCKLIST = INTERNAL_TYPE_BLOCKLIST
 
 # The shared derivations, by what they decide. Each file is part of `module Wrapper`;
