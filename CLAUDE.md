@@ -4702,7 +4702,9 @@ evidence for it is a run on plain calls.
   are the file's; `JLCS_jll` 3.0.2+0 in General has the same two glibc
   tarballs, and musl ones besides). 3.0.2 is 3.0.1 with the register-slot fix; the published
   3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
-  `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay. The next
+  `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay, and
+  `jlcs-v3.0.2` is what registered 5.0.0 downloads (2026-12-20) and must
+  stay too. The next
   change to the dialect's ABI is slated for the next version: its release
   is cut then, and until then its branch's Linux pkg cells are red
   (`JLCSLibrary` above).

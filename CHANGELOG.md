@@ -4,7 +4,7 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
-## v5.0.0
+## v5.0.0 (2026-12-20)
 
 Version 4.6.0 → 5.0.0; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
 1.12 stays on the 4.5 line.
