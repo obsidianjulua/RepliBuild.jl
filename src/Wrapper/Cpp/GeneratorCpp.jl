@@ -1604,6 +1604,172 @@ function _text_overload_positions(functions, ccall_param_type, takes_text)
 end
 
 """
+What a `const char*` position takes beside an overload that takes a
+`std::string` there (`_string_beside_char_pointer`): `_CHAR_POINTER_UNION`
+without `AbstractString`, so a pointer to characters, a `Cstring` and a byte
+vector still reach the `const char*` overload, and a Julia string the
+`std::string` one.
+"""
+const _CHAR_POINTER_BYTES = "Union{Cstring, Ptr{UInt8}, Ptr{Int8}, AbstractVector{UInt8}}"
+
+# Whether a position's spelling is a `std::string` parameter the wrapper
+# builds from a Julia string (`_STD_STRING_PARAM`, and the same where another
+# overload's receiver faces it, `_untyped_pointer_dropped`).
+_builds_std_string(t::AbstractString) =
+    t == _STD_STRING_PARAM || t == _untyped_pointer_dropped(_STD_STRING_PARAM)
+
+# `line`, whose argument list opens at the end of `head`, with the arguments
+# at `positions` spelled `_CHAR_POINTER_BYTES` where they are spelled
+# `_CHAR_POINTER_UNION`, every other byte as it was; `nothing` where the
+# line cannot be read so.
+function _narrowed_definition_line(line::String, head::String, positions)::Union{Nothing,String}
+    startswith(line, head) || return nothing
+    inner = _paren_contents(line, ncodeunits(head))
+    (inner === nothing || occursin(';', inner)) && return nothing
+    pieces = String.(_split_toplevel_commas(inner))
+    for j in positions
+        (1 <= j <= length(pieces) && endswith(pieces[j], "::" * _CHAR_POINTER_UNION)) || return nothing
+        pieces[j] = chopsuffix(pieces[j], _CHAR_POINTER_UNION) * _CHAR_POINTER_BYTES
+    end
+    return head * join(pieces, ",") * line[ncodeunits(head) + ncodeunits(inner) + 1:end]
+end
+
+# One `function` line's positional arguments, `(name, type)` each, the type
+# `Any` where none is written; `nothing` for a line this cannot read.
+function _definition_arguments(line::AbstractString, head::AbstractString)
+    args = _paren_contents(line, ncodeunits(head))
+    args === nothing && return nothing
+    pos = strip(first(split(args, ';'; limit = 2)))
+    out = Tuple{String,String}[]
+    isempty(pos) && return out
+    for a in _split_toplevel_commas(pos)
+        a = strip(first(split(a, '='; limit = 2)))
+        parts = split(a, "::"; limit = 2)
+        push!(out, (String(strip(parts[1])), length(parts) == 2 ? String(strip(parts[2])) : "Any"))
+    end
+    return out
+end
+
+"""
+    _string_beside_char_pointer(chunk_lists) -> Vector{NTuple{3,String}}
+
+Where a Julia string goes when one overload takes a `const char*` and another
+a `std::string` at the same position: to the `std::string` one, which carries
+the length (a string with a NUL inside arrives whole). This is what already
+happens where the `const char*` position is `::Any` (no overload set
+disagrees on it): the `std::string` method (`_STD_STRING_PARAM`) is the more
+specific one. Where the set disagrees (beside an enum, an integer), the
+`const char*` position is strict, `_CHAR_POINTER_UNION`, which names
+`AbstractString` as `_STD_STRING_PARAM` does, and neither method is more
+specific for a `String`: jsoncpp's `Value(const char*)` beside
+`Value(const std::string&)` and `Value(ValueType)` was a `MethodError` (an
+ambiguity) for `Value(p, "text")`.
+
+**The condition, read off the final text** (every `function` definition of
+the chunks in `chunk_lists`, after the dedup): two methods of one Julia name
+and as many positional arguments whose argument types are equal at every
+position but one, `j`, where one is spelled `_CHAR_POINTER_UNION` and the
+other a `std::string` the wrapper builds (`_builds_std_string`). Equal
+means equal as the dedup keys them (`_concrete_sig_type`). There the first
+takes `_CHAR_POINTER_BYTES` at `j`, in its definition and in its docstring's
+signature line, and nothing else changes.
+
+**Why no call that works today moves.** The two methods differ only at `j`,
+so for any call with a string at `j` that the first applies to, the second
+applies too, and neither union is more specific than the other: such a call
+was an ambiguity, or reached a third method more specific than both, which
+it still reaches. A call with anything but a string at `j` finds the same
+methods applicable as before. A pair that differs at a second position is
+left alone: `f(const char*, int)` beside `f(const std::string&, double)`, or
+two string positions, where a call can reach the `const char*` method today
+through the other position, and taking `AbstractString` away from it would
+make that call an error.
+
+  * A `std::string` position the wrapper does not build (no constructor
+    facts: `_string_param_plan` is not a plan) is not spelled
+    `_STD_STRING_PARAM`, and its `const char*` sibling keeps taking strings.
+  * A view of characters beside both takes no string there already
+    (`_text_overload_positions`), and does not take part.
+  * Where the class deletes the `std::string` overload for a temporary
+    (`_kept_string_positions`), the string reaches that overload, whose body
+    refuses it with an `ArgumentError` saying to pass a lasting string
+    (`std_string(text)`): never the `const char*` overload, which would keep
+    a pointer into the Julia string. A call that was an ambiguity is now that
+    error.
+
+Returns `(name, position, signature)` for each method changed, for the wrap
+report. The overload prediction (`_integer_width_overloads`) does not need
+it: the `const char*` position is strict either way, and its spelling still
+differs from every sibling's.
+"""
+function _string_beside_char_pointer(chunk_lists)::Vector{NTuple{3,String}}
+    head_re = r"^function\s+([A-Za-z_][A-Za-z0-9_!.]*)\("
+    # (list, chunk, line, name, arguments) per definition
+    defs = Tuple{Int,Int,Int,String,Vector{Tuple{String,String}}}[]
+    for (l, chunks) in enumerate(chunk_lists), (c, chunk) in enumerate(chunks)
+        occursin("function ", chunk) || continue
+        for (k, line) in enumerate(split(chunk, '\n'))
+            m = match(head_re, line)
+            m === nothing && continue
+            args = _definition_arguments(line, m.match)
+            args === nothing && continue
+            push!(defs, (l, c, k, String(m.captures[1]), args))
+        end
+    end
+    groups = Dict{Tuple{String,Int},Vector{Int}}()
+    for (i, d) in enumerate(defs)
+        push!(get!(() -> Int[], groups, (d[4], length(d[5]))), i)
+    end
+    narrow = Dict{Int,Set{Int}}()      # definition => positions
+    for key in sort!(collect(keys(groups)))
+        members = groups[key]
+        length(members) >= 2 || continue
+        types = Dict(i => String[_concrete_sig_type(t) for (_, t) in defs[i][5]] for i in members)
+        for a in members, b in members
+            a == b && continue
+            ta, tb = types[a], types[b]
+            differ = [k for k in eachindex(ta) if ta[k] != tb[k]]
+            length(differ) == 1 || continue
+            j = differ[1]
+            (defs[a][5][j][2] == _CHAR_POINTER_UNION && _builds_std_string(defs[b][5][j][2])) || continue
+            push!(get!(() -> Set{Int}(), narrow, a), j)
+        end
+    end
+    changed = NTuple{3,String}[]
+    isempty(narrow) && return changed
+    # Rewritten line by line: the definition, and its docstring's signature
+    # line (`    name(args) -> …`, the arguments spelled as the definition's).
+    for (l, chunks) in enumerate(chunk_lists), c in eachindex(chunks)
+        here = [i for i in sort!(collect(keys(narrow))) if defs[i][1] == l && defs[i][2] == c]
+        isempty(here) && continue
+        lines = split(chunks[c], '\n')
+        for i in here
+            (_, _, k, name, args) = defs[i]
+            js = narrow[i]
+            line = _narrowed_definition_line(String(lines[k]), "function " * name * "(", js)
+            line === nothing && continue
+            old = String(lines[k])
+            lines[k] = line
+            # The docstring's signature line above it, where its arguments
+            # are the definition's.
+            for d in k-1:-1:1
+                startswith(lines[d], "function ") && break
+                startswith(lines[d], "    " * name * "(") || continue
+                _definition_arguments(lines[d], "    " * name * "(") == args || continue
+                dl = _narrowed_definition_line(String(lines[d]), "    " * name * "(", js)
+                dl === nothing || (lines[d] = dl)
+                break
+            end
+            for j in sort!(collect(js))
+                push!(changed, (name, string(j), String(strip(chopprefix(old, "function ")))))
+            end
+        end
+        chunks[c] = join(lines, '\n')
+    end
+    return changed
+end
+
+"""
     _rvalue_shadowed(functions) -> Set{String}
 
 The mangled symbols of overloads taking an rvalue reference (`T&&`) where
@@ -9448,6 +9614,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             distinct = (a, b) -> haskey(ids, a) && haskey(ids, b) && _crossings_differ(ids[a], ids[b]),
             describe = s -> (d = get(spelled, s, ""); isempty(d) ? s : d),
             refuse = receiver_refused)
+    end
+    # Where a `const char*` overload and a `std::string` overload differ only
+    # at one position, a Julia string goes to the `std::string` one there,
+    # read off the final text (`_string_beside_char_pointer`).
+    let changed = _string_beside_char_pointer([struct_chunks, func_chunks])
+        isempty(changed) ||
+            println("  wrap: $(length(changed)) overload(s) taking const char* take no Julia string where an ",
+                    "overload of the same name takes std::string at that position and is otherwise the same: ",
+                    "a string goes to the std::string one (a Cstring or a byte vector still reaches const char*): ",
+                    join(unique(first.(changed)), ", "))
     end
 
     # Each section is joined ONCE and reused for both the export filter and the
