@@ -1,5 +1,8 @@
 # Before the next registration
 
+**Registered as 5.0.0 on 2026-12-20.** Every box below is checked. This file
+is the record of that release; the next one starts a new list.
+
 Written 2026-11-27. `main` is 4.6.0 plus the pull requests merged since (#140
 to #167), and none of that is in a registered version. This is what has to be
 true before the next one is registered.
@@ -37,7 +40,7 @@ cell, no check before a registration, and a warning when RepliBuild loads
 there (`RepliBuild.host_support`; the user-facing statement is
 `docs/src/support.md`). Section 1's two open boxes are struck, and the CI box
 (section 5) asks for Linux x86-64 alone. The runs recorded in section 1 stay
-as the record of what last ran on Windows. Open: the registration.
+as the record of what last ran on Windows.
 
 **The version is 5.0.0** (John, 2026-12-19). A recipe line that wrapped on
 4.6.0, `"Any"` in `[wrap.varargs]`, is refused now (#185), and the support
@@ -93,7 +96,7 @@ red packages were taken up, and three engine changes came out of them.
   as on the pass.
 - Not run again on that commit: the fuzzer and the whole Hub sweep.
 
-Open: the registration.
+Nothing is open: 5.0.0 was registered on 2026-12-20.
 
 A box is checked by the pull request, or the run, that makes it true, with
 the evidence in that pull request. Nothing is registered while a box is open,
@@ -385,7 +388,12 @@ to 120.
       same on both.)
 - [x] The docs site is being served before the tag is made. (`stable/` and
       `dev/` both answer, 2026-11-29; check again on the day.)
-- [ ] Registration, on John's go.
+- [x] Registration, on John's go. (5.0.0, 2026-12-20, from `main` at
+      `174e9992`, whose tree is the one in the registry:
+      JuliaRegistries/General#181485, opened 17:17 UTC, every AutoMerge
+      guideline met, merged 17:32 UTC. The tag `v5.0.0` and its GitHub
+      release were made by TagBot the same hour, and the docs site serves
+      `v5.0` as `stable`.)
 
 **The dialect's library.** A change of the dialect's ABI is slated for a
 version and its libJLCS release is cut with it (John, 2026-12-07; the rule
