@@ -502,7 +502,8 @@ compiler described it (the metadata's `ownership`, `lists`): its C++ `name`, the
 object's `size`, the size of an element, and the function that makes one.
 `elem` is the element's ownership kind where each element is an object that is
 built and ended (a string, a `std::shared_ptr`), `nothing` where it is its
-bytes; `text_symbol` the function that builds one from characters where the
+bytes, and the inner list's own `List` where the elements are lists themselves;
+`text_symbol` the function that builds one from characters where the
 elements are strings, else empty. Addresses are found in `library` at first use
 (`resolve!`), never when the wrapper is written or precompiled.
 """
@@ -511,7 +512,7 @@ mutable struct List
     const version::Int
     const size::Int
     const elem_size::Int
-    const elem::Union{Nothing,Kind}
+    const elem::Union{Nothing,Kind,List}
     const text_symbol::String
     const make_symbol::String
     const library::String
@@ -534,7 +535,8 @@ function resolve!(l::List)
     l.process == CxxObjects._PROCESS[] && return l
     lock(_LOCK) do
         l.process == CxxObjects._PROCESS[] && return
-        l.elem === nothing || CxxObjects.resolve!(l.elem, l.library)
+        l.elem isa Kind && CxxObjects.resolve!(l.elem, l.library)
+        l.elem isa List && resolve!(l.elem)
         handle = Libdl.dlopen(l.library)
         find(sym) = begin
             p = Libdl.dlsym(handle, Symbol(sym); throw_error = false)
@@ -559,12 +561,15 @@ objects. `built` is how many objects in the block are to be ended, and `spend`
 the caller's objects given with `move`. Both blocks live as long as this
 object, which the wrapper holds across the call and ends after it
 (`list_end!`); one no call was made with is ended when Julia collects it.
+A list of lists holds the lists in its block in `inner`: each one's words are
+in the block, and its own elements live, and end, with it.
 """
 mutable struct ListArg
     const list::List
     const object::Vector{UInt8}
     const elements::Vector
     const spend::Vector{Any}
+    const inner::Vector{ListArg}
     built::Int
 end
 
@@ -575,6 +580,9 @@ end
 @noinline _refuse_text_element(l::List, @nospecialize(x)) =
     throw(ArgumentError("a `$(typeof(x))` was given as an element of a C++ `$(l.name)`, whose elements are strings: " *
                         "a Julia string goes there."))
+@noinline _refuse_inner(l::List, @nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given as an element of a C++ `$(l.name)`, whose elements are lists " *
+                        "themselves: a vector or a tuple goes there."))
 @noinline _text_failed(l::List, rc) =
     error("building an element of a C++ `$(l.name)` from a Julia string $(rc == 1 ? "threw a C++ exception" : "failed (status $rc)"); " *
           "the function was not called.")
@@ -597,8 +605,11 @@ end
 # End the objects built in the block, last first, as C++ ends an array's. Also
 # the finalizer, so it must not throw and must not switch tasks.
 function _end_elements!(a::ListArg)
+    while !isempty(a.inner)
+        _end_elements!(pop!(a.inner))
+    end
     k = a.list.elem
-    (k === nothing || !k.ends) && (a.built = 0; return nothing)
+    (k isa Kind && k.ends) || (a.built = 0; return nothing)
     while a.built > 0
         a.built -= 1
         GC.@preserve a ccall(k.ender, Cvoid, (Ptr{Cvoid},), pointer(a.elements) + a.built * a.list.elem_size)
@@ -616,6 +627,9 @@ element as `E`, in a block of its own.
   * Plain elements are converted as an array's are (`_element`: an integer that
     does not fit is an `InexactError`, an enumerator is its integer).
   * `E === String`: a C++ string built from each Julia string.
+  * `E === Vector{F}`: a list of lists. Each element is a vector or a tuple,
+    of any length, made into a list of `F` the same way; what the block holds
+    is that list's words.
   * Any other object: a copy made by the type's copy constructor from what a
     by-value parameter of it takes (`CxxObjects.copy_into!`). The caller's
     objects stay the caller's, except one given with `move`.
@@ -632,11 +646,12 @@ function list_arg(::Type{E}, l::List, x::Union{AbstractVector,Tuple}) where {E}
     resolve!(l)
     n = length(x)
     k = l.elem
+    k isa List && return _nested_list(E, l, k, x, n)
     (E === String ? (k !== nothing && l.texter != C_NULL) :
                     (isbitstype(E) && sizeof(E) == l.elem_size)) || _refuse_list_type(E, l)
     k === nothing || k.size == l.elem_size || _refuse_list_type(E, l)
     block = k === nothing ? Vector{E}(undef, n) : Vector{UInt8}(undef, n * l.elem_size)
-    a = ListArg(l, zeros(UInt8, l.size), block, Any[], 0)
+    a = ListArg(l, zeros(UInt8, l.size), block, Any[], ListArg[], 0)
     if k === nothing
         i = 0
         for e in x
@@ -662,12 +677,42 @@ function list_arg(::Type{E}, l::List, x::Union{AbstractVector,Tuple}) where {E}
             rethrow()
         end
     end
-    rc = GC.@preserve a ccall(l.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), pointer(a.object), pointer(block), n)
+    return _made!(a, n)
+end
+
+# The list object, made over the block that is filled.
+function _made!(a::ListArg, n::Int)
+    l = a.list
+    rc = GC.@preserve a ccall(l.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t),
+                              pointer(a.object), Ptr{Cvoid}(pointer(a.elements)), n)
     if rc != 0
         _end_elements!(a)
         _list_failed(l, rc, n)
     end
     return a
+end
+
+# A list of lists: each element made into a list of its own, whose words are
+# what the block holds. A made list is two words of plain data (the build's
+# compiler said so), so its bytes are the element.
+_nested_list(::Type{E}, l::List, ::List, x, ::Int) where {E} = _refuse_list_type(E, l)
+function _nested_list(::Type{Vector{F}}, l::List, k::List, x, n::Int) where {F}
+    k.size == l.elem_size || _refuse_list_type(Vector{F}, l)
+    a = ListArg(l, zeros(UInt8, l.size), Vector{UInt8}(undef, n * k.size), Any[], ListArg[], 0)
+    try
+        for e in x
+            (e isa AbstractVector || e isa Tuple) || _refuse_inner(l, e)
+            i = length(a.inner) + 1
+            i <= n || _refuse_length(n, i)
+            push!(a.inner, list_arg(F, k, e))
+            copyto!(a.elements, (i - 1) * k.size + 1, a.inner[i].object, 1, k.size)
+        end
+        length(a.inner) == n || _refuse_length(n, length(a.inner))
+    catch
+        _end_elements!(a)
+        rethrow()
+    end
+    return _made!(a, n)
 end
 
 "What a by-reference parameter is given: the address of the list `list_arg` made, or anything else as it is."
@@ -699,6 +744,9 @@ and what is left of each object given with `move`. Nothing for a value that
 passed through.
 """
 function list_end!(a::ListArg)
+    while !isempty(a.inner)
+        list_end!(pop!(a.inner))
+    end
     _end_elements!(a)
     while !isempty(a.spend)
         CxxObjects._spend(pop!(a.spend))

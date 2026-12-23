@@ -975,6 +975,65 @@ function list_string_element(key::AbstractString)
 end
 
 """
+    list_inner(key) -> Union{Nothing,String}
+
+The list of initial values a list of them (`list_key`) holds, by its name
+without scope: the key the inner list is filed under in the metadata's
+`ownership` `lists`. `nothing` for any other element. The name only nominates.
+"""
+function list_inner(key::AbstractString)
+    e = list_element(key)
+    e === nothing && return nothing
+    k = list_key(e)
+    (k === nothing || array_position(e) !== :value) && return nothing
+    for c in _scope_suffixes(k)
+        startswith(c, "initializer_list<") && return String(c)
+    end
+    return nothing
+end
+
+const _LIST_SCALARS = Set(["bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t",
+                           "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
+                           "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double",
+                           "decltype(nullptr)", "std::nullptr_t"])
+
+"Whether an element's spelling is a `std::pair` or a `std::tuple`, in any inline namespace of `std`."
+is_std_pair(e::AbstractString) = occursin(r"^std::(?:\w+::)*(?:pair|tuple)<", String(e))
+
+"""
+    list_class_element(key, structs, record_abi) -> Union{Nothing,String}
+
+The key of the class a list of initial values (`list_key`) holds, where the
+build has to be asked how one is copied: the name a by-value crossing of the
+class would be filed under, its entry in `structs` or `record_abi`, else its
+name without scope. `nothing` for an element that is no class by its name (a
+scalar, a pointer, an enum), for a string of `char` and an inner list, which
+have rows of their own, for a `std::complex` (plain data), and for a
+`std::pair` or `std::tuple` this extraction gives no layout: a caller has no
+value of one. A class that is plain data is named here too; the compiler says
+so, and nothing is filed for it.
+"""
+function list_class_element(key::AbstractString, structs, record_abi)
+    e = list_element(key)
+    e === nothing && return nothing
+    e = _strip_top_cv(e)
+    (isempty(e) || e in _LIST_SCALARS || occursin(r"[*&(\[]", _outside_template_args(e))) && return nothing
+    (list_key(e) !== nothing || list_string_element(key) !== nothing || occursin(r"^std::(?:\w+::)*complex<", e)) && return nothing
+    cands = _scope_suffixes(e)
+    any(c -> haskey(structs, "__enum__" * c), cands) && return nothing
+    for c in cands
+        haskey(structs, c) || continue
+        d = structs[c]
+        return (d isa AbstractDict && get(d, "conflict", false) == true) ? nothing : String(c)
+    end
+    is_std_pair(e) && return nothing
+    for c in cands
+        haskey(record_abi, c) && return String(c)
+    end
+    return String(last(cands))
+end
+
+"""
     array_position(c_type) -> Symbol
 
 How `c_type`, which names an array (`array_key`), takes or returns it:

@@ -373,7 +373,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
                                               late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
-                println("  ownership: $(count(r -> get(r, "fixed_only", false) != true && get(r, "list_only", false) != true, oplan["rows"])) type(s) " *
+                println("  ownership: $(count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem")), oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
                 nstr = count(r -> get(r, "string", false) == true && String(r["key"]) in strings, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
@@ -393,6 +393,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 nlist = count(r -> Own.row_kind(r) === :list, oplan["rows"])
                 nlist > 0 && println("  ownership: $(nlist) type(s) that may be a list of initial values (a ",
                                      "std::initializer_list): asking the compiler, and compiling a function that makes one")
+                nelem = count(r -> get(r, "list_elem", false) == true, oplan["rows"])
+                nelem > 0 && println("  ownership: $(nelem) class(es) such a list holds and nothing crosses by value: asking ",
+                                     "the compiler how one is copied and ended")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")

@@ -519,7 +519,11 @@ above (a list is its bytes, so none does): the row exists for its function
 alone. Where its elements are strings of `char` by name
 (`FunctionGen.list_string_element`) the string has a key too, named by the
 list's own spelling and marked `string` (and `list_string`): the function that
-builds one from characters, which the elements are built with. A key that
+builds one from characters, which the elements are built with. Where they are
+lists themselves the inner list has a key of its own, at every depth, and where
+they are a class (`FunctionGen.list_class_element`) the class has one, marked
+`list_elem` when nothing crosses it by value: the row by which each element is
+copied and ended, filed apart from `types` (`metadata`). A key that
 signatures spell in more than one scope (a library's own `initializer_list<int>`
 beside the standard one) is two types under one name, and is skipped.
 
@@ -584,6 +588,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     fixed_keys = Dict{String,String}()   # a key that may be a fixed array => the name its answers are filed under
     list_keys = Dict{String,String}()    # a key that may be a list of initial values => the name its answers are filed under
     list_strings = Set{String}()         # the keys of strings such a list holds
+    list_elems_of = Set{String}()        # the keys of classes such a list holds
     list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
     by_value = Set{String}()             # the keys some function crosses by value
     # The keys a signature read from the DWARF spells. One only a demangled
@@ -591,6 +596,37 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     # type the DWARF may spell another way: `std::function<int (int)>` beside
     # `function<int (int)>` (`merged`).
     dwarf_spelled = Set{String}()
+
+    # What a list of initial values holds, filed under `lkey` and written
+    # `written` (`nothing` where it cannot be): its string, its class, or the
+    # list inside it and what that one holds.
+    function nominate_elements!(lkey, written, headers, from)
+        spelled = written === nothing ? nothing : FG.list_element(written)
+        file!(key) = spelled === nothing ?
+            (get!(unnamed, key, "its spelling as $from cannot be written in a unit"); nothing) :
+            add!(key, key, false, isempty(headers) ? 2 : 1, spelled, unique(vcat(headers, named_headers(spelled))), from)
+        inner = FG.list_inner(lkey)
+        ekey = inner === nothing ? FG.list_string_element(lkey) : nothing
+        ckey = inner === nothing && ekey === nothing ? FG.list_class_element(lkey, structs, record_abi) : nothing
+        if inner !== nothing
+            get!(list_keys, inner, inner)
+            scope_seen!(inner, spelled)
+            file!(inner)
+            nominate_elements!(inner, spelled, headers, "the elements of " * from)
+        elseif ekey !== nothing
+            push!(list_strings, ekey)
+            file!(ekey)
+        elseif ckey !== nothing
+            push!(list_elems_of, ckey)
+            file!(ckey)
+        end
+        return
+    end
+    scope_seen!(key, spelled) = begin
+        sm = spelled === nothing ? nothing : match(r"^(?:const\s+)?([\w:]*?)initializer_list<", strip(spelled))
+        sm === nothing || push!(get!(() -> Set{String}(), list_scopes, key), String(sm.captures[1]))
+        nothing
+    end
 
     rows = Any[f for f in functions if f isa AbstractDict]
     sort!(rows; by = f -> String(get(f, "mangled", "")))
@@ -705,19 +741,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     pkey === nothing && ((pkey, pc) = (lkey, lkey))
                     get!(list_keys, pkey, lkey)
                     is_list = true
-                    if dparams !== nothing && length(dparams) == length(params)
-                        sm = match(r"^(?:const\s+)?([\w:]*?)initializer_list<", strip(dparams[i]))
-                        sm === nothing || push!(get!(() -> Set{String}(), list_scopes, pkey), String(sm.captures[1]))
-                    end
-                    # ...and the string it holds, named by the list's spelling.
-                    ekey = FG.list_string_element(lkey)
-                    if ekey !== nothing && dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
-                        spelled = FG.list_element(dparams[i])
-                        spelled === nothing ||
-                            (push!(list_strings, ekey);
-                             add!(ekey, ekey, false, isempty(headers) ? 2 : 1, spelled,
-                                  unique(vcat(headers, named_headers(spelled))), "the elements of parameter $i of $mangled"))
-                    end
+                    written = dparams !== nothing && length(dparams) == length(params) ? String(dparams[i]) : nothing
+                    scope_seen!(pkey, written)
+                    # ...and what it holds, named by the list's spelling.
+                    nominate_elements!(lkey, written !== nothing && _spellable(written) ? written : nothing, headers,
+                                       "the elements of parameter $i of $mangled")
                 end
             end
             pkey === nothing && continue
@@ -817,6 +845,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             w["bytes"] = bytes[key]
             key in string_set && (w["string"] = true)
             key in list_strings && (w["list_string"] = true)
+            # A class some list holds and nothing crosses by value: the row is
+            # there to copy and end the elements (`metadata`'s `elements`).
+            # Not a `std::function` some signature names: its entry is in
+            # `types` already, with how one is called.
+            (key in list_elems_of && !(key in by_value) && !(key in fn_set)) && (w["list_elem"] = true)
             if key in fn_set
                 w["function"] = true
                 # Named only as a std::function: with no by-value crossing,
@@ -2387,6 +2420,10 @@ const LIST_ENDS   = 0x08  # its element has a destructor to run
 const LIST_TEXT   = 0x10  # its element is a string that owns its characters
 const LIST_NESTED = 0x20  # its element is such a list itself
 
+# Whether a row was written for its question alone (`view_only`, `array_only`,
+# …): never one that also copies a list's elements.
+_only(r, what) = get(r, what, false) == true && get(r, "list_elem", false) != true
+
 "Why a type the build asked about is no list of initial values a Julia vector is taken for (`checked!`)."
 const NOT_A_LIST = "the build's compiler says it is no list of initial values (`begin()` of one gives no pointer to " *
                    "const elements, or it has no `size()`, or it is more than those two words)"
@@ -2795,7 +2832,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                iseven(length(ff.codes))
                 r["fn"] = Dict{String,Any}("version" => ff.version, "throws" => (ff.flags & FN_THROWS) != 0,
                                            "codes" => ff.codes)
-            elseif get(r, "function_only", false) == true
+            elseif _only(r, "function_only")
                 return "its line named no std::function"
             end
         end
@@ -2804,7 +2841,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
         if row_kind(r) === :view
             if (get(view_stated, id, 0) & VIEW_IS) != 0
                 r["view_is"] = true
-            elseif get(r, "view_only", false) == true
+            elseif _only(r, "view_only")
                 return "its line named no view of characters (built from a `const char*` and a count, " *
                        "read by `data()` and `size()`, trivially copyable)"
             end
@@ -2819,7 +2856,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                                             "leaf" => get(arr_leaf, id, nothing))
             else
                 push!(not_arrays, Dict{String,Any}("key" => String(get(r, "array_key", r["key"])), "reason" => NOT_AN_ARRAY))
-                get(r, "array_only", false) == true && return NOT_AN_ARRAY
+                _only(r, "array_only") && return NOT_AN_ARRAY
             end
         end
         # A fixed array, its own type's or its leaf's: the compiler says
@@ -2831,7 +2868,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                 r["fixed_desc"] = fixed_described(xf.codes, get(fix_leaf, id, nothing))
             elseif row_kind(r) === :fixed
                 push!(not_fixed, Dict{String,Any}("key" => String(get(r, "fixed_key", r["key"])), "reason" => NOT_FIXED))
-                get(r, "fixed_only", false) == true && return NOT_FIXED
+                _only(r, "fixed_only") && return NOT_FIXED
             end
         end
         # A `list` row: the compiler says whether the line named a list of
@@ -2883,6 +2920,15 @@ function exported!(plan::AbstractDict, runtime)
     return _refuse!(plan, r -> all(k -> helper(k, Int(r["id"])) in runtime, row_helpers(r)) ? nothing :
                                "the library does not export its functions")
 end
+
+# What the metadata says of a type from its row: the compiler's facts and the
+# three functions' names.
+_type_entry(r, id::Int, flags::Int) = Dict{String,Any}(
+    "size" => Int(r["size"]), "align" => Int(r["align"]),
+    "ends" => (flags & ENDS) != 0, "copy" => (flags & COPYABLE) != 0,
+    "move" => (flags & MOVABLE) != 0, "bitwise" => (flags & BITWISE) != 0,
+    "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
+    "move_symbol" => helper("move", id), "from" => String(r["from"]))
 
 """
     metadata(plan, structs, record_abi) -> Dict
@@ -2937,7 +2983,11 @@ object's `size` and `align`, `symbol`, the function that makes one, and `elem`:
 the element's `size`, `align`, `kind`, `type` (its C++ name, or `nothing` where
 the demangler could not read it), and what the flags say of it (`plain`,
 `copy`, `ends`, `text`, `list`), which GeneratorCpp's `_list_plan` reads. A row
-written for that alone (`list_only`) has no entry in `types`. `not_lists`, only
+written for that alone (`list_only`) has no entry in `types`. `elements`, only
+where there is one: the classes such a list holds that nothing crosses by value
+(`list_elem`), each entry as in `types`. Apart, because `types` says what a
+wrapper holds and takes at every other position, and a list somewhere changes
+none of those; a class that is plain data, or that C++ cannot copy, has none. `not_lists`, only
 where there is one: the types the build asked about and the compiler said are
 no such list, each with the reason.
 
@@ -2953,6 +3003,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     arrays = Dict{String,Any}()
     fixed_arrays = Dict{String,Any}()
     lists = Dict{String,Any}()
+    elements = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
@@ -3004,6 +3055,10 @@ function metadata(plan::AbstractDict, structs, record_abi)
                                            "ends" => has(LIST_ENDS), "text" => has(LIST_TEXT), "list" => has(LIST_NESTED)),
                 "from" => String(r["from"]))
         end
+        if get(r, "list_elem", false) == true
+            ((flags & BITWISE) != 0 || (flags & COPYABLE) == 0) || (elements[String(r["key"])] = _type_entry(r, id, flags))
+            continue
+        end
         (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
          get(r, "fixed_only", false) == true || get(r, "list_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
@@ -3011,12 +3066,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
                         String(r["key"]))
         get!(filed, String(r["key"]), key)
         haskey(types, key) && continue
-        types[key] = Dict{String,Any}(
-            "size" => Int(r["size"]), "align" => Int(r["align"]),
-            "ends" => (flags & ENDS) != 0, "copy" => (flags & COPYABLE) != 0,
-            "move" => (flags & MOVABLE) != 0, "bitwise" => (flags & BITWISE) != 0,
-            "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
-            "move_symbol" => helper("move", id), "from" => String(r["from"]))
+        types[key] = _type_entry(r, id, flags)
         get(r, "string", false) == true && (types[key]["string_symbol"] = helper("string", id))
         ptr = get(r, "ptr", nothing)
         ptr isa AbstractDict &&
@@ -3065,6 +3115,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     end
     isempty(not_fixed) || (out["not_fixed_arrays"] = not_fixed)
     isempty(lists) || (out["lists"] = lists)
+    isempty(elements) || (out["elements"] = elements)
     not_lists = Dict{String,Any}[]
     for n in sort!(Any[n for n in get(plan, "not_lists", Any[]) if n isa AbstractDict]; by = n -> String(n["key"]))
         (haskey(lists, String(n["key"])) || any(m -> m["key"] == n["key"], not_lists)) && continue

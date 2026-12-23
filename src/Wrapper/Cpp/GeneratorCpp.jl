@@ -3109,7 +3109,7 @@ function _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_st
 end
 
 """
-    _list_plan(c_type, ctype, own_lists, own_types, structs; own_skipped, value_struct, bound)
+    _list_plan(c_type, ctype, own_lists, own_types, structs; own_elements, own_skipped, value_struct, bound, owners)
         -> nothing | NamedTuple | String
 
 What a parameter of C type `c_type`, whose ccall type is `ctype`, does with a
@@ -3125,20 +3125,25 @@ what it was. A `NamedTuple` when the elements cross: `elem`, the Julia type one
 crosses as (`Cint`, `Point`, `String`, the bytes or struct a held object is
 kept as); `kind`, the element's ownership kind where each is an object that is
 built and ended, else `nothing`; `text_symbol`, the function that builds a
-string element; `vector` and `tuple`, what a Julia vector and tuple of exactly
+string element; `inner`, the plan of the list each element is, else `nothing`;
+`vector` and `tuple`, what a Julia vector and tuple of exactly
 that element are (`_list_overload_positions`); and what `CxxArrays.List` is made
 of. A `String` when the wrapper does not carry it, with why.
 
 The elements are plain data, whose values are the block C++ reads (a scalar, a
 pointer, a struct of this module of the compiler's size, as a vector's element
 is found); strings, built by the function the build compiled for the string
-type; or objects of a type the build described in `types`, each a copy. That
-entry is found by the element's name, and taken only where its size, alignment
+type; lists themselves, each planned as this one is (`elem` is then `Vector{…}`
+of the inner one's); a `std::complex` of `double` or `float`, which is Julia's
+`ComplexF64` or `ComplexF32` in memory; or objects of a type the build
+described in `types`, or in `own_elements` (the metadata's `elements`, the
+classes only a list holds), each a copy. That entry is found by the element's name, and taken only where its size, alignment
 and what the compiler said of copying and ending one are what it says of the
 list's element.
 """
 function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, own_types, structs;
-                    own_skipped = _NO_STRING_OWN, value_struct = _ -> false, bound = _ -> false)
+                    own_elements = _NO_STRING_OWN, own_skipped = _NO_STRING_OWN, value_struct = _ -> false,
+                    bound = _ -> false, owners = _ -> String[])
     FG = JLCSIRGenerator.FunctionGen
     key = FG.list_key(String(c_type))
     (key !== nothing && FG.array_position(String(c_type)) in (:value, :const_ref, :rvalue_ref)) || return nothing
@@ -3146,7 +3151,8 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
     l = get(own_lists, key, nothing)
     if !(l isa AbstractDict)
         why = get(own_skipped, key, nothing)
-        return why === nothing || why == OwnershipUnit.NOT_A_LIST ? nothing : no("the build could not ask its compiler about it: $why")
+        return why === nothing || why == OwnershipUnit.NOT_A_LIST ? nothing : 
+               no(something(_unnameable(why), "the build could not ask its compiler about it: $why"))
     end
     version = Int(get(l, "version", 0))
     version in CxxArrays.LIST_SERVED ||
@@ -3168,23 +3174,54 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
     etype = get(e, "type", nothing)
     shown = etype isa AbstractString ? "`$(replace(String(etype), r"[\r\n`]" => " "))`" : "an element type"
     is(k) = get(e, k, false) == true
-    is("list") && return no("its elements ($shown) are lists of initial values themselves, and a wrapper makes one level")
+    if is("list")
+        inner = nothing
+        skipped = nothing
+        for name in (etype, FG.list_element(key))
+            name isa AbstractString || continue
+            for cand in FG._scope_suffixes(String(name))
+                skipped === nothing && (skipped = get(own_skipped, cand, nothing))
+            end
+            for k in sort!(collect(String, keys(own_lists))), cand in FG._scope_suffixes(String(name))
+                _same_type_spelling(k) == _same_type_spelling(cand) || continue
+                inner = _list_plan("const $k&", "", own_lists, own_types, structs; own_elements, own_skipped, value_struct,
+                                   bound, owners)
+                break
+            end
+            inner === nothing || break
+        end
+        inner === nothing &&
+            return no("its elements ($shown) are lists of initial values, which the build did not describe" *
+                      (skipped === nothing ? "" : ": $skipped"))
+        inner isa String && return no("its elements are lists a wrapper does not make. " * inner)
+        inner.size == esize || return nothing
+        one = "Union{$(inner.vector), $(inner.tuple)}"
+        return (key = String(key), id = parse(Int, m.captures[1]), size = size, elem = "Vector{$(inner.elem)}", elem_size = esize,
+                kind = nothing, inner = inner, text_symbol = "", vector = "AbstractVector{<:$one}", tuple = "Tuple{Vararg{$one}}",
+                version = version, symbol = String(l["symbol"]), byref = FG.array_position(String(c_type)) !== :value)
+    end
     (esize > 0 && ealign <= 16) ||
         return no("its elements ($shown) are aligned to $ealign bytes, beyond what a Julia vector's memory is")
     kind = nothing
     text_symbol = ""
+    # (Asked of plain data too: a class may delete its copy constructor and be
+    # trivially copyable by its assignment.)
+    is("copy") || return no("its elements ($shown) are built in place by C++ from each initializer, and cannot be copied; a " *
+                            "wrapper can only copy")
     if is("text") || !is("plain")
-        is("copy") ||
-            return no("C++ cannot copy its elements ($shown), and the elements of such a list are const: each has to be a copy")
         # The element's own entry, by the compiler's name for it, else by the
         # name in the list's own.
         found = nothing
-        for name in (etype, FG.list_element(key)), cand in (name isa AbstractString ? FG._scope_suffixes(String(name)) : String[])
+        skipped = nothing
+        for described in (own_types, own_elements), name in (etype, FG.list_element(key)),
+            cand in (name isa AbstractString ? FG._scope_suffixes(String(name)) : String[])
+
             want = _same_type_spelling(cand)
-            hits = haskey(own_types, cand) ? String[cand] :
-                   sort!(String[String(k) for k in keys(own_types) if _same_type_spelling(k) == want])
+            skipped === nothing && (skipped = get(own_skipped, cand, nothing))
+            hits = haskey(described, cand) ? String[cand] :
+                   sort!(String[String(k) for k in keys(described) if _same_type_spelling(k) == want])
             for k in hits
-                f = own_types[k]
+                f = described[k]
                 (f isa AbstractDict && Int(get(f, "size", 0)) == esize && Int(get(f, "align", 0)) == ealign &&
                  (get(f, "ends", false) == true) == is("ends") && get(f, "copy", false) == true) || continue
                 is("text") && !(get(f, "string_symbol", nothing) isa AbstractString) && continue
@@ -3195,8 +3232,12 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
         end
         found === nothing &&
             return no(is("text") ? "the build compiled no function that builds its elements ($shown) from a Julia string" :
-                      "its elements ($shown) are not plain data, and the build described no way to copy one (it does for a " *
-                      "type a function of the library returns or takes by value)")
+                      (etype isa AbstractString && FG.is_std_pair(etype)) ?
+                      "its elements ($shown) are a std::pair or std::tuple the wrapper has no struct for, and it makes none " *
+                      "from Julia values yet" :
+                      something(skipped === nothing ? nothing : _unnameable(skipped),
+                                "its elements ($shown) are not plain data, and the build has no function that copies one" *
+                                (skipped === nothing ? "" : ": $skipped")))
         kind = _kind_from_facts(found[1], found[2])
         kind === nothing && return nothing
     end
@@ -3204,19 +3245,27 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
         text_symbol = String(found[2]["string_symbol"])
         (elem, vector, tuple) = ("String", "AbstractVector{<:AbstractString}", "Tuple{Vararg{AbstractString}}")
     elseif kind !== nothing
-        # What the wrapper holds one as: this module's struct where the type
-        # has a layout here, else its bytes.
+        # What the wrapper holds one as: this module's plain struct where the
+        # type has one, else its bytes (a class only pointed at, a record
+        # emitted `mutable`: each is copied from its address).
         elem = "NTuple{$esize, UInt8}"
+        forms = String["$(_OWNED){$elem}", "$(_MOVED){$elem}"]
         if haskey(structs, kind.key)
-            jn = _sanitize_cpp_type_name(kind.key)
-            (value_struct(jn) && FG._parse_num(get(structs[kind.key], "byte_size", nothing)) == esize) ||
-                return no("the wrapper has no plain struct for its element type $shown")
-            elem = String(jn)
+            jn = String(_sanitize_cpp_type_name(kind.key))
+            if value_struct(jn) && FG._parse_num(get(structs[kind.key], "byte_size", nothing)) == esize
+                elem = jn
+                forms = String["$(_OWNED){$elem}", "$(_MOVED){$elem}", elem]
+            end
+            append!(forms, owners(jn))
         end
-        held = "Union{$(_OWNED){$elem}, $(_MOVED){$elem}}"
+        held = "Union{$(join(unique(forms), ", "))}"
         (vector, tuple) = ("AbstractVector{<:$held}", "Tuple{Vararg{$held}}")
     else
-        if ekind == 12
+        cm = etype isa AbstractString ? match(r"^std::(?:\w+::)*complex<(double|float)>$", etype) : nothing
+        if cm !== nothing && esize == (cm.captures[1] == "double" ? 16 : 8)
+            # Two of its reals, real part first, by the C++ standard: Julia's.
+            elem = cm.captures[1] == "double" ? "Base.ComplexF64" : "Base.ComplexF32"
+        elseif ekind == 12
             leaf = _array_leaf_struct(etype, esize, structs, value_struct)
             leaf isa Tuple || return no(leaf)
             elem = leaf[1]
@@ -3234,9 +3283,14 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
         (vector, tuple) = ("AbstractVector{$elem}", "Tuple{Vararg{$elem}}")
     end
     return (key = String(key), id = parse(Int, m.captures[1]), size = size, elem = String(elem), elem_size = esize,
-            kind = kind, text_symbol = text_symbol, vector = vector, tuple = tuple, version = version,
+            kind = kind, inner = nothing, text_symbol = text_symbol, vector = vector, tuple = tuple, version = version,
             symbol = String(l["symbol"]), byref = FG.array_position(String(c_type)) !== :value)
 end
+
+# Why no unit can name a type, where the compiler said the name is not public
+# (`why`, the reason a row was skipped); `nothing` for any other reason.
+_unnameable(why) = occursin(r"is a (?:private|protected) member of", String(why)) ?
+    "its element type is a private or protected member of a class, which no code outside the class can name" : nothing
 
 """
     _list_param_spelling(spelled, plan, how) -> String
@@ -3326,7 +3380,7 @@ function _list_overload_positions(functions, struct_types, list_at, vector_at, t
                     end
                     v = vector_at(ps[j])
                     v === nothing ||
-                        (vector = narrow(vector, v === :any || (plan.kind === nothing && mine in v) ? :none : :exact))
+                        (vector = narrow(vector, v === :any || mine in v ? :none : :exact))
                     tuple_at(ps[j]) && (tuple = :none)
                 end
                 (vector, tuple) == (:any, :any) ||
@@ -3355,11 +3409,19 @@ function _list_chunk(text::AbstractString, plans::AbstractDict)
     println(io, "# What the build's compiler said about each C++ list of initial values this wrapper makes from a")
     println(io, "# Julia vector or tuple: its size, its element's, how an element is built and ended, and the")
     println(io, "# function the build compiled to make one (found in the library at first use).")
+    done = Set{Int}()
+    # A list of lists names the inner one's constant, so that comes first.
+    function write_one(p)
+        p.inner === nothing || write_one(p.inner)
+        p.id in done && return
+        push!(done, p.id)
+        println(io, "const _RB_LIST_$(p.id) = RepliBuild.CxxArrays.List($(repr(p.key)), $(p.version), $(p.size), $(p.elem_size), ",
+                p.inner !== nothing ? _list_const(p.inner) : p.kind === nothing ? "nothing" : _ownership_const(p.kind),
+                ", $(repr(p.text_symbol)), $(repr(p.symbol)), LIBRARY_PATH)")
+    end
     for id in ids
         haskey(plans, id) || Base.error("internal error: the wrapper names _RB_LIST_$id and no list was recorded for it")
-        p = plans[id]
-        println(io, "const _RB_LIST_$id = RepliBuild.CxxArrays.List($(repr(p.key)), $(p.version), $(p.size), $(p.elem_size), ",
-                p.kind === nothing ? "nothing" : _ownership_const(p.kind), ", $(repr(p.text_symbol)), $(repr(p.symbol)), LIBRARY_PATH)")
+        write_one(plans[id])
     end
     println(io)
     return String(take!(io))
@@ -4481,6 +4543,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`_list_plan`), and the ones it asked about and said are none.
     own_lists = let o = get(metadata, "ownership", nothing)
         v = o isa AbstractDict ? get(o, "lists", nothing) : nothing
+        v isa AbstractDict ? v : Dict{String,Any}()
+    end
+    # ...and the classes only such a list holds, with how one is copied and ended.
+    own_elements = let o = get(metadata, "ownership", nothing)
+        v = o isa AbstractDict ? get(o, "elements", nothing) : nothing
         v isa AbstractDict ? v : Dict{String,Any}()
     end
     own_not_lists = let o = get(metadata, "ownership", nothing)
@@ -7685,8 +7752,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     list_refusals = Dict{String,String}()
     list_plan_of = Dict{Tuple{String,String},Any}()
     _list_of(c, ct) = get!(list_plan_of, (String(c), String(ct))) do
-        lp = _list_plan(String(c), String(ct), own_lists, own_types, dwarf_structs; own_skipped,
-                        value_struct = _value_struct, bound = _sig_type_bound)
+        lp = _list_plan(String(c), String(ct), own_lists, own_types, dwarf_structs; own_elements, own_skipped,
+                        value_struct = _value_struct, bound = _sig_type_bound, owners = _sig_owners)
         lp isa NamedTuple && (list_plans[lp.id] = lp)
         lp isa String && (list_refusals[JLCSIRGenerator.FunctionGen.list_key(String(c))] = lp)
         lp isa NamedTuple ? lp : nothing
@@ -8720,7 +8787,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             list_syms = String[]
             for (li, lplan) in enumerate(list_params)
                 lplan === nothing && continue
-                lplan.kind === nothing || (ownership_kinds[lplan.kind.id] = lplan.kind)
+                let q = lplan
+                    while q.inner !== nothing
+                        q = q.inner
+                    end
+                    q.kind === nothing || (ownership_kinds[q.kind.id] = q.kind)
+                end
                 sym = "_rb_l$(li)"
                 push!(list_syms, sym)
                 string_setup *= "$sym = RepliBuild.CxxArrays.list_arg($(lplan.elem), $(_list_const(lplan)), $(param_names[li]))\n    "
