@@ -248,21 +248,11 @@ function _get_git_dirty_digest(root::String)::String
     end
 end
 
-function _get_git_head(dir::String)::String
-    try
-        head_file = joinpath(dir, ".git", "HEAD")
-        if isfile(head_file)
-            head_content = strip(read(head_file, String))
-            if startswith(head_content, "ref: ")
-                ref_path = joinpath(dir, ".git", head_content[6:end])
-                isfile(ref_path) && return strip(read(ref_path, String))
-            end
-            return head_content
-        end
-    catch
-    end
-    return ""
-end
+# One reading of a checkout's HEAD: the build's own (Compiler/Cache.jl), which
+# the project hash is keyed on. The registry's key and the generator
+# fingerprint ask the same function, so the two can never disagree about
+# which commit a directory is at.
+const _get_git_head = Compiler._get_git_head
 
 # =============================================================================
 # INDEX I/O

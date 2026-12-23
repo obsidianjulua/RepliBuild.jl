@@ -160,6 +160,7 @@ const TESTS = TestFile[
     T("test_dep_archive.jl", :unit, [:build]),
     T("test_wrapper_type_bindings.jl", :unit, [:c, :cpp]),
     T("test_struct_layout.jl", :unit, [:dialect, :cpp]),
+    T("test_metadata_int.jl", :unit, [:build, :dialect, :c, :cpp]),
     T("test_template_members.jl", :unit, [:dialect, :cpp]),
     T("test_toolchain_records.jl", :unit, [:dwarf, :cpp, :Symbols, :Demangle, :TypeMap, :DwarfRecords, :Metadata]),
     T("test_memberless_records.jl", :unit, [:dwarf, :cpp, PARSER...]),
