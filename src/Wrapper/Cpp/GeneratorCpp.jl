@@ -8841,7 +8841,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A standard stream (`stream_params`): `_rb_iN` holds the string
             # stream made for a Julia `IO` (`CxxStreams.stream_arg`). What the
             # function wrote goes to the `IO` once the call has returned
-            # (`written!`), and the stream is ended either way.
+            # (`written!`), and the stream is ended either way. Made last: an
+            # input `IO` is read to its end here, so an argument the lines above
+            # refuse leaves it unread.
             (stream_setup, stream_syms, stream_addresses) = _stream_setup_text(stream_params, param_names, pointer_types)
             string_setup *= stream_setup
             for (ii, a) in stream_addresses
