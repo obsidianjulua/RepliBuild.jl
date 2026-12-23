@@ -373,9 +373,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
                                               late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
-                println("  ownership: $(count(r -> get(r, "fixed_only", false) != true, oplan["rows"])) type(s) " *
+                println("  ownership: $(count(r -> get(r, "fixed_only", false) != true && get(r, "list_only", false) != true, oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
-                nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
+                nstr = count(r -> get(r, "string", false) == true && String(r["key"]) in strings, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
                                     "no image exports or takes an allocator of its own: compiling a function that builds one")
                 nfn = count(r -> get(r, "function", false) == true, oplan["rows"])
@@ -390,6 +390,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 nfix = count(r -> Own.states_fixed(r), oplan["rows"])
                 nfix > 0 && println("  ownership: $(nfix) type(s) that may be or hold a fixed array (a std::array): asking ",
                                     "the compiler how many elements of what")
+                nlist = count(r -> Own.row_kind(r) === :list, oplan["rows"])
+                nlist > 0 && println("  ownership: $(nlist) type(s) that may be a list of initial values (a ",
+                                     "std::initializer_list): asking the compiler, and compiling a function that makes one")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")

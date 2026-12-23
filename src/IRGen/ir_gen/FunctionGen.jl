@@ -918,6 +918,63 @@ function fixed_array_key(c_type::AbstractString)
 end
 
 """
+    list_key(c_type) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its `lists`)
+where it MAY be a list of initial values, which a Julia vector or tuple is
+taken for: `c_type` names it by value or by one reference (`&`, `&&`), and the
+key is its spelling with that reference and the cv-qualifiers cut. `nothing`
+for anything else, a pointer to one included.
+
+This only NOMINATES, by the name: an `initializer_list<…>` (the standard one, or
+a library's own template of that name). Whether the type IS such a list, and of
+what, is the build's compiler's answer (`OwnershipUnit.LIST_PREAMBLE`), so a
+caller acts on the `lists` entry filed under this key, never on the key alone.
+The build asks it which types to put to the compiler and GeneratorCpp which
+positions take a Julia vector or tuple (`_list_plan`), so the two agree.
+"""
+function list_key(c_type::AbstractString)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    any(c -> startswith(c, "initializer_list<"), _scope_suffixes(t)) || return nothing
+    return String(t)
+end
+
+"""
+    list_element(spelled) -> Union{Nothing,String}
+
+The element a spelling of a list of initial values names, in the debug
+information's words or the demangler's: the text between the first `<` after
+`initializer_list` and the last `>`. `nothing` where there is none.
+"""
+function list_element(spelled::AbstractString)
+    m = match(r"\binitializer_list<\s*(.*\S)\s*>[^>]*$"s, String(spelled))
+    return m === nothing ? nothing : String(m.captures[1])
+end
+
+"""
+    list_string_element(key) -> Union{Nothing,String}
+
+The `basic_string<char, …>` a list of initial values (`list_key`) holds, by its
+name without scope, which is what the string is filed under in the metadata's
+`ownership` `types`; `nothing` for any other element. The name only nominates:
+the compiler says whether the element is text.
+"""
+function list_string_element(key::AbstractString)
+    e = list_element(key)
+    e === nothing && return nothing
+    e = _strip_top_cv(e)
+    occursin(r"[*&(\[]", _outside_template_args(e)) && return nothing
+    for c in _scope_suffixes(e)
+        (startswith(c, "basic_string<char,") || startswith(c, "basic_string<char>")) && return String(c)
+    end
+    return nothing
+end
+
+"""
     array_position(c_type) -> Symbol
 
 How `c_type`, which names an array (`array_key`), takes or returns it:

@@ -637,6 +637,36 @@ function _copy_from(::Type{T}, k::Kind, src::Ptr{Cvoid}, keep) where {T}
 end
 
 """
+    copy_into!(T, kind, dst, x) -> Union{Nothing,Owned}
+
+Copy-construct at `dst`, storage for one object of `kind`, from what a by-value
+parameter of the type takes for `x` (`byvalue`): an [`Owned`](@ref) of it, a
+pointer to one, a `Ref` of its bytes, the bytes themselves. What is built at
+`dst` is the caller's to end. `move(x)` is copied too, and its object is
+returned for the caller to spend once the call it is made for is over;
+`nothing` otherwise. An error builds nothing. `kind` is resolved already.
+"""
+function copy_into!(::Type{T}, k::Kind, dst::Ptr{Cvoid}, x) where {T}
+    k.copies || _refuse_copy(k)
+    (src, keep, spend) = _copy_source(T, k, x)
+    src == C_NULL && throw(ArgumentError("a null pointer was given where C++ copies a `$(k.name)`."))
+    rc = GC.@preserve keep ccall(k.copier, Cint, (Ptr{Cvoid}, Ptr{Cvoid}), dst, src)
+    rc == 0 || _copy_failed(k, rc)
+    return spend
+end
+function _copy_source(::Type{T}, k::Kind, o::Owned{T}) where {T}
+    _alive(o)
+    (_kind(o) === k || _kind(o).name == k.name) || _refuse_kind(k, o)
+    return (pointer_from_objref(o), o, nothing)
+end
+_copy_source(::Type{T}, k::Kind, m::Moved{T}) where {T} = (_copy_source(T, k, m.object)[1], m.object, m.object)
+_copy_source(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T} = _refuse_kind(k, x isa Moved ? x.object : x)
+function _copy_source(::Type{T}, k::Kind, x) where {T}
+    a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
+    return (a.ptr, a, nothing)
+end
+
+"""
     Lent{A}
 
 One argument for a by-value parameter whose temporary the THUNK makes, with

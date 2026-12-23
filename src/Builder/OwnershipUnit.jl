@@ -92,6 +92,16 @@
 # object of a class, and which class (`ptr_facts`, `ptr_types`). A wrapper then
 # passes a held one where C++ takes that object (`CxxObjects.points_at!`).
 #
+# A type a function takes by value, by `const&` or by `&&` that may be a LIST OF
+# INITIAL VALUES (`FunctionGen.list_key`: a `std::initializer_list`) gets one more
+# function on its row (`LIST_PREAMBLE`):
+#
+#     replibuild_own_listmake_<n>(d, p, len)    make at d a list of the len elements at p
+#
+# and the compiler states whether the type is such a list and what its elements
+# are (`list_facts`, `list_elems`). A wrapper then takes a Julia vector or tuple
+# there: `RepliBuild.CxxArrays.list_arg` is the Julia side.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -126,20 +136,22 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, the two an `array` row adds, and the pointer reader a `pointer` row adds."
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, and the list maker a `list` row adds."
 row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
                  get(r, "view", false) == true ? ("end", "copy", "move", "view") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
+                 row_kind(r) === :list ? ("end", "copy", "move", "listmake") :
                  row_kind(r) === :pointer ? ("end", "copy", "move", "ptr") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed`, `pointer` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed`, `list`, `pointer` it is marked, else plain."
 row_kind(r) = get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
               get(r, "array", false) == true ? :array :
               get(r, "fixed", false) == true ? :fixed :
+              get(r, "list", false) == true ? :list :
               get(r, "pointer", false) == true ? :pointer : :plain
 
 "Whether a row states what the compiler says about a fixed array (`FIXED_PREAMBLE`): its own type's (a `fixed` row), or its leaf's (an `array` row whose elements may be one, `leaf_fixed`)."
@@ -171,6 +183,15 @@ GeneratorCpp reads only the numbers it knows (`_fixed_described`). Change
 either and this number changes with it.
 """
 const FIXED_VERSION = 1
+
+"""
+The convention a `list` row's function and facts follow (`LIST_PREAMBLE`): what
+`listmake` takes and answers, and what the facts' flags and codes mean. The unit
+states it in each row's facts and `RepliBuild.CxxArrays` serves the numbers it
+knows (`CxxArrays.LIST_SERVED`). Change any of those and this number changes
+with it.
+"""
+const LIST_VERSION = 1
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -490,6 +511,18 @@ nothing crosses it by value in the sense above (a `std::array` of plain data
 never does): the row exists for its facts alone. An `array<…>` no declaration
 names is written `std::` and its DWARF name.
 
+A type that may be a list of initial values (`FunctionGen.list_key`: an
+`initializer_list<…>` a parameter takes by value, by `const&` or by `&&`) has a
+key there the same way, marked `list`, with `list_key`, the name its answers
+are filed under, and `list_only` when nothing crosses it by value in the sense
+above (a list is its bytes, so none does): the row exists for its function
+alone. Where its elements are strings of `char` by name
+(`FunctionGen.list_string_element`) the string has a key too, named by the
+list's own spelling and marked `string` (and `list_string`): the function that
+builds one from characters, which the elements are built with. A key that
+signatures spell in more than one scope (a library's own `initializer_list<int>`
+beside the standard one) is two types under one name, and is skipped.
+
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
@@ -549,6 +582,9 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     view_set = Set{String}()             # the keys that may be a view of characters (a parameter's)
     arr_keys = Dict{String,String}()     # a key that may be an array => the name its answers are filed under
     fixed_keys = Dict{String,String}()   # a key that may be a fixed array => the name its answers are filed under
+    list_keys = Dict{String,String}()    # a key that may be a list of initial values => the name its answers are filed under
+    list_strings = Set{String}()         # the keys of strings such a list holds
+    list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
     by_value = Set{String}()             # the keys some function crosses by value
     # The keys a signature read from the DWARF spells. One only a demangled
     # name spells (`parameters_source: inferred`) is that name's spelling of a
@@ -661,10 +697,33 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     get!(fixed_keys, pkey, xkey)
                 end
             end
+            # A list of initial values, by value, by `const&` or by `&&`: filed
+            # under the type itself, and written without a `const&`.
+            is_list = false
+            let lkey = FG.list_key(pc)
+                if lkey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref)
+                    pkey === nothing && ((pkey, pc) = (lkey, lkey))
+                    get!(list_keys, pkey, lkey)
+                    is_list = true
+                    if dparams !== nothing && length(dparams) == length(params)
+                        sm = match(r"^(?:const\s+)?([\w:]*?)initializer_list<", strip(dparams[i]))
+                        sm === nothing || push!(get!(() -> Set{String}(), list_scopes, pkey), String(sm.captures[1]))
+                    end
+                    # ...and the string it holds, named by the list's spelling.
+                    ekey = FG.list_string_element(lkey)
+                    if ekey !== nothing && dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
+                        spelled = FG.list_element(dparams[i])
+                        spelled === nothing ||
+                            (push!(list_strings, ekey);
+                             add!(ekey, ekey, false, isempty(headers) ? 2 : 1, spelled,
+                                  unique(vcat(headers, named_headers(spelled))), "the elements of parameter $i of $mangled"))
+                    end
+                end
+            end
             pkey === nothing && continue
             String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
-                spelled = is_view ? _value_spelling(String(dparams[i])) : String(dparams[i])
+                spelled = (is_view || is_list) ? _value_spelling(String(dparams[i])) : String(dparams[i])
                 add!(pkey, pc, false, isempty(headers) ? 2 : 1, spelled,
                      unique(vcat(headers, named_headers(spelled))), "parameter $i of $mangled")
             else
@@ -673,13 +732,27 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         end
     end
 
+    # The debug information names a type without its scope, so a library's own
+    # `initializer_list<int>` beside the standard one is one key for two
+    # types. Nothing at a parameter then says which it is: neither is asked
+    # about, and both stay what they were.
+    for (key, scopes) in list_scopes
+        (length(scopes) > 1 && !(key in by_value)) || continue
+        delete!(found, key)
+        delete!(list_keys, key)
+        unnamed[key] = "several C++ types of this library have that name (" *
+                       join(("`$(sc)initializer_list`" for sc in sort!(collect(scopes))), ", ") * ")"
+    end
+
     # The type's own name, for every key: the headers are its own where the
     # project declares it in one, and what its spelling names. A string a
     # function takes only by `const&` crosses nothing by value, and is named
     # here alone.
-    string_set = Set{String}(String(k) for k in strings)
+    string_set = union!(Set{String}(String(k) for k in strings), list_strings)
     for key in sort!(unique(vcat(collect(String, keys(found)), collect(String, keys(unnamed)),
                                  collect(String, string_set))))
+        # (Two types under one name, above: the name says neither.)
+        length(get(list_scopes, key, ())) > 1 && !haskey(found, key) && continue
         c_type = haskey(found, key) ? String(found[key][1]["c_type"]) : key
         named = own_name(key, c_type, structs, record_abi)
         # A `std::function` no function crosses by value has no scope on
@@ -703,6 +776,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         end
         if named === nothing && haskey(fixed_keys, key)
             spelled = startswith(key, "array<") ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
+        if named === nothing && haskey(list_keys, key)
+            spelled = startswith(key, "initializer_list<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
         if named === nothing
@@ -739,6 +816,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             w["id"] = length(candidates)
             w["bytes"] = bytes[key]
             key in string_set && (w["string"] = true)
+            key in list_strings && (w["list_string"] = true)
             if key in fn_set
                 w["function"] = true
                 # Named only as a std::function: with no by-value crossing,
@@ -771,20 +849,27 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # row exists for its facts alone (`checked!`).
                 key in by_value || (w["fixed_only"] = true)
             end
+            if haskey(list_keys, key)
+                w["list"] = true
+                w["list_key"] = list_keys[key]
+                # Named only as a list: with no by-value crossing the row
+                # exists for its function alone (`checked!`).
+                key in by_value || (w["list_only"] = true)
+            end
             # A smart pointer (`may_point`): its row also asks what it points at.
             row_kind(w) === :plain && may_point(key, record_abi; demangle) && (w["pointer"] = true)
             push!(candidates, w)
         end
     end
     # The header of a standard container defines the allocator its name
-    # spells, so an array's line leaves `<memory>` to a line that names what
-    # only it declares: under `-fstandalone-debug` every type of a header the
-    # unit includes reaches the library's debug information, and from there
-    # the wrapper. (Once the lines are merged: one reached two ways has the
-    # headers of both.)
+    # spells, so an array's line (and a list's, and its string's) leaves
+    # `<memory>` to a line that names what only it declares: under
+    # `-fstandalone-debug` every type of a header the unit includes reaches
+    # the library's debug information, and from there the wrapper. (Once the
+    # lines are merged: one reached two ways has the headers of both.)
     for w in candidates
-        get(w, "array", false) == true || continue
-        (any(h -> startswith(h, "<") && h != "<memory>", w["headers"]) &&
+        (get(w, "array", false) == true || get(w, "list", false) == true || get(w, "list_string", false) == true) || continue
+        (any(h -> startswith(h, "<") && !(h in ("<memory>", "<initializer_list>")), w["headers"]) &&
          !occursin(r"\b(?:shared_ptr|unique_ptr|weak_ptr|default_delete)\b", String(w["expr"]))) &&
             (w["headers"] = String[h for h in w["headers"] if h != "<memory>"])
     end
@@ -1442,6 +1527,140 @@ template <unsigned long long N, class Leaf> void fixed_leaf() {}
 """
 
 """
+The C++ a unit with a `list` row (`FunctionGen.list_key`) adds after the
+preamble, and only such a unit: the question whether a type is a list of
+initial values and of what, the function that makes one over elements the
+caller holds, and the row that compiles it beside the other three. Written
+apart, like `STRING_PREAMBLE`, so that every other unit's text is what it was.
+
+A list of initial values is known by what it has, never by its name: `begin()`
+of a const one gives a pointer to const objects and `size()` a count, it is made
+from nothing, it is trivially copyable and destructible (it owns no elements),
+and it is exactly two words. `std::initializer_list` offers no constructor from
+elements, and which word is which is its standard library's business. So the
+function writes a pointer and a count, ASKS THE OBJECT, and believes it only
+where `begin()` is that pointer and `size()` that count; else it writes them
+the other way round and asks again; else it answers 2, and nothing was made. No
+one outside this function knows the order.
+
+`list_facts<n, version, flags, size, align, kind>` states it in its name.
+`flags`: 1 the type is such a list; of its element, 2 it is trivially copyable,
+4 it can be copied, 8 it has a destructor to run, 16 it is text (a string that
+owns its characters), 32 it is such a list itself. Then the element's size,
+alignment and kind (the kinds `ARRAY_PREAMBLE` numbers). `list_elem<n, E>`
+states which type the element is. The unit includes no header for any of it: a
+row that names a `std::initializer_list` has brought its own.
+"""
+const LIST_PREAMBLE = raw"""
+// ── A list of initial values, made over elements Julia holds ───────────────
+// (see OwnershipUnit.LIST_PREAMBLE and RepliBuild.CxxArrays; convention 1)
+//
+// A type is one by what it has, never by its name: `begin()` of a const one
+// gives a pointer to const objects, `size()` a count, and it is two words that
+// own nothing. It has no constructor from elements, so its words are written
+// and the object is asked what it holds: which word is which is never assumed.
+// `list_facts<n, version, flags, size, align, kind>` and `list_elem<n, E>` are
+// instantiated so that their NAMES state what the compiler found.
+#include <cstddef>
+
+namespace replibuild_force {
+
+template <class...> struct list_void { typedef void type; };
+template <class T> T&& list_val();
+
+struct list_pointer_first { const void* p; std::size_t n; };
+struct list_count_first { std::size_t n; const void* p; };
+
+template <class T, class = void> struct list_is { enum : bool { value = false }; typedef void elem; };
+template <class T> struct list_is<T, typename list_void<
+        decltype(list_val<const T&>().begin()),
+        decltype(static_cast<std::size_t>(list_val<const T&>().size()))>::type> {
+    typedef typename std::remove_cv<decltype(list_val<const T&>().begin())>::type ptr;
+    typedef typename std::remove_pointer<ptr>::type pointee;
+    typedef typename std::remove_cv<pointee>::type elem;
+    enum : bool { value = std::is_pointer<ptr>::value && std::is_object<pointee>::value && std::is_const<pointee>::value &&
+                          std::is_trivially_copyable<T>::value && std::is_trivially_destructible<T>::value &&
+                          std::is_default_constructible<T>::value &&
+                          sizeof(T) == sizeof(list_pointer_first) && alignof(T) == alignof(list_pointer_first) };
+};
+
+// An element that is text: a string that owns its characters (it has traits
+// and an allocator, and `data()` gives its `char`s).
+template <class E, class = void> struct list_text { enum : bool { value = false }; };
+template <class E> struct list_text<E, typename list_void<typename E::traits_type, typename E::allocator_type,
+        decltype(list_val<const E&>().data())>::type> {
+    enum : bool { value = std::is_same<decltype(list_val<const E&>().data()), const char*>::value };
+};
+
+// An element's kind: 1 bool, 2 signed integer, 3 unsigned integer, 4 floating
+// point, 5 pointer, 8 enum (signed), 9 enum (unsigned), 12 class or union,
+// 13 plain char, 15 anything else.
+template <class E, bool = std::is_enum<E>::value> struct list_enum_signed { enum : bool { value = false }; };
+template <class E> struct list_enum_signed<E, true> {
+    enum : bool { value = std::is_signed<typename std::underlying_type<E>::type>::value };
+};
+template <class E> struct list_kind {
+    enum : unsigned long long { value =
+        std::is_same<E, bool>::value ? 1ull :
+        std::is_same<E, char>::value ? 13ull :
+        std::is_integral<E>::value ? (std::is_signed<E>::value ? 2ull : 3ull) :
+        std::is_floating_point<E>::value ? 4ull :
+        std::is_enum<E>::value ? (list_enum_signed<E>::value ? 8ull : 9ull) :
+        std::is_pointer<E>::value ? 5ull :
+        (std::is_class<E>::value || std::is_union<E>::value) ? 12ull : 15ull };
+};
+
+template <class T, bool = list_is<T>::value> struct own_list {     // no such list: nothing is made
+    typedef void elem;
+    enum : unsigned long long { flags = 0, size = 0, align = 0, kind = 0 };
+    static int from(void*, const void*, std::size_t) { return 2; }
+};
+template <class T> struct own_list<T, true> {
+    typedef typename list_is<T>::elem elem;
+    enum : unsigned long long {
+        flags = 1ull | (std::is_trivially_copyable<elem>::value ? 2ull : 0ull) |
+                (std::is_copy_constructible<elem>::value ? 4ull : 0ull) |
+                (std::is_trivially_destructible<elem>::value ? 0ull : 8ull) |
+                (list_text<elem>::value ? 16ull : 0ull) | (list_is<elem>::value ? 32ull : 0ull),
+        size = sizeof(elem), align = alignof(elem), kind = list_kind<elem>::value
+    };
+    // One order of the two words: written, and then asked of the object.
+    template <class Words> static bool holds(void* d, const void* p, std::size_t n) {
+        Words w;
+        w.p = p;
+        w.n = n;
+        T t;
+        __builtin_memcpy(static_cast<void*>(&t), &w, sizeof(T));
+        const T& c = t;
+        if (static_cast<const void*>(c.begin()) != p || static_cast<std::size_t>(c.size()) != n) return false;
+        __builtin_memcpy(d, static_cast<const void*>(&t), sizeof(T));
+        return true;
+    }
+    static int from(void* d, const void* p, std::size_t n) {
+        return holds<list_pointer_first>(d, p, n) || holds<list_count_first>(d, p, n) ? 0 : 2;
+    }
+};
+// The type a row's line named, with a reference and cv cut.
+template <class T> struct list_of { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags, unsigned long long Size,
+          unsigned long long Align, unsigned long long Kind> void list_facts() {}
+template <unsigned long long N, class E> void list_elem() {}
+
+}  // namespace replibuild_force
+
+#define RB_OWN_LIST(...) replibuild_force::own_list<replibuild_force::list_of<__VA_ARGS__>::type>
+#define RB_OWN_LIST_ROW(n, ...) \
+    RB_OWN_ROW(n, replibuild_force::list_of<__VA_ARGS__>::type) \
+    template void replibuild_force::list_facts<n, 1, RB_OWN_LIST(__VA_ARGS__)::flags, RB_OWN_LIST(__VA_ARGS__)::size, \
+                                               RB_OWN_LIST(__VA_ARGS__)::align, RB_OWN_LIST(__VA_ARGS__)::kind>(); \
+    template void replibuild_force::list_elem<n, RB_OWN_LIST(__VA_ARGS__)::elem>(); \
+    extern "C" { \
+    RB_OWN_EXPORT int replibuild_own_listmake_##n(void* d, const void* p, std::size_t len) { \
+        RB_OWN_TRY { return RB_OWN_LIST(__VA_ARGS__)::from(d, p, len); } RB_OWN_CATCH } }
+"""
+
+"""
 The C++ a unit with a `function` row (`FunctionGen.std_function_key`) adds
 after the preamble, and only such a unit: what makes a `std::function` from a
 Julia function, what calls one, and the row that compiles both beside the
@@ -1811,7 +2030,8 @@ which only a unit with one has), `RB_OWN_FN_ROW` for a `function` row (after
 `ARRAY_PREAMBLE`, likewise; `row_kind`), and `RB_OWN_FIXED_ROW` for a `fixed`
 row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
 array (after `FIXED_PREAMBLE`, likewise; `states_fixed`), and `RB_OWN_PTR_ROW`
-for a `pointer` row (after `PTR_PREAMBLE`, likewise). Every row is exactly one line, which
+for a `pointer` row (after `PTR_PREAMBLE`, likewise), and `RB_OWN_LIST_ROW` for
+a `list` row (after `LIST_PREAMBLE`, likewise). Every row is exactly one line, which
 is how a compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
@@ -1846,6 +2066,10 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, FIXED_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :list, rows)
+        print(io, LIST_PREAMBLE)
+        println(io)
+    end
     if any(r -> row_kind(r) === :pointer, rows)
         print(io, PTR_PREAMBLE)
         println(io)
@@ -1856,7 +2080,7 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
-              kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
+              kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
     return String(take!(io))
@@ -1866,7 +2090,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|PTR_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|PTR_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -2103,6 +2327,69 @@ function fixed_described(codes::AbstractVector, leaf)
                             "elem" => Dict{String,Any}("size" => Int(codes[levels + 2]), "align" => Int(codes[levels + 3]),
                                                        "kind" => Int(codes[levels + 4]), "type" => leaf))
 end
+
+"""
+    list_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per `list` row id: `(version, flags, size, align,
+kind)`, read off the mangled names of the `replibuild_force::list_facts<n,
+version, flags, size, align, kind>` instantiations it defines
+(`LIST_PREAMBLE`): the flags (`LIST_IS`, …), then the element's size, alignment
+and kind.
+"""
+function list_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :flags, :size, :align, :kind),NTuple{5,Int}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force10list_factsI((?:L[a-z]\d+E){6})EEvv\"?\(", line)
+        m === nothing && continue
+        c = Int[parse(Int, x.captures[1]) for x in eachmatch(r"L[a-z](\d+)E", m.captures[1])]
+        out[c[1]] = (version = c[2], flags = c[3], size = c[4], align = c[5], kind = c[6])
+    end
+    return out
+end
+
+"""
+    list_elems(ir_path; demangle) -> Dict{Int,String}
+
+The element type each `list` row id states, as C++ writes it (`il::Pt`): the
+second argument of the `replibuild_force::list_elem<n, E>` instantiation the
+compiled unit defines, read from the symbol's demangled name, as `arr_leaves`
+reads an array's leaf. A row whose symbol the demangler cannot read has no
+entry, and neither has a type that is no such list (`void`).
+"""
+function list_elems(ir_path::AbstractString; demangle = Compiler._demangle)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force9list_elemIL[a-z](\d+)E[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        dm = demangle(String(s.captures[1]))
+        dm === nothing && continue
+        m = match(r"list_elem<(.*)>\(\)\s*$"s, String(dm))
+        m === nothing && continue
+        parts = Compiler._split_depth0_commas(String(m.captures[1]))
+        length(parts) >= 2 || continue
+        t = String(strip(join(parts[2:end], ", ")))
+        (isempty(t) || t == "void") && continue
+        out[parse(Int, s.captures[2])] = t
+    end
+    return out
+end
+
+# What a `list` row's `flags` say (`own_list<T>::flags` in `LIST_PREAMBLE`).
+const LIST_IS     = 0x01  # the row's type is a list of initial values
+const LIST_PLAIN  = 0x02  # its element is trivially copyable
+const LIST_COPIES = 0x04  # its element can be copied
+const LIST_ENDS   = 0x08  # its element has a destructor to run
+const LIST_TEXT   = 0x10  # its element is a string that owns its characters
+const LIST_NESTED = 0x20  # its element is such a list itself
+
+"Why a type the build asked about is no list of initial values a Julia vector is taken for (`checked!`)."
+const NOT_A_LIST = "the build's compiler says it is no list of initial values (`begin()` of one gives no pointer to " *
+                   "const elements, or it has no `size()`, or it is more than those two words)"
 
 """
     fn_facts(ir_path) -> Dict{Int,NamedTuple}
@@ -2471,7 +2758,10 @@ written for its facts alone. An array row whose leaf is no fixed array is
 kept as it is: the leaf is then whatever else it is. A `pointer` row takes
 what the compiler says it points at as `ptr` (`ptr_facts`, `ptr_types`: the
 class's C++ name, whether `get()` found it, whether it is `const`); one that
-is no smart pointer is kept as a plain row.
+is no smart pointer is kept as a plain row. A `list` row takes the compiler's
+answer as `list_desc` (`list_facts`, `list_elems`); one that is no list of
+initial values is named in the plan's `not_lists` and skipped when it was
+written for its function alone.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compiler._demangle)
     stated = facts(ir_path)
@@ -2485,6 +2775,9 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     ptr_stated = ptr_facts(ir_path)
     ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
+    list_stated = list_facts(ir_path)
+    list_type = isempty(list_stated) ? Dict{Int,String}() : list_elems(ir_path; demangle)
+    not_lists = get!(() -> Dict{String,Any}[], plan, "not_lists")
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
@@ -2539,6 +2832,18 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
             elseif row_kind(r) === :fixed
                 push!(not_fixed, Dict{String,Any}("key" => String(get(r, "fixed_key", r["key"])), "reason" => NOT_FIXED))
                 get(r, "fixed_only", false) == true && return NOT_FIXED
+            end
+        end
+        # A `list` row: the compiler says whether the line named a list of
+        # initial values (the name only nominated it), and of what.
+        if row_kind(r) === :list
+            lf = get(list_stated, id, nothing)
+            if lf !== nothing && (lf.flags & LIST_IS) != 0 && lf.version == LIST_VERSION && lf.size > 0
+                r["list_desc"] = Dict{String,Any}("version" => lf.version, "flags" => lf.flags, "size" => lf.size,
+                                                  "align" => lf.align, "kind" => lf.kind, "type" => get(list_type, id, nothing))
+            else
+                push!(not_lists, Dict{String,Any}("key" => String(get(r, "list_key", r["key"])), "reason" => NOT_A_LIST))
+                get(r, "list_only", false) == true && return NOT_A_LIST
             end
         end
         # A `pointer` row: the compiler says whether the type is a smart
@@ -2626,6 +2931,16 @@ that alone (`fixed_only`) has no entry in `types`. `not_fixed_arrays`, only
 where there is one: the types the build asked about and the compiler said are
 no fixed array, each with the reason.
 
+`lists`, only where there is one: per key (`FunctionGen.list_key`) a type the
+compiler says is a list of initial values: the convention's `version`, the
+object's `size` and `align`, `symbol`, the function that makes one, and `elem`:
+the element's `size`, `align`, `kind`, `type` (its C++ name, or `nothing` where
+the demangler could not read it), and what the flags say of it (`plain`,
+`copy`, `ends`, `text`, `list`), which GeneratorCpp's `_list_plan` reads. A row
+written for that alone (`list_only`) has no entry in `types`. `not_lists`, only
+where there is one: the types the build asked about and the compiler said are
+no such list, each with the reason.
+
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
 with. The unit's own debug info can give a type a layout it had none of
@@ -2637,6 +2952,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     views = Dict{String,Any}()
     arrays = Dict{String,Any}()
     fixed_arrays = Dict{String,Any}()
+    lists = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
@@ -2677,8 +2993,19 @@ function metadata(plan::AbstractDict, structs, record_abi)
                 "version" => FIXED_VERSION, "size" => Int(r["size"]), "align" => Int(r["align"]),
                 "from" => String(r["from"])), deepcopy(xd))
         end
+        ld = get(r, "list_desc", nothing)
+        if ld isa AbstractDict
+            has(bit) = (Int(ld["flags"]) & bit) != 0
+            lists[String(get(r, "list_key", r["key"]))] = Dict{String,Any}(
+                "version" => Int(ld["version"]), "size" => Int(r["size"]), "align" => Int(r["align"]),
+                "symbol" => helper("listmake", id),
+                "elem" => Dict{String,Any}("size" => Int(ld["size"]), "align" => Int(ld["align"]), "kind" => Int(ld["kind"]),
+                                           "type" => ld["type"], "plain" => has(LIST_PLAIN), "copy" => has(LIST_COPIES),
+                                           "ends" => has(LIST_ENDS), "text" => has(LIST_TEXT), "list" => has(LIST_NESTED)),
+                "from" => String(r["from"]))
+        end
         (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
-         get(r, "fixed_only", false) == true) && continue
+         get(r, "fixed_only", false) == true || get(r, "list_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
@@ -2737,6 +3064,13 @@ function metadata(plan::AbstractDict, structs, record_abi)
         push!(not_fixed, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
     end
     isempty(not_fixed) || (out["not_fixed_arrays"] = not_fixed)
+    isempty(lists) || (out["lists"] = lists)
+    not_lists = Dict{String,Any}[]
+    for n in sort!(Any[n for n in get(plan, "not_lists", Any[]) if n isa AbstractDict]; by = n -> String(n["key"]))
+        (haskey(lists, String(n["key"])) || any(m -> m["key"] == n["key"], not_lists)) && continue
+        push!(not_lists, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
+    end
+    isempty(not_lists) || (out["not_lists"] = not_lists)
     return out
 end
 
