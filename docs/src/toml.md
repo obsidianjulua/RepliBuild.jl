@@ -550,6 +550,10 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
 
+In a [CMake project](graph.md) of several libraries these keys, and
+`instantiate` and `records`, go in a table per library:
+[`[graph.types.<target>]`](graph.md#Templates-and-header-only-functions).
+
 A library whose API uses no templates needs none of this. Functions that take
 or return `std::string` work without an entry.
 
@@ -792,7 +796,7 @@ other name is an error.
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
 | `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
 | `[dependencies]` | `[wrap.varargs]` |
-| `[types] templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
+| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |
 
 Running `build` when nothing it reads has changed costs almost nothing, so when

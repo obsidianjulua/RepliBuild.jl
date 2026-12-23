@@ -301,6 +301,7 @@ const TESTS = TestFile[
     T("test_graph_project_targets.jl", :unit, [:graph]),
     T("test_graph_mode.jl", :unit, [:graph, :cpp, :dwarf, :Cache, :DwarfDump, :Symbols]),
     T("test_graph_units.jl", :unit, [:graph, :build, :Cache, :Demangle, :GeneratedUnits, :ForcedUnitPlans]),
+    T("test_graph_types.jl", :unit, [:graph, :build, :cpp, :Cache, :FirstPassUnits]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :UnitTools, :ForcedUnit]),
     T("test_heap_objects.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
@@ -525,6 +526,11 @@ const TESTS = TestFile[
       [:graph, :build, :cpp, :dialect, :Cache, :Symbols, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :TlsUnit,
        :GeneratedUnits, :DwarfDump],
       locks = ["graph_units_test"]),
+    # Templates and header-only functions a graph recipe asks for, per library.
+    T("test_graph_types_live.jl", :dev,
+      [:graph, :build, :cpp, :Cache, :CompileIR, :Library, :Symbols, :UnitTools, :FirstPassUnits, :StlMethods,
+       :GeneratedUnits, :DwarfDump],
+      locks = ["graph_types_test"]),
     T("test_graph_run_tree_live.jl", :dev, [:graph], locks = ["runtree_test"]),
     # Libraries the project's build does not call lib<target>.so (OUTPUT_NAME,
     # VERSION), and one with nothing to call.

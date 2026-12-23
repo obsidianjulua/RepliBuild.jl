@@ -1625,7 +1625,8 @@ the test named when you touch the area.
   visibility no listed specialization's member reached the dynamic table.
   Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
-  C, Rust and graph projects refuse the key at load (`_check_instantiate`).
+  C and Rust projects refuse the key at load, and a graph recipe the whole
+  section (`_check_instantiate`; its libraries have `[graph.types.<target>]`).
   An entry's symbols are API in ANY namespace (2026-12-12): every
   standard-library screen between the symbol table and the wrapper asks
   `_stdlib_screened` with the sidecar's set, by symbol, so
@@ -1692,8 +1693,28 @@ the test named when you touch the area.
     again from its own units first (`_forget_unfinished_links`): its
     library on disk may be a relink, and the steps start from the first
     link. A graph built before this relinks each library once.
-  - Not in a graph: the first pass's units (`[types]`, `[compile]
-    header_sources`), which a `[graph]` recipe cannot state.
+  - **The first pass's `[types]` units are per library too** (2026-12-23,
+    `[graph.types.<target>]`, `GraphConfig.types`). One function writes them
+    for both builds (`Compiler.generate_type_units`); `GraphBuild.type_units`
+    compiles them under the unit group before any link, so they are in the
+    library's FIRST link, its link key and its first extraction. The table
+    reaches everything else as the library config's own `config.types`
+    (`LibraryPlan.types`, `_library_config`): a reader of `config.types`
+    needs no graph case, and a message about an entry names its table
+    through `Compiler._types_table`, never a literal `[types]`.
+    - `GraphBuild.library_types` alone says which library a table is for
+      (`find_target`, as `[graph] targets`) and refuses the rest, before the
+      generators run. A top-level `[types]` with entries is refused at load.
+    - The link key takes the entries as written beside the units' IR
+      (extraction keys the STL table by an entry's text), and nothing at
+      all for a library with no table: its key must not move.
+    - A template instance is declared, by the DWARF, in
+      `replibuild_templates.cpp`: `TypeImports._tu_local` leaves that unit
+      out, or a dependent emits its own copy of the type.
+
+    (`test_graph_types.jl`, devtests `test_graph_types_live.jl` on
+    `test/graph_types_test`.)
+  - Not in a graph: `[compile] header_sources`.
 
   (`test_graph_units.jl`, devtests `test_graph_units_live.jl` on
   `test/graph_units_test`.)
@@ -5659,9 +5680,10 @@ DWARF-resolved destructors — **is** built.)
 - Graph mode (2026-10-30) runs end to end for a CMake project configured with
   Ninja, from a directory of the project or from a `[dependencies]` checkout
   (`[graph] dependency`, 2026-11-10). Not built: other
-  `[wrap]`/`[compile]`/`[types]` keys per library, a project-level fast path
-  (every build configures and runs every generator step), and parallel
-  metadata extraction.
+  `[wrap]`/`[compile]` keys per library (`[types]` is, 2026-12-23), a
+  project-level fast path (every build configures, runs every generator step
+  and compiles each `[graph.types.<target>]` table's checks again), and
+  parallel metadata extraction.
 - **The owner's ownership kind for an imported type** (2026-12-10, found by
   `test_graph_units_live.jl`; the coordinator made it a follow-up, to be
   designed against the scoped type keys). A later library of a graph that

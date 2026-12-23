@@ -279,8 +279,10 @@ Extract STL method symbols from the compiled binary.
 Uses nm to find mangled names of template-instantiated STL methods, keeping only
 the ones the loader can bind (see `_stl_methods_from_nm`).
 Returns Dict mapping normalized container type -> vector of method info dicts.
+`table` is the TOML table the entries are in, for the messages (`_types_table`).
 """
-function extract_stl_method_symbols(binary_path::String, templates::Vector{String})::Dict{String,Any}
+function extract_stl_method_symbols(binary_path::String, templates::Vector{String};
+                                    table::AbstractString = "[types]")::Dict{String,Any}
     if isempty(templates)
         return Dict{String,Any}()
     end
@@ -313,12 +315,12 @@ function extract_stl_method_symbols(binary_path::String, templates::Vector{Strin
                                                      runtime = _runtime_symbol_names(binary_path),
                                                      resolvable = resolvable)
     runtime_n = sum(count(m -> get(m, "runtime_library", false) == true, ms) for ms in values(stl_methods); init = 0)
-    runtime_n == 0 || println("  STL: $runtime_n member(s) of [types] templates bind from the C++ runtime " *
+    runtime_n == 0 || println("  STL: $runtime_n member(s) of $table templates bind from the C++ runtime " *
                               "library through the library's own handle")
     if !isempty(unbindable)
         shown = join(first(unbindable, 8), "\n  ")
         more = length(unbindable) > 8 ? "\n  … and $(length(unbindable) - 8) more" : ""
-        @warn "STL: $(length(unbindable)) member(s) of [types] templates are in the symbol " *
+        @warn "STL: $(length(unbindable)) member(s) of $table templates are in the symbol " *
               "table but neither among the library's runtime symbols nor resolvable through " *
               "its handle, so no thunk can bind them; the wrapper leaves them out:\n  $shown$more"
     end
@@ -326,7 +328,7 @@ function extract_stl_method_symbols(binary_path::String, templates::Vector{Strin
     # `std::vector<Clipper2Lib::Point64>` and fmt's `fmt::basic_memory_buffer<char>`
     # both produced none, and nothing said so (2026-11-13).
     for (entry, why) in _stl_table_gaps(templates, stl_methods)
-        @warn "STL: [types] templates entry $(repr(entry)) yields no container table: $why"
+        @warn "STL: $table templates entry $(repr(entry)) yields no container table: $(replace(why, "[types]" => table))"
     end
     return stl_methods
 end

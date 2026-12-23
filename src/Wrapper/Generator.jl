@@ -1876,7 +1876,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     aot_failure[] === nothing ||
         (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
-    _report_uncalled_instances(config, wrapper_content, metadata)
+    _report_uncalled_instances(config, wrapper_content, metadata;
+                               earlier = graph_imports === nothing ? Any[] : graph_imports.earlier)
     _assert_module_name_free(wrapper_content, module_name, config.config_file; graph = config.graph !== nothing)
     let report = _screen_report(screen)
         isempty(report) ||
@@ -1931,23 +1932,30 @@ _instance_called(text::AbstractString, symbol::AbstractString) =
     occursin("(:thunk_$(symbol),", text)
 
 """
-    _uncalled_instances(entries, text, functions) -> Vector{Tuple{String,String}}
+    _uncalled_instances(entries, text, functions; earlier = []) -> Vector{Tuple{String,String}}
 
 The `[types] instantiate` entries (entry => the symbols its row defines,
 `Compiler._instantiated_entries`) whose functions the final wrapper text
 calls under none of their symbols, each with the reason. An entry is the
 recipe's own line: its function is in the wrapper under the name every C++
-function gets, or this says why not.
+function gets, or this says why not. In a graph, a function one of the
+`earlier` libraries' wrappers binds is called through that library's module
+(`_drop_functions_bound_earlier!`), which the reason names.
 """
 function _uncalled_instances(entries::AbstractDict, text::AbstractString,
-                             functions::AbstractVector)::Vector{Tuple{String,String}}
+                             functions::AbstractVector;
+                             earlier::AbstractVector = Any[])::Vector{Tuple{String,String}}
+    binder(syms) = findfirst(e -> any(in(get(e.manifest, "bound_symbols", String[])), syms), earlier)
     described = Set{String}(String(get(f, "mangled", "")) for f in functions if f isa AbstractDict)
     out = Tuple{String,String}[]
     for e in sort!(collect(keys(entries)))
         syms = String[String(s) for s in entries[e]]
         isempty(syms) && continue
         any(s -> _instance_called(text, s), syms) && continue
-        why = if !any(in(described), syms)
+        owner = binder(syms)
+        why = if owner !== nothing
+            "$(earlier[owner].mod), a library wrapped before this one, has the function too: call it there"
+        elseif !any(in(described), syms)
             "the build's metadata has no function for it (the build says why; a build older than this " *
             "RepliBuild left the standard library's out: build again)"
         elseif any(s -> occursin("Mangled symbol: `$(s)`", text), syms)
@@ -1961,15 +1969,16 @@ function _uncalled_instances(entries::AbstractDict, text::AbstractString,
 end
 
 "Say, by entry, which `[types] instantiate` functions the wrapper does not call (`_uncalled_instances`)."
-function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractString, metadata::AbstractDict)
+function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractString, metadata::AbstractDict;
+                                    earlier::AbstractVector = Any[])
     (isempty(config.types.instantiate) || config.wrap.language != :cpp) && return Tuple{String,String}[]
     entries = Compiler._instantiated_entries(config)
     isempty(entries) && return Tuple{String,String}[]
-    uncalled = _uncalled_instances(entries, text, get(metadata, "functions", Any[]))
+    uncalled = _uncalled_instances(entries, text, get(metadata, "functions", Any[]); earlier)
     # One line per reason, naming every entry it holds.
     for why in sort!(unique!(last.(uncalled)))
         named = String[e for (e, w) in uncalled if w == why]
-        println("  wrap: [types] instantiate: $(length(named)) entr$(length(named) == 1 ? "y is" : "ies are") ",
+        println("  wrap: $(Compiler._types_table(config)) instantiate: $(length(named)) entr$(length(named) == 1 ? "y is" : "ies are") ",
                 "not called by the wrapper, $why: ", join(("`$e`" for e in named), ", "))
     end
     return uncalled
