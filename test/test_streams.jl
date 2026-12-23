@@ -316,6 +316,7 @@ end
 const _ST_STR = "basic_string<char, std::char_traits<char>, std::allocator<char> >"
 const _ST_SV = "basic_string_view<char, std::char_traits<char> >"
 const _ST_VEC = "vector<unsigned char, std::allocator<unsigned char> >"
+const _ST_LIST = "initializer_list<unsigned char>"
 const _ST_CSTR = ("s", "const char*", "Ptr{UInt8}")
 
 # Overload sets: (name, [(tag, demangled parameters, parameters)...]).
@@ -327,6 +328,8 @@ const _ST_SETS = [
     ("text", [("t_str", "std::string const&", [("s", "const $_ST_STR&", "Ref{$_ST_STR}")]), ("t_in", "std::istream&", [_st_is()])]),
     ("fill", [("f_str", "std::string&", [("s", "$_ST_STR&", "Ref{$_ST_STR}")]), ("f_in", "std::istream&", [_st_is()])]),
     ("bytes", [("v_vec", "std::vector<unsigned char> const&", [("v", "const $_ST_VEC&", "Ref{$_ST_VEC}")]), ("v_in", "std::istream&", [_st_is()])]),
+    # A list of initial values takes any vector: bytes stay its own.
+    ("feed", [("i_list", "std::$_ST_LIST const&", [("l", "const $_ST_LIST&", "Ref{$_ST_LIST}")]), ("i_in", "std::istream&", [_st_is()])]),
     ("three", [("h_char", "char const*", [_ST_CSTR]), ("h_int", "int", [("n", "int", "Cint")]), ("h_in", "std::istream&", [_st_is()])]),
     # No sibling takes text or bytes: the stream does.
     ("num", [("n_int", "int", [("n", "int", "Cint")]), ("n_in", "std::istream&", [_st_is()])]),
@@ -375,12 +378,19 @@ function _st_generate(functions; own = Dict{String,Any}("types" => Dict{String,A
                 member("v", "int", "Cint", "0x0", 4)]),
             _ST_SV => Dict{String,Any}("kind" => "class", "byte_size" => "0x10", "scope" => "std", "scopes" => Any["std"],
                 "toolchain" => true, "members" => Any[member("_M_len", "size_t", "Csize_t", "0x0", 8),
-                                                      member("_M_str", "const char*", "Ptr{UInt8}", "0x8", 8)])),
+                                                      member("_M_str", "const char*", "Ptr{UInt8}", "0x8", 8)]),
+            _ST_LIST => Dict{String,Any}("kind" => "class", "byte_size" => "0x10", "scope" => "std", "scopes" => Any["std"],
+                "toolchain" => true, "members" => Any[member("_M_array", "const unsigned char*", "Ptr{UInt8}", "0x0", 8),
+                                                      member("_M_len", "size_t", "Csize_t", "0x8", 8)])),
         "record_abi" => Dict{String,Any}(
             _ST_STR => Dict{String,Any}("pass" => "reference", "byte_size" => "0x20", "scope" => "std", "string_layout" => layout),
             _ST_SV => Dict{String,Any}("byte_size" => "0x10", "pass" => "value", "scope" => "std")),
         "ownership" => merge(Dict{String,Any}("views" => Dict{String,Any}(_ST_SV => Dict{String,Any}(
-            "size" => 16, "align" => 8, "symbol" => "replibuild_own_view_7"))), own))
+            "size" => 16, "align" => 8, "symbol" => "replibuild_own_view_7")),
+            "lists" => Dict{String,Any}(_ST_LIST => Dict{String,Any}(
+                "version" => 1, "size" => 16, "align" => 8, "symbol" => "replibuild_own_listmake_6", "from" => "x",
+                "elem" => Dict{String,Any}("size" => 1, "align" => 1, "kind" => 3, "type" => "unsigned char", "plain" => true,
+                                           "copy" => true, "ends" => false, "text" => false, "list" => false)))), own))
     res = _ST_W.generate_introspective_module_cpp(cfg, libref, meta, "Streams", _ST_W.create_type_registry(cfg), true)
     return res isa Tuple ? String(first(res)) : String(res)
 end
@@ -433,6 +443,7 @@ const _ST_ALL = vcat(Any[_st_fn(name, tag, "$name($d)", ps) for (name, members) 
             Core.eval(mod, :(struct $s end))
         end
         Core.eval(mod, :(struct basic_string_view_char_std_char_traits_char; n::Csize_t; p::Ptr{UInt8}; end))
+        Core.eval(mod, :(struct initializer_list_unsigned_char; p::Ptr{UInt8}; n::Csize_t; end))
         for tag in tags
             (name, sig) = methods[tag]
             jm = "RepliBuild.JITManager"
@@ -445,7 +456,7 @@ const _ST_ALL = vcat(Any[_st_fn(name, tag, "$name($d)", ps) for (name, members) 
     end
     values_of(mod) = (g = n -> getfield(mod, n); Any[
         "abc", SubString("xabcx", 2, 4), :abc, UInt8[1, 2], codeunits("ab"), view(UInt8[1, 2, 3], 1:2), Int8[1], [1.5],
-        Ptr{UInt8}(8), Ptr{Cvoid}(8), reinterpret(Cstring, Ptr{UInt8}(8)), C_NULL, 3, Int32(3), 2.5, nothing,
+        Ptr{UInt8}(8), Ptr{Cvoid}(8), reinterpret(Cstring, Ptr{UInt8}(8)), C_NULL, 3, Int32(3), 2.5, nothing, (1, 2),
         Ptr{Base.invokelatest(g, :Foo)}(8), Base.invokelatest(g, :basic_string_view_char_std_char_traits_char)(1, Ptr{UInt8}(8)),
         Ptr{Base.invokelatest(g, :basic_istream_char_std_char_traits_char)}(8), Ptr{Base.invokelatest(g, :basic_ostream_char_std_char_traits_char)}(8),
         Ptr{Base.invokelatest(g, :basic_string_char_std_char_traits_char_std_allocator_char)}(8),
@@ -485,10 +496,11 @@ const _ST_ALL = vcat(Any[_st_fn(name, tag, "$name($d)", ps) for (name, members) 
                      _ST_CS.OutStream(C_NULL, C_NULL, _ST_CS.Kind("o", false, 1, "", "", "", "", "", ""))
     after(name, args...) = call(Base.invokelatest(getfield, m_new, Symbol(name)), Any[args...])
     for (name, tag) in (("parse", :p_in), ("load", :l_in), ("blob", :b_in), ("raw", :r_in), ("text", :t_in), ("fill", :f_in),
-                        ("bytes", :v_in), ("three", :h_in), ("num", :n_in), ("thing", :g_in))
+                        ("bytes", :v_in), ("feed", :i_in), ("three", :h_in), ("num", :n_in), ("thing", :g_in))
         @test after(name, IOBuffer("x")) === after(name, lasting(true)) === tag
     end
     @test after("out", IOBuffer()) === after("out", lasting(false)) === :w_out
+    @test after("feed", UInt8[1]) === after("feed", (1, 2)) === :i_list
     @test after("both", IOBuffer()) === :AMBIGUOUS                        # an IO is either: nothing picks one
     @test after("both", lasting(true)) === :o_in && after("both", lasting(false)) === :o_out
     @test after("pair", IOBuffer(), 1) === :a_int && after("pair", IOBuffer(), 1.0) === :a_dbl
@@ -501,6 +513,8 @@ end
         _st_fn("quiet", "_Z5quietRSo", "quiet(std::ostream&)", [_st_os()]; noexc = true),
         _st_fn("chain", "_Z5chainRSo", "chain(std::ostream&)", [_st_os()]; ret = ("$_ST_OS&", "Ptr{Cvoid}")),
         _st_fn("copy_all", "_Z8copy_allRSiRSo", "copy_all(std::istream&, std::ostream&)", [_st_is(), _st_os()]; ret = ("void", "Cvoid")),
+        _st_fn("join", "_Z4joinRSoRKSt16initializer_listIhE", "join(std::ostream&, std::$_ST_LIST const&)",
+               [_st_os(), ("l", "const $_ST_LIST&", "Ref{$_ST_LIST}")]),
         _st_fn("lk_put", "_ZN2lk3putERNS_13basic_ostreamIcSt11char_traitsIcEEE", "lk::put(lk::$_ST_OS&)", [_st_os()])]
     fns[2]["nounwind"] = true
     body(code, name) = (m = match(Regex("\nfunction $name\\([^\n]*\n(.*?)\nend\n", "s"), code); m === nothing ? "" : String(m.captures[1]))
@@ -515,6 +529,13 @@ end
     @test occursin("RepliBuild.CxxStreams.returned(RepliBuild.CxxStreams.written!(_rb_i1, ", body(code, "chain"))
     @test !occursin("returned(", b)
     @test count("settle!", body(code, "copy_all")) == 2
+    # A list of initial values and a stream in one call: both are made, held
+    # and ended, the list first, and the IO is written after the call.
+    let j = body(code, "join")
+        @test findfirst("_rb_l2 = RepliBuild.CxxArrays.list_arg(", j)[1] < findfirst("_rb_i1 = RepliBuild.CxxStreams.stream_arg(", j)[1]
+        @test occursin("written!(_rb_i1, GC.@preserve _rb_l2 _rb_i1 ", j)
+        @test occursin("finally RepliBuild.CxxArrays.list_end!(_rb_l2); RepliBuild.CxxStreams.settle!(_rb_i1) end", j)
+    end
     # A library's own class of the same DWARF name: as it was.
     @test !occursin("CxxStreams", body(code, "lk_put")) && !occursin("Base.IO", _st_methods(code)["_ZN2lk3putERNS_13basic_ostreamIcSt11char_traitsIcEEE"][2])
     # The constants the text names, in id order, and the makers, not exported.

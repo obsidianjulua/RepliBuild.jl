@@ -54,6 +54,14 @@ int either(std::ostream& os) { os << "either"; return 2000; }
 int numbered(int n) { return 1000 + n; }
 int numbered(std::istream& is) { return 2000 + static_cast<int>(count_bytes(is)); }
 
+int join(std::ostream& os, std::initializer_list<int> xs) {
+    int sum = 0;
+    for (int x : xs) { os << (sum == 0 ? "" : ",") << x; sum += x; }
+    return sum;
+}
+int feed(std::initializer_list<unsigned char> bytes) { return 1000 + static_cast<int>(bytes.size()); }
+int feed(std::istream& is) { return 2000 + static_cast<int>(count_bytes(is)); }
+
 void copy(std::istream& is, std::ostream& os) { for (int c = is.get(); c != std::char_traits<char>::eof(); c = is.get()) os.put(static_cast<char>(c)); }
 void tee(std::ostream& a, std::ostream& b, int x) { a << "a" << x; b << "b" << x; }
 std::string describe(std::ostream& os, int n) { os << "described"; return std::string(static_cast<std::size_t>(n), 'd'); }

@@ -193,6 +193,21 @@ probe("two_streams_in_one_call") do p
     check(p, "one IO at both", String(take!(a)), "a4b4")
 end
 
+probe("a_list_of_initial_values_and_a_stream") do p
+    io = IOBuffer()
+    check(p, "a vector and an IO", M.st_join(io, [1, 2, 3]), 6)
+    check(p, "a tuple and an IO", M.st_join(io, (40, 2)), 42)
+    check(p, "both were printed", String(take!(io)), "1,2,340,2")
+    s = M.std_ostringstream()
+    check(p, "with a stream that lasts", (M.st_join(s, Int32[5]), String(take!(s))), (5, "5"))
+    RepliBuild.release!(s)
+    # One beside the other: bytes to the list, an IO to the stream.
+    check(p, "bytes", M.st_feed(UInt8[1, 2, 3]), 1003)
+    check(p, "a tuple", M.st_feed((1, 2)), 1002)
+    check(p, "an IO", M.st_feed(IOBuffer("abcd")), 2004)
+    check(p, "every stream was ended", live(), 0)
+end
+
 probe("beside_a_built_return") do p
     io = IOBuffer()
     check(p, "a std::string", lib("describe")(io, 40), "d"^40)

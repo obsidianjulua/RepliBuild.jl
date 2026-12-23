@@ -2,6 +2,7 @@
 // streams of `char`, and types that only look like one.
 #pragma once
 #include <fstream>
+#include <initializer_list>
 #include <istream>
 #include <ostream>
 #include <string>
@@ -48,6 +49,11 @@ int either(std::istream& is);
 int either(std::ostream& os);
 int numbered(int n);
 int numbered(std::istream& is);
+
+// A list of initial values with a stream in one call, and beside one.
+int join(std::ostream& os, std::initializer_list<int> xs);
+int feed(std::initializer_list<unsigned char> bytes);
+int feed(std::istream& is);
 
 // Two streams, and a return built in the caller's buffer.
 void copy(std::istream& is, std::ostream& os);

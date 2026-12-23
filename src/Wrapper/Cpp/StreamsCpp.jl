@@ -69,14 +69,16 @@ end
 
 # Whether a sibling's parameter takes a Julia string or a byte vector, or may:
 # characters, bytes and untyped memory behind a pointer, any `std::string`, a
-# view of characters, an array of anything.
+# view of characters, an array or a list of initial values of anything (a byte
+# vector is converted there).
 function _takes_text_or_bytes(c_type::AbstractString, ctype::AbstractString, structs, record_abi)::Bool
     FG = JLCSIRGenerator.FunctionGen
     c = String(c_type)
     occursin(r"^(?:Any|Cstring|(?:Ptr|Ref)\{(?:Cvoid|UInt8|Int8|Cchar|Cuchar)\})$", ctype) && return true
     occursin("basic_string", FG._outside_template_args(c)) && return true
     occursin(r"\bstd::(?:__\w+::)?string\b", c) && return true
-    return FG.text_view_key(c, structs, record_abi) !== nothing || FG.array_key(c) !== nothing
+    return FG.text_view_key(c, structs, record_abi) !== nothing || FG.array_key(c) !== nothing ||
+           FG.list_key(c) !== nothing
 end
 
 """

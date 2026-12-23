@@ -36,6 +36,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 const STL_IO_DIR = joinpath(@__DIR__, "streams_test")
 const STL_IO_PROBES = ["output_to_an_iobuffer", "output_to_other_ios", "a_large_output", "a_call_that_throws",
                        "the_stream_comes_back", "input_every_way", "overloads", "two_streams_in_one_call",
+                       "a_list_of_initial_values_and_a_stream",
                        "beside_a_built_return", "a_stream_the_object_keeps", "a_constructor_takes_a_stream_that_lasts",
                        "nothing_is_left_allocated",
                        "what_takes_no_io"]

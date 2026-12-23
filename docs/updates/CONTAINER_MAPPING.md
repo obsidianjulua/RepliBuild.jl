@@ -1,7 +1,8 @@
 # Container mapping
 
-2026-12-23. A design, built a step at a time. **Built: step 1, lists of initial values**
-(2026-12-23; what differs from the text is said in that section). Nothing else here is built.
+2026-12-23. A design, built a step at a time. **Built: step 1, lists of initial values,
+and step 2, streams** (2026-12-23; what differs from the text is said in those sections).
+Nothing else here is built.
 
 ## The aim
 
@@ -25,8 +26,8 @@ a standard type is a parameter, a return, or a member of a library record.
 | Type | Parameters | Returns | Members | Packages | Today |
 |:--|--:|--:|--:|--:|:--|
 | `std::initializer_list<T>` | 640 | 0 | 0 | 10 | a Julia vector or tuple, since step 1 (nothing built one before) |
-| `std::ostream&` | 323 | 34 | 28 | 14 | nothing makes a stream |
-| `std::istream&` | 219 | 12 | 13 | 8 | nothing makes a stream |
+| `std::ostream&` | 323 | 34 | 28 | 14 | a Julia `IO` at a parameter, since step 2 (nothing made a stream before) |
+| `std::istream&` | 219 | 12 | 13 | 8 | an `IO`, a `String` or bytes at a parameter, since step 2 |
 | `std::vector<T>` | 406 | 86 | 564 | 17 | a Julia `Vector` at a parameter or return; a member is bytes |
 | `std::string` | 3,274 | 750 | 356 | 22 | text everywhere; a member cannot be assigned |
 | `std::map` / `unordered_map` | 51 | 18 | 147 | 9 | bytes; no reader |
@@ -184,6 +185,24 @@ This is buffered, not live: output appears when the call returns, and an input `
 consumed whole before it. A live stream (a C++ stream buffer that calls Julia for every
 write) is possible later and is not in this draft. Wide streams are left out.
 
+**Built 2026-12-23** (`OwnershipUnit.STREAM_PREAMBLE`, `CxxStreams`,
+`Wrapper/Cpp/StreamsCpp.jl`; `test_streams.jl`, `test_streams_live.jl`). What the text
+above leaves open, or says otherwise:
+
+- Only `std::ostream` and `std::istream` themselves, by a reference that is not `const`.
+  A class derived from one (`std::ofstream&`) needs an object of that class, and takes no
+  `IO`; neither does a pointer (`std::ostream*`), which takes a lasting stream.
+- A constructor refuses an `IO` (for an input stream, text and bytes too) and says to pass
+  a lasting stream: an object made with a stream nearly always keeps it. Any other
+  function that keeps the stream is still given a temporary, and nothing in C++ says so.
+- A function that returns the stream it was given returns the caller's `IO`.
+- A position was never `::Any`; it is what it took, or an `IO`, or a lasting stream. Text
+  and bytes go to an input stream only where no overload beside it takes them, a vector
+  or a list of initial values included. An `IO` at `f(std::istream&)` beside
+  `f(std::ostream&)` is an ambiguity error.
+- `<sstream>` in the unit adds no type and no name to a wrapper but the two makers,
+  measured on a library that does not include it.
+
 ## Members
 
 A struct value read from C++ keeps a container member as bytes, on purpose: the bytes
@@ -220,7 +239,7 @@ is useful without the ones after it.
 | Step | What | Positions in the Hub | Broken checks it should turn |
 |:--|:--|--:|:--|
 | 1 (built) | Lists of initial values | 640 | spdlog's sink-list constructors |
-| 2 | Streams (buffered, plus the two makers) | 629 | tinygltf, tomlplusplus, spdlog, yaml-cpp stream checks |
+| 2 (built) | Streams (buffered, plus the two makers) | 629 | tinygltf, tomlplusplus, spdlog, yaml-cpp stream checks |
 | 3 | Members: read any described member, `setmember!` | 564 vector, 356 string, 399 smart pointer, 311 atomic | tinygltf's vector and string members, tomlplusplus's `source_region::path` |
 | 4 | Ranges that are not contiguous, sets, class elements | 68, plus `vector` of classes | yaml-cpp's `vector<Node>`, reactphysics3d's `Array` if it has `begin`/`end` |
 | 5 | Maps | 216 | re2's named groups, tinygltf's attributes and `ExtensionMap` |
