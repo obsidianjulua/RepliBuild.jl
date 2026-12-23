@@ -3906,7 +3906,8 @@ the test named when you touch the area.
     outside `CxxFunctions.checked`), ended in the `finally`. A return built in
     the caller's buffer is made a Julia value first (`_placed_return`): an `IO`
     may refuse the write. A returned address that is the temporary's is the
-    caller's `IO` (`returned`), never the address.
+    caller's `IO` (`returned`), never the address, returned by reference or by
+    pointer (`std::ostream*`).
   - **The position is a `Union`, never `::Any`** (`_stream_param_spelling`, in
     the loop and the prediction): it always was `Ref{P}`, a method of its own
     beside a `const char*`'s `::Any`; as `::Any` the two would be one signature
@@ -3914,9 +3915,14 @@ the test named when you touch the area.
     Text and bytes only where no sibling of the name and arity takes text,
     bytes or a `void*` there, or has its receiver there
     (`_stream_text_positions`).
-  - **A function that KEEPS the stream is given a temporary, and nothing says
-    so**: no deleted twin marks it, as one does for a string. A constructor
-    taking a stream usually keeps it. The docstring and the manual say to pass
+  - **A constructor takes no temporary** (`_is_stream_keeping_constructor`:
+    its own wrapper, a default-argument row, a `new` row and so
+    `Managed<X>(io)`, an inherited one). One that takes a stream nearly always
+    keeps it, and C++ gives no sign (no deleted twin, as for a string), so the
+    body's first line is `CxxStreams.kept_output` / `kept_input`: an
+    `ArgumentError`, out of line, for what `stream_arg` would make a temporary
+    for. The signature does not move. Any OTHER function that keeps the stream
+    is still given a temporary; the docstring and the manual say to pass
     `std_ostringstream()` / `std_istringstream(x)`.
   - Metadata without `ownership.streams` wraps as it did: a rebuild.
 

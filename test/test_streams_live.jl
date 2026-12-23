@@ -17,7 +17,9 @@
 #
 # Negative checks: make `CxxStreams.written!` return `result` alone (the
 # output probes fail), or `CxxStreams._end!` skip its `ccall`
-# ("nothing_is_left_allocated" fails: over 4000 bytes a call).
+# ("nothing_is_left_allocated" fails: over 4000 bytes a call), or
+# `CxxStreams._refuse_temporary` return its argument
+# ("a_constructor_takes_a_stream_that_lasts" fails).
 #
 # Needs clang++ and libJLCS.
 # =============================================================================
@@ -34,7 +36,8 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 const STL_IO_DIR = joinpath(@__DIR__, "streams_test")
 const STL_IO_PROBES = ["output_to_an_iobuffer", "output_to_other_ios", "a_large_output", "a_call_that_throws",
                        "the_stream_comes_back", "input_every_way", "overloads", "two_streams_in_one_call",
-                       "beside_a_built_return", "a_stream_the_object_keeps", "nothing_is_left_allocated",
+                       "beside_a_built_return", "a_stream_the_object_keeps", "a_constructor_takes_a_stream_that_lasts",
+                       "nothing_is_left_allocated",
                        "what_takes_no_io"]
 
 # Regenerated each run: it holds absolute, machine-local paths.

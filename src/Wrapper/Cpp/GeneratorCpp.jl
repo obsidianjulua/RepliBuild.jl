@@ -7969,6 +7969,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end)
     _stream_param(mangled, raw_i) = (sp = get(stream_positions, (String(mangled), raw_i), nothing);
         sp === nothing ? nothing : (plan = sp, text = (String(mangled), raw_i) in stream_text))
+    # The makers of a stream that lasts, and the constructors, which take no
+    # temporary at a stream position (`_is_stream_keeping_constructor`).
+    stream_makers = _stream_maker_names(union(library_function_names, Set{String}(String.(defined_struct_names))))
+    stream_constructors = isempty(stream_positions) ? Set{String}() :
+        Set{String}(String(get(f, "mangled", "")) for f in functions if _is_stream_keeping_constructor(f))
     # Where another overload of a name takes its receiver, a parameter takes
     # no untyped pointer: that is the object (`_receiver_overload_positions`).
     receiver_facing = _receiver_overload_positions(dispatch_functions, struct_types)
@@ -8516,7 +8521,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A standard stream: when the Julia `IO` is read or written.
             for (si, sp) in enumerate(stream_params)
                 sp === nothing || push!(arg_docs, _stream_param_doc(param_names[si], sp,
-                                                                    _stream_param(mangled, si - (this_injected ? 1 : 0)).text))
+                                                                    _stream_param(mangled, si - (this_injected ? 1 : 0)).text,
+                                                                    mangled in stream_constructors))
             end
 
             # Advertise what the function actually returns. Every `char*` return
@@ -8846,6 +8852,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # refuse leaves it unread.
             (stream_setup, stream_syms, stream_addresses) = _stream_setup_text(stream_params, param_names, pointer_types)
             string_setup *= stream_setup
+            # A constructor keeps the stream: what would become a temporary is
+            # refused before anything is made (`_stream_kept_text`).
+            mangled in stream_constructors &&
+                (string_setup = _stream_kept_text(stream_params, param_names, stream_makers, module_name, julia_name) * string_setup)
             for (ii, a) in stream_addresses
                 invoke_names[ii] = a
                 invoke_pointer_types[ii] = nothing
@@ -9750,8 +9760,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         push!(func_chunks, _string_maker_chunk(string_makers[key], key))
     end
     # ...and a standard stream that lasts, where a parameter takes one.
-    append!(func_chunks, _stream_maker_chunks(stream_plans, stream_positions,
-                                              union(library_function_names, Set{String}(String.(defined_struct_names)))))
+    append!(func_chunks, _stream_maker_chunks(stream_plans, stream_positions, stream_makers))
     isempty(kept_string_functions) ||
         println("  wrap: $(length(kept_string_functions)) function(s) keep a reference to the std::string they ",
                 "are given (C++ deletes the overload for a temporary), and take no Julia string there: ",
@@ -10258,7 +10267,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
-    _report_streams(stream_positions, stream_refusals, own_not_streams)
+    _report_streams(stream_positions, stream_refusals, own_not_streams, stream_constructors)
     _report_unheld_floats(unheld_float_refusals, _funcs)
     # What the wrapper could not hold, said once at wrap as well as beside
     # each call: counted over the functions the final text still defines.

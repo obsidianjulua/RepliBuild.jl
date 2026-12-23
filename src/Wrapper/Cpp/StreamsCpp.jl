@@ -163,6 +163,43 @@ function _stream_setup_text(stream_params, param_names, pointer_types)
     return (setup, syms, addresses)
 end
 
+"""
+    _is_stream_keeping_constructor(func) -> Bool
+
+Whether `func` (a row of the metadata's functions) makes an object: a
+constructor under its own name, whichever symbol stands behind it (a call with
+default arguments left out has the member's name), one inherited from a base
+(`CI1`, `CI2`, which the demangler names after the base), or a function the
+build compiled that runs `new` (`heap_constructor`). A stream parameter of one
+takes no temporary (`CxxStreams.kept_output`).
+"""
+function _is_stream_keeping_constructor(func)::Bool
+    haskey(func, "heap_constructor") && return true
+    class = String(get(func, "class", ""))
+    isempty(class) && return false
+    name = String(first(split(String(get(func, "name", "")), '<'; limit = 2)))
+    bare = _bare_type_name_cpp(class)
+    (isempty(name) || isempty(bare) || startswith(name, "~")) && return false
+    return name == bare || occursin(Regex("\\d\\Q$bare\\E(?:I.*?E)?CI[12]"), String(get(func, "mangled", "")))
+end
+
+"""
+    _stream_kept_text(stream_params, param_names, makers, module_name, julia_name) -> String
+
+The first lines of a constructor's body: one check per stream parameter, before
+anything is made or read (`CxxStreams.kept_output`, `kept_input`), naming the
+module's maker (`_stream_maker_names`).
+"""
+function _stream_kept_text(stream_params, param_names, makers, module_name, julia_name)::String
+    out = ""
+    for (i, plan) in enumerate(stream_params)
+        plan === nothing && continue
+        call = "$(module_name).$(plan.input ? makers.input * "(…)" : makers.output * "()")"
+        out *= "$(_STREAMS).$(plan.input ? "kept_input" : "kept_output")($(param_names[i]), $(repr(julia_name)), $(repr(call)))\n    "
+    end
+    return out
+end
+
 "Whether a function's return, of C type `c_type`, is the address of a standard stream (`CxxStreams.returned`)."
 function _returns_stream(c_type::AbstractString)::Bool
     t = JLCSIRGenerator.FunctionGen._strip_top_cv(String(strip(c_type)))
@@ -192,20 +229,25 @@ function _stream_kind_chunk(text::AbstractString, plans::AbstractDict)
     return String(take!(io))
 end
 
+"The names of a module's two stream makers: a name in `taken` (a function or type of the library) is passed over for `make_<name>`."
+function _stream_maker_names(taken)
+    unused(name) = (while name in taken; name = "make_" * name; end; name)
+    return (output = unused("std_ostringstream"), input = unused("std_istringstream"))
+end
+
 """
-    _stream_maker_chunks(plans, positions, taken) -> Vector{String}
+    _stream_maker_chunks(plans, positions, makers) -> Vector{String}
 
 The functions a module makes a stream that lasts with, where some parameter
-takes one: `std_ostringstream()` and `std_istringstream(input)`. A name in
-`taken` (a function or type of the library) is passed over for `make_<name>`.
+takes one: `std_ostringstream()` and `std_istringstream(input)`, under the names
+of `makers` (`_stream_maker_names`).
 """
-function _stream_maker_chunks(plans::AbstractDict, positions::AbstractDict, taken)
+function _stream_maker_chunks(plans::AbstractDict, positions::AbstractDict, makers)
     isempty(positions) && return String[]
-    unused(name) = (while name in taken; name = "make_" * name; end; name)
     out = String[]
     o = get(plans, "std::ostream", nothing)
     if o !== nothing
-        name = unused("std_ostringstream")
+        name = makers.output
         push!(out, """
         \"\"\"
             $name() -> $(_STREAMS).OutStream
@@ -221,7 +263,7 @@ function _stream_maker_chunks(plans::AbstractDict, positions::AbstractDict, take
     end
     i = get(plans, "std::istream", nothing)
     if i !== nothing
-        name = unused("std_istringstream")
+        name = makers.input
         push!(out, """
         \"\"\"
             $name(input) -> $(_STREAMS).InStream
@@ -239,22 +281,30 @@ function _stream_maker_chunks(plans::AbstractDict, positions::AbstractDict, take
 end
 
 "A docstring's line on a parameter that takes a Julia `IO` (`_stream_positions`)."
-_stream_param_doc(name::AbstractString, plan, text::Bool) = plan.input ?
+_stream_param_doc(name::AbstractString, plan, text::Bool, constructor::Bool = false) = constructor ?
+    "- `$name`: a stream from this module's `$(plan.input ? "std_istringstream" : "std_ostringstream")`, kept for as long " *
+    "as the object. A Julia `IO`$(plan.input ? ", a string or bytes are" : " is") refused: the object would keep a stream that " *
+    "ends with this call" : plan.input ?
     "- `$name`: a Julia `IO` (read to its end before the call)$(text ? ", a string or a byte vector" : ""), or a stream " *
     "from this module's `std_istringstream`, which is what to pass if the function keeps it" :
     "- `$name`: a Julia `IO` (written to once the call has returned), or a stream from this module's " *
     "`std_ostringstream`, which is what to pass if the function keeps it"
 
 """
-    _report_streams(positions, refusals, not_streams)
+    _report_streams(positions, refusals, not_streams, constructors)
 
-The wrap's lines for streams: how many functions take a Julia `IO`, each
+The wrap's lines for streams: how many functions take a Julia `IO`, how many of
+the `constructors` (symbols) take only a stream that lasts, each
 standard stream the build described that the wrapper does not carry, with why,
 and the types named like one that take no `IO`. Silent for a library with none.
 """
-function _report_streams(positions::AbstractDict, refusals::AbstractDict, not_streams)
-    n = length(Set(first.(keys(positions))))
+function _report_streams(positions::AbstractDict, refusals::AbstractDict, not_streams, constructors)
+    symbols = Set{String}(first.(keys(positions)))
+    kept = count(in(constructors), symbols)
+    n = length(symbols) - kept
     n > 0 && println("  wrap: $n function(s) take a Julia IO where C++ takes a std::ostream& or a std::istream&")
+    kept > 0 && println("  wrap: $kept constructor(s) take a std::ostream& or a std::istream&, which the object usually keeps: ",
+                        "a Julia IO is refused there, and a stream from the module's std_ostringstream or std_istringstream passes")
     for name in sort!(collect(keys(refusals)))
         println("  wrap: ", refusals[name])
     end

@@ -812,11 +812,13 @@ Nothing goes into the TOML for this.
 
 #### A stream the function keeps
 
-Some classes keep the stream they are given and write to it later: a logger's
-sink, an emitter, a tokenizer. The stream made for an `IO` ends with the call,
-so such an object would be left with a stream that no longer exists, and using
-it reads freed memory. RepliBuild cannot tell from the declaration that a class
-does this. **A constructor that takes a stream usually keeps it.** Make one
+Some objects keep the stream they are given and use it later: a logger's sink,
+an emitter, a tokenizer. The stream made for an `IO` ends with the call, so such
+an object would be left with a stream that no longer exists.
+
+**A constructor takes no `IO`.** Most that take a stream keep it, so an `IO`
+there is an `ArgumentError` (for an input stream, a string or bytes too),
+whether you call the constructor itself or `ManagedKeeper(io)`. Make a stream
 that lasts, and keep it for as long as the object uses it:
 
 ```julia
@@ -830,6 +832,10 @@ r = M.ManagedReader(i)                   # Reader(std::istream&) reads on from i
 M.st_Reader_next(r), M.st_Reader_next(r) # (10, 20)
 ```
 
+- **Any other function that keeps the stream needs one of these too**
+  (`logger.set_output(std::ostream&)`, a `make_writer(std::ostream&)`).
+  RepliBuild cannot tell from the declaration that it does, takes your `IO`,
+  and the library then uses freed memory.
 - Both exist in every module with a function that takes a `std::ostream&` or a
   `std::istream&`. They are not exported: call them as `M.std_ostringstream`.
 - Each is freed when Julia collects it, or at once with

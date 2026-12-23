@@ -60,9 +60,9 @@ std::string describe(std::ostream& os, int n) { os << "described"; return std::s
 std::vector<int> digits(std::ostream& os, int n) { std::vector<int> v; for (int i = 0; i < n; ++i) { v.push_back(i); os << i; } return v; }
 void fill(std::ostream& os, std::vector<int>& out, int n) { out.assign(static_cast<std::size_t>(n), 7); os << "filled " << n; }
 
-Keeper::Keeper(std::ostream& os) : os_(os) {}
+Keeper::Keeper(std::ostream& os, int indent) : os_(os), indent_(indent) {}
 Keeper::~Keeper() {}
-void Keeper::say(int x) { os_ << "say " << x << ";"; }
+void Keeper::say(int x) { os_ << std::string(static_cast<std::size_t>(indent_), ' ') << "say " << x << ";"; }
 Reader::Reader(std::istream& is) : is_(is) {}
 Reader::~Reader() {}
 int Reader::next() { int v = -1; is_ >> v; return v; }

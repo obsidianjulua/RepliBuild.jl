@@ -261,6 +261,33 @@ function stream_arg(k::Kind, ::Type{P}, x) where {P}
 end
 
 """
+    kept_output(x, fname, maker) -> x
+    kept_input(x, fname, maker) -> x
+
+What a constructor's wrapper does first with an argument where C++ takes a
+standard stream. A constructor that takes a stream by reference nearly always
+keeps it (an emitter, a sink, a parser), and the stream made for a Julia `IO`
+ends when the call returns, so the object would write to freed memory with no
+sign of it. So what `stream_arg` would make a temporary for (an `IO`; at an
+input stream a string or bytes too) is an `ArgumentError` naming `maker`, the
+module's function that makes a stream that lasts. That stream, a pointer and
+anything else pass as they do in any function.
+
+The refusal is out of line, so the argument path of what passes holds nothing
+new.
+"""
+@inline kept_output(x, fname::AbstractString, maker::AbstractString) = x
+@inline kept_output(x::IO, fname::AbstractString, maker::AbstractString) = _refuse_temporary(x, fname, maker, "std::ostream")
+@inline kept_input(x, fname::AbstractString, maker::AbstractString) = x
+@inline kept_input(x::Union{IO, AbstractString, AbstractVector{UInt8}}, fname::AbstractString, maker::AbstractString) =
+    _refuse_temporary(x, fname, maker, "std::istream")
+
+@noinline _refuse_temporary(x, fname, maker, stream) = throw(ArgumentError(
+    "$fname is a constructor, and an object made with a `$stream` usually keeps it: a stream made for a " *
+    "`$(nameof(typeof(x)))` would end when the call returns, and the object would use freed memory. Make one that " *
+    "lasts, `s = $maker`, keep `s` for as long as the object, and pass `s`."))
+
+"""
     written!(a::StreamArg, result) -> result
 
 The call has returned: write what C++ wrote to the stream made for it to the

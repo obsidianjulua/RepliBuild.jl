@@ -242,6 +242,50 @@ probe("a_stream_the_object_keeps") do p
     check(p, "collected", CS.ENDED[] - n >= 49, true)
 end
 
+probe("a_constructor_takes_a_stream_that_lasts") do p
+    io = IOBuffer()
+    input = IOBuffer("1 2 3")
+    n = live()
+    store = zeros(UInt8, 64)
+    GC.@preserve store begin
+        this = Ptr{Cvoid}(pointer(store))
+        for (what, f, maker) in (
+                ("Managed", () -> M.ManagedKeeper(io), "std_ostringstream()"),
+                ("Managed, every argument", () -> M.ManagedKeeper(io, 2), "std_ostringstream()"),
+                ("the new function", () -> M._rb_new_Keeper(io), "std_ostringstream()"),
+                ("the constructor", () -> M.st_Keeper_Keeper(this, io, 2), "std_ostringstream()"),
+                ("a default argument left out", () -> M.st_Keeper_Keeper(this, io), "std_ostringstream()"),
+                ("an input IO", () -> M.ManagedReader(input), "std_istringstream("),
+                ("an input string", () -> M.ManagedReader("1 2"), "std_istringstream("),
+                ("input bytes", () -> M.st_Reader_Reader(this, UInt8[0x31]), "std_istringstream("))
+            e = raised(f)
+            check(p, what, e isa ArgumentError && occursin("Strm." * maker, e.msg) && occursin("is a constructor", e.msg), true)
+        end
+        check(p, "the storage was not touched", all(iszero, store), true)
+        # In storage of the caller's, with a stream that lasts.
+        s = M.std_ostringstream()
+        M.st_Keeper_Keeper(this, s)
+        M.st_Keeper_say(this, 7)
+        M.st_Keeper_destroy_Keeper(this)
+        check(p, "a default argument, with one that lasts", String(take!(s)), "say 7;")
+        k = M.ManagedKeeper(s, 2)
+        M.st_Keeper_say(k, 8)
+        check(p, "every argument, with one that lasts", String(take!(s)), "  say 8;")
+        RepliBuild.release!(k); RepliBuild.release!(s)
+    end
+    check(p, "the IOs are as they were", (position(io), read(input, String)), (0, "1 2 3"))
+    check(p, "no stream was made and left", live(), n)
+    # The library's own stream passes by its address, as before.
+    before = lib("log_text")()
+    k = M.ManagedKeeper(M.st_log())
+    M.st_Keeper_say(k, 9)
+    check(p, "a pointer the library returned", lib("log_text")(), before * "say 9;")
+    if HAS_MALLINFO
+        per = leak_per_call(() -> raised(() -> M.ManagedReader("x"^4000)), 500)
+        per < 2000 || push!(p, "a refusal leaves $(round(per)) bytes a call")
+    end
+end
+
 probe("nothing_is_left_allocated") do p
     HAS_MALLINFO || return
     io = IOBuffer(sizehint = 1 << 16)

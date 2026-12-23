@@ -59,11 +59,12 @@ void fill(std::ostream& os, std::vector<int>& out, int n);
 // Classes that keep the stream they are given.
 class Keeper {
 public:
-    explicit Keeper(std::ostream& os);
+    explicit Keeper(std::ostream& os, int indent = 0);
     ~Keeper();
     void say(int x);
 private:
     std::ostream& os_;
+    int indent_;
 };
 class Reader {
 public:

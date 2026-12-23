@@ -20,6 +20,7 @@
 
 using Test
 using Libdl
+using InteractiveUtils: code_llvm
 using RepliBuild
 
 const _ST_OU = RepliBuild.OwnershipUnit
@@ -273,6 +274,30 @@ struct _StPlaceholder end
         @test raised(() -> take!(s)) isa ArgumentError
         @test count(==(:end), F.LOG) == n + 2 && !(:twice in F.LOG)
     end
+    @testset "a constructor keeps the stream" begin
+        n = length(F.LOG)
+        maker = "Mod.std_ostringstream()"
+        for x in (IOBuffer(), IOContext(IOBuffer()), stdout)
+            e = raised(() -> _ST_CS.kept_output(x, "K_K", maker))
+            @test e isa ArgumentError && startswith(e.msg, "K_K is a constructor") && occursin("`s = $maker`, keep `s`", e.msg)
+        end
+        for x in (IOBuffer("a"), "a", SubString("abc", 2), UInt8[1], codeunits("a"))
+            e = raised(() -> _ST_CS.kept_input(x, "R_R", "Mod.std_istringstream(…)"))
+            @test e isa ArgumentError && occursin("Mod.std_istringstream(…)", e.msg) && occursin("std::istream", e.msg)
+        end
+        # Nothing was made, and what lasts passes as itself.
+        @test length(F.LOG) == n
+        s = _ST_CS.output(out)
+        for x in (s, P(64), Ptr{Cvoid}(64), Ref(1))
+            @test _ST_CS.kept_output(x, "K_K", maker) === x && _ST_CS.kept_input(x, "R_R", maker) === x
+        end
+        RepliBuild.release!(s)
+        # What passes gets no GC frame from the check.
+        for T in (P, _ST_CS.OutStream)
+            ir = sprint(io -> code_llvm(io, x -> _ST_CS.kept_output(x, "K_K", "m"), (T,)))
+            @test !occursin("gcframe", ir)
+        end
+    end
     @testset "nothing to call with" begin
         F.FAIL[] = true
         e = raised(() -> _ST_CS.stream_arg(out, P, IOBuffer()))
@@ -501,6 +526,7 @@ end
     @test occursin("- `os`: a Julia `IO` (written to once the call has returned)", code)
 
     # A maker's name the library has is passed over.
+    @test _ST_W._stream_maker_names(["std_ostringstream"]) == (output = "make_std_ostringstream", input = "std_istringstream")
     named = _st_generate(vcat(fns, Any[_st_fn("std_ostringstream", "std_ostringstream", "std_ostringstream", [("x", "int", "Cint")])]);
                          own = _st_own(_st_streams()))
     @test occursin("\nmake_std_ostringstream() = ", named)
@@ -514,4 +540,52 @@ end
     (plans, refusals) = _ST_W._stream_plans(_st_own(_st_streams(version = 2)))
     @test isempty(plans) && occursin("follow convention 2", refusals["std::ostream"]) && occursin("RepliBuild.build again", refusals["std::ostream"])
     @test _ST_W._stream_plans(nothing) == (Dict{String,Any}(), Dict{String,String}())
+end
+
+@testset "a constructor's stream is one that lasts" begin
+    this = ("this", "ns::Emitter*", "Ptr{Emitter}")
+    n = ("n", "int", "Cint")
+    ctor(sym, d, ps; kw...) = merge(_st_fn("Emitter", sym, d, ps; class = "ns::Emitter", method = true, ret = ("void", "Cvoid")),
+                                    Dict{String,Any}(String(k) => v for (k, v) in kw))
+    full = ctor("_ZN2ns7EmitterC1ERSoi", "ns::Emitter::Emitter(std::ostream&, int)", [this, _st_os(), n])
+    short = ctor("_ZN19replibuild_default2d4EPN2ns7EmitterERSo", "ns::Emitter::Emitter(std::ostream&)", [this, _st_os()];
+                 default_arguments = Dict{String,Any}("of" => "_ZN2ns7EmitterC4ERSoi", "omitted" => 1))
+    heap = merge(_st_fn("_rb_new_Emitter", "_ZN15replibuild_new2n0ERSo", "_rb_new_Emitter(std::ostream&)", [_st_os()];
+                        ret = ("ns::Emitter*", "Ptr{Emitter}")),
+                 Dict{String,Any}("heap_constructor" => Dict{String,Any}("of" => "_ZN2ns7EmitterC4ERSoi", "omitted" => 1, "class" => "Emitter")))
+    reader = ctor("_ZN2ns7EmitterC1ERSi", "ns::Emitter::Emitter(std::istream&)", [this, _st_is()])
+    member = merge(full, Dict{String,Any}("name" => "print", "mangled" => "_ZN2ns7Emitter5printERSoi",
+                                          "demangled" => "ns::Emitter::print(std::ostream&, int)"))
+    free = _st_fn("make_emitter", "_Z12make_emitterRSo", "make_emitter(std::ostream&)", [_st_os()]; ret = ("ns::Emitter*", "Ptr{Emitter}"))
+
+    keeps = _ST_W._is_stream_keeping_constructor
+    @test all(keeps, (full, short, heap, reader))
+    @test !any(keeps, (member, free, merge(full, Dict{String,Any}("name" => "~Emitter"))))
+    # A class template's, a constructor template's instance, and one inherited from a base.
+    row(class, name, sym) = Dict{String,Any}("class" => class, "name" => name, "mangled" => sym)
+    @test keeps(row("ns::Sink<std::mutex>", "Sink", "_ZN2ns4SinkISt5mutexEC1ERSo"))
+    @test keeps(row("ns::Any", "Any<int>", "_ZN2ns3AnyC1IiEERSoT_"))
+    @test keeps(row("ns::D", "B", "_ZN2ns1DCI21BERSo"))
+    @test !keeps(row("ns::D", "B", "_ZN2ns1D1BERSo")) && !keeps(row("", "f", "_Z1fRSo"))
+
+    fns = Any[full, short, heap, reader, member, free]
+    code = _st_generate(fns; own = _st_own(_st_streams()))
+    @test !any(a -> a isa Expr && a.head in (:incomplete, :error), Meta.parseall(code).args)
+    # The body of the function whose docstring names the symbol, by its first statement.
+    first_line(sym) = (m = match(Regex("- Mangled symbol: `$sym`\n\"\"\"\nfunction [^\n]*\n((?: *#[^\n]*\n)*) *([^\n]*)\n"), code);
+                       m === nothing ? "" : String(m.captures[2]))
+    for (f, name) in ((full, "ns_Emitter_Emitter"), (short, "ns_Emitter_Emitter"), (heap, "_rb_new_Emitter"))
+        @test first_line(f["mangled"]) == "RepliBuild.CxxStreams.kept_output(os, \"$name\", \"Streams.std_ostringstream()\")"
+    end
+    @test first_line(reader["mangled"]) == "RepliBuild.CxxStreams.kept_input(is, \"ns_Emitter_Emitter\", \"Streams.std_istringstream(…)\")"
+    # Any other function takes an IO, one that returns an object included.
+    for f in (member, free)
+        @test startswith(first_line(f["mangled"]), "_rb_i")
+    end
+    @test count("kept_output(", code) == 3 && count("kept_input(", code) == 1
+    # The signature does not say it: the position is spelled as any function's.
+    sigs = _st_methods(code)
+    position(sym) = match(r"os::(Union\{Base\.IO.*?Ref\{\w+\}\})", sigs[sym][2]).captures[1]
+    @test position(full["mangled"]) == position(member["mangled"]) == position(heap["mangled"])
+    @test occursin("A Julia `IO` is refused: the object would keep a stream that ends with this call", code)
 end
