@@ -225,7 +225,7 @@ const TESTS = TestFile[
     T("test_stl_table_matching.jl", :unit, [:build, :cpp, :StlMethods]),
     T("test_jit_runtime_symbols.jl", :unit, [:build, :cpp, :StlMethods]),
     T("test_signal_guard.jl", :unit, [:cpp]),
-    T("test_libcxx_exports.jl", :unit, [:build, :cpp, :Library, :StlMethods]),
+    T("test_libcxx_exports.jl", :unit, [:build, :cpp, :Library, :FirstPassUnits, :StlMethods]),
     T("test_platform_overlay.jl", :unit, [:build]),
     T("test_portable_paths.jl", :unit, [:build]),
     T("test_codegen_flags.jl", :unit, [:build, :Cache, :CompileIR, :Library]),

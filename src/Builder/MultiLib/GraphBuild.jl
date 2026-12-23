@@ -62,7 +62,8 @@ import ..ConfigurationManager: RepliBuildConfig, TypesConfig, graph_types_table
 import ..Compiler
 import ..BuildBridge
 
-export plan_graph, build_graph, scope_ids, library_types, link_key_path, GraphPlan, LibraryPlan, TUCompile, TargetResult
+export plan_graph, build_graph, scope_ids, library_types, link_key_path, GraphPlan, LibraryPlan, TUCompile,
+       TargetResult
 
 "The compiler driver for each language this build compiles."
 const _COMPILERS = Dict("C" => "clang", "CXX" => "clang++")
@@ -162,8 +163,9 @@ What `build_graph` did with one target. `status` is `:built` (a library),
 `:folded` (compiled into the libraries `folded_into`) or `:skipped` (`note`
 says why). For a built library, `dir` holds it (`library`), its link
 intermediates and `graph_target.toml`; `sources` and `ir_files` are every
-translation unit linked into it, then its type units (`type_units`), and `linked_ir` the module(s) the library was
-linked from, which is where `nounwind` and `byval` facts are read.
+translation unit linked into it, then its type units (`type_units`), and
+`linked_ir` the module(s) the library was linked from, which is where
+`nounwind` and `byval` facts are read.
 """
 struct TargetResult
     id::String
@@ -1006,9 +1008,10 @@ end
               unit_ir = String[]) -> (library, linked_ir)
 
 Link one library: `link_optimize_ir` over every translation unit's IR and
-that of its type units (`type_units`), then `create_library` with the per-TU list as its source-location fallback and the
-library's own link arguments. The config is `_library_config`'s, with the same
-keywords graph mode extracts metadata and wraps with.
+that of its type units (`type_units`), then `create_library` with the per-TU
+list as its source-location fallback and the library's own link arguments. The
+config is `_library_config`'s, with the same keywords graph mode extracts
+metadata and wraps with.
 """
 function _link_one(lib::LibraryPlan; optimization_level::AbstractString, fallback::Bool,
                    module_name::AbstractString = "",
@@ -1097,13 +1100,20 @@ single library's first pass compiles for its `[types]` section
 part of the library's first link and of its link key, and the symbols they
 ask the link to export are written beside them
 (`Compiler.record_template_instance_symbols!`, `_instantiated_symbols`).
-Both empty for a library with no table, whose stale ones are removed.
+Both empty for a library with no table, whose stale ones are removed. A unit
+that does not compile (a `templates` entry; the others are checked entry by
+entry first) is an error naming the table.
 """
 function type_units(lib::LibraryPlan, config::RepliBuildConfig; force::Bool = false)
     n = length(lib.tus)
     _has_types(lib) && println("  types: $(lib.name)")
     sources = Compiler.generate_type_units(config, String[tu.source for tu in lib.tus])
-    ir_files = units_ir(lib, sources, ConfigurationManager.get_build_path(config); force)
+    ir_files = try
+        units_ir(lib, sources, ConfigurationManager.get_build_path(config); force)
+    catch e
+        e isa ErrorException || rethrow()
+        error("$(graph_types_table(lib.name)): the unit made from its entries does not compile.\n$(e.msg)")
+    end
     Compiler.record_template_instance_symbols!(config, sources)
     return (sources[n+1:end], ir_files[n+1:end])
 end

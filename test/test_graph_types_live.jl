@@ -200,6 +200,8 @@ else
         @test occursin("[graph.types.box] template_headers (box.h)", e) && !occursin("[wrap]", e)
         e = refused("[graph.types.box]\ntemplate_headers = [\"box.h\"]\nrecords = [\"gt::Nobody\"]\n")
         @test occursin("[graph.types.box] records: 1 entry does not compile", e) && occursin("gt::Nobody", e)
+        e = refused("[graph.types.box]\ntemplate_headers = [\"box.h\"]\ntemplates = [\"gt::Bax<int>\"]\n")
+        @test occursin("[graph.types.box]: the unit made from its entries does not compile", e) && occursin("Bax", e)
         # A library with nothing to call: a table that gives it a function
         # makes it one, and one that does not is an error.
         @test occursin("[graph.types.hollow]: hollow has no function or global to call",
