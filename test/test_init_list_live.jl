@@ -15,6 +15,8 @@
 #   * lists of strings, of `std::shared_ptr`s and of a class with a copy
 #     constructor: each element is a copy, ended once, after a call that
 #     returned, after one that threw, and when a later element cannot be made;
+#   * lists of lists, to any depth and ragged, and of a class nothing returns or
+#     takes by value: its constructions and destructions are counted;
 #   * a constructor written for `{1, 2, 3}`; overloads beside a `std::vector`, a
 #     `std::array`, a pointer, text and another list;
 #   * what is not made says why, and keeps what it took.
@@ -27,6 +29,10 @@
 #     its first case (26 of 83 checks failed);
 #   * `CxxArrays._end_elements!` made to end nothing: "strings",
 #     "shared_pointers", "a_class_with_a_copy_constructor" and "overloads" fail.
+#   * the lists inside a list not ended (`_end_elements!`, `list_end!`):
+#     "a_class_only_lists_hold" and "lists_of_lists" fail;
+#   * `FunctionGen.list_class_element` made to name nothing: `take_parts` takes
+#     no vector, and "a_class_only_lists_hold" fails.
 # =============================================================================
 
 using Test
@@ -40,7 +46,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 
 const ILL_DIR = joinpath(@__DIR__, "init_list_test")
 const ILL_PROBES = ["plain_by_value", "plain_by_reference", "the_count_first", "the_struct_still_passes", "strings", "shared_pointers",
-                    "a_class_with_a_copy_constructor", "a_constructor", "overloads", "a_throw", "not_made"]
+                    "a_class_with_a_copy_constructor", "a_class_only_lists_hold", "lists_of_lists", "a_constructor", "overloads", "a_throw", "not_made"]
 
 # Regenerated each run: it holds absolute, machine-local paths.
 function ill_toml(aot::Bool)
@@ -137,6 +143,11 @@ if requires("lists of initial values, live", :libJLCS, :clangxx)
         # A list is its bytes: nothing about one is held or ended. The string
         # it holds has a row, with the function that builds one.
         @test !any(k -> startswith(k, "initializer_list<"), keys(own["types"]))
+        # A class only lists hold is described apart; plain data is not, nor
+        # what C++ cannot copy.
+        @test sort(collect(keys(own["elements"]))) == ["Part", "Slab<unsigned int>"]
+        @test all(e -> e["copy"] && e["ends"], values(own["elements"]))
+        @test isempty(intersect(keys(own["types"]), keys(own["elements"])))
         @test count(t -> haskey(t, "string_symbol"), values(own["types"])) == 2
         # The functions are in the library and are not part of what it offers.
         @test !any(f -> startswith(String(get(f, "mangled", "")), "replibuild_own_"), meta["functions"])
@@ -145,17 +156,21 @@ if requires("lists of initial values, live", :libJLCS, :clangxx)
     @testset "the wrapper says what it does not make, and why" begin
         line(e) = (m = match(Regex("wrap: C\\+\\+ `\\Q" * e * "\\E[^`]*` takes no Julia vector or tuple: ([^\n]*)"), said);
                    m === nothing ? "nothing about $e" : String(m.captures[1]))
-        @test occursin("are lists of initial values themselves", line(il("std::initializer_list<int>")))
-        @test occursin("C++ cannot copy its elements", line("initializer_list<std::unique_ptr<"))
-        @test occursin("the build described no way to copy one", line("initializer_list<std::pair<"))
+        in_place = "are built in place by C++ from each initializer, and cannot be copied; a wrapper can only copy"
+        @test occursin(in_place, line("initializer_list<std::unique_ptr<"))
+        @test occursin(in_place, line(il("il::Seat"))) && occursin(in_place, line(il("std::initializer_list<il::Seat>")))
+        @test occursin("are a std::pair or std::tuple the wrapper has no struct for", line("initializer_list<std::pair<"))
+        @test occursin("a private or protected member of a class", line("initializer_list<il::Vault::Secret>"))
         @test occursin("a 16-byte floating-point value", line(il("long double"))) || Sys.ARCH !== :x86_64
         @test occursin("1 type(s) named like a std::initializer_list take no Julia vector or tuple", said)
         # Each constant is named by a call, and each call's constant is there.
         named = Set(m.match for m in eachmatch(r"_RB_LIST_\d+(?=, )", code))
         bound = Set(m.captures[1] for m in eachmatch(r"\nconst (_RB_LIST_\d+) = ", code))
-        # (Twelve element types; a compiler that spells one two ways adds a row.)
-        @test length(bound) >= 12 && named == bound
-        @test occursin("$(length(bound)) C++ list type(s) of initial values (std::initializer_list) take a Julia vector or tuple", said)
+        # (A compiler that spells one two ways adds a row.) A list of lists
+        # names the inner one's constant, which need not be a call's own.
+        called = Set(m.captures[1] for m in eachmatch(r"list_arg\([^\n]*?, (_RB_LIST_\d+), ", code))
+        @test length(called) >= 23 && named == bound && called ⊆ bound
+        @test occursin("$(length(called)) C++ list type(s) of initial values (std::initializer_list) take a Julia vector or tuple", said)
     end
 
     @testset "called from Julia, through the JIT" begin

@@ -172,6 +172,72 @@ probe("a_class_with_a_copy_constructor") do p
     check(p, "released", M.il_live_tags(), alive)
 end
 
+probe("a_class_only_lists_hold") do p
+    # Nothing returns or takes a `Part` by value: the build asked how one is
+    # copied because a list holds it. `new` made these.
+    (a, b, bad) = (M.ManagedPart(1), M.ManagedPart(2), M.ManagedPart(-1))
+    counts() = (M.il_parts_built(), M.il_parts_ended())
+    since(c) = Int.(counts() .- c)
+    c = counts()
+    check(p, "three copies", seen("take_parts", [a, b, a]), (3, "parts 1 2 1"))
+    check(p, "built and ended", since(c), (3, 3))
+    c = counts()
+    check(p, "by const&, a tuple", seen("take_parts_ref", (b, a)), (2, "parts& 2 1"))
+    check(p, "built and ended", since(c), (2, 2))
+    c = counts()
+    check(p, "a call that throws", raised(() -> M.il_throw_parts((a, b))) !== nothing, true)
+    check(p, "it ran, and the copies are ended", (record(), since(c)), ("parts 1 2", (2, 2)))
+    c = counts()
+    check(p, "a copy that throws", raised(() -> M.il_take_parts([a, b, bad])) isa ErrorException, true)
+    check(p, "the two before it are ended", since(c), (2, 2))
+    # In a list of lists: the first row and a half were built.
+    c = counts()
+    check(p, "nested", seen("take_nested_parts", ([a, b], (), (b,))), (3, "parts (1 2) () (2)"))
+    check(p, "built and ended", since(c), (3, 3))
+    c = counts()
+    check(p, "nested, a throw", raised(() -> M.il_throw_nested_parts([[a], [b, a]])) !== nothing, true)
+    check(p, "it ran, and the copies are ended", (record(), since(c)), ("parts (1) (2 1)", (3, 3)))
+    c = counts()
+    check(p, "nested, halfway", raised(() -> M.il_take_nested_parts([[a, b], [a, bad]])) isa ErrorException, true)
+    check(p, "what was built is ended", since(c), (3, 3))
+    foreach(RepliBuild.release!, (a, b, bad))
+    # A template's instance that owns memory.
+    alive = M.il_live_slabs()
+    (s, t) = (M.ManagedSlab_unsigned_int(7), M.ManagedSlab_unsigned_int(8))
+    check(p, "slabs", seen("take_slabs", (s, t)), (2, "slabs 7 8"))
+    check(p, "their copies ended", M.il_live_slabs() - alive, 2)
+    foreach(RepliBuild.release!, (s, t))
+    check(p, "released", M.il_live_slabs(), alive)
+end
+
+probe("lists_of_lists") do p
+    want = (3, "nested (1 2 3) () (4)")
+    check(p, "vectors, ragged", seen("take_nested", [[1, 2, 3], Int[], [4]]), want)
+    check(p, "tuples", seen("take_nested", ((1, 2, 3), (), (4,))), want)
+    check(p, "a mix", seen("take_nested", (Cint[1, 2, 3], (), 4:4)), want)
+    check(p, "by const&", seen("take_nested_ref", [(1, 2), (3, 4)]), (2, "nested& (1 2) (3 4)"))
+    check(p, "empty", seen("take_nested", ()), (0, "nested"))
+    check(p, "three deep", seen("take_deep", [[[1, 2], [3]], [], [[], (4,)]]), (3, "deep ((1 2) (3)) () (() (4))"))
+    check(p, "complex", seen("take_complex", [1.5 + 2im, 3, -1im]), (3, "complex 1.5+2i 3+0i 0+-1i"))
+    check(p, "nested complex", seen("take_nested_complex", ((1 + 0.5im,), (2im, 3))), (2, "complex (1+0.5i) (0+2i 3+0i)"))
+    check(p, "does not fit", raised(() -> M.il_take_nested([[1], [2^40]])) isa InexactError, true)
+    check(p, "not a list", raised(() -> M.il_take_nested([1, 2])) isa ArgumentError, true)
+    big_list = [collect(1:i % 7) for i in 1:5000]
+    check(p, "many", Int(M.il_take_nested(big_list)), 5000)
+    long = "a name that is longer than a short string's own buffer"
+    before = M.il_live_text()
+    check(p, "strings", seen("take_nested_texts", [["a", long], [long]]), (2, "texts ([1|a] [$(length(long))|$long]) ([$(length(long))|$long])"))
+    check(p, "ended", M.il_live_text(), before)
+    check(p, "halfway", raised(() -> M.il_take_nested_texts(Any[[long, long], Any[long, 3]])) isa ArgumentError, true)
+    check(p, "ended", M.il_live_text(), before)
+    # Beside a flat list, and beside vectors of vectors.
+    check(p, "flat", seen("by_depth", Cint[1, 2]), (102, "flat 1 2"))
+    check(p, "nested", seen("by_depth", [Cint[1, 2], Cint[3]]), (902, "nested (1 2) (3)"))
+    check(p, "nested tuples", seen("by_depth", ((Cint(1),), (Cint(3),))), (902, "nested (1) (3)"))
+    check(p, "rows, vectors", seen("beside_rows", [[1, 2], [3]]), (202, "vector (1 2) (3)"))
+    check(p, "rows, a tuple", seen("beside_rows", ([1, 2], (3,))), (102, "list (1 2) (3)"))
+end
+
 probe("a_constructor") do p
     x = M.ManagedBag([1, 2, 3])
     check(p, "from a vector", (Int(M.il_Bag_total(x)), Int(M.il_Bag_size(x))), (6, 3))
@@ -231,17 +297,17 @@ probe("not_made") do p
     v = Clong[1, 2, 3]
     GC.@preserve v check(p, "looks like one", Int(M.il_take_look(M.initializer_list_long(pointer(v), 3))), 6)
     check(p, "and takes no vector", raised(() -> M.il_take_look([1, 2])) isa MethodError, true)
-    # Lists of lists: refused, and the struct filled by hand still passes.
+    # A list of lists filled by hand still passes.
     (a, b) = (Cint[1, 2], Cint[3])
     GC.@preserve a b begin
         inner = [M.initializer_list_int(pointer(a), 2), M.initializer_list_int(pointer(b), 1)]
         GC.@preserve inner begin
             outer = M.initializer_list_std_initializer_list_int(pointer(inner), 2)
-            check(p, "nested, by hand", Int(M.il_take_nested(outer)), 6)
-            check(p, "nested, by hand, const&", Int(M.il_take_nested_ref(Ref(outer))), 6)
+            check(p, "nested, by hand", seen("take_nested", outer), (2, "nested (1 2) (3)"))
+            check(p, "nested, by hand, const&", seen("take_nested_ref", Ref(outer)), (2, "nested& (1 2) (3)"))
         end
     end
-    for f in ("take_nested", "take_nested_ref", "take_owners", "take_pairs", "take_wide")
+    for f in ("take_seats", "take_nested_seats", "Vault_take_secrets", "take_owners", "take_pairs", "take_wide")
         e = raised(() -> lib(f)([1, 2]))
         e isa MethodError || push!(p, "$f took a vector: $(e === nothing ? "no error" : typeof(e))")
     end

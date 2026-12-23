@@ -52,6 +52,21 @@ _std(e) = "std::" * _il(e)
     @test _IL_FG.list_string_element(_il("std::__cxx11::$_IL_STR")) == _IL_STR
     @test _IL_FG.list_string_element(_il("std::basic_string<wchar_t, std::char_traits<wchar_t> >")) === nothing
     @test _IL_FG.list_string_element(L) === nothing
+    # A list of lists: the key of the one inside.
+    @test _IL_FG.list_inner(_il(_std("int"))) == L
+    @test _IL_FG.list_inner(_il(_std(_std("il::Part")))) == _il(_std("il::Part"))
+    @test _IL_FG.list_inner(L) === nothing && _IL_FG.list_inner(_il(_std("int") * " *")) === nothing
+    # A class it holds: its entry's key, else its bare name.
+    structs = Dict{String,Any}("Part" => Dict{String,Any}(), "Two" => Dict{String,Any}("conflict" => true), "__enum__Color" => Dict{String,Any}(),
+                               "pair<int, double>" => Dict{String,Any}())
+    class(e) = _IL_FG.list_class_element(_il(e), structs, Dict{String,Any}())
+    @test class("il::Part") == "Part"
+    @test class("il::Slab<unsigned int>") == "Slab<unsigned int>"
+    @test class("std::pair<int, double>") == "pair<int, double>"         # the wrapper has a struct for this one
+    for e in ("int", "unsigned long", "il::Part *", "il::Color", "il::Two", "std::__cxx11::$_IL_STR", _std("il::Part"),
+              "std::pair<int, int>", "std::tuple<int, il::Part>", "std::complex<double>")
+        @test class(e) === nothing
+    end
 end
 
 _il_param(i, c, j) = Dict{String,Any}("name" => "a$i", "c_type" => c, "julia_type" => j, "position" => i - 1)
@@ -84,6 +99,26 @@ _il_fn(mangled, demangled, params; name, kw...) = merge(
     # A reference the function may write is no position a list is made for.
     @test !any(r -> r["key"] == _il("double"), c)
     @test _IL_OU.row_helpers(ints[1]) == ("end", "copy", "move", "listmake")
+
+    # A list of lists has a row for the inner one, and a class a row that
+    # copies it: apart from what crosses by value.
+    more = Any[_il_fn("_Zg1", "il::p(std::initializer_list<std::initializer_list<il::Part> > const&)",
+                      [("const $(_il(_std("il::Part")))&", "Ref{Any}")]; name = "p")]
+    nested = _IL_OU.plan(more, Dict{String,Any}(), Dict{String,Any}(); demangle = _ -> nothing)["candidates"]
+    of(k) = [r for r in nested if r["key"] == k]
+    @test sort(unique(r["key"] for r in nested)) == sort([_il(_std("il::Part")), _il("il::Part"), "Part"])
+    @test all(r -> r["list"] && r["list_only"], vcat(of(_il("il::Part")), of(_il(_std("il::Part")))))
+    @test [r["expr"] for r in of(_il("il::Part"))] == ["std::initializer_list<il::Part>"]
+    @test [r["expr"] for r in of("Part")] == ["il::Part"] && all(r -> r["list_elem"] && !haskey(r, "list"), of("Part"))
+
+    # A std::function a list holds and a signature names keeps its entry with
+    # the call's facts: it is no `list_elem`.
+    F = "function<int (int)>"
+    push!(more, _il_fn("_Zg2", "il::q(std::initializer_list<std::$F >)", [(_il("std::$F"), "Any")]; name = "q"))
+    fn_rows() = [r for r in _IL_OU.plan(more, Dict{String,Any}(), Dict{String,Any}(); demangle = _ -> nothing)["candidates"] if r["key"] == F]
+    @test !isempty(fn_rows()) && all(r -> r["list_elem"] && !haskey(r, "function"), fn_rows())
+    push!(more, _il_fn("_Zg3", "il::r(std::$F const&)", [("const $F&", "Ref{Any}")]; name = "r"))
+    @test !isempty(fn_rows()) && all(r -> r["function"] && !haskey(r, "list_elem"), fn_rows())
 
     # The library's own template of that name, with the same arguments: one
     # name for two types, and neither is asked about.
@@ -152,9 +187,17 @@ end
     @test [n["key"] for n in meta["not_lists"]] == ["initializer_list<long>", _il("short")]
     @test all(n -> n["reason"] == _IL_OU.NOT_A_LIST, meta["not_lists"])
     @test isempty(meta["types"])
+    # The class a list holds: its row's facts, apart from `types`; none for
+    # plain data and for what C++ cannot copy.
+    el(id, key, flags) = Dict{String,Any}("id" => id, "key" => key, "list_elem" => true, "size" => 16, "align" => 8, "flags" => flags,
+                                          "from" => "x", "c_type" => key)
+    em = _IL_OU.metadata(Dict{String,Any}("rows" => Any[el(5, "Part", 0x07), el(6, "Pt", 0x0e), el(7, "Seat", 0x01)], "skipped" => Any[]),
+                         Dict{String,Any}(), Dict{String,Any}())
+    @test collect(keys(em["elements"])) == ["Part"] && isempty(em["types"])
+    @test em["elements"]["Part"]["copy_symbol"] == "replibuild_own_copy_5" && em["elements"]["Part"]["ends"]
     # A library with none has neither key.
     none = _IL_OU.metadata(Dict{String,Any}("rows" => Any[], "skipped" => Any[]), Dict{String,Any}(), Dict{String,Any}())
-    @test !haskey(none, "lists") && !haskey(none, "not_lists")
+    @test !haskey(none, "lists") && !haskey(none, "not_lists") && !haskey(none, "elements")
     rm(ir)
 end
 
@@ -187,9 +230,18 @@ _il_liststruct(elem, jt) = _il_struct("0x10", (_il_member("_M_array", "const $el
         _il("std::__cxx11::$_IL_STR") => _il_entry(7; size = 32, align = 8, kind = 12, type = "std::__cxx11::$_IL_STR",
                                                    plain = false, ends = true, text = true),
         _il("il::Tag") => _il_entry(8; size = 16, align = 8, kind = 12, type = "il::Tag", plain = false, ends = true),
-        # Refused.
-        _il("std::unique_ptr<int>") => _il_entry(9; size = 8, align = 8, kind = 12, type = "std::unique_ptr<int>", plain = false, copy = false, ends = true),
         _il(_std("int")) => _il_entry(10; size = 16, align = 8, kind = 12, type = _std("int"), list = true),
+        _il(_std(_std("int"))) => _il_entry(16; size = 16, align = 8, kind = 12, type = _std(_std("int")), list = true),
+        _il(_std(SP)) => _il_entry(17; size = 16, align = 8, kind = 12, type = _std(SP), list = true),
+        _il("std::complex<double>") => _il_entry(18; size = 16, align = 8, kind = 12, type = "std::complex<double>"),
+        _il("il::Part") => _il_entry(19; size = 16, align = 8, kind = 12, type = "il::Part", plain = false, ends = true),
+        _il("il::Shape") => _il_entry(23; size = 16, align = 8, kind = 12, type = "il::Shape", plain = false, ends = true),
+        # Refused.
+        _il("il::Seat") => _il_entry(24; size = 4, kind = 12, type = "il::Seat", copy = false),
+        _il(_std("il::Seat")) => _il_entry(25; size = 16, align = 8, kind = 12, type = _std("il::Seat"), list = true),
+        _il("il::Odd") => _il_entry(26; size = 8, align = 8, kind = 12, type = "il::Odd", plain = false),
+        _il(_std("il::Lost")) => _il_entry(27; size = 16, align = 8, kind = 12, type = _std("il::Lost"), list = true),
+        _il("std::unique_ptr<int>") => _il_entry(9; size = 8, align = 8, kind = 12, type = "std::unique_ptr<int>", plain = false, copy = false, ends = true),
         _il("long double") => _il_entry(11; size = 16, align = 16, kind = 4, type = "long double"),
         _il("il::Wide") => _il_entry(12; size = 32, align = 32, kind = 12, type = "il::Wide"),
         _il("std::pair<int, int>") => _il_entry(13; size = 8, align = 4, kind = 12, type = "std::pair<int, int>", plain = false),
@@ -197,12 +249,15 @@ _il_liststruct(elem, jt) = _il_struct("0x10", (_il_member("_M_array", "const $el
         _il("char") => _il_entry(15; size = 1, align = 1, kind = 13, type = "char", version = 2))
     types = Dict{String,Any}("shared_ptr<il::Box>" => _il_type(20), _IL_STR => _il_type(21; size = 32, string_symbol = "replibuild_own_string_21"),
                              "Tag" => _il_type(22))
-    structs = Dict{String,Any}("Pt" => _il_struct("0x10", ()), "Tag" => _il_struct("0x10", ()))
+    structs = Dict{String,Any}("Pt" => _il_struct("0x10", ()), "Tag" => _il_struct("0x10", ()), "Part" => _il_struct("0x10", ()))
+    elements = Dict{String,Any}("Part" => _il_type(30), "Shape" => _il_type(31))
     for k in keys(lists)
         structs[k] = _il_liststruct("X", "Ptr{Cvoid}")
     end
     plan(e; c = "const $(_il(e))&", ct = "Ref{L}", own = lists, ty = types, kw...) =
-        _IL_W._list_plan(c, ct, own, ty, structs; value_struct = n -> n in ("Pt", "Tag"), bound = n -> n == "L", kw...)
+        _IL_W._list_plan(c, ct, own, ty, structs; value_struct = n -> n in ("Pt", "Tag", "Part"), bound = n -> n == "L",
+                         own_elements = elements, owners = n -> n == "Part" ? ["ManagedPart"] : String[],
+                         own_skipped = Dict("Odd" => "does not compile: no operator", _il("il::Lost") => "does not compile: lost"), kw...)
     carried(p) = (p.elem, p.kind === nothing ? nothing : p.kind.id, p.text_symbol, p.vector, p.tuple)
     held(T) = "Union{RepliBuild.CxxObjects.Owned{$T}, RepliBuild.CxxObjects.Moved{$T}}"
     int = RepliBuild.CxxFunctions._scalar(2, 4)
@@ -212,8 +267,21 @@ _il_liststruct(elem, jt) = _il_struct("0x10", (_il_member("_M_array", "const $el
     @test carried(plan("il::Pt"))[1] == "Pt"
     @test carried(plan("il::Pt *"))[1] == "Ptr{Cvoid}"
     B = "NTuple{16, UInt8}"
+    tag = "Union{RepliBuild.CxxObjects.Owned{Tag}, RepliBuild.CxxObjects.Moved{Tag}, Tag}"
     @test carried(plan(SP)) == (B, 20, "", "AbstractVector{<:$(held(B))}", "Tuple{Vararg{$(held(B))}}")
-    @test carried(plan("il::Tag")) == ("Tag", 22, "", "AbstractVector{<:$(held("Tag"))}", "Tuple{Vararg{$(held("Tag"))}}")
+    @test carried(plan("il::Tag")) == ("Tag", 22, "", "AbstractVector{<:$(tag)}", "Tuple{Vararg{$(tag)}}")
+    # A class only lists hold: found in `elements`. What a caller has of one is
+    # its struct, or what `new` made.
+    part = "Union{RepliBuild.CxxObjects.Owned{Part}, RepliBuild.CxxObjects.Moved{Part}, Part, ManagedPart}"
+    @test carried(plan("il::Part")) == ("Part", 30, "", "AbstractVector{<:$part}", "Tuple{Vararg{$part}}")
+    @test carried(plan("il::Shape"))[1:2] == (B, 31)                         # no struct here: copied from its address
+    @test carried(plan("std::complex<double>"))[1:2] == ("Base.ComplexF64", nothing)
+    # Lists of lists, to any depth.
+    row = "Union{AbstractVector{$int}, Tuple{Vararg{$int}}}"
+    @test carried(plan(_std("int"))) == ("Vector{$int}", nothing, "", "AbstractVector{<:$row}", "Tuple{Vararg{$row}}")
+    @test plan(_std("int")).inner.id == 1
+    @test plan(_std(_std("int"))).elem == "Vector{Vector{$int}}" && plan(_std(_std("int"))).inner.inner.id == 1
+    @test plan(_std(SP)).elem == "Vector{$B}" && plan(_std(SP)).inner.kind.id == 20
     @test carried(plan("std::__cxx11::$_IL_STR")) == ("String", 21, "replibuild_own_string_21", "AbstractVector{<:AbstractString}", "Tuple{Vararg{AbstractString}}")
     # By value the position needs a struct of the list's size to be passed as.
     @test plan("int"; c = _il("int"), ct = "L") isa NamedTuple && !plan("int"; c = _il("int"), ct = "L").byref
@@ -224,11 +292,14 @@ _il_liststruct(elem, jt) = _il_struct("0x10", (_il_member("_M_array", "const $el
     @test plan("int"; c = "$(_il("int"))*") === nothing
     @test plan("int"; own = Dict{String,Any}()) === nothing
     @test plan("int"; own = Dict{String,Any}(), own_skipped = Dict(_il("int") => _IL_OU.NOT_A_LIST)) === nothing
-    for (e, why) in (("std::unique_ptr<int>", "C++ cannot copy its elements (`std::unique_ptr<int>`)"),
-                     (_std("int"), "are lists of initial values themselves"),
+    for (e, why) in (("std::unique_ptr<int>", "(`std::unique_ptr<int>`) are built in place by C++ from each initializer, and cannot be copied; a wrapper can only copy"),
+                     ("il::Seat", "are built in place by C++ from each initializer"),
+                     (_std("il::Seat"), "its elements are lists a wrapper does not make. C++ `$(_il("il::Seat"))` takes no"),
+                     (_std("il::Lost"), "which the build did not describe: does not compile: lost"),
+                     ("il::Odd", "the build has no function that copies one: does not compile: no operator"),
                      ("long double", "a 16-byte floating-point value"),
                      ("il::Wide", "are aligned to 32 bytes"),
-                     ("std::pair<int, int>", "the build described no way to copy one"),
+                     ("std::pair<int, int>", "are a std::pair or std::tuple the wrapper has no struct for"),
                      ("il::Gone", "the wrapper has no struct for its element type `il::Gone`"),
                      ("char", "follows convention 2"))
         r = plan(e)
@@ -237,6 +308,8 @@ _il_liststruct(elem, jt) = _il_struct("0x10", (_il_member("_M_array", "const $el
     # The build tried and could not ask.
     r = plan("int"; own = Dict{String,Any}(), own_skipped = Dict(_il("int") => "does not compile: no such header"))
     @test r isa String && occursin("does not compile: no such header", r)
+    r = plan("int"; own = Dict{String,Any}(), own_skipped = Dict(_il("int") => "does not compile: 'S' is a private member of 'V'"))
+    @test r isa String && endswith(r, "its element type is a private or protected member of a class, which no code outside the class can name")
     # An entry of that name that is not what the compiler said the element is
     # (another size, no destructor), and a string no function builds.
     @test plan(SP; ty = Dict{String,Any}("shared_ptr<il::Box>" => _il_type(20; size = 24))) isa String
@@ -258,6 +331,7 @@ end
 
 const _IL_VEC = "vector<int, std::allocator<int> >"
 const _IL_ARR = "array<int, 2>"
+const _IL_ROWS = "vector<std::$_IL_VEC, std::allocator<std::$_IL_VEC > >"
 const _IL_BOX = "shared_ptr<il::Box>"
 _il_lp(e) = (_il(e), _il(e))
 const _IL_P = Dict(
@@ -266,10 +340,11 @@ const _IL_P = Dict(
     :vec => ("const $_IL_VEC&", "Ref{$_IL_VEC}"), :arr => ("const $_IL_ARR&", "Ref{$_IL_ARR}"),
     :intp => ("const int*", "Ptr{Cint}"), :pointp => ("const Pt*", "Ptr{Pt}"), :void => ("const void*", "Ptr{Cvoid}"),
     :text => ("const char*", "Ptr{UInt8}"), :argv => ("char**", "Ptr{Ptr{UInt8}}"), :color => ("Color", "Color"),
+    :nested => _il_lp(_std("int")), :rows => ("const $_IL_ROWS&", "Ref{$_IL_ROWS}"),
     :box => (_IL_BOX, _IL_BOX), :point => ("Pt", "Pt"), :int => ("int", "Cint"), :double => ("double", "Cdouble"))
 const _IL_DEM = Dict(:ints => _std("int"), :doubles => _std("double"), :colors => _std("il::Color"), :points => _std("il::Pt"),
                      :boxes => _std("std::$_IL_BOX"), :strings => _std("std::$_IL_STR"), :vec => "std::$_IL_VEC const&",
-                     :arr => "std::array<int, 2ul> const&", :intp => "int const*", :pointp => "il::Pt const*", :void => "void const*",
+                     :arr => "std::array<int, 2ul> const&", :nested => _std(_std("int")), :rows => "std::$_IL_ROWS const&", :intp => "int const*", :pointp => "il::Pt const*", :void => "void const*",
                      :text => "char const*", :argv => "char**", :color => "il::Color", :box => "std::$_IL_BOX", :point => "il::Pt",
                      :int => "int", :double => "double")
 # name => the overloads, each a list of parameters
@@ -280,6 +355,7 @@ const _IL_SETS = [
     "two" => [[:ints], [:doubles]], "same" => [[:ints], [:colors]], "three" => [[:ints], [:vec], [:arr]],
     "onepoint" => [[:points], [:point]], "scalars" => [[:ints], [:int], [:double]],
     "second" => [[:ints, :int], [:vec, :double]], "crossed" => [[:ints, :intp], [:intp, :ints]],
+    "depth" => [[:ints], [:nested]], "rows" => [[:nested], [:rows]], "deep3" => [[:nested], [:vec], [:arr]],
     "mixed" => [[:ints, :int], [:ints, :color], [:intp, :int]]]
 
 function _il_wrapper(lists::Bool; sets = _IL_SETS)
@@ -295,18 +371,22 @@ function _il_wrapper(lists::Bool; sets = _IL_SETS)
         "__enum__Color" => Dict{String,Any}("kind" => "enum", "name" => "Color", "underlying_type" => "Cint", "byte_size" => "0x4", "scope" => "il",
                                             "enumerators" => Any[Dict{String,Any}("name" => "Red", "value" => 0), Dict{String,Any}("name" => "Green", "value" => 5)]))
     for (e, jt) in (("int", "Ptr{Cint}"), ("double", "Ptr{Cdouble}"), ("il::Color", "Ptr{Cvoid}"), ("il::Pt", "Ptr{Cvoid}"),
-                    ("std::$_IL_BOX", "Ptr{Cvoid}"), ("std::$_IL_STR", "Ptr{Cvoid}"))
+                    ("std::$_IL_BOX", "Ptr{Cvoid}"), ("std::$_IL_STR", "Ptr{Cvoid}"), (_std("int"), "Ptr{Cvoid}"))
         structs[_il(e)] = _il_liststruct(e, jt)
     end
     byref(n) = Dict{String,Any}("byte_size" => n, "pass" => "reference", "scope" => "std")
-    abi = Dict{String,Any}(_IL_BOX => byref("0x10"), _IL_VEC => byref("0x18"), _IL_STR => byref("0x20"))
+    abi = Dict{String,Any}(_IL_BOX => byref("0x10"), _IL_VEC => byref("0x18"), _IL_ROWS => byref("0x18"), _IL_STR => byref("0x20"))
     own = Dict{String,Any}(
         "skipped" => Any[],
         "types" => Dict{String,Any}(_IL_BOX => _il_type(20), _IL_STR => _il_type(21; size = 32, string_symbol = "replibuild_own_string_21"),
-                                    _IL_VEC => _il_type(22; size = 24)),
+                                    _IL_VEC => _il_type(22; size = 24), _IL_ROWS => _il_type(23; size = 24)),
         "arrays" => Dict{String,Any}(_IL_VEC => merge(_il_type(22; size = 24), Dict{String,Any}(
             "version" => 1, "make_symbol" => "replibuild_own_arrmake_22", "data_symbol" => "replibuild_own_arrdata_22", "builds" => true,
             "view" => false, "text" => false, "plain" => true, "writes" => false, "depth" => 1, "strides" => Any[],
+            "leaf" => Dict{String,Any}("size" => 4, "align" => 4, "kind" => 2, "type" => "int"))),
+            _IL_ROWS => merge(_il_type(23; size = 24), Dict{String,Any}(
+            "version" => 1, "make_symbol" => "replibuild_own_arrmake_23", "data_symbol" => "replibuild_own_arrdata_23", "builds" => true,
+            "view" => false, "text" => false, "plain" => true, "writes" => false, "depth" => 2, "strides" => Any[24],
             "leaf" => Dict{String,Any}("size" => 4, "align" => 4, "kind" => 2, "type" => "int")))),
         "fixed_arrays" => Dict{String,Any}(_IL_ARR => Dict{String,Any}("version" => 1, "size" => 8, "align" => 4, "counts" => Any[2],
             "elem" => Dict{String,Any}("size" => 4, "align" => 4, "kind" => 2, "type" => "int"))))
@@ -314,6 +394,8 @@ function _il_wrapper(lists::Bool; sets = _IL_SETS)
         _il("int") => _il_entry(1), _il("double") => _il_entry(2; size = 8, align = 8, kind = 4, type = "double"),
         _il("il::Color") => _il_entry(3; kind = 8, type = "il::Color"),
         _il("il::Pt") => _il_entry(4; size = 16, align = 8, kind = 12, type = "il::Pt"),
+        # (Its row before the one it holds: the constants are written the other way round.)
+        _il(_std("int")) => _il_entry(0; size = 16, align = 8, kind = 12, type = _std("int"), list = true),
         _il("std::$_IL_BOX") => _il_entry(5; size = 16, align = 8, kind = 12, type = "std::$_IL_BOX", plain = false, ends = true),
         _il("std::$_IL_STR") => _il_entry(6; size = 32, align = 8, kind = 12, type = "std::$_IL_STR", plain = false, ends = true, text = true)))
     dir = mktempdir()
@@ -383,6 +465,8 @@ _il_values(mod) = Base.invokelatest() do
     Pair{String,Any}["Vector{Cint}" => Cint[1, 2], "Vector{Int}" => [1, 2], "a range" => 1:2, "Vector{Cdouble}" => [1.5, 2.5],
         "Vector{UInt8}" => UInt8[1, 0], "Vector{Any}" => Any[1, 2], "Vector{Pt}" => [P(1, 2.0)], "Vector{Color}" => [red],
         "Vector{String}" => ["a"], "Vector of boxes" => [box, box], "Vector of pointers" => Ptr{UInt8}[C_NULL],
+        "Vector{Vector{Cint}}" => [Cint[1], Cint[2, 3]], "Vector{Vector{Int}}" => [[1], [2, 3]], "a vector of tuples" => [(Cint(1),), (Cint(2),)],
+        "((1, 2), (3,))" => ((1, 2), (3,)), "((Cint,), Vector{Cint})" => ((Cint(1),), Cint[2]),
         "(1, 2)" => (1, 2), "(Cint, Cint)" => (Cint(1), Cint(2)), "(1.5,)" => (1.5,), "(1, 2, 3)" => (1, 2, 3), "()" => (),
         "(\"a\",)" => ("a",), "(box,)" => (box,), "a string" => "abc", "3" => 3, "Cint(3)" => Cint(3), "2.5" => 2.5,
         "Ptr{Cint}" => Ptr{Cint}(8), "C_NULL" => C_NULL, "Ref{Cint}" => Ref(Cint(1)), "Ref of a tuple" => Ref((Cint(1), Cint(2))),
@@ -397,6 +481,8 @@ function _il_takes(mod, p::Symbol, x)
     ptr(P) = ok(() -> RepliBuild.JITManager.pointer_arg(P, x))
     Base.invokelatest() do
         p === :vec ? (x isa AbstractVector ? ok(() -> _IL_CA._converted(Cint, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
+        p === :rows ? (x isa AbstractVector ? (all(e -> e isa AbstractVector, x) && ok(() -> foreach(e -> _IL_CA._converted(Cint, e), x))) :
+                                              ptr(Ptr{RepliBuild.JITManager.Opaque})) :
         p === :arr ? (x isa Tuple ? ok(() -> _IL_CA.fixed_tuple(NTuple{2,Cint}, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
         p === :intp ? ptr(Ptr{Cint}) : p === :pointp ? ptr(Ptr{getfield(mod, :Pt)}) : p === :void ? ptr(Ptr{Cvoid}) :
         p === :text ? ptr(Cstring) : p === :argv ? (ptr(Ptr{Ptr{UInt8}}) || x isa Vector{String}) :
@@ -404,7 +490,7 @@ function _il_takes(mod, p::Symbol, x)
         p === :int ? x isa Integer : p === :double ? x isa Cdouble : p === :point ? x isa getfield(mod, :Pt) :
         (p === :ints && x isa getfield(mod, :initializer_list_int)) ||
         ((x isa AbstractVector || x isa Tuple) &&
-         (p === :ints || p === :colors ? all(e -> e isa Union{Integer,Base.Enum}, x) : p === :doubles ? all(e -> e isa Real, x) :
+         (p === :nested ? all(e -> (e isa AbstractVector || e isa Tuple) && all(i -> i isa Integer, e), x) : p === :ints || p === :colors ? all(e -> e isa Union{Integer,Base.Enum}, x) : p === :doubles ? all(e -> e isa Real, x) :
           p === :points ? all(e -> e isa getfield(mod, :Pt), x) : p === :boxes ? all(e -> e isa _IL_CO.Owned, x) :
           all(e -> e isa AbstractString, x)))
     end
@@ -417,7 +503,7 @@ end
     @test length(bsigs) == length(asigs) == n_functions        # no overload of either wrapper is lost
     @test !any(s -> occursin("Tuple,", s) || occursin("Tuple{Vararg", s), values(bsigs))
     params = Dict("_Z$(length(n))$(n)_$(i)_$(join(ps, '_'))" => ps for (n, ms) in _IL_SETS for (i, ps) in enumerate(ms))
-    lists = (:ints, :doubles, :colors, :points, :boxes, :strings)
+    lists = (:nested, :ints, :doubles, :colors, :points, :boxes, :strings)
     table = Dict{Tuple{String,String},Tuple{Symbol,Symbol}}()
     (calls, kept, gained) = (0, 0, 0)
     # What each position takes of each value, asked once.
@@ -448,7 +534,7 @@ end
                 takers = [i for (i, ps) in enumerate(members)
                           if all(k -> taken[(:after, ps[k], idx[k])], 1:arity)]
                 length(takers) == 1 && @test (name, what, takers) == (name, what, a)
-                length(takers) > 1 && @test (name, what) == ("two", "()")
+                length(takers) > 1 && @test (name, what) in (("two", "()"), ("depth", "()"))
             end
             if a !== b
                 # What moved, moved to a list, for a vector or a tuple.
@@ -478,6 +564,10 @@ end
             ("two", "Vector{Cint}", 1), ("two", "Vector{Cdouble}", 2), ("two", "(1.5,)", 2), ("two", "(Cint, Cint)", 1),
             ("three", "Vector{Cint}", 2), ("three", "(1, 2)", 3), ("three", "the ints struct", 1),
             ("onepoint", "Vector{Pt}", 1), ("onepoint", "Pt", 2), ("scalars", "Vector{Int}", 1), ("scalars", "3", 2), ("scalars", "2.5", 3),
+            ("depth", "Vector{Cint}", 1), ("depth", "Vector{Vector{Cint}}", 2), ("depth", "a vector of tuples", 2),
+            ("depth", "((Cint,), Vector{Cint})", 2), ("depth", "(Cint, Cint)", 1),
+            ("rows", "Vector{Vector{Cint}}", 2), ("rows", "Vector{Vector{Int}}", 2), ("rows", "((1, 2), (3,))", 1),
+            ("rows", "((Cint,), Vector{Cint})", 1), ("deep3", "((1, 2), (3,))", 3), ("deep3", "Vector{Vector{Cint}}", 2),
             ("second", "(1, 2), 3", 1), ("second", "Vector{Cint}, 2.5", 2))
         @test (name, what, goes(name, what)) == (name, what, tag(name, to))
     end
@@ -506,8 +596,11 @@ end
     @test body(new, "_Z4same_1_ints") == body(old, "_Z4same_1_ints")
     # The constants: sorted, one per type the text names, each with its kind.
     ids = [parse(Int, m.captures[1]) for m in eachmatch(r"\nconst _RB_LIST_(\d+) = ", new)]
-    @test ids == [1, 2, 4, 5, 6]                                    # colors (3) is named nowhere: two alike
+    @test ids == [1, 0, 2, 4, 5, 6]                                    # colors (3) is named nowhere: two alike
     @test occursin("const _RB_LIST_5 = RepliBuild.CxxArrays.List(\"initializer_list<std::shared_ptr<il::Box> >\", 1, 16, 16, _RB_OWN_20, \"\", \"replibuild_own_listmake_5\", LIBRARY_PATH)", new)
+    # A list of lists names the inner one's constant, which comes first.
+    @test occursin("const _RB_LIST_0 = RepliBuild.CxxArrays.List(\"$(_il(_std("int")))\", 1, 16, 16, _RB_LIST_1, \"\", ", new)
+    @test occursin("list_arg(Vector{$int}, _RB_LIST_0, a1)", body(new, "_Z5depth_2_nested"))
     @test occursin("_RB_OWN_21, \"replibuild_own_string_21\", \"replibuild_own_listmake_6\"", new)
     @test occursin("\nconst _RB_OWN_21 = ", new) && !occursin("\nconst _RB_OWN_21 = ", old)
     @test first(findfirst("const _RB_OWN_20 = ", new)) < first(findfirst("const _RB_LIST_5 = ", new))
@@ -653,6 +746,59 @@ end
     @test_throws ArgumentError _IL_CA.list_arg(_IL_T, _il_list(16, _il_kind(copies = false)), (a,))
     foreach(_IL_CO.release!, (a, b, bad))
     @test isempty(_IL_LIVE) && !any(e -> e[1] === :twice, _IL_LOG)
+end
+
+@testset "the runtime: lists of lists" begin
+    # What C++ would read: each element of the block is a list's two words.
+    rows(::Type{E}, a) where {E} = [E[unsafe_load(Ptr{E}(Ptr{Cvoid}(p)), i) for i in 1:n] for (p, n) in _il_read(Tuple{UInt,UInt}, a)]
+    outer(inner) = _il_list(16, inner)
+    l = outer(_il_list(4, nothing))
+    arg(x) = _IL_CA.list_arg(Vector{Cint}, l, x)
+    for x in ([[1, 2], Int[], [3]], ((1, 2), (), (3,)), Any[Cint[1, 2], (), 3:3])
+        a = arg(x)
+        @test GC.@preserve(a, rows(Cint, a)) == [[1, 2], [], [3]]
+        @test _IL_CA.list_end!(a) === nothing
+    end
+    @test isempty(_il_read(Tuple{UInt,UInt}, arg(())))
+    @test_throws InexactError arg([[1], [2^40]])
+    e = try arg([1, 2]); nothing catch e; e end
+    @test e isa ArgumentError && occursin("whose elements are lists themselves", e.msg)
+    @test_throws ErrorException _IL_CA.list_arg(Cint, l, [[1]])           # a wrapper of another build
+    three = outer(outer(_il_list(4, nothing)))
+    a = _IL_CA.list_arg(Vector{Vector{Cint}}, three, [[[1], [2, 3]], []])
+    @test length.(getfield.(a.inner, :inner)) == [2, 0]
+    @test GC.@preserve(a, rows(Cint, a.inner[1])) == [[1], [2, 3]]
+
+    # Objects at the bottom: each copied into its own row's block, ended once.
+    k = _il_kind()
+    ol = outer(_il_list(16, k))
+    oarg(x) = _IL_CA.list_arg(Vector{_IL_T}, ol, x)
+    (p, q, bad) = (_il_owned(k, 1), _il_owned(k, 2), _il_owned(k, -1))
+    empty!(_IL_LOG)
+    b = oarg([[p, q], (), (p,)])
+    @test GC.@preserve(b, [first.(r) for r in rows(_IL_T, b)]) == [[1, 2], [], [1]]
+    @test _IL_LOG == [(:copy, 1), (:copy, 2), (:copy, 1)]
+    _IL_CA.list_end!(b)
+    _IL_CA.list_end!(b)
+    @test _IL_LOG[4:end] == [(:end, 1), (:end, 2), (:end, 1)]
+    # Halfway through the second row: that row's and the first one's end.
+    empty!(_IL_LOG)
+    @test_throws ErrorException oarg([[p, q], [p, bad]])
+    @test _IL_LOG == [(:copy, 1), (:copy, 2), (:copy, 1), (:end, 1), (:end, 2), (:end, 1)]
+    # The outer list not made over them.
+    empty!(_IL_LOG)
+    @test_throws ErrorException oarg(fill([p], 99))
+    @test count(x -> x[1] === :copy, _IL_LOG) == count(x -> x[1] === :end, _IL_LOG) == 99
+    # `move` inside a row is spent with the call, and not when it was not made.
+    r = _il_owned(k, 5)
+    @test_throws ErrorException oarg([[_IL_CO.move(r)], [bad]])
+    @test _IL_CO.isalive(r)
+    c = oarg([[_IL_CO.move(r)]])
+    @test _IL_CO.isalive(r)
+    _IL_CA.list_end!(c)
+    @test !_IL_CO.isalive(r)
+    foreach(_IL_CO.release!, (p, q, bad))
+    @test isempty(_IL_LIVE) && !any(x -> x[1] === :twice, _IL_LOG)
 end
 
 @testset "the runtime: strings" begin

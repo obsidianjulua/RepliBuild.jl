@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <complex>
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
@@ -68,6 +69,41 @@ struct Tag {
 long live_tags() noexcept;
 Tag make_tag(int n);
 
+// Classes nothing here returns or takes by value: only lists hold them.
+// Every one built and every one ended is counted.
+class Part {
+public:
+    explicit Part(int n);
+    Part(const Part& o);
+    ~Part();
+    int n() const;
+    bool in_place() const { return self_ == this; }
+private:
+    int n_;
+    const Part* self_;
+};
+long parts_built() noexcept;
+long parts_ended() noexcept;
+// ...and one that owns memory of its own.
+template <class T> class Slab {
+public:
+    explicit Slab(T v) : p_(new T(v)) { ++alive; }
+    Slab(const Slab& o) : p_(new T(*o.p_)) { ++alive; }
+    ~Slab() { delete p_; --alive; }
+    T value() const { return *p_; }
+    static long alive;
+private:
+    T* p_;
+};
+long live_slabs() noexcept;
+
+// Built in place from an initializer, never copied (nlohmann's `json_ref`).
+struct Seat {
+    Seat(int v) : n(v) {}
+    Seat(const Seat&) = delete;
+    int n;
+};
+
 // Text whose allocator counts what is alive.
 template <class T> struct Counting {
     typedef T value_type;
@@ -115,6 +151,21 @@ int throw_boxes(std::initializer_list<std::shared_ptr<Box> > l);
 int throw_texts(const std::initializer_list<Text>& l);
 int throw_ints(std::initializer_list<int> l);
 
+int take_parts(std::initializer_list<Part> l);
+int take_parts_ref(const std::initializer_list<Part>& l);
+int throw_parts(std::initializer_list<Part> l);
+int take_slabs(std::initializer_list<Slab<unsigned> > l);
+
+// ── Lists of lists ──────────────────────────────────────────────────────────
+int take_nested(std::initializer_list<std::initializer_list<int> > l);
+int take_nested_ref(const std::initializer_list<std::initializer_list<int> >& l);
+int take_deep(std::initializer_list<std::initializer_list<std::initializer_list<float> > > l);
+int take_nested_texts(std::initializer_list<std::initializer_list<Text> > l);
+int take_nested_parts(const std::initializer_list<std::initializer_list<Part> >& l);
+int throw_nested_parts(std::initializer_list<std::initializer_list<Part> > l);
+int take_complex(std::initializer_list<std::complex<double> > l);
+int take_nested_complex(const std::initializer_list<std::initializer_list<std::complex<float> > >& l);
+
 // ── A constructor written for `{1, 2, 3}` ───────────────────────────────────
 class Bag {
 public:
@@ -146,11 +197,20 @@ int same_to_julia(std::initializer_list<Color> l);
 int three_ways(std::initializer_list<int> l);
 int three_ways(const std::vector<int>& v);
 int three_ways(const std::array<int, 2>& a);
+int by_depth(std::initializer_list<int> l);
+int by_depth(std::initializer_list<std::initializer_list<int> > l);
+int beside_rows(std::initializer_list<std::initializer_list<int> > l);
+int beside_rows(const std::vector<std::vector<int> >& v);
 
 // ── What a wrapper does not make ────────────────────────────────────────────
 long take_look(look::initializer_list<long> l);
-int take_nested(std::initializer_list<std::initializer_list<int> > l);
-int take_nested_ref(const std::initializer_list<std::initializer_list<int> >& l);
+int take_seats(std::initializer_list<Seat> l);
+int take_nested_seats(std::initializer_list<std::initializer_list<Seat> > l);
+class Vault {
+    struct Secret { int n; Secret(const Secret& o); ~Secret(); };
+public:
+    static int take_secrets(std::initializer_list<Secret> l);
+};
 int take_owners(std::initializer_list<std::unique_ptr<Box> > l);
 int take_pairs(std::initializer_list<std::pair<const int, std::string> > l);
 int take_wide(std::initializer_list<long double> l);
