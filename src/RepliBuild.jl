@@ -474,6 +474,10 @@ include("Runtime/CxxArrays.jl")
 # A Julia `IO` where C++ takes a `std::ostream&` or a `std::istream&`, through
 # a string stream the build's functions make and end; wrappers name it.
 include("Runtime/CxxStreams.jl")
+# A Julia `Dict`, `Set`, `Vector` or value where C++ takes or returns any other
+# container, read and built by the functions the build compiled for the type;
+# wrappers name it.
+include("Runtime/CxxContainers.jl")
 
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
 include("Runtime/RustRuntime.jl")

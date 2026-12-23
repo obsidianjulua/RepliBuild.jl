@@ -164,6 +164,8 @@ _elements(x) = x isa AbstractVector && !is_object(x)
 # enumerator is its integer, as a scalar parameter takes one.
 _element(::Type{E}, e) where {E} = convert(E, e)::E
 _element(::Type{E}, e::Base.Enum) where {E<:Integer} = E(e)::E
+# ...and where the element is an enum, an integer is the enumerator of that value.
+_element(::Type{E}, e::Integer) where {E<:Base.Enum} = E(e)::E
 # A tuple for a fixed array (`std::array<double, 2>` is `NTuple{2, Cdouble}`):
 # each of its elements as the element type (`fixed_tuple`).
 _element(::Type{T}, e::Tuple) where {T<:Tuple} = fixed_tuple(T, e)
@@ -350,11 +352,15 @@ end
 # Any other `Vector`: the result converted to its type first, so that an
 # element that does not convert leaves it untouched.
 function _write_back!(x::Vector, ::Type{J}, s::Shape, p::Ptr{Cvoid}) where {J}
-    new = convert(typeof(x), read(J, s, p))::typeof(x)
+    new = _as_vector(typeof(x), read(J, s, p))
     resize!(x, length(new))
     copyto!(x, new)
     return x
 end
+
+_as_vector(::Type{V}, v::Vector) where {V<:Vector} = convert(V, v)::V
+# (Enumerators into a vector of integers: Base converts an enum by its constructor.)
+_as_vector(::Type{Vector{T}}, v::Vector{<:Base.Enum}) where {T<:Integer} = T[T(e) for e in v]
 
 """
     settle!(a::InOut) -> nothing
@@ -502,7 +508,9 @@ compiler described it (the metadata's `ownership`, `lists`): its C++ `name`, the
 object's `size`, the size of an element, and the function that makes one.
 `elem` is the element's ownership kind where each element is an object that is
 built and ended (a string, a `std::shared_ptr`), `nothing` where it is its
-bytes, and the inner list's own `List` where the elements are lists themselves;
+bytes, the inner list's own `List` where the elements are lists themselves, and
+the element's `CxxContainers.Shape` where each is built from a Julia value (a
+`std::pair`);
 `text_symbol` the function that builds one from characters where the
 elements are strings, else empty. Addresses are found in `library` at first use
 (`resolve!`), never when the wrapper is written or precompiled.
@@ -512,7 +520,7 @@ mutable struct List
     const version::Int
     const size::Int
     const elem_size::Int
-    const elem::Union{Nothing,Kind,List}
+    const elem::Any                  # `nothing`, a `Kind`, a `List`, or a container's shape (`CxxContainers`)
     const text_symbol::String
     const make_symbol::String
     const library::String
@@ -523,6 +531,13 @@ mutable struct List
         new(String(name), Int(version), Int(size), Int(elem_size), elem, String(text_symbol), String(make_symbol),
             String(library), C_NULL, C_NULL, UInt(0))
 end
+
+# What an element that is built is ended by, and how its functions are found.
+# (`CxxContainers`, which loads after this module, adds its `Shape`.)
+_element_kind(k) = k
+_resolve_element!(::Nothing, library) = nothing
+_resolve_element!(k::Kind, library) = CxxObjects.resolve!(k, library)
+_resolve_element!(l::List, library) = resolve!(l)
 
 """
     resolve!(list) -> list
@@ -535,8 +550,7 @@ function resolve!(l::List)
     l.process == CxxObjects._PROCESS[] && return l
     lock(_LOCK) do
         l.process == CxxObjects._PROCESS[] && return
-        l.elem isa Kind && CxxObjects.resolve!(l.elem, l.library)
-        l.elem isa List && resolve!(l.elem)
+        _resolve_element!(l.elem, l.library)
         handle = Libdl.dlopen(l.library)
         find(sym) = begin
             p = Libdl.dlsym(handle, Symbol(sym); throw_error = false)
@@ -593,7 +607,10 @@ end
     throw(DimensionMismatch("a collection that said it holds $n element(s) gave $i"))
 
 # One element of `list`, built at `p`; the caller's object to spend, or `nothing`.
-_build_element!(::Type{E}, l::List, p::Ptr{Cvoid}, x) where {E} = CxxObjects.copy_into!(E, l.elem::Kind, p, x)
+_build_element!(::Type{E}, l::List, p::Ptr{Cvoid}, x) where {E} = _build_element!(E, l.elem, p, x)
+_build_element!(::Type{E}, k::Kind, p::Ptr{Cvoid}, x) where {E} = CxxObjects.copy_into!(E, k, p, x)
+# Whether `elem` builds an element from a Julia value of the type `E` names.
+_is_built_from(elem, ::Type) = false
 function _build_element!(::Type{String}, l::List, p::Ptr{Cvoid}, x)
     x isa AbstractString || _refuse_text_element(l, x)
     s = String(x)
@@ -608,7 +625,7 @@ function _end_elements!(a::ListArg)
     while !isempty(a.inner)
         _end_elements!(pop!(a.inner))
     end
-    k = a.list.elem
+    k = _element_kind(a.list.elem)
     (k isa Kind && k.ends) || (a.built = 0; return nothing)
     while a.built > 0
         a.built -= 1
@@ -647,8 +664,9 @@ function list_arg(::Type{E}, l::List, x::Union{AbstractVector,Tuple}) where {E}
     n = length(x)
     k = l.elem
     k isa List && return _nested_list(E, l, k, x, n)
-    (E === String ? (k !== nothing && l.texter != C_NULL) :
+    _is_built_from(k, E) || (E === String ? (k !== nothing && l.texter != C_NULL) :
                     (isbitstype(E) && sizeof(E) == l.elem_size)) || _refuse_list_type(E, l)
+    k = _element_kind(k)
     k === nothing || k.size == l.elem_size || _refuse_list_type(E, l)
     block = k === nothing ? Vector{E}(undef, n) : Vector{UInt8}(undef, n * l.elem_size)
     a = ListArg(l, zeros(UInt8, l.size), block, Any[], ListArg[], 0)

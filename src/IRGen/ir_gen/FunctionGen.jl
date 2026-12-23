@@ -658,12 +658,13 @@ thunk passes when the DWARF gave the type a size: the buffer is the caller's
 is then held and ended by what the build's compiler said about the type
 (`owned_key`, the metadata's `ownership`), never read.
 
-Only a `std::function` by name (`std_function_key`): every other record that
-is `:indirect` in a return keeps its refusal.
+Only a `std::function` by name (`std_function_key`), and since 2026-12-23 a
+`variant<…>`, which a wrapper reads in that buffer (`CxxContainers.take!`) and ends:
+every other record that is `:indirect` in a return keeps its refusal.
 """
 function returned_std_function_bytes(c_type::AbstractString, record_abi)::Int
     t = _strip_top_cv(String(c_type))
-    (std_function_key(t) == t) || return 0
+    (std_function_key(t) == t || any(c -> startswith(c, "variant<"), _scope_suffixes(t))) || return 0
     for cand in _scope_suffixes(t)
         facts = get(record_abi, cand, nothing)
         facts isa AbstractDict || continue
@@ -1031,6 +1032,88 @@ function list_class_element(key::AbstractString, structs, record_abi)
         haskey(record_abi, c) && return String(c)
     end
     return String(last(cands))
+end
+
+"""
+    list_tuple_element(key) -> Union{Nothing,String}
+
+The `std::pair<…>` or `std::tuple<…>` a list of initial values (`list_key`) holds,
+by its name without scope: the key its row, a container's, is filed under
+(`ownership.containers`). `nothing` for any other element.
+"""
+function list_tuple_element(key::AbstractString)
+    e = list_element(key)
+    e === nothing && return nothing
+    e = _strip_top_cv(e)
+    (is_std_pair(e) && !occursin(r"[*&(\[]", _outside_template_args(e))) || return nothing
+    for c in _scope_suffixes(e)
+        occursin(r"^(?:pair|tuple)<", c) && return String(c)
+    end
+    return nothing
+end
+
+const _CONTAINER_NAME = r"^(?:map|unordered_map|multimap|unordered_multimap|set|unordered_set|multiset|unordered_multiset|deque|list|forward_list|optional|variant)<"
+
+"Whether `name`, a type's name without scope, is one a standard container (or a pair or tuple) has."
+is_std_container_name(name::AbstractString) =
+    occursin(_CONTAINER_NAME, name) || occursin(r"^(?:pair|tuple)<", name)
+
+# A declared member `name()` by its linkage name, ABI tags allowed.
+_declares(syms, name) = any(s -> occursin(name, s), syms)
+const _CTR_BEGIN = r"5begin(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_END = r"3end(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_HAS_VALUE = r"9has_value(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_VALUE = r"(?:5value|de)(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_INDEX = r"5index(?:B\d+[A-Za-z0-9_]+)*Ev$"
+
+# Whether a record's own public declarations look like a container's:
+# `begin()` and `end()`, or `has_value()` and a way to the value, or, for a
+# class template's specialization, `index()`.
+function _declares_container(name, entry)
+    entry isa AbstractDict || return false
+    syms = String[String(get(r, "symbol", "")) for r in get(entry, "methods", Any[])
+                  if r isa AbstractDict && String(get(r, "accessibility", "public")) == "public" && get(r, "deleted", false) != true]
+    isempty(syms) && return false
+    return (_declares(syms, _CTR_BEGIN) && _declares(syms, _CTR_END)) ||
+           (_declares(syms, _CTR_HAS_VALUE) && _declares(syms, _CTR_VALUE)) ||
+           (endswith(name, ">") && _declares(syms, _CTR_INDEX))
+end
+
+"""
+    container_key(c_type, record_abi) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its `containers`)
+where it MAY be a container a Julia collection stands for, and is none the rules
+above have: `c_type` names it by value or by one reference (`&`, `&&`), and the key
+is its spelling with that reference and the cv-qualifiers cut. `nothing` for
+anything else, a pointer to one included.
+
+This only NOMINATES: a standard container that is not contiguous, an optional or
+a variant by its name; a library's own class by what it declares
+(`record_abi`'s `methods`: `begin()` and `end()`, `has_value()` and `value()` or
+`*x`, `index()` on a template). Whether the type IS one, which kind and of what,
+is the build's compiler's answer (`OwnershipUnit.CONTAINER_PREAMBLE`), so a caller
+acts on the `containers` entry filed under this key, never on the key alone. A
+`std::vector` is `array_key`'s, and has an entry under that same key where its
+elements are no plain data. A pair or a tuple at a position of its own is none:
+it keeps its struct.
+"""
+function container_key(c_type::AbstractString, record_abi)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    cands = _scope_suffixes(t)
+    any(c -> occursin(_CONTAINER_NAME, c), cands) && return String(t)
+    any(c -> occursin(r"^(?:vector|array|initializer_list|span|function|basic_string|basic_string_view|shared_ptr|unique_ptr|pair|tuple)<", c),
+        cands) && return nothing
+    for c in cands
+        entry = get(record_abi, c, nothing)
+        entry === nothing && continue
+        return _declares_container(c, entry) && !_declares_text_view(entry) ? String(t) : nothing
+    end
+    return nothing
 end
 
 """
