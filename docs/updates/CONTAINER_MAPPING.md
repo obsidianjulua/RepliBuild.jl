@@ -1,8 +1,10 @@
 # Container mapping
 
 2026-12-23. A design, built a step at a time. **Built: step 1, lists of initial values,
-and step 2, streams** (2026-12-23; what differs from the text is said in those sections).
-Nothing else here is built.
+step 2, streams, and steps 4, 5 and 6, the containers themselves** (all 2026-12-23; what
+differs from the text is said in [Lists of initial values](#lists-of-initial-values),
+[Streams](#streams) and [Containers, as built](#containers-as-built)). The rest is not
+built.
 
 ## The aim
 
@@ -137,6 +139,34 @@ A `map<string, int>` of 1,000 entries is one call and 2,000 loads.
   collection type; and a position takes no Julia collection where a sibling overload
   takes that same Julia type there as something else.
 
+## Containers, as built
+
+`OwnershipContainers.jl`, `CxxContainers.jl`, `ContainersCpp.jl`; `test_containers.jl`,
+`test_containers_live.jl`. What the text above leaves open, or says otherwise:
+
+- **What is inside a container is named by the compiler.** A type's own row states what
+  its parts are; each part that is a class gets a row named `ctr_part<k, …>` of its
+  parent, and the unit is compiled again. No nested type is read off a spelling, so a
+  library's own container of containers is described like a standard one.
+- **Text needs no row and no layout.** Where a part is a string, the function that says
+  where the elements are gives its characters and their count, and the one that builds
+  takes the same. A `map<string, int>` is one call either way, plus one to grow the
+  buffer past 16 elements.
+- **Elements are handed over in columns**, one per part: where the first is and how far
+  the next. That is an address per element without a buffer of addresses.
+- **A library's own class counts only if it can be built from its elements.** A class
+  that is more than they are (a scene with a `begin()`) would lose the rest.
+- `std::vector<T>` of a class is not nominated twice: its array row is asked again as a
+  container when the compiler says its elements are no plain data.
+- A map or a set given two elements C++ holds equal is an error before the call.
+- An optional or a variant the function writes takes a `Ref` that can hold any result.
+- An optional or tuple of plain data that C++ returns in registers has a `_held` form
+  too: the struct it was.
+- **Overloads.** `::Any` only where no other function has the name and as many arguments.
+  Beside others a container takes its own form alone, and nothing another position took.
+- Not carried: a `std::variant` of plain data by value (its layout is not in the
+  metadata, so the call was a refusal and still is), and an element C++ cannot copy.
+
 ## Lists of initial values
 
 `std::initializer_list<T>` has no public constructor, so the unit writes its two words
@@ -158,14 +188,12 @@ above leaves open, or says otherwise:
   positions), or a copy of an object. The build is asked how a class is copied and ended
   because a list holds it, whether or not any function returns or takes one by value;
   the answers are filed apart (`ownership.elements`) and change no other position.
-- Refused, with the reason: a `std::pair` or `std::tuple` the wrapper has no struct for
-  (what a map's constructor takes; it comes with the tuples of step 6), a private member
-  of a class, and an element C++ cannot copy (nlohmann's `json_ref`, toml++'s
+- A `std::pair` or `std::tuple` (what a map's constructor takes) is built from a Julia
+  one since step 6. Refused, with the reason: a private member of a class, and an element C++ cannot copy (nlohmann's `json_ref`, toml++'s
   `table_init_pair`: C++ builds those in place from each initializer).
 - A list of strings has its strings built and ended by functions the unit compiles for
   the string type, on every host, so nothing depends on what the C++ runtime exports.
-- An enum element is its integer or an enumerator. Nothing is returned, so decision 5
-  below does not arise here.
+- An enum element is its integer or an enumerator.
 - Overloads: a list takes no Julia vector beside any `std::vector` overload, not only
   one of the same elements, because a vector is converted there and that call worked. A
   tuple is the way to the list.
@@ -241,9 +269,9 @@ is useful without the ones after it.
 | 1 (built) | Lists of initial values | 640 | spdlog's sink-list constructors |
 | 2 (built) | Streams (buffered, plus the two makers) | 629 | tinygltf, tomlplusplus, spdlog, yaml-cpp stream checks |
 | 3 | Members: read any described member, `setmember!` | 564 vector, 356 string, 399 smart pointer, 311 atomic | tinygltf's vector and string members, tomlplusplus's `source_region::path` |
-| 4 | Ranges that are not contiguous, sets, class elements | 68, plus `vector` of classes | yaml-cpp's `vector<Node>`, reactphysics3d's `Array` if it has `begin`/`end` |
-| 5 | Maps | 216 | re2's named groups, tinygltf's attributes and `ExtensionMap` |
-| 6 | `optional`, `variant`, tuples inside containers | 25 + 2 | tomlplusplus's optional value |
+| 4 (built) | Ranges that are not contiguous, sets, class elements | 68, plus `vector` of classes | yaml-cpp's `vector<Node>`, reactphysics3d's `Array` if it has `begin`/`end` |
+| 5 (built) | Maps | 216 | re2's named groups, tinygltf's attributes and `ExtensionMap` |
+| 6 (built) | `optional`, `variant`, tuples inside containers | 25 + 2 | tomlplusplus's optional value |
 | 7 | Views (`span`, a library's own array class) and reading held containers without a copy | 19 | abseil's `Span<char>` |
 
 Steps 1 and 2 are first because they are the largest counts and the smallest

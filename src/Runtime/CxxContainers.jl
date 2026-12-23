@@ -649,6 +649,27 @@ function _is_value(s::Shape, ::Type{T}, x) where {T}
     return x isa AbstractDict ? !CxxArrays.is_object(x) : _iterable(x)
 end
 
+@noinline _refuse_other_form(s::Shape, @nospecialize(x), what) =
+    throw(ArgumentError("a `$(typeof(x))` was given to a function of several overloads, where this one takes a C++ `$(s.kind.name)`: " *
+                        "$what goes there. (Where a function has one form only, any collection does.)"))
+
+"""
+    formed(shape, x) -> x
+
+`x`, where it may be a value of `shape`'s container at a function several C++
+functions share the name of: a dictionary for a map, a set for a set, a vector for a
+sequence. Another collection is an `ArgumentError`: it would be converted for whichever
+overload Julia's dispatch left it to. Anything that is no collection passes through.
+"""
+function formed(s::Shape, x)
+    v = x isa Base.RefValue && isassigned(x) ? x[] : x
+    (s.form in (:optional, :variant) || !(_iterable(v) || v isa AbstractDict)) && return x
+    s.form === :map ? (v isa AbstractDict || _refuse_other_form(s, v, "a dictionary")) :
+    s.form === :set ? (v isa AbstractSet || _refuse_other_form(s, v, "a set")) :
+                      (v isa AbstractVector || _refuse_other_form(s, v, "a vector"))
+    return x
+end
+
 """
     container_arg(J, T, shape, P, by_value, x) -> CxxObjects.Passed{T}
 

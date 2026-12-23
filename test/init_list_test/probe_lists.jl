@@ -293,6 +293,7 @@ probe("a_throw") do p
 end
 
 probe("not_made") do p
+    check(p, "a list of pairs is", Int(M.il_take_pairs([1 => "a", (2, "b")])), 2)
     # A type that only looks like a list, by name: its struct passes.
     v = Clong[1, 2, 3]
     GC.@preserve v check(p, "looks like one", Int(M.il_take_look(M.initializer_list_long(pointer(v), 3))), 6)
@@ -307,7 +308,7 @@ probe("not_made") do p
             check(p, "nested, by hand, const&", seen("take_nested_ref", Ref(outer)), (2, "nested& (1 2) (3)"))
         end
     end
-    for f in ("take_seats", "take_nested_seats", "Vault_take_secrets", "take_owners", "take_pairs", "take_wide")
+    for f in ("take_seats", "take_nested_seats", "Vault_take_secrets", "take_owners", "take_wide")
         e = raised(() -> lib(f)([1, 2]))
         e isa MethodError || push!(p, "$f took a vector: $(e === nothing ? "no error" : typeof(e))")
     end

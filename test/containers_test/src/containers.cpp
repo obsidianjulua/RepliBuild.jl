@@ -1,6 +1,7 @@
 #include "containers.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <stdexcept>
 
@@ -119,6 +120,10 @@ std::set<std::string> make_words() { return {"pear", "fig", kLong}; }
 const std::set<std::string>& kept_words() { static const std::set<std::string> s = make_words(); return s; }
 int take_words(const std::set<std::string>& s) { return note("words", s); }
 void grow_words(std::set<std::string>& s) { s.insert("new"); s.erase("fig"); }
+static std::string lower(std::string s) { for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; }
+bool NoCase::operator()(const std::string& a, const std::string& b) const { return lower(a) < lower(b); }
+std::set<std::string, NoCase> make_titles() { return {"One", "one", "Two"}; }
+int take_titles(const std::set<std::string, NoCase>& s) { return note("titles", s); }
 std::unordered_set<int> make_bag(int n) { std::unordered_set<int> s; for (int i = 0; i < n; ++i) s.insert(i * i); return s; }
 int take_bag(std::unordered_set<int> s) { return note("bag", std::set<int>(s.begin(), s.end())); }
 std::multiset<int> make_counts() { return {3, 1, 3, 2}; }
@@ -171,6 +176,10 @@ Any3 make_any(int which) { if (which == 0) return 42; if (which == 1) return std
 const Any3& kept_any() { static const Any3 v = std::string("kept"); return v; }
 int take_any(const Any3& v) { note1("any", v); return static_cast<int>(v.index()); }
 int take_any_value(Any3 v) { note1("any by value", v); return static_cast<int>(v.index()); }
+Num make_num(int which) { return which ? Num(2.5) : Num(4); }
+double take_num(Num v) { note1("num", v); return std::visit([](auto x) { return static_cast<double>(x); }, v); }
+double take_num_ref(const Num& v) { return take_num(v); }
+void set_num(Num& v) { v = v.index() == 0 ? Num(0.5) : Num(1); }
 std::vector<std::variant<std::monostate, long, double, std::string>> make_cells() { return {std::monostate(), 5L, 2.5, std::string("s")}; }
 int take_cells(const std::vector<std::variant<std::monostate, long, double, std::string>>& v) { return note("cells", v); }
 
@@ -192,6 +201,10 @@ int reads(std::map<int, int>& m) { note("reads", m); m[0] = 0; return 2; }
 int only(const std::deque<double>& d) { note("only deque", d); return 1; }
 int only(const double* p) { note1("only pointer", *p); return 2; }
 
+std::map<std::string, int> split(const std::vector<int>& v, std::set<int>& odd, std::deque<int>& even) {
+    for (int i : v) { if (i % 2) odd.insert(i); else even.push_back(i); }
+    return {{"even", static_cast<int>(even.size())}, {"odd", static_cast<int>(odd.size())}};
+}
 int always_throws(const std::map<std::string, int>& m) { note("throws", m); throw std::out_of_range("not this one"); }
 
 }  // namespace lib

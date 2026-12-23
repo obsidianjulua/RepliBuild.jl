@@ -199,6 +199,10 @@ std::unordered_set<int> make_bag(int n);
 int take_bag(std::unordered_set<int> s);
 std::multiset<int> make_counts();
 int take_counts(const std::multiset<int>& s);
+// Two strings are one here where only their case differs.
+struct NoCase { bool operator()(const std::string& a, const std::string& b) const; };
+std::set<std::string, NoCase> make_titles();
+int take_titles(const std::set<std::string, NoCase>& s);
 IdSet make_ids(int n);
 int take_ids(const IdSet& s);
 
@@ -251,6 +255,11 @@ Any3 make_any(int which);
 const Any3& kept_any();
 int take_any(const Any3& v);
 int take_any_value(Any3 v);
+typedef std::variant<int, double> Num;       // plain data: C++ copies it by its bytes
+Num make_num(int which);
+double take_num(Num v);
+double take_num_ref(const Num& v);
+void set_num(Num& v);
 std::vector<std::variant<std::monostate, long, double, std::string>> make_cells();
 int take_cells(const std::vector<std::variant<std::monostate, long, double, std::string>>& v);
 
@@ -273,6 +282,9 @@ int reads(const std::map<int, int>& m);
 int reads(std::map<int, int>& m);
 int only(const std::deque<double>& d);
 int only(const double* p);
+
+// Every kind of place at once: two containers a function writes, and one it returns.
+std::map<std::string, int> split(const std::vector<int>& v, std::set<int>& odd, std::deque<int>& even);
 
 // A function that throws
 int always_throws(const std::map<std::string, int>& m);

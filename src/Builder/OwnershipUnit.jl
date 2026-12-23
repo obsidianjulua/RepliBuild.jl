@@ -878,7 +878,9 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             spelled = startswith(key, "array<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
-        if named === nothing && haskey(ctr_keys, key)
+        # A container nothing crosses by value likewise. (One that crosses has its
+        # scope on record, or the build could not tell which type it is.)
+        if named === nothing && haskey(ctr_keys, key) && !(key in by_value)
             spelled = FG.is_std_container_name(key) ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end

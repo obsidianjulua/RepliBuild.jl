@@ -281,12 +281,12 @@ The Julia type a parameter that is a container (`_container_plan`) takes: anythi
 (`Any`) where no other C++ function has its Julia name and as many arguments
 (`how === :free`), so that any iterable goes there; else what it took (`spelled`) or
 a value of the container: any of its form (`:same`, the other functions take the same
-type there), or of exactly its types (`:exact`). `Any` stays `Any`. The function loop
+type there), or of exactly its types (`:beside`, `:exact`). `Any` stays `Any`. The function loop
 and the overload prediction both spell it through this.
 """
 function _container_param_spelling(spelled::AbstractString, plan, how::Symbol)
     (how === :free || spelled == "Any") && return "Any"
-    how === :exact && return "Union{$(join(_container_takes(plan), ", ")), $spelled}"
+    how in (:exact, :beside) && return "Union{$(join(_container_takes(plan), ", ")), $spelled}"
     wide = plan.form == "map" ? "AbstractDict" : plan.form == "set" ? "AbstractSet" :
            plan.form in ("optional", "variant") ? join(_container_takes(plan), ", ") : "AbstractVector"
     return "Union{$wide, $spelled}"
@@ -294,14 +294,25 @@ end
 _container_takes(plan) = plan.form == "optional" ? vcat(["Nothing"], plan.takes) : plan.takes
 
 """
-    _container_strict(plan, pointer_type) -> String
+    _container_strict(plan, how, was, pointer_type, struct_name) -> String
 
 The Julia type a container parameter takes at a position an overload set disagrees
-on: a value of exactly its types, a pointer to the type, and the forms the wrapper
-holds one as (`_array_strict`), with its own struct where it has one.
+on. `was` is what it took there before it took Julia values. Where that was anything
+(`Any`) and no other container is there, it still is: the other functions' types are
+the more specific ones, and every call that reached this one still does. Beside
+another container (`how === :exact`), whose position was `Any` too and neither of
+which any call reached, it is a value of exactly its types, a pointer to the type
+(`pointer_type`), and the forms the wrapper holds one as (`_array_strict`), with its
+own struct where it has one. A position that named its type takes that and a value
+of exactly its types.
 """
-function _container_strict(plan, pointer_type::AbstractString, struct_name::AbstractString)
+function _container_strict(plan, how::Symbol, was::AbstractString, pointer_type::AbstractString, struct_name::AbstractString)
+    was == "Any" && how !== :exact && return "Any"
     forms = String[_container_takes(plan)...]
+    if was != "Any"
+        push!(forms, was)
+        return "Union{$(join(unique(forms), ", "))}"
+    end
     push!(forms, pointer_type)
     for b in unique(isempty(struct_name) ? ["NTuple{$(plan.kind.size), UInt8}"] : ["NTuple{$(plan.kind.size), UInt8}", struct_name])
         append!(forms, [b, "Base.RefValue{$b}", "$(_OWNED){$b}", "$(_MOVED){$b}", "Base.RefValue{$(_OWNED){$b}}"])
@@ -314,17 +325,17 @@ end
 
 For each mangled symbol, how a position of `func["parameters"]` that is a container
 (`plan_at(p)`, a `_container_plan`) takes a Julia value, where another C++ function has
-its Julia name and as many arguments (a receiver counted): `:same`, `:exact`, or
-`:none`, not at all. A position with no entry is `:free`.
+its Julia name and as many arguments (a receiver counted): `:same`, `:exact`,
+`:beside` or `:none`, not at all. A position with no entry is `:free`.
 
 No call that reached a function before may be taken from it, and none may have two
 methods to choose from. So by what each other function takes at the position:
 
   * the same type: nothing is told apart there (`:same`);
-  * another container: each takes a value of exactly its own types, and neither takes
-    one where some value is both's;
+  * another container: each takes a value of exactly its own types (`:exact`), and
+    neither takes one where some value is both's;
   * anything else (`beside(plan, p)`: whether a value the container would take is one
-    that position took): `:none` where so, else `:exact`.
+    that position took): `:none` where so, else `:beside`.
 """
 function _container_overload_positions(functions, struct_types, plan_at, beside)
     groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Any}}}}()
@@ -354,7 +365,7 @@ function _container_overload_positions(functions, struct_types, plan_at, beside)
                     q = plans[b]
                     q !== nothing && q.key == plan.key && continue
                     clash = q !== nothing ? _values_meet(plan, q) : beside(plan, ps[j])
-                    how = clash ? :none : :exact
+                    how = clash ? :none : (q !== nothing || how === :exact) ? :exact : :beside
                 end
                 get!(() -> Dict{Int,Symbol}(), out, mangled)[j - skip] = how
             end
@@ -385,12 +396,14 @@ function _container_beside(plan, spelled::AbstractString, vectors)::Bool
     end
     plan.form in ("map", "set") && return false
     # An optional or a variant takes the values themselves.
-    integers = r"\b(?:Integer|Real|Number|U?Int\d+|C(?:u?int|u?long|u?longlong|u?short|u?char|char|size_t|ssize_t))\b"
+    m = match(r"^Union\{(.*)\}$", spelled)
+    others = m === nothing ? [String(spelled)] : String[String(strip(x)) for x in _split_toplevel_commas(m.captures[1])]
+    integer(x) = occursin(r"^(?:Integer|Real|Number|U?Int\d+|C(?:u?int|u?long|u?longlong|u?short|u?char|char|size_t|ssize_t))$", x)
     for t in plan.takes
         t == "Nothing" && continue
-        t == "AbstractString" && (occursin("AbstractString", spelled) ? (return true) : continue)
+        t == "AbstractString" && ((t in others || spelled == "Any") ? (return true) : continue)
         startswith(t, "Ptr") && return true
-        occursin(integers, t) && occursin(integers, spelled) && return true
+        integer(t) && (any(integer, others) ? (return true) : continue)
         for m in eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", t)
             m.match in ("RepliBuild", "CxxObjects", "Owned", "Moved", "Union", "NTuple", "UInt8") && continue
             occursin(Regex("\\b\\Q$(m.match)\\E\\b"), spelled) && return true
@@ -401,9 +414,11 @@ function _container_beside(plan, spelled::AbstractString, vectors)::Bool
 end
 
 "The line of a body that makes what the call is given of parameter `name` (`sym`), and the argument it is."
-function _container_setup(sym, plan, passing, position::Symbol, was::AbstractString, name::AbstractString)
+function _container_setup(sym, plan, passing, position::Symbol, was::AbstractString, name::AbstractString, alone::Bool)
     (how, S) = passing
     shape = _container_const(plan.kind)
+    # Beside other functions of the name, a value of its own form alone.
+    alone || (name = "$(_CTR).formed($shape, $name)")
     how === :lend && return ("$sym = $(_CTR).container_lent($(plan.jtype), $S, $shape, $name)", "$sym.arg", false)
     how === :bytes && return ("$sym = $(_CTR).container_value($(plan.jtype), $S, $shape, $name)", sym, false)
     bytes = "NTuple{$(plan.kind.size), UInt8}"

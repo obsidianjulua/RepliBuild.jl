@@ -112,6 +112,9 @@ probe("maps_written") do p
     e = raised(() -> lib("grow_ages")(["a" => 1]))
     (e isa ArgumentError && occursin("`Dict`", e.msg)) || push!(p, "pairs cannot be written back: $(repr(e))")
     held = lib("make_ages_held")()
+    (odd, even) = (Set{Int}(), Int32[])
+    check(p, "a return beside two written", lib("split")([1, 2, 3, 4, 5], odd, even), Dict{String,Int32}("even" => 2, "odd" => 3))
+    check(p, "and the two", (odd, even), (Set([1, 3, 5]), Int32[2, 4]))
     lib("grow_ages")(held)
     check(p, "a held object is written where it is", seen("take_ages", held), (3, "ages [\"$LONG\":-1 \"bob\":7 \"zed\":26]"))
 end
@@ -136,6 +139,16 @@ probe("sets") do p
     # (Two Julia values C++ holds equal: refused before the call.)
     e = raised(() -> lib("take_weights")([0.0]))
     e isa ArgumentError || push!(p, "no pairs: $(repr(e))")
+end
+
+probe("equal_to_the_library") do p
+    check(p, "a set the library orders", lib("make_titles")(), Set(["One", "Two"]))
+    check(p, "given", seen("take_titles", Set(["b", "A"])), (2, "titles [\"A\" \"b\"]"))
+    # Two Julia strings that are one to the library: it is asked how many it holds.
+    lib("take_titles")(Set(["kept"]))
+    e = raised(() -> lib("take_titles")(Set(["a", "A"])))
+    (e isa ArgumentError && occursin("equal to C++", e.msg)) || push!(p, "two equal ones: $(repr(e))")
+    check(p, "and the function was not called", record(), "titles [\"kept\"]")
 end
 
 probe("sequences") do p
@@ -293,6 +306,22 @@ probe("variants") do p
     check(p, "in a vector", lib("make_cells")(), Union{Nothing,Int64,Float64,String}[nothing, 5, 2.5, "s"])
     check(p, "a vector given", seen("take_cells", ["s", 1, nothing, 2.5]), (4, "cells [3=\"s\" 1=1 0=none 2=2.5]"))
     RepliBuild.release!(t)
+    check(p, "plain data by const&", (lib("take_num_ref")(1.5), record()), (1.5, "num 1=1.5"))
+    r = Ref{Union{Int32,Float64}}(Int32(3))
+    lib("set_num")(r)
+    check(p, "written", r[], 0.5)
+end
+
+probe("assigned_over_one") do p
+    # What a member of an object will be written with: the library's object is
+    # still where it was, and holds the new contents.
+    held = lib("make_ages_held")()
+    s = only(getfield(M, n) for n in names(M; all = true) if startswith(string(n), "_RB_CTR_") && isdefined(M, n) &&
+             getfield(M, n).kind === RepliBuild.CxxObjects._kind(held))
+    at = RepliBuild.CxxObjects.address(held)
+    GC.@preserve held RepliBuild.CxxContainers.assign!(Dict{String,Int32}, s, at, Dict("new" => 1))
+    check(p, "a map", seen("take_ages", held), (1, "ages [\"new\":1]"))
+    check(p, "read in place", GC.@preserve(held, RepliBuild.CxxContainers.read(Dict{String,Int32}, s, at)), Dict{String,Int32}("new" => 1))
 end
 
 probe("pairs_in_a_list") do p

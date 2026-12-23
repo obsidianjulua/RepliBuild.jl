@@ -591,7 +591,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -3370,7 +3370,8 @@ the test named when you touch the area.
     Windows forms go through libJLCS's guard and are not done.
   - **A returned `std::function` is built in the caller's buffer and only
     held there** (`FunctionGen.returned_std_function_bytes`: `:indirect`
-    with a size, by name a `std::function`; every other record returned
+    with a size, by name a `std::function`, and since 2026-12-23 a
+    `variant<…>`, which is read there and ended; every other record returned
     through a hidden pointer keeps its refusal). Where the build did not
     describe the type GeneratorCpp refuses the call: copied out by its
     bytes it may point into the buffer it left (libc++).
@@ -3927,6 +3928,67 @@ the test named when you touch the area.
   - Metadata without `ownership.streams` wraps as it did: a rebuild.
 
   (`test_streams.jl`, devtests `test_streams_live.jl` on `test/streams_test`.)
+- **Any other container is known by what it has, and is a Julia collection**
+  (2026-12-23, `Builder/OwnershipContainers.jl`, `Runtime/CxxContainers.jl`,
+  `Wrapper/Cpp/ContainersCpp.jl`; the design is `docs/updates/CONTAINER_MAPPING.md`).
+  A map is a `Dict`, a set a `Set`, a sequence and the `multi` forms a `Vector`, an
+  optional a value or `nothing`, a variant the value it holds; a `std::vector` of
+  what is not plain data is one of these too.
+  - **No container has a rule of its own.** A name, or a library class's own
+    declarations (`FunctionGen.container_key`), nominates; the compiler states the
+    kind and what each part is (`ctr_facts`, `ctr_types`). A type that needs a line
+    in `src/` naming it is a question the unit does not ask yet: ask it there.
+  - **What is inside a container is never read off a spelling.** The unit is
+    compiled, `add_parts!` gives each part the compiler named a row
+    (`ctr_part<k, …>`), and it is compiled again, to any depth. An `array` row whose
+    elements are neither plain data nor text becomes a `container` row there.
+  - **Three functions per type, and no layout anywhere**: `ctrwhere` writes the
+    elements' addresses (a part that is text: where its characters are and how
+    many), `ctrmake` builds one from columns of elements, `ctrassign` assigns one.
+    A built object is asked how many it holds: a set or map that found two equal
+    is ended, and the call not made.
+  - **One C call per level.** Text, plain data and a map's two parts come with the
+    level that holds them. A part that would need a call per element is a new kind
+    of word in `ctr_out`, not a loop of calls. A level of plain contiguous data
+    stays `CxxArrays`'.
+  - **`CxxContainers.read(J, shape, p)` is the one reader**, wherever the address
+    comes from; `assign!` the one writer. The members step uses both. The type `J`
+    a call names has the tree's form: `Opt{J}` and `OneOf{T}` stand for a union,
+    since a `Union` cannot say which part `nothing` belongs to.
+  - **A library's own class is one only where it can be built from its elements**
+    (`_container_node`): one that also iterates (a scene, a document) stays what it
+    is. A type that is its own element is none.
+  - **A plan has an array plan's fields** (`_container_plan`), so `_array_of`,
+    `_array_reads`, `_array_writes` and the twin rules serve both; what differs asks
+    `_is_container`. The text of a body and of a return is ContainersCpp's.
+  - **An object that is an element is a held copy** (`Owned`), with the kind the
+    type has where a function returns it, found by name in `ownership.types`.
+    `_construct!` ends every element it built, whether C++ took it or not.
+  - **A position is `::Any` where no other function has its name and as many
+    arguments, and keeps what it was everywhere else** (`_container_overload_positions`).
+    An `Any` stays `Any` at a strict position unless the sibling is a container too
+    (`_container_strict`): narrowed, a pointer that reached it reached nothing. A
+    container gives way to anything that took the value (`_container_beside`), and
+    beside a sibling it takes its own form alone (`CxxContainers.formed`): any
+    iterable would be converted for whichever overload dispatch left it to.
+    `test_containers.jl` asks Julia for every kind of argument, before and after.
+  - **The unit must not instantiate a ref-qualified member of a `std` class**
+    (`std::optional::operator*`): `_is_stdlib_internal` does not know the
+    `_ZNKRSt` prefix and the wrapper bound it as the library's. `ctr_optional` asks
+    `operator->` first.
+  - `CONTAINER_VERSION` and `CxxContainers.CONVENTION` are one number, refused by
+    name at wrap outside `SERVED`. `CONTAINER_PREAMBLE` is in a unit with such a row
+    only, and includes `<iterator>` beside `<cstddef>`: whether an iterator can be
+    walked twice is `std::forward_iterator_tag`'s to say.
+  - An enum element is the wrapper's enum, in a `std::vector` as here
+    (`_enum_julia_name`); integers still go in, and out into a `Vector` of them. A
+    strict position takes both unless a sibling has the integers (`plan.integers`).
+  - Metadata without `ownership.containers` wraps as it did: a package gets this on
+    a rebuild.
+
+  (`test_containers.jl`, devtests `test_containers_live.jl` on `test/containers_test`,
+  whose `Table`, `IdSet` and `Maybe` are the library's own, and `NoEnd`, `Once` and
+  `Scene` only look like one.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -5535,12 +5597,11 @@ and no case kills the process. Still open:
   still cannot be read from Julia (one that is a direct member, a `pair`'s
   `first` included, reads as a `String` since 2026-12-04); and every package
   not yet rebuilt.
-- **Nothing makes a `std::variant`.** (A `std::function` is
+- **Nothing makes a `std::variant` of plain data at a by-value position**
+  (2026-12-23: any other variant is the value it holds). (A `std::function` is
   made from a Julia function, held and called since 2026-12-02, and a
   `std::ostream&` or `std::istream&` takes a Julia `IO` since 2026-12-23: the
-  JLCS invariants.) A reference to one is typed `Ref{<empty struct>}` and takes a
-  typed pointer the library returned. For `std::variant` no function returns one,
-  which the coverage tool counts as bound. Of streams, a wide one, a
+  JLCS invariants.) Of streams, a wide one, a
   derived class (`std::ofstream&`) and a pointer (`std::ostream*`) take no
   `IO`, and a `std::ostringstream*` the library returned still
   needs the pointer converted by hand at a `std::ostream&`. (A reference to a
@@ -5706,7 +5767,7 @@ DWARF-resolved destructors — **is** built.)
   was, without the backtrace of where the Julia function threw. An
   ingested library has no step 4d. The same caller's-buffer
   return would carry every other record C++ returns through a hidden
-  pointer (`std::variant`): held by `returned_std_function_bytes` to
+  pointer: held by `returned_std_function_bytes` to
   `std::function` on purpose. Not run: Windows (the guard path is not
   collection-safe, the helpers' PE export has not run) and libc++ (the
   unit reads no layout, but only libstdc++ is measured). **John's order
@@ -5862,9 +5923,9 @@ DWARF-resolved destructors — **is** built.)
     characters does, `StdStrings.view_value`), and the exact element type
     where the library writes through the view.
   - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
-    invariants): a list of `std::pair`s or `std::tuple`s with no struct here (a
-    map's constructor), and of elements C++ builds in place and cannot copy
-    (`json_ref`, `table_init_pair`). A list position spelled `::Any` (a type
+    invariants): of elements C++ builds in place and cannot copy
+    (`json_ref`, `table_init_pair`). (A list of pairs or tuples is built since
+    containers are.) A list position spelled `::Any` (a type
     taken only by reference) beside a sibling that is `::Any` too is one
     signature, and the dedup refuses both as before.
   - **A library's own array class**, nominated by its declarations (`data()`,
@@ -5872,8 +5933,8 @@ DWARF-resolved destructors — **is** built.)
     Jolt's `Array` where it is not `std::vector`. The compiler's question
     covers such a class already. Bullet's `btAlignedObjectArray` and imgui's
     `ImVector` have no `data()` and are not arrays by it.
-  - An enum element comes back as its integer, not the wrapper's enum; a
-    pointer element is `Ptr{Cvoid}`.
+  - A pointer element is `Ptr{Cvoid}`, and a fixed array's enum element its
+    integer.
   - A class element whose C++ name the demangler writes otherwise than the
     DWARF (a pointer or a `const` inside its template arguments: `int
     const*` against `const int *`) is found no struct and is refused with
@@ -5882,8 +5943,18 @@ DWARF-resolved destructors — **is** built.)
     since 2026-12-08.
   - Not read from Julia: a vector that is a member of a struct (253 in the
     Hub), the elements of a held vector or of a `CppVector` made elsewhere, a
-    `std::vector<T>*`, and what is not contiguous (`std::deque`, `std::list`,
-    `std::set`). (A `std::array` element is a tuple since 2026-12-08.)
+    `std::vector<T>*`. (A `std::array` element is a tuple since 2026-12-08.)
+  - **Containers, what is left** (2026-12-23): a member of a struct (the next
+    step of `docs/updates/CONTAINER_MAPPING.md`; `CxxContainers.read` and `assign!`
+    are its two halves); a view (`std::span`); `stack`, `queue` and
+    `priority_queue`; a `std::variant` of plain data by value
+    (`variant<int, double>`: the DWARF gives the toolchain record no layout here, so
+    the call is the refusal it was; by reference it is converted); an element C++
+    cannot copy, which a by-value return could move out; `std::expected`;
+    a container in a `std::function`'s signature; a global one. Beside each other,
+    two containers of one size take a held object ambiguously, as two arrays do.
+    `Ptr` elements are `Ptr{Cvoid}`. An ingested library has no step 4d. Only
+    libstdc++ is measured.
   - **Fixed arrays, what is left** (2026-12-08): a member of a struct is
     still the struct's field (John's call); a pointer to one; one of
     `long double` or of a class that is not plain data; one inside a

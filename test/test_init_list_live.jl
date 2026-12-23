@@ -159,7 +159,8 @@ if requires("lists of initial values, live", :libJLCS, :clangxx)
         in_place = "are built in place by C++ from each initializer, and cannot be copied; a wrapper can only copy"
         @test occursin(in_place, line("initializer_list<std::unique_ptr<"))
         @test occursin(in_place, line(il("il::Seat"))) && occursin(in_place, line(il("std::initializer_list<il::Seat>")))
-        @test occursin("are a std::pair or std::tuple the wrapper has no struct for", line("initializer_list<std::pair<"))
+        # (A list of pairs is made since containers are: test_containers_live.jl.)
+        @test startswith(line("initializer_list<std::pair<"), "nothing about ")
         @test occursin("a private or protected member of a class", line("initializer_list<il::Vault::Secret>"))
         @test occursin("a 16-byte floating-point value", line(il("long double"))) || Sys.ARCH !== :x86_64
         @test occursin("1 type(s) named like a std::initializer_list take no Julia vector or tuple", said)

@@ -259,7 +259,9 @@ if requires("The ownership unit, live", :clangxx)
                 (key, t) = _own_type(own3["types"], prefix)
                 @test (prefix, key === nothing) == (prefix, false)
                 key === nothing && continue
-                @test (prefix, t["from"]) == (prefix, "its own name")
+                # (The list is also what `walk` takes by `const&`, a position a
+                # container is asked about at since 2026-12-23.)
+                @test (prefix, prefix == "list<int" ? occursin("parameter 1 of _Z4walk", t["from"]) : t["from"] == "its own name") == (prefix, true)
                 @test (prefix, t["ends"], t["copy"]) == (prefix, true, true)
                 @test (prefix, t["size"]) == (prefix, _OWN_FG._parse_num(md3["record_abi"][key]["byte_size"]))
                 seen += 1

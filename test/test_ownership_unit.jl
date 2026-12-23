@@ -318,7 +318,8 @@ end
     rows = [r for r in p["candidates"] if r["key"] == lst]
     @test [r["expr"] for r in rows] == ["decltype(replibuild_force::own_args<int>::m(&::make))",
                                         "std::list<int, std::allocator<int> >"]
-    @test rows[2]["headers"] == ["<list>", "<memory>"] && rows[2]["ret"] == true && rows[2]["bytes"] == 24
+    # (`<list>` has the allocator its name spells: a container's row leaves `<memory>` out.)
+    @test rows[2]["headers"] == ["<list>"] && rows[2]["ret"] == true && rows[2]["bytes"] == 24
     @test [r["headers"] for r in p["candidates"] if r["key"] == wide][end] == ["<memory>", "<string>"]
     # It is kept beside the cap, however many functions return the type.
     many = Any[_ou_fn("_ZN3own1f$(i)Ev", "own::f$(i)()", vec) for i in 1:9]

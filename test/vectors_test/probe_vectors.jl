@@ -180,7 +180,7 @@ probe("returned_by_value") do p
     check(p, "and back", M.vec_twice_area(M.vec_square(7)), 98)
     check(p, "doubles, noexcept", M.vec_halves(4), [0.0, 0.5, 1.0, 1.5])
     check(p, "bytes", M.vec_bytes(3), UInt8[250, 251, 252])
-    check(p, "enums as their integers", M.vec_colors(), Cint[0, 5, -2, 5])
+    check(p, "enums as the wrapper's enum", M.vec_colors(), [M.Red, M.Green, M.Blue, M.Green])
     g = M.vec_grid(3, 2)
     check(p, "vectors of vectors", (typeof(g), length.(g), g[3][4]), (Vector{Vector{Pt}}, [2, 3, 4], Pt(2, 3)))
     check(p, "no rows", M.vec_grid(0, 5), Vector{Pt}[])
@@ -474,8 +474,8 @@ end
 
 probe("not_arrays") do p
     # A Julia vector is refused, and the object still passes.
-    for (f, v) in (("count_true", Bool[true, false]), ("count_tokens", Any[]), ("sum_long", Float64[1.0]),
-                   ("block_size", Cint[1]), ("deque_size", Cint[1]))
+    for (f, v) in (("count_true", Bool[true, false]), ("sum_long", Float64[1.0]),
+                   ("block_size", Cint[1]))
         e = raised(() -> lib(f)(v))
         e isa MethodError || push!(p, "$f took a $(typeof(v)): $(e === nothing ? "no error" : typeof(e))")
     end
@@ -484,8 +484,12 @@ probe("not_arrays") do p
     check(p, "vector<bool> is the object", b isa RepliBuild.CxxObjects.Owned, true)
     check(p, "and passes", Int(M.vec_count_true(b)), 5)
     before = M.vec_live_tokens()
-    t = M.vec_tokens(3)
-    check(p, "a vector of what is not plain data is the object", t isa RepliBuild.CxxObjects.Owned, true)
+    ts = M.vec_tokens(3)
+    check(p, "what is not plain data is a held copy each", (length(ts), M.vec_live_tokens() - before), (3, 3))
+    check(p, "and they pass", Int(M.vec_count_tokens(ts)), 3)
+    foreach(RepliBuild.release!, ts)
+    t = M.vec_tokens_held(3)
+    check(p, "the vector itself is the object", t isa RepliBuild.CxxObjects.Owned, true)
     check(p, "and passes", (Int(M.vec_count_tokens(t)), M.vec_live_tokens() - before), (3, 3))
     RepliBuild.release!(t)
     check(p, "ended once", M.vec_live_tokens() - before, 0)

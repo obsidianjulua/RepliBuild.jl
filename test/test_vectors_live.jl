@@ -127,8 +127,10 @@ if requires("vectors, live", :libJLCS, :clangxx)
         # Named by the library at one out-parameter and nowhere else.
         @test described(vec("unsigned short")) == (1, Any[], 2, 3, false, true, true)
         @test described(vec("const vec::Pt *"))[3:4] == (sizeof(Ptr), 5)
-        # Described, and not plain data: no Julia vector is its elements.
-        @test described(vec("vec::Token"))[6:7] == (false, false)
+        # Not plain data: asked again as a container, whose elements are held
+        # copies (test_containers_live.jl), and no array.
+        @test !haskey(arrays, vec("vec::Token")) && own["containers"][vec("vec::Token")]["form"] == "range"
+        @test own["containers"][vec("vec::Token")]["parts"][1]["type"] == "vec::Token"
         @test described(vec("long double"))[3:4] == (16, 4)
         for k in keys(arrays)
             a = arrays[k]
@@ -263,10 +265,13 @@ if requires("vectors, live", :libJLCS, :clangxx)
             @test returns(f) == "" && !occursin("CxxArrays", body(f))
         end
         # What is no array is the object, as before, with no sibling.
-        for f in ("vec_bits", "vec_tokens")
-            @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", body(f))
-            @test !occursin("\nfunction $(f)_held(", code)
-        end
+        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", body("vec_bits"))
+        @test !occursin("\nfunction vec_bits_held(", code)
+        # An enum's elements are the enum; a class's are held copies, and the
+        # object is under `_held`.
+        @test returns("vec_colors") == "Vector{Color}"
+        @test returns("vec_tokens") == "Vector{RepliBuild.CxxObjects.Owned{Token}}"
+        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", body("vec_tokens_held"))
         # A constant per array type the text names, and the kind it is made of.
         ids = sort!(unique(String[m.captures[1] for m in eachmatch(r"\b_RB_ARR_(\d+)\b", code)]))
         @test length(ids) == 11

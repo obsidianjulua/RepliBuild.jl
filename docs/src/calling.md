@@ -614,8 +614,7 @@ function. Where the static function takes a `std::string` there, it takes a
 `String` or a `CppString` at that position, and not a raw pointer.
 
 Where two overloads take objects of different C++ types that Julia holds the
-same way (two containers the wrapper does not convert, such as a
-`std::vector` and a `std::map` of a class), Julia cannot tell which one an
+same way (two containers the wrapper does not convert), Julia cannot tell which one an
 argument is for. Neither is called: the method raises an error naming both,
 and `wrap` lists them. Give one a name of its own to call each:
 
@@ -930,7 +929,8 @@ M.vec_grid(2, 1)                         # 2-element Vector{Vector{Pt}}
   element: `[1, 2, 3]` and `1:3` pass where `std::vector<int>` is taken. An
   element that does not fit is an error before any C++ runs
   (`M.vec_sum([2^40])` is an `InexactError`), as for a number.
-- An enum's elements come back as integers, and go in as either.
+- An enum's elements come back as values of the wrapper's enum, and go in as
+  those or as integers.
 
 ### A vector the function fills or changes
 
@@ -980,10 +980,11 @@ words                                    # ["AB", "CD", "DONE"]
 
 ### What is not converted
 
-- `std::vector<bool>`, which C++ packs into bits, and a vector whose elements
-  are not plain data (a class with a destructor or a copy constructor of its
-  own, other than a vector or a string). These stay C++ objects, as before.
+- `std::vector<bool>`, which C++ packs into bits. It stays a C++ object.
 - A pointer to a vector (`std::vector<T>*`).
+
+A vector of a class with a destructor or a copy constructor of its own is a
+`Vector` of objects: [Maps, sets, lists and optionals](@ref).
 
 `wrap` lists the vector types it found and does not convert, with the reason.
 
@@ -1093,8 +1094,10 @@ M.il_by_element(Cint[1, 2])              # int by_element(std::initializer_list<
 M.il_by_element((1.5, 2.5))              # int by_element(std::initializer_list<double>)
 ```
 
-Not made from Julia: a list of `std::pair`s or `std::tuple`s the wrapper has no
-struct for, of `long double`, of a class's private type, and of elements that
+A list of `std::pair`s takes `Pair`s (`["a" => 1, "b" => 2]`), and one of
+`std::tuple`s takes tuples: that is how a C++ map is written, `{{"a", 1}, {"b", 2}}`.
+
+Not made from Julia: a list of `long double`, of a class's private type, and of elements that
 cannot be copied (`std::unique_ptr`, nlohmann's `json_ref`), which C++ builds in
 place from each value between the braces. `wrap` names each such type with the
 reason. A library built by an earlier RepliBuild
@@ -1214,6 +1217,116 @@ between them. A struct member declared `std::array<T, N>` is that struct.
 reason. A library built by an earlier RepliBuild gets all of this on a
 rebuild, not on a re-wrap.
 
+## Maps, sets, lists and optionals
+
+Every other C++ container is a Julia collection too, without a line in the
+TOML: the standard library's and a library's own.
+
+| C++ | What you get | What you can pass |
+|:----|:-------------|:------------------|
+| `std::map`, `std::unordered_map`, a library's own map | `Dict{K,V}` | a `Dict`, or any collection of pairs |
+| `std::set`, `std::unordered_set`, a library's own set | `Set{T}` | a `Set`, or any collection |
+| `std::deque`, `std::list`, `std::forward_list`, a library's own sequence | `Vector{T}` | a vector, or any collection |
+| `std::multimap` | `Vector{Pair{K,V}}`, in C++'s order | a vector of pairs, or a `Dict` |
+| `std::multiset` | `Vector{T}`, in C++'s order | a vector, or any collection |
+| `std::vector` of a class | `Vector` of objects | a vector of objects |
+| `std::optional<T>`, a library's own optional | a `T`, or `nothing` | a `T`, or `nothing` |
+| `std::variant<A, B>` | the value it holds | a value of any of its types |
+
+```julia
+M.lib_make_ages()                        # Dict{String, Int32}             (std::map<std::string, int> make_ages())
+M.lib_take_ages(Dict("ann" => 31))       # int take_ages(const std::map<std::string, int>&)
+M.lib_take_ages(["ann" => 31])           # the same, from pairs
+
+M.lib_make_words()                       # Set{String}                     (std::set<std::string> make_words())
+M.lib_take_queue(1:3)                    # int take_queue(const std::deque<int>&)
+
+M.lib_maybe_int(3)                       # 3                               (std::optional<int> maybe_int(int))
+M.lib_maybe_int(0)                       # nothing
+M.lib_take_maybe_int(nothing)            # int take_maybe_int(std::optional<int>)
+
+M.lib_make_any(1)                        # a String here                   (std::variant<int, std::string, Tag> make_any(int))
+M.lib_take_any(5)                        # int take_any(const std::variant<int, std::string, Tag>&)
+```
+
+- **Everything is copied, each way**, as for a `std::vector`. A `Dict` you got
+  from a function is yours: changing it changes nothing in C++.
+- **They nest, to any depth.** `std::map<std::string, std::vector<int>>` is a
+  `Dict{String, Vector{Int32}}`. A `std::pair` inside a container is a `Pair`
+  and a `std::tuple` a tuple; one that a function takes or returns by itself is
+  a struct, as before ([Standard types passed by value](@ref)).
+- An element is a number, a `Bool`, an enum, a pointer, a string, a struct of
+  the library that is plain data, or an object. Numbers are converted, and one
+  that does not fit is an error before any C++ runs. An enum's elements are
+  values of the wrapper's enum, and integers are taken too.
+- **An element that is an object is a copy of its own**, held like any object a
+  function returns ([Objects returned by value](@ref)): it passes where the
+  library takes the class, and its destructor runs when Julia collects it, or
+  at `RepliBuild.release!`. What you pass is copied too, except an element given
+  with `RepliBuild.move`.
+- Two keys that are different in Julia and equal to the library (a map that
+  ignores case) are an `ArgumentError`, and the function is not called.
+- A `variant` picks the type your value has exactly, else the one it converts
+  to. A value that could be two of them as well as each other is an
+  `ArgumentError` naming the types.
+
+### A container the function fills or changes
+
+At a parameter declared `std::map<K, V>&`, with no `const`, your own `Dict`,
+`Set` or `Vector` is overwritten with what the function left, once the call has
+returned. A call that throws leaves it as it was.
+
+```julia
+ages = Dict("ann" => 31, "bob" => 7)
+M.lib_grow_ages(ages)                    # void grow_ages(std::map<std::string, int>&)
+ages                                     # Dict("bob" => 7, "zed" => 26)
+```
+
+For an optional or a variant pass a `Ref` that can hold any result:
+`r = Ref{Union{Nothing, String}}(nothing); f(r); r[]`.
+
+### The C++ container itself
+
+A function that returns one by value has a second name, with `_held`, which
+returns the C++ object as it is. One that returns `const T&` has a second name
+with `_ptr`, the address of the library's own. Either passes wherever the type is
+taken, without a copy. They are the way to keep what a Julia copy does not have:
+a `std::map`'s order, or one large object handed from call to call. `wrap` lists
+every function that has one.
+
+```julia
+h = M.lib_make_ages_held()               # the std::map itself
+M.lib_grow_ages(h)                       # writes into h
+M.lib_take_ages(h)
+```
+
+### Overloads
+
+Where other functions have the same name and as many arguments, each container
+takes a value of its own form only: a `Dict` for a map, a `Set` for a set, a
+`Vector` for a sequence. Between two maps, or two sequences, the element types
+pick, and have to match exactly (`Dict{String,Int32}` for
+`std::map<std::string, int>`). Where another function takes what you would pass,
+it goes there, as it always did: a vector beside a `std::vector` or a pointer,
+a number beside an `int` where this one takes a `std::optional<int>`. Pass the
+`_held` object to reach the other.
+
+### What is not converted
+
+- A class of the library's with `begin()` and `end()` that cannot be built from
+  its elements: it is more than they are, and stays the object it is.
+- A container whose elements C++ cannot copy (`std::unique_ptr`), or that
+  hands out no address for one (`std::vector<bool>`).
+- `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
+  visit their elements; `std::any`; a view (`std::span`).
+- A pointer to a container (`std::map<K, V>*`), and a container that is a member
+  of a struct.
+- A `std::variant` of plain data (`std::variant<int, double>`) at a parameter or
+  return by value. By reference it is converted.
+
+`wrap` names each type it found and does not convert, with the reason. A library
+built by an earlier RepliBuild gets all of this on a rebuild, not on a re-wrap.
+
 ## Containers
 
 A function that reads a `std::vector` of plain data takes a Julia vector
@@ -1237,11 +1350,10 @@ supported this way.
 
 ### Objects returned by value
 
-A function that returns a `std::map` by value (or a list, a `unique_ptr`, a
-`shared_ptr`, or a library class with a destructor) returns the C++ object
-itself. Julia holds it where C++ built it, and runs its destructor when the
-object is collected. A `std::vector` of plain data comes back as a Julia
-`Vector` ([std::vector](@ref "std::vector")); the same function with `_held`
+A function that returns a `unique_ptr`, a `shared_ptr`, or a library class with
+a destructor by value returns the C++ object itself. Julia holds it where C++ built it, and runs its destructor when the
+object is collected. A container comes back as a Julia collection
+([std::vector](@ref "std::vector"), [Maps, sets, lists and optionals](@ref)); the same function with `_held`
 after its name returns the object, which is what the examples here use:
 
 ```julia
@@ -1530,7 +1642,7 @@ struct for it:
 |:----|:------|
 | `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second` |
 | `std::array<double, 2>` | `array_double_2UL` |
-| `std::tuple<…>`, `std::optional<…>` | A struct of their contents |
+| `std::tuple<…>` | A struct of its contents |
 | `std::complex<double>` | `complex_double`, holding one `ComplexF64` |
 | `std::string_view` | As a result, its pointer and length. As a parameter, a `String` too ([std::string_view](@ref "std::string_view")) |
 

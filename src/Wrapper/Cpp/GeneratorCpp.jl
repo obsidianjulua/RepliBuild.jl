@@ -1489,7 +1489,8 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             ap = array_param(mangled, i, c)
             ap === nothing && continue
             # (A container's spellings are its plan's: `_container_param_spelling`.)
-            (ctypes[i], kinds[i]) = ap isa NamedTuple ? (ap.strict, ap.relaxed(kinds[i])) : (ap, _array_param_spelling(kinds[i]))
+            (ctypes[i], kinds[i]) = ap isa NamedTuple ?
+                (ap.strict(_strict_param_spelling(ctypes[i]; bound, owners, is_enum)), ap.relaxed(kinds[i])) : (ap, _array_param_spelling(kinds[i]))
         end
         # A fixed array a Julia tuple is taken for (`_fixed_type_plan`) is what
         # it was, a tuple or a `Ref` of one, here as in the loop
@@ -8020,7 +8021,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _string_param_plan(String(get(p, "c_type", "")), record_abi; own_types, own_skipped) isa Tuple ? _STD_STRING_PARAM :
                 _strict_param_spelling(_ct_of(p); bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum),
                 _list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ? :any : _vector_types_at(p)))
-    _container_strict_at(c, ap) = _container_strict(ap, _array_pointer_type(ap), something(_container_how_passed(c, ap), ("", ""))[2])
+    _container_strict_at(mangled, raw_i, c, ap, was) = _container_strict(ap, _container_how(mangled, raw_i), was, _array_pointer_type(ap),
+                                                                        something(_container_how_passed(c, ap), ("", ""))[2])
     list_overloads = isempty(own_lists) ? Dict{String,Dict{Int,typeof(_LIST_TAKES_ALL)}}() :
         _list_overload_positions(dispatch_functions, struct_types,
                                  p -> _list_of(String(get(p, "c_type", "")), _ct_of(p)), _vector_types_at,
@@ -8076,7 +8078,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         view_param = (m, i, ct, c) -> _function_param(c) === nothing && _view_plan(m, i, c, ct) !== nothing,
         array_param = (m, i, c) -> (ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing));
                                     ap === nothing ? nothing :
-                                    _is_container(ap) ? (strict = _container_strict_at(c, ap),
+                                    _is_container(ap) ? (strict = was -> _container_strict_at(m, i, c, ap, was),
                                                          relaxed = k -> _container_param_spelling(k, ap, _container_how(m, i))) :
                                     _array_strict_at(m, i, ap)),
         fixed_param = (m, i, c) -> _fixed_param(m, i, c),
@@ -8500,7 +8502,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             push!(class_refs, cref)
             let spelled = splan isa Tuple ? _STD_STRING_PARAM :
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
-                          (aplan !== nothing && strict) ? (_is_container(aplan) ? _container_strict_at(get(param, "c_type", ""), aplan) :
+                          (aplan !== nothing && strict) ? (_is_container(aplan) ?
+                                                           _container_strict_at(mangled, raw_i, get(param, "c_type", ""), aplan,
+                                                               _strict_param_spelling(sig_c_type; bound = _sig_type_bound, owners = _sig_owners,
+                                                                                      is_enum = _sig_is_enum)) :
                                                            _array_strict_at(mangled, raw_i, aplan)) :
                           _object_param_spelling(sig_c_type, strict, is_receiver, cref; bound = _sig_type_bound,
                                                  owners = _sig_owners, is_enum = _sig_is_enum,
@@ -8946,7 +8951,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 (passing, position) = (_container_how_passed(cc, cplan), JLCSIRGenerator.FunctionGen.array_position(cc))
                 sym = "_rb_c$(ci)"
                 (line, arg, is_address) = _container_setup(sym, cplan, passing, position,
-                    something(pointer_types[ci], "Ptr{RepliBuild.JITManager.Opaque}"), param_names[ci])
+                    something(pointer_types[ci], "Ptr{RepliBuild.JITManager.Opaque}"), param_names[ci],
+                    _container_how(mangled, ci - (this_injected ? 1 : 0)) === :free)
                 string_setup *= line * "\n    "
                 invoke_names[ci] = arg
                 is_address && (invoke_pointer_types[ci] = nothing)
