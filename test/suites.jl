@@ -169,7 +169,7 @@ const TESTS = TestFile[
     T("test_inline_methods.jl", :unit, [:build, :dwarf, :cpp, PARSER..., :UnitTools, :FirstPassUnits, :ForcedUnit]),
     T("test_abi_tagged_inline_methods.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
-    T("test_forced_unit_definitions.jl", :unit, [:build, :cpp, :UnitTools, :ForcedUnit]),
+    T("test_forced_unit_definitions.jl", :unit, [:build, :cpp, :Demangle, :UnitTools, :ForcedUnit]),
     T("test_default_args.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_default_arg_overloads.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
@@ -451,6 +451,12 @@ const TESTS = TestFile[
     # A header that defines functions (fmt's format-inl.h, clipper2's clipper.export.h) and the forced unit.
     T("test_defining_headers_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["defining_header_test"]),
+    # One that compiles only after another header (spdlog's thread_pool-inl.h), in both units.
+    T("test_inl_header_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
+      locks = ["inl_header_test"]),
+    # A `new`, default-argument or delete row whose error names no line of the unit (spdlog's circular_q<async_msg>).
+    T("test_heap_row_alone_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnit, :GeneratedUnits],
+      locks = ["heap_row_alone_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["fragment_header_test"]),
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],

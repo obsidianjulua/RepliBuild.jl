@@ -534,14 +534,19 @@ include block is compiled by itself: when it fails, each header is checked
 alone, in parallel, and dropped from every row where it does not compile on
 its own (a row left with no header is skipped for that reason, never as a
 row that "does not compile"). When the rows' diagnostics name no row, the
-same header check runs if it has not, and each remaining constructor is
+same header check runs if it has not and the include block does not compile
+(in one that does, no header is at fault), and each remaining constructor is
 checked alone, in parallel (in groups first, halved where one fails, so a
 row that compiles rarely costs a compile of its own); if that still leaves
-errors naming no row, each member function is. From the IR of the unit
-that compiles, a member function the unit only DECLARES has no body in its
-header (an out-of-line member the library keeps hidden, or one defined in a
-file this build does not compile): taking its address would leave the library
-with an undefined symbol, so the row is skipped. A C++ package only; nothing
+errors naming no row, each member function is, and then each
+default-argument, heap and delete row. A header the unit's IR shows to define
+a function of the library's own leaves the unit: found by compiling each
+header by itself, then in the include block itself
+(`_defining_headers_in_block`). From the IR of the unit that compiles, a
+member function the unit only DECLARES has no body in its header (an
+out-of-line member the library keeps hidden, or one defined in a file this
+build does not compile): taking its address would leave the library with an
+undefined symbol, so the row is skipped. A C++ package only; nothing
 forced returns `cpp_files` as given and removes a stale unit's sidecar. The
 symbols of the kept rows are written beside the unit for the link
 (`_forced_exportable_ir`). A whole-call row (`_inlined_constructor_rows`)
@@ -628,28 +633,25 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # qualified twins (`_default_argument_line`); same lines, same rows.
     unit_text(; probe::Bool = false) = _inline_ctor_unit_text(unit_headers(vcat(forced, mforced, dforced, hforced)),
                                          forced, mforced, dforced, hforced, del_types(); probe = probe)
-    # Each row of `rows` compiled alone (`-fsyntax-only`): the compiler's first
-    # error line per row, or `nothing`. The rows are tried in groups first
-    # (`_alone_verdicts`); a row's verdict and its text are still its own
-    # compile's, from the same file name (the error line can name it).
-    function alone(rows, ctors::Bool)
-        all_headers = unit_headers(vcat(forced, mforced))
-        kind = ctors ? "c" : "m"
+    # Each row of `rows` (all of one `kind`, `_unit_row_of_line`'s) compiled
+    # alone (`-fsyntax-only`) under the unit's whole include block: the
+    # compiler's first error line per row, or `nothing`. The rows are tried in
+    # groups first (`_alone_verdicts`); a row's verdict and its text are still
+    # its own compile's, from the same file name (the error line can name it).
+    function alone(rows, kind::Symbol)
+        all_headers = unit_headers(vcat(forced, mforced, dforced, hforced))
+        at(k, g) = k === kind ? rows[g] : Any[]
+        tag = (ctor = "c", method = "m", default = "a", heap = "n", del = "x")[kind]
         return _alone_verdicts(length(rows)) do g, round, k
-            path = joinpath(cache_dir, length(g) == 1 ? "replibuild_ctors_probe_$(kind)_$(g[1]).cpp" :
-                                                        "replibuild_ctors_probe_$(kind)_g$(round)_$(k).cpp")
-            text = ctors ? _inline_ctor_unit_text(all_headers, rows[g]) :
-                           _inline_ctor_unit_text(all_headers, Any[], rows[g])
+            path = joinpath(cache_dir, length(g) == 1 ? "replibuild_ctors_probe_$(tag)_$(g[1]).cpp" :
+                                                        "replibuild_ctors_probe_$(tag)_g$(round)_$(k).cpp")
+            text = _inline_ctor_unit_text(all_headers, at(:ctor, g), at(:method, g), at(:default, g),
+                                          at(:heap, g), at(:del, g); probe = true)
             (rok, rout) = _unit_probe(config, path, text)
             rm(path; force = true)
-            rok && return nothing
-            lines = split(rout, '\n')
-            e = findfirst(l -> occursin("error", l), lines)
-            return e === nothing ? String(strip(first(rout, 200))) : String(strip(lines[e]))
+            return rok ? nothing : _first_error_line(rout)
         end
     end
-    first_error(out) = (lines = split(out, '\n'); k = findfirst(l -> occursin("error", l), lines);
-                        k === nothing ? String(strip(first(out, 200))) : String(strip(lines[k])))
     # Each header alone (the umbrella beside it, as in the unit), in parallel;
     # one that does not compile on its own leaves every row's list, and a row
     # left with none is skipped for that reason. Done once.
@@ -664,7 +666,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             path = joinpath(cache_dir, "replibuild_ctors_probe_h_$(i).cpp")
             ctx = _header_context(hs[i], all_rows, late_headers)
             (hok, hout) = _unit_probe(config, path, _inline_ctor_unit_text(vcat(shim_headers, ctx, [hs[i]]), Any[]))
-            hok || (verdict[i] = first_error(hout))
+            hok || (verdict[i] = _first_error_line(hout))
             rm(path; force = true)
         end
         bad_header = Dict{String,String}(hs[i] => verdict[i] for i in eachindex(hs) if verdict[i] !== nothing)
@@ -697,15 +699,52 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # Asked only when the unit's own IR shows such a definition. True when a
     # header was dropped, so the rows are judged again without it.
     dropped_defining = Dict{String,String}()     # header => one symbol it defines
+    # The headers of `bad` (header => a symbol it defines) leave the umbrella
+    # and every row; a row left with none is skipped for that reason.
+    function leave_out_defining!(bad)
+        isempty(bad) && return false
+        merge!(dropped_defining, bad)
+        filter!(h -> !haskey(bad, h), shim_headers)
+        note_left_out!(bad, h -> "it defines what the library's own unit defines ($(_demangled_or_self(bad[h])))")
+        for f in vcat(forced, mforced, dforced, hforced)
+            f["was_headers"] = f["headers"]
+            f["headers"] = String[h for h in f["headers"] if !haskey(bad, h)]
+        end
+        function no_header(_, f)
+            isempty(f["headers"]) || return nothing
+            h = first(sort!(String[x for x in f["was_headers"] if haskey(bad, x)]))
+            return "its header defines functions the library's own unit defines ($(basename(h)): " *
+                   "$(_demangled_or_self(bad[h]))), and a second inclusion would define them twice"
+        end
+        forced = drop!(forced, skipped, no_header)
+        mforced = drop!(mforced, mskipped, no_header)
+        dforced = Dict{String,Any}[f for f in dforced if !isempty(f["headers"])]
+        hforced = Dict{String,Any}[f for f in hforced if !isempty(f["headers"])]
+        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced, hforced))
+        return true
+    end
+    # What `headers` define that is the library's own, or `nothing` where they
+    # do not compile.
+    function definitions_of(headers, tag)
+        path = joinpath(cache_dir, "replibuild_ctors_probe_d_$(tag).cpp")
+        ir = joinpath(cache_dir, "replibuild_ctors_probe_d_$(tag).ll")
+        (dok, _) = _unit_probe(config, path, _inline_ctor_unit_text(headers, Any[]); ir = ir)
+        found = dok && isfile(ir) ? _foreign_strong_definitions(ir) : nothing
+        rm(path; force = true)
+        rm(ir; force = true)
+        return found
+    end
+    # The headers the check below could not judge, because they do not compile
+    # in its smaller context, or cleared and that bring a definition back
+    # through a header they include: judged where the unit includes them.
+    drop_defining_in_block!() = leave_out_defining!(
+        _defining_headers_in_block(definitions_of, unit_headers(vcat(forced, mforced, dforced, hforced))))
     function drop_defining_headers!()
+        # `nothing`, too, for one that does not compile here: it is not
+        # judged, and `drop_defining_in_block!` is what judges it.
         function defines(headers, tag)
-            path = joinpath(cache_dir, "replibuild_ctors_probe_d_$(tag).cpp")
-            ir = joinpath(cache_dir, "replibuild_ctors_probe_d_$(tag).ll")
-            (dok, _) = _unit_probe(config, path, _inline_ctor_unit_text(headers, Any[]); ir = ir)
-            found = dok && isfile(ir) ? _foreign_strong_definitions(ir) : String[]
-            rm(path; force = true)
-            rm(ir; force = true)
-            return isempty(found) ? nothing : first(found)
+            found = definitions_of(headers, tag)
+            return found === nothing || isempty(found) ? nothing : first(found)
         end
         bad = Dict{String,String}()
         # The umbrella in its own order, each header after the ones kept
@@ -735,25 +774,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         for i in eachindex(hs)
             verdict[i] === nothing || (bad[hs[i]] = verdict[i])
         end
-        isempty(bad) && return false
-        merge!(dropped_defining, bad)
-        note_left_out!(bad, h -> "it defines what the library's own unit defines ($(_demangle(bad[h])))")
-        for f in vcat(forced, mforced, dforced, hforced)
-            f["was_headers"] = f["headers"]
-            f["headers"] = String[h for h in f["headers"] if !haskey(bad, h)]
-        end
-        function no_header(_, f)
-            isempty(f["headers"]) || return nothing
-            h = first(sort!(String[x for x in f["was_headers"] if haskey(bad, x)]))
-            return "its header defines functions the library's own unit defines ($(basename(h)): " *
-                   "$(_demangle(bad[h]))), and a second inclusion would define them twice"
-        end
-        forced = drop!(forced, skipped, no_header)
-        mforced = drop!(mforced, mskipped, no_header)
-        dforced = Dict{String,Any}[f for f in dforced if !isempty(f["headers"])]
-        hforced = Dict{String,Any}[f for f in hforced if !isempty(f["headers"])]
-        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced, hforced))
-        return true
+        return leave_out_defining!(bad)
     end
     # A header source (`[compile] header_sources`) is compiled once, by itself: no
     # row includes it, and a row whose every header was one is skipped with
@@ -782,21 +803,38 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # of those rows was skipped as "does not compile" (1,944 of Jolt's
     # constructors, every one its HelloWorld needs) before the per-header
     # check, which ran only once no row was named, could see the culprit.
-    let (inc_ok, _) = _unit_probe(config, probe, _inline_ctor_unit_text(
-            unit_headers(vcat(forced, mforced, dforced, hforced)), Any[]))
-        inc_ok || check_headers!()
-    end
+    block_compiles() = first(_unit_probe(config, probe, _inline_ctor_unit_text(
+        unit_headers(vcat(forced, mforced, dforced, hforced)), Any[])))
+    block_compiles() || check_headers!()
     text = unit_text()
     ok = false
     msg = ""
     # What was tried once no diagnostic named a row: 0 nothing yet, 1 the
-    # headers and each constructor alone, 2 each member function alone.
+    # headers and each constructor alone, 2 each member function alone, 3 each
+    # default-argument, heap and delete row alone.
     stage = 0
     # The constructors already given a whole-call row (`_inlined_constructor_rows`).
     inlined_tried = Set{String}()
-    # Judged twice at most: once as planned, and once more without the headers
-    # the first unit showed to be implementation files.
-    for pass in 1:2
+    # A heap row that does not compile (row => why). Plain data is the class's
+    # answer, for every row of it: only its first row's line is named (the
+    # assertion fires once per class).
+    function drop_heap!(bad_heap)
+        for (k, why) in bad_heap
+            h = hforced[k]
+            if occursin("replibuild_plain_data", why)
+                push!(hplain, String(h["class"]))
+            elseif Int(h["omitted"]) == 0
+                push!(hskipped, merge(row(h), Dict{String,Any}("reason" => "does not compile: $why")))
+            end
+        end
+        hforced = Dict{String,Any}[h for (k, h) in enumerate(hforced)
+                                   if !haskey(bad_heap, k) && !(String(h["class"]) in hplain)]
+        return
+    end
+    # Judged three times at most: as planned, then without the headers the
+    # unit showed to be implementation files, found by themselves and, where
+    # that leaves a definition, in the include block.
+    for pass in 1:3
     for _ in 1:12
         (isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)) && break
         ptext = unit_text(probe = true)
@@ -838,18 +876,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         # plain class's heap rows below: a delete row is named by its index.
         dl = isempty(bad_del) ? String[] : del_types()
         if !isempty(bad_heap)
-            # Plain data is the class's answer, for every row of it: only its
-            # first row's line is named (the assertion fires once per class).
-            for (k, why) in bad_heap
-                h = hforced[k]
-                if occursin("replibuild_plain_data", why)
-                    push!(hplain, String(h["class"]))
-                elseif Int(h["omitted"]) == 0
-                    push!(hskipped, merge(row(h), Dict{String,Any}("reason" => "does not compile: $why")))
-                end
-            end
-            hforced = Dict{String,Any}[h for (k, h) in enumerate(hforced)
-                                       if !haskey(bad_heap, k) && !(String(h["class"]) in hplain)]
+            drop_heap!(bad_heap)
         end
         if !isempty(bad_del)
             foreach(k -> push!(dels_bad, dl[k]), bad_del)
@@ -876,37 +903,51 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # Only default-argument, heap or delete rows were named this round.
         elseif stage == 0
             stage = 1
-            # No row is named: a header does not compile on its own
-            # (`check_headers!`, unless the include block already asked)...
-            check_headers!()
+            # No row is named: a header (`check_headers!`), when the include
+            # block does not compile. One that does is no row's trouble, and
+            # its headers are not asked by themselves: a header that compiles
+            # only after another one would leave, and its rows with it.
+            headers_checked || block_compiles() || check_headers!()
             # ...then each remaining constructor alone, against every header
             # that compiles, in parallel: a class template's specialization
             # needs its arguments' headers too. A constructor's error sits
             # inside the placement-new helper and clang prints no note for the
             # explicit instantiation that asked for it, so no line names its
             # row; a member function's address is taken ON its row.
-            bc = alone(forced, true)
+            bc = alone(forced, :ctor)
             forced = drop!(forced, skipped, (k, _) -> bc[k] === nothing ? nothing : "does not compile: $(bc[k])")
         elseif stage == 1
             stage = 2
-            bm = alone(mforced, false)
+            bm = alone(mforced, :method)
             for (k, v) in enumerate(bm)
                 (v !== nothing && get(mforced[k], "by_call", false) != true && _address_deduction_failed(v)) || continue
                 mforced[k]["by_call"] = true            # named through a call next round, as above
                 bm[k] = nothing
             end
             mforced = drop!(mforced, mskipped, (k, f) -> bm[k] === nothing ? nothing : _method_skip_reason(f, bm[k], nothing))
+        elseif stage == 2
+            stage = 3
+            # A row that calls a constructor or a destructor whose definition
+            # does not compile (`ring(const ring&) = default` over a
+            # `std::vector` of a type C++ only moves; `del<T>` of a class whose
+            # destructor is protected): the error is in that definition or in
+            # the helper, and no note names the row. All three asked under one
+            # include block, before any of them is dropped.
+            dl = del_types()
+            (bd, bh, bx) = (alone(dforced, :default), alone(hforced, :heap), alone(dl, :del))
+            dforced = Dict{String,Any}[f for (k, f) in enumerate(dforced) if bd[k] === nothing]
+            drop_heap!(Dict{Int,String}(k => v for (k, v) in enumerate(bh) if v !== nothing))
+            foreach(k -> bx[k] === nothing || push!(dels_bad, dl[k]), eachindex(dl))
         else
-            lines = split(out, '\n')
-            k = findfirst(l -> occursin("error", l), lines)
-            msg = k === nothing ? String(strip(first(out, 200))) : String(strip(lines[k]))
+            msg = _first_error_line(out)
             break
         end
         text = unit_text()
     end
-        (ok && pass == 1 && isfile(probe_ir) && !isempty(_foreign_strong_definitions(probe_ir))) || break
-        drop_defining_headers!() || break
+        (ok && pass < 3 && isfile(probe_ir) && !isempty(_foreign_strong_definitions(probe_ir))) || break
+        (pass == 1 && drop_defining_headers!()) || drop_defining_in_block!() || break
         ok = false
+        stage = 0                    # another include block: its rows are judged afresh
         text = unit_text()
     end
     if !ok
@@ -920,7 +961,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         # defines a function of the library's is not linked into it.
         left = _foreign_strong_definitions(probe_ir)
         if !isempty(left)
-            why = "the unit would define a function the library's own unit defines ($(_demangle(first(left))))"
+            why = "the unit would define a function the library's own unit defines ($(_demangled_or_self(first(left))))"
             forced = drop!(forced, skipped, (_, _) -> why)
             mforced = drop!(mforced, mskipped, (_, _) -> why)
             dforced = Dict{String,Any}[]
