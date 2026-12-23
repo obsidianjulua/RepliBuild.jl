@@ -1268,7 +1268,7 @@ function _replibuild_toml(name::String, uuid::UUID)::String
     include_dirs = []
 
     [link]
-    enable_lto = true
+    enable_lto = false
     optimization_level = "2"
 
     [binary]

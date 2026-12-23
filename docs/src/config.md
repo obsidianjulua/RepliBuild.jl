@@ -40,7 +40,7 @@ folder holding `replibuild.toml` unless they are absolute.
 | `optimization_level` | `"0"` | `"0"`, `"1"`, `"2"`, `"3"`, `"s"` or `"z"`. Use `"2"`. |
 | `link_libraries` | none | Libraries to link: `["m", "dl"]` is `-lm -ldl`. |
 | `link_dirs` | none | Folders to search for those libraries. The library found there is also the one loaded at run time. |
-| `enable_lto` | `true` for C, `false` for C++ | **Set to `false`.** `true` is an experimental calling mode ([Experimental keys](#Experimental-keys)). |
+| `enable_lto` | `false` | Not an optimization flag: `true` is an experimental calling mode ([Experimental keys](#Experimental-keys)). Optimization is `-O2` in `[compile] flags` and `optimization_level` above. |
 
 ## `[wrap]`
 
