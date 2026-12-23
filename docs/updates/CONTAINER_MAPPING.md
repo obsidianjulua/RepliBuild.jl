@@ -153,11 +153,14 @@ above leaves open, or says otherwise:
   asks the object it has just made, and a call it cannot make a list for is an error.
   The row is refused at build only when the type is not two words with `begin()` and
   `size()`.
-- An element is plain data, a string, or a copy of an object whose type the build
-  described because some function returns or takes one by value. A
-  `std::pair<const K, V>` list (what a map's constructor takes), a list of lists (at least
-  78 of the positions counted, nearly all Eigen's), and elements of any other class are refused
-  with the reason. Pairs and nesting belong to the tree of step 4.
+- An element is plain data, a string, a list itself (to any depth: Eigen has 78 such
+  positions), or a copy of an object. The build is asked how a class is copied and ended
+  because a list holds it, whether or not any function returns or takes one by value;
+  the answers are filed apart (`ownership.elements`) and change no other position.
+- Refused, with the reason: a `std::pair` or `std::tuple` the wrapper has no struct for
+  (what a map's constructor takes; it comes with the tuples of step 6), a private member
+  of a class, and an element C++ cannot copy (nlohmann's `json_ref`, toml++'s
+  `table_init_pair`: C++ builds those in place from each initializer).
 - A list of strings has its strings built and ended by functions the unit compiles for
   the string type, on every host, so nothing depends on what the C++ runtime exports.
 - An enum element is its integer or an enumerator. Nothing is returned, so decision 5

@@ -3843,10 +3843,19 @@ the test named when you touch the area.
     copy, never the caller's memory: plain values (`CxxArrays._element`),
     strings built in place by the row's `string_symbol`, or copies made in place
     by the type's copy function (`CxxObjects.copy_into!`, which takes what
-    `byvalue` takes). Never build one elsewhere and move its bytes in. Each
+    `byvalue` takes), or the two words of a made inner list, whose own block
+    `ListArg.inner` holds (any depth, ragged). Never build one elsewhere and move its bytes in. Each
     is ended once: by `list_end!` in the `finally`, at once when a later
     element cannot be made, by the finalizer when no call was made.
-  - **An element's entry in `ownership.types` is found by name and believed
+  - **What a list holds is nominated with it** (`nominate_elements!`): the
+    string, the inner list, or the class (`FunctionGen.list_class_element`).
+    A class nothing crosses by value is a `list_elem` row, filed in
+    `ownership.elements` and never in `types`: `types` decides what every
+    other position holds and takes, and a list changes none of those. Only
+    `_list_plan` reads `elements`. Plain data and what C++ cannot copy get no
+    entry. An element is refused on `copy` before anything else is asked: a
+    class that deletes its copy constructor can still be trivially copyable.
+  - **An element's entry in `types` or `elements` is found by name and believed
     only where its size, alignment and ending are what the compiler said of
     the list's element** (`_list_plan`). A list of `basic_string<char, …>` gives
     the string a `string` row of its own, named by the list's spelling, so
@@ -5804,9 +5813,11 @@ DWARF-resolved destructors — **is** built.)
     characters does, `StdStrings.view_value`), and the exact element type
     where the library writes through the view.
   - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
-    invariants): a list of lists (Eigen's), of `std::pair`s (a map's
-    constructor), and of a class the build has no copy function for (nothing
-    returns or takes one by value). Of the Hub nothing was rebuilt.
+    invariants): a list of `std::pair`s or `std::tuple`s with no struct here (a
+    map's constructor), and of elements C++ builds in place and cannot copy
+    (`json_ref`, `table_init_pair`). A list position spelled `::Any` (a type
+    taken only by reference) beside a sibling that is `::Any` too is one
+    signature, and the dedup refuses both as before.
   - **A library's own array class**, nominated by its declarations (`data()`,
     `size()`, a constructor from a pointer and a count or from two pointers):
     Jolt's `Array` where it is not `std::vector`. The compiler's question

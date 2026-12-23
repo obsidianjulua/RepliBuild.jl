@@ -983,13 +983,20 @@ bag = M.ManagedBag((10, 20))             # Bag::Bag(std::initializer_list<int>),
 
 a, b = M.il_make_box(11), M.il_make_box(22)
 M.il_take_boxes([a, b])                  # int take_boxes(std::initializer_list<std::shared_ptr<Box>>)
+
+M.il_take_nested([[1, 2, 3], [], [4]])   # int take_nested(std::initializer_list<std::initializer_list<int>>)
+M.il_take_complex([1.5 + 2im, 3])        # int take_complex(std::initializer_list<std::complex<double>>)
 ```
 
 - An element is a number, a `Bool`, an enum, a pointer, a struct of the library
-  that is plain data, a `std::string`, or an object of a type a function of the
-  library returns or takes by value, such as a `std::shared_ptr`. Numbers are
+  that is plain data, a `std::complex` (a `ComplexF64` or `ComplexF32`), a
+  `std::string`, or an object of a class C++ can copy: one a function returned
+  (a `std::shared_ptr`), one you made with `ManagedX(…)`, or a pointer to one.
+  Numbers are
   converted as they are for a `std::vector`, and one that does not fit is an
   error before any C++ runs.
+- An element can be a list itself, to any depth: pass vectors or tuples of
+  vectors or tuples. The rows may differ in length.
 - **Each element is a copy**, destroyed when the call returns or throws. Your
   objects stay yours. `RepliBuild.move(x)` as an element gives `x` up.
 - The list lasts for the call, as in C++. A function that keeps the list
@@ -1010,9 +1017,11 @@ M.il_by_element(Cint[1, 2])              # int by_element(std::initializer_list<
 M.il_by_element((1.5, 2.5))              # int by_element(std::initializer_list<double>)
 ```
 
-A list of lists, a list of `std::pair`s, of `long double`, of what C++ cannot
-copy (`std::unique_ptr`) or of any other class is not made from Julia: `wrap`
-names each such type with the reason. A library built by an earlier RepliBuild
+Not made from Julia: a list of `std::pair`s or `std::tuple`s the wrapper has no
+struct for, of `long double`, of a class's private type, and of elements that
+cannot be copied (`std::unique_ptr`, nlohmann's `json_ref`), which C++ builds in
+place from each value between the braces. `wrap` names each such type with the
+reason. A library built by an earlier RepliBuild
 gets all of this on a rebuild, not on a re-wrap.
 
 ## std::array
