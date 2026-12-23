@@ -3823,6 +3823,54 @@ the test named when you touch the area.
   (`test_stdarray.jl`, devtests `test_stdarray_live.jl` on
   `test/stdarray_test`, whose `sa::array<double, 2>` holds one more than it
   counts.)
+- **A list of initial values is known by what it has, and the object says
+  which of its two words is which** (2026-12-23, `OwnershipUnit.LIST_PREAMBLE`,
+  `CxxArrays.list_arg`). A `std::initializer_list<T>` taken by value, by
+  `const&` or by `&&` takes a Julia vector or tuple.
+  - **A name only nominates.** `FunctionGen.list_key` picks an
+    `initializer_list<…>` in those positions; the compiler states in an
+    instantiation's name (`list_facts`, `list_elem`) whether the type is one
+    (`begin()` of a const one gives a pointer to const, `size()` a count, made
+    from nothing, trivially copyable, exactly two words) and what its element
+    is. A caller acts on the metadata's `ownership.lists`; a type the compiler
+    refused is in `not_lists`. A name signatures spell in two scopes (the DWARF
+    gives none) is two types under one key, and neither is asked about.
+  - **`replibuild_own_listmake_<n>` writes the words and asks**: `begin()` has
+    to be that pointer and `size()` that count, else the other order, else
+    status 2 and an error with nothing called. Never write a list in Julia, and
+    never assume libstdc++'s order: no one outside that function knows it.
+  - **The elements are a block Julia holds for the call** (`ListArg`), always a
+    copy, never the caller's memory: plain values (`CxxArrays._element`),
+    strings built in place by the row's `string_symbol`, or copies made in place
+    by the type's copy function (`CxxObjects.copy_into!`, which takes what
+    `byvalue` takes). Never build one elsewhere and move its bytes in. Each
+    is ended once: by `list_end!` in the `finally`, at once when a later
+    element cannot be made, by the finalizer when no call was made.
+  - **An element's entry in `ownership.types` is found by name and believed
+    only where its size, alignment and ending are what the compiler said of
+    the list's element** (`_list_plan`). A list of `basic_string<char, …>` gives
+    the string a `string` row of its own, named by the list's spelling, so
+    lists of strings use no symbol of the C++ runtime.
+  - **How a position is spelled is decided against every sibling overload**
+    (`_list_overload_positions`, one answer for the loop and the prediction,
+    arguments counted with the receiver). No vector where a sibling takes any
+    (an array type, whatever its elements, since it converts; a `void*`; a
+    pointer to pointers) or takes one of the list's own elements
+    (`_pointer_vector_types`); a vector of exactly the element's type where a
+    sibling takes vectors of another; no tuple beside a `std::array`; beside
+    another list each takes exactly its own, and neither where Julia sees one
+    element type. A new kind of position that takes a Julia vector or tuple is
+    added to that function's questions.
+  - A function with such a parameter takes its thunk even when `noexcept`.
+    `LIST_VERSION` and `CxxArrays.LIST_CONVENTION` are one number, refused by
+    name at wrap outside `LIST_SERVED`. `LIST_PREAMBLE` is its own block, in a
+    unit with such a row only, and includes `<cstddef>` alone; the row leaves
+    `<memory>` out as an array's does.
+  - Metadata without `ownership.lists` wraps as it did: a package gets this
+    on a rebuild.
+
+  (`test_init_list.jl`, devtests `test_init_list_live.jl` on
+  `test/init_list_test`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -5755,9 +5803,10 @@ DWARF-resolved destructors — **is** built.)
     copy, a by-value position passing the wrapper's struct (as a view of
     characters does, `StdStrings.view_value`), and the exact element type
     where the library writes through the view.
-  - **`std::initializer_list<T>`** (232 Jolt functions): it has no public
-    constructor and no `data()`, so the question as asked says no. Building
-    one means writing its two words and asking `begin()` and `size()` back.
+  - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
+    invariants): a list of lists (Eigen's), of `std::pair`s (a map's
+    constructor), and of a class the build has no copy function for (nothing
+    returns or takes one by value). Of the Hub nothing was rebuilt.
   - **A library's own array class**, nominated by its declarations (`data()`,
     `size()`, a constructor from a pointer and a count or from two pointers):
     Jolt's `Array` where it is not `std::vector`. The compiler's question

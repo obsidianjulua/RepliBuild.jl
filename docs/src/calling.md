@@ -968,6 +968,53 @@ A library built by an earlier RepliBuild gets all of this on a rebuild, not on
 a re-wrap. Code that used the object a vector-returning function gave back now
 gets a `Vector`: use the `_held` name where you need the object.
 
+## std::initializer_list
+
+A function or constructor written to be called with a list of values,
+`f({1, 2, 3})`, takes a parameter declared `std::initializer_list<T>`. Pass it a
+Julia vector or a tuple:
+
+```julia
+M.il_take_ints((3, 1, 2))                # int take_ints(std::initializer_list<int>), take_ints({3, 1, 2})
+M.il_take_ints([3, 1, 2])                # the same
+M.il_take_strings(["alpha", "beta"])     # int take_strings(std::initializer_list<std::string>)
+
+bag = M.ManagedBag((10, 20))             # Bag::Bag(std::initializer_list<int>), new Bag{10, 20}
+
+a, b = M.il_make_box(11), M.il_make_box(22)
+M.il_take_boxes([a, b])                  # int take_boxes(std::initializer_list<std::shared_ptr<Box>>)
+```
+
+- An element is a number, a `Bool`, an enum, a pointer, a struct of the library
+  that is plain data, a `std::string`, or an object of a type a function of the
+  library returns or takes by value, such as a `std::shared_ptr`. Numbers are
+  converted as they are for a `std::vector`, and one that does not fit is an
+  error before any C++ runs.
+- **Each element is a copy**, destroyed when the call returns or throws. Your
+  objects stay yours. `RepliBuild.move(x)` as an element gives `x` up.
+- The list lasts for the call, as in C++. A function that keeps the list
+  itself, and not its elements, keeps the address of memory that is gone.
+- The wrapper's own struct for the list, filled in by hand, still passes.
+
+Where another function of the same name takes a `std::vector`, or a pointer to
+the same elements, a Julia vector goes there, and **a tuple reaches the
+list**. Where another takes a `std::array`, a tuple goes there and a vector
+reaches the list. Between two lists the element type picks, and has to match
+exactly (`Cint[1, 2]` for `int`, `(1.5, 2.5)` for `double`). Two lists whose
+elements are the same to Julia, such as `int` and an enum, take neither:
+
+```julia
+M.il_beside_vector([1, 2])               # int beside_vector(const std::vector<int>&)
+M.il_beside_vector((1, 2))               # int beside_vector(std::initializer_list<int>)
+M.il_by_element(Cint[1, 2])              # int by_element(std::initializer_list<int>)
+M.il_by_element((1.5, 2.5))              # int by_element(std::initializer_list<double>)
+```
+
+A list of lists, a list of `std::pair`s, of `long double`, of what C++ cannot
+copy (`std::unique_ptr`) or of any other class is not made from Julia: `wrap`
+names each such type with the reason. A library built by an earlier RepliBuild
+gets all of this on a rebuild, not on a re-wrap.
+
 ## std::array
 
 - A parameter declared `std::array<T, N>`, `const std::array<T, N>&` or
