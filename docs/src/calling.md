@@ -770,6 +770,76 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
 A library built by an earlier RepliBuild gets this on a rebuild, not on a
 re-wrap.
 
+### std::ostream and std::istream
+
+A function that prints into a `std::ostream&` takes any Julia `IO`: an
+`IOBuffer`, an open file, a pipe, `stdout`. A function that reads from a
+`std::istream&` takes an `IO`, a `String` or a byte vector. The examples are
+from a library with a `Point`:
+
+```julia
+io = IOBuffer()
+M.st_print_point(io, 3, 4)               # int print_point(std::ostream&, int, int)
+String(take!(io))                        # "(3, 4)"
+
+M.st_count_bytes("hello")                # 5   (long count_bytes(std::istream&))
+M.st_count_bytes(UInt8[1, 0, 255])       # 3: any byte is data, zero included
+open(M.st_count_bytes, "data.txt")       # a file, from where it is to its end
+```
+
+Nothing goes into the TOML for this.
+
+- **Output appears when the call returns.** The function writes into memory,
+  and what it wrote goes to your `IO` in one piece after the call. If the call
+  throws, nothing is written. A function that prints progress over a long run
+  shows it all at the end.
+- **An input `IO` is read to its end before the call**, however little the
+  function reads. Afterwards the `IO` is at its end. A terminal or a socket
+  that never ends makes the call wait. To let several calls read on from one
+  another, make the stream yourself (below).
+- A function that returns the stream it was given (`operator<<` does) returns
+  your `IO`, so calls can be chained:
+  `M.st_operatorlessless(M.st_operatorlessless(io, a), b)`.
+- Where C++ has an overload that takes text (`parse(std::string_view)` beside
+  `parse(std::istream&)`), a `String` and a byte vector go to that one, as
+  they did, and an `IO` goes to the stream.
+- Where C++ has one overload that reads and one that writes
+  (`f(std::istream&)` beside `f(std::ostream&)`), an `IO` could be either, and
+  the call is a `MethodError` that says it is ambiguous. Pass a stream made as
+  below, which says which.
+- A pointer (`std::ostream*`), a wide stream (`std::wostream&`), a
+  `std::ofstream&` and a library's own stream class take no `IO`.
+
+#### A stream the function keeps
+
+Some classes keep the stream they are given and write to it later: a logger's
+sink, an emitter, a tokenizer. The stream made for an `IO` ends with the call,
+so such an object would be left with a stream that no longer exists, and using
+it reads freed memory. RepliBuild cannot tell from the declaration that a class
+does this. **A constructor that takes a stream usually keeps it.** Make one
+that lasts, and keep it for as long as the object uses it:
+
+```julia
+s = M.std_ostringstream()
+k = M.ManagedKeeper(s)                   # Keeper(std::ostream&) keeps it
+M.st_Keeper_say(k, 1)
+String(take!(s))                         # "say 1;"   what was written since the last take!
+
+i = M.std_istringstream("10 20 30")      # a string or bytes
+r = M.ManagedReader(i)                   # Reader(std::istream&) reads on from it
+M.st_Reader_next(r), M.st_Reader_next(r) # (10, 20)
+```
+
+- Both exist in every module with a function that takes a `std::ostream&` or a
+  `std::istream&`. They are not exported: call them as `M.std_ostringstream`.
+- Each is freed when Julia collects it, or at once with
+  `RepliBuild.release!(s)`, after which using it is an `ArgumentError`.
+- They also pass where a function takes a pointer to a stream
+  (`std::ostream*`).
+
+A library built by an earlier RepliBuild gets all of this on a rebuild, not on
+a re-wrap.
+
 ### A string inside a struct
 
 A struct member declared `std::string` reads as a `String` when you read it

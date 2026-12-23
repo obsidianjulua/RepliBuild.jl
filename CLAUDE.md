@@ -591,7 +591,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -3880,6 +3880,47 @@ the test named when you touch the area.
 
   (`test_init_list.jl`, devtests `test_init_list_live.jl` on
   `test/init_list_test`.)
+- **A standard stream by reference takes a Julia `IO`, through a string
+  stream the build's functions make and end** (2026-12-23, `CxxStreams`,
+  `OwnershipUnit.STREAM_PREAMBLE`, `Wrapper/Cpp/StreamsCpp.jl`). `std::ostream&`
+  takes an `IO`; `std::istream&` an `IO`, a string or bytes.
+  - **A name nominates, the function's own spelling is the key, and the
+    compiler decides.** The DWARF gives `lk::basic_ostream<char>` and
+    `std::ostream` one bare name, so `OwnershipUnit.stream_keys` files a
+    position under the type its DEMANGLED name spells; with C linkage, under
+    the scope a definition was read in, else `std::`. The build and the
+    generator ask that one function. `strm<T>` does something only for the two
+    standard types; every other type is in `ownership.not_streams` with why.
+  - A `stream` row has five functions of its own (`STREAM_HELPERS`) and none of
+    the three other rows have; its key starts with `stream `, so it is never a
+    type's. Naming either standard stream gives both a row: a module makes
+    lasting ones of both.
+  - **`STREAM_VERSION` and `CxxStreams.CONVENTION` are one number.** Only
+    addresses and counts cross: no `std::string`, no callback, no layout or
+    size of a stream in Julia.
+  - The block includes `<sstream>`, and only a unit with a row has it. Measured
+    under `-fstandalone-debug` on a library that does not include it: the
+    wrapper gains the makers and constants and no type, enumerator or export;
+    the metadata gains `typedef_table` entries. The live test holds the first.
+  - **Written back once the call has RETURNED** (`written!` around the call,
+    outside `CxxFunctions.checked`), ended in the `finally`. A return built in
+    the caller's buffer is made a Julia value first (`_placed_return`): an `IO`
+    may refuse the write. A returned address that is the temporary's is the
+    caller's `IO` (`returned`), never the address.
+  - **The position is a `Union`, never `::Any`** (`_stream_param_spelling`, in
+    the loop and the prediction): it always was `Ref{P}`, a method of its own
+    beside a `const char*`'s `::Any`; as `::Any` the two would be one signature
+    and the sibling, spelled strictly, would lose what it took (a `Symbol`).
+    Text and bytes only where no sibling of the name and arity takes text,
+    bytes or a `void*` there, or has its receiver there
+    (`_stream_text_positions`).
+  - **A function that KEEPS the stream is given a temporary, and nothing says
+    so**: no deleted twin marks it, as one does for a string. A constructor
+    taking a stream usually keeps it. The docstring and the manual say to pass
+    `std_ostringstream()` / `std_istringstream(x)`.
+  - Metadata without `ownership.streams` wraps as it did: a rebuild.
+
+  (`test_streams.jl`, devtests `test_streams_live.jl` on `test/streams_test`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -5488,13 +5529,15 @@ and no case kills the process. Still open:
   still cannot be read from Julia (one that is a direct member, a `pair`'s
   `first` included, reads as a `String` since 2026-12-04); and every package
   not yet rebuilt.
-- **Nothing makes a `std::variant` or a stream.** (A `std::function` is
-  made from a Julia function, held and called since 2026-12-02: the JLCS
-  invariants.) A reference to one is typed `Ref{<empty struct>}` and takes a
-  typed pointer the library returned. For `std::variant` and `std::istream`
-  no function returns one,
-  which the coverage tool counts as bound, and a `std::ostringstream*` at a
-  `std::ostream&` needs the pointer converted by hand. (A reference to a
+- **Nothing makes a `std::variant`.** (A `std::function` is
+  made from a Julia function, held and called since 2026-12-02, and a
+  `std::ostream&` or `std::istream&` takes a Julia `IO` since 2026-12-23: the
+  JLCS invariants.) A reference to one is typed `Ref{<empty struct>}` and takes a
+  typed pointer the library returned. For `std::variant` no function returns one,
+  which the coverage tool counts as bound. Of streams, a wide one, a
+  derived class (`std::ofstream&`) and a pointer (`std::ostream*`) take no
+  `IO`, and a `std::ostringstream*` the library returned still
+  needs the pointer converted by hand at a `std::ostream&`. (A reference to a
   smart pointer takes `Ref` of its bytes, and a `std::function*` return is
   typed, since 2026-11-24: the Generators invariants.)
 - **`create_std_basic_string_char()` is zeroed memory** (its method table has

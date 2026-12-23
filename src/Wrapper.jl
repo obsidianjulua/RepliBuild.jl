@@ -26,6 +26,7 @@ import ..Compiler     # the build's sidecars a wrap report reads (`_instantiated
 import ..StdStrings   # a std::string return read into a String (GeneratorCpp)
 import ..CxxFunctions # what a std::function's call crosses as (GeneratorCpp)
 import ..CxxArrays    # the conventions an array's two functions are served under (GeneratorCpp)
+import ..CxxStreams   # the conventions a stream's five functions are served under (StreamsCpp)
 import ..OwnershipUnit # the convention a fixed array's description follows (GeneratorCpp)
 import ..AlignedRecords # the storage Julia cannot align a record to (`_record_storage_align`)
 
@@ -54,6 +55,7 @@ include("Wrapper/FunctionPointers.jl")
 # which calls into it.
 include("Wrapper/C/Tier1C.jl")
 include("Wrapper/C/GeneratorC.jl")
+include("Wrapper/Cpp/StreamsCpp.jl")
 include("Wrapper/Cpp/GeneratorCpp.jl")
 include("Wrapper/Generator.jl")
 

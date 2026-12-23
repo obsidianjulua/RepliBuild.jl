@@ -1413,6 +1413,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
                                   array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing,
                                   list_param = (_, _, _, _) -> nothing,
+                                  stream_param = (_, _) -> nothing,
                                   receiver_facing = Dict{String,Set{Int}}(),
                                   derived = _ -> String[], refused = nothing,
                                   class_ref = (_, _, _, _, _) -> nothing)
@@ -1504,6 +1505,12 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             c = String(get(raw[i], "c_type", ""))
             lp = list_param(mangled, i, ccall_param_type(String(get(raw[i], "julia_type", "Any")), c), c)
             lp === nothing || (kinds[i] = _list_param_spelling(kinds[i], lp.plan, lp.how))
+        end
+        # A standard stream a Julia `IO` is taken for is what it was, an `IO`
+        # or a stream that lasts, here as in the loop (`_stream_param_spelling`).
+        for i in eachindex(ctypes)
+            st = stream_param(mangled, i)
+            st === nothing || (kinds[i] = _stream_param_spelling(kinds[i], st.plan, st.text))
         end
         # Where another overload's receiver is, no untyped pointer, here as
         # in the loop (`_receiver_overload_positions`).
@@ -4552,6 +4559,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     own_not_lists = let o = get(metadata, "ownership", nothing)
         v = o isa AbstractDict ? get(o, "not_lists", nothing) : nothing
+        v isa AbstractVector ? v : Any[]
+    end
+    # The standard streams the build compiled functions for, why any is not
+    # taken, and the types named like one (`StreamsCpp.jl`).
+    (stream_plans, stream_refusals) = _stream_plans(get(metadata, "ownership", nothing))
+    own_not_streams = let o = get(metadata, "ownership", nothing)
+        v = o isa AbstractDict ? get(o, "not_streams", nothing) : nothing
         v isa AbstractVector ? v : Any[]
     end
     # Whether the build asked at all, and why it has no answer for a type
@@ -7944,6 +7958,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         how = get(get(list_overloads, String(mangled), Dict{Int,typeof(_LIST_TAKES_ALL)}()), raw_i, _LIST_TAKES_ALL)
         how == _LIST_TAKES_NONE ? nothing : (plan = lp, how = how)
     end
+    # The parameters that take a Julia `IO` for a standard stream
+    # (`_stream_positions`), and the input ones that also take text and bytes
+    # (`_stream_text_positions`): asked by the routing, the prediction and the
+    # loop by the function's symbol and the parameter's place in its metadata.
+    stream_positions = _stream_positions(functions, stream_plans, dwarf_structs, record_abi)
+    stream_text = _stream_text_positions(dispatch_functions, stream_positions, struct_types, (g, j) -> begin
+        c = String(get(g["parameters"][j], "c_type", ""))
+        _takes_text_or_bytes(c, _ccall_param_type(String(get(g["parameters"][j], "julia_type", "Any")), c), dwarf_structs, record_abi)
+    end)
+    _stream_param(mangled, raw_i) = (sp = get(stream_positions, (String(mangled), raw_i), nothing);
+        sp === nothing ? nothing : (plan = sp, text = (String(mangled), raw_i) in stream_text))
     # Where another overload of a name takes its receiver, a parameter takes
     # no untyped pointer: that is the object (`_receiver_overload_positions`).
     receiver_facing = _receiver_overload_positions(dispatch_functions, struct_types)
@@ -7974,7 +7999,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         array_param = (m, i, c) -> (ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing));
                                     ap === nothing ? nothing : _array_strict(ap, _array_pointer_type(ap))),
         fixed_param = (m, i, c) -> _fixed_param(m, i, c),
-        list_param = (m, i, ct, c) -> _list_param(m, i, c, ct))
+        list_param = (m, i, ct, c) -> _list_param(m, i, c, ct), stream_param = _stream_param)
     # A method proxy hands the raw function `obj.handle`, an untyped pointer,
     # which a strict receiver does not take: there it hands over `obj`, the
     # owning object, which the receiver's spelling names (`_sig_owners`).
@@ -8072,6 +8097,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(((pi, p),) -> _list_param(mangled, pi, String(get(p, "c_type", "")), _ct_of(p)) !== nothing,
                                 enumerate(func["parameters"]))
+        # So is a string stream made for a Julia `IO` (`_stream_positions`).
+        use_mlir_dispatch = use_mlir_dispatch ||
+                            any(pi -> _stream_param(mangled, pi) !== nothing, eachindex(func["parameters"]))
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -8262,6 +8290,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         array_outs = Any[]                        # per parameter: nothing, or the plan of an array the function writes, read back into the Julia vector
         fixed_params = Any[]                      # per parameter: nothing, or the plan of a fixed array a Julia tuple is taken for (`_fixed_type_plan`)
         list_params = Any[]                       # per parameter: nothing, or the plan of a list of initial values a Julia vector or tuple is taken for (`_list_plan`)
+        stream_params = Any[]                     # per parameter: nothing, or the standard stream a Julia `IO` is taken for (`_stream_positions`)
         class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
 
         # The types this module emits that the function's own signature
@@ -8360,6 +8389,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # are made into one for the length of the call (`_list_plan`).
             lparam = _list_param(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type)
             push!(list_params, lparam === nothing ? nothing : lparam.plan)
+            # A standard stream by reference: a Julia `IO` too (`StreamsCpp.jl`).
+            sparam = _stream_param(mangled, raw_i)
+            push!(stream_params, sparam === nothing ? nothing : sparam.plan)
             let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing || aplan !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
                 # A class whose temporary the thunk cannot make and the
@@ -8394,7 +8426,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 final = vplan !== nothing ? _view_param_spelling(spelled) :
                         (aplan !== nothing && !strict) ? _array_param_spelling(spelled) :
                         xparam !== nothing ? _fixed_param_spelling(spelled, xparam.plan, xparam.strict) :
-                        lparam !== nothing ? _list_param_spelling(spelled, lparam.plan, lparam.how) : spelled
+                        lparam !== nothing ? _list_param_spelling(spelled, lparam.plan, lparam.how) :
+                        sparam !== nothing ? _stream_param_spelling(spelled, sparam.plan, sparam.text) : spelled
                 # Another overload's receiver is here: the object is not this
                 # parameter's (`_receiver_overload_positions`).
                 raw_i in get(receiver_facing, mangled, _NO_POSITIONS) && (final = _untyped_pointer_dropped(final))
@@ -8478,6 +8511,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 push!(callback_docs, "- `$(param_names[fi])`: a Julia function called as `(" *
                                      join(map(CxxFunctions.shown_type, fparam.args), ", ") *
                                      ") -> $(CxxFunctions.shown_type(fparam.ret))`, or a C++ `$(replace(fparam.key, r"[\r\n`]" => " "))` object")
+            end
+
+            # A standard stream: when the Julia `IO` is read or written.
+            for (si, sp) in enumerate(stream_params)
+                sp === nothing || push!(arg_docs, _stream_param_doc(param_names[si], sp,
+                                                                    _stream_param(mangled, si - (this_injected ? 1 : 0)).text))
             end
 
             # Advertise what the function actually returns. Every `char*` return
@@ -8799,6 +8838,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 invoke_names[li] = lplan.byref ? "RepliBuild.CxxArrays.list_pointer($sym)" :
                                                  "RepliBuild.CxxArrays.list_value($(param_types[li]), $sym)"
             end
+            # A standard stream (`stream_params`): `_rb_iN` holds the string
+            # stream made for a Julia `IO` (`CxxStreams.stream_arg`). What the
+            # function wrote goes to the `IO` once the call has returned
+            # (`written!`), and the stream is ended either way.
+            (stream_setup, stream_syms, stream_addresses) = _stream_setup_text(stream_params, param_names, pointer_types)
+            string_setup *= stream_setup
+            for (ii, a) in stream_addresses
+                invoke_names[ii] = a
+                invoke_pointer_types[ii] = nothing
+            end
+            _streamed(call) = isempty(stream_syms) ? call :
+                (_returns_stream(String(get(return_type, "c_type", "void"))) ?
+                    (c -> "$(_STREAMS).returned($c, $(join(stream_syms, ", ")))") : identity)(
+                    foldl((c, s) -> "$(_STREAMS).written!($s, $c)", stream_syms; init = call))
             length(out_syms) >= 2 &&
                 (string_setup = "RepliBuild.CxxArrays.distinct_outputs(" *
                                 join((param_names[oi] for (oi, w) in enumerate(array_outs) if w !== nothing), ", ") *
@@ -8806,15 +8859,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
             _written(call) = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms; init = call)
             _with_strings(call) = begin
-                held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms, list_syms)
+                held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms, list_syms, stream_syms)
                 isempty(held) && return call
-                kept = _written(_checked("GC.@preserve $(join(held, " ")) $call"))
+                kept = _streamed(_written(_checked("GC.@preserve $(join(held, " ")) $call")))
                 ends = vcat(["RepliBuild.StdStrings.release!($s)" for s in string_syms],
                             ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms],
                             ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms],
                             ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms],
                             ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms],
-                            ["RepliBuild.CxxArrays.list_end!($l)" for l in list_syms])
+                            ["RepliBuild.CxxArrays.list_end!($l)" for l in list_syms],
+                            ["$(_STREAMS).settle!($s)" for s in stream_syms])
                 isempty(ends) ? "($kept)" : "(try " * kept * " finally " * join(ends, "; ") * " end)"
             end
             # The two lines that end a body whose return is built in the
@@ -8825,7 +8879,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # a result that does not fit the caller's vector raised with the
             # returned object never ended (measured: its storage stayed
             # allocated, once per call). Every other body is what it was.
-            _placed_return(call, raw, value) = isempty(out_syms) ?
+            # (So does one that writes to a Julia `IO`, which may refuse.)
+            _placed_return(call, raw, value) = isempty(out_syms) && isempty(stream_syms) ?
                 "    GC.@preserve _rb_ret $call\n    return $value" :
                 "    return GC.@preserve _rb_ret " * _with_strings("($raw; $value)")
             invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,
@@ -9692,6 +9747,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     for key in sort!(collect(keys(string_makers)))
         push!(func_chunks, _string_maker_chunk(string_makers[key], key))
     end
+    # ...and a standard stream that lasts, where a parameter takes one.
+    append!(func_chunks, _stream_maker_chunks(stream_plans, stream_positions,
+                                              union(library_function_names, Set{String}(String.(defined_struct_names)))))
     isempty(kept_string_functions) ||
         println("  wrap: $(length(kept_string_functions)) function(s) keep a reference to the std::string they ",
                 "are given (C++ deletes the overload for a temporary), and take no Julia string there: ",
@@ -10162,6 +10220,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # So do those of the lists of initial values (`_list_chunk`).
     array_section = _array_shape_chunk(_funcs, array_plans) * _list_chunk(_funcs, list_plans)
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    thunk_slots *= _stream_kind_chunk(_funcs, stream_plans)
     # ...and what each smart pointer kind points at (`_pointee_chunk`), after
     # the structs: this module's struct for the class the build's compiler
     # named (`sp::Box`: a record of the debug information's, in that scope),
@@ -10197,6 +10256,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
+    _report_streams(stream_positions, stream_refusals, own_not_streams)
     _report_unheld_floats(unheld_float_refusals, _funcs)
     # What the wrapper could not hold, said once at wrap as well as beside
     # each call: counted over the functions the final text still defines.

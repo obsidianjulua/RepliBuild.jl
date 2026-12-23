@@ -102,6 +102,20 @@
 # are (`list_facts`, `list_elems`). A wrapper then takes a Julia vector or tuple
 # there: `RepliBuild.CxxArrays.list_arg` is the Julia side.
 #
+# A `std::ostream&` or `std::istream&` parameter (`stream_keys`) gets a row of
+# its own kind, which has none of the functions above (`STREAM_PREAMBLE`):
+#
+#     replibuild_own_strmnew_<n>(p, len)       make a string stream (an input one
+#                                              holding a copy of the len bytes at p)
+#     replibuild_own_strmbase_<n>(s)           the address of its std::ostream part
+#     replibuild_own_strmdata_<n>(s, p, len)   where the bytes written to it are
+#     replibuild_own_strmclear_<n>(s)          forget them
+#     replibuild_own_strmend_<n>(s)            end it
+#
+# and the compiler states whether the type is the narrow standard stream
+# (`strm_facts`). A wrapper then takes a Julia `IO` there:
+# `RepliBuild.CxxStreams` is the Julia side.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -137,7 +151,8 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
 "The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, and the list maker a `list` row adds."
-row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") :
+row_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
+                 get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
                  get(r, "view", false) == true ? ("end", "copy", "move", "view") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
@@ -152,6 +167,7 @@ row_kind(r) = get(r, "string", false) == true ? :string :
               get(r, "array", false) == true ? :array :
               get(r, "fixed", false) == true ? :fixed :
               get(r, "list", false) == true ? :list :
+              get(r, "stream", false) == true ? :stream :
               get(r, "pointer", false) == true ? :pointer : :plain
 
 "Whether a row states what the compiler says about a fixed array (`FIXED_PREAMBLE`): its own type's (a `fixed` row), or its leaf's (an `array` row whose elements may be one, `leaf_fixed`)."
@@ -192,6 +208,17 @@ knows (`CxxArrays.LIST_SERVED`). Change any of those and this number changes
 with it.
 """
 const LIST_VERSION = 1
+
+"""
+The convention a `stream` row's five functions follow (`STREAM_PREAMBLE`):
+what each takes and returns, and what the facts' flags mean. The unit states it
+in each row's facts and `RepliBuild.CxxStreams` serves the numbers it knows
+(`CxxStreams.SERVED`). Change any of those and this number changes with it.
+"""
+const STREAM_VERSION = 1
+
+"The functions a `stream` row compiles, in place of the ones every other row has."
+const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -908,8 +935,304 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     end
     skipped = Dict{String,Any}[Dict{String,Any}("key" => k, "reason" => unnamed[k])
                                for k in sort!(collect(keys(unnamed))) if !haskey(found, k)]
+    _add_stream_rows!(candidates, skipped, rows, structs, record_abi, demangle,
+                      f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), named_headers)
     return Dict{String,Any}("candidates" => candidates, "skipped" => skipped)
 end
+
+# ── Streams ──────────────────────────────────────────────────────────────────
+
+# What a `stream` row's key begins with, so that it is never a type's key: a
+# row for a stream describes no object the wrapper holds, and a type it could
+# not describe is the metadata's `not_streams`, never its `skipped`.
+const _STREAM_KEY = "stream "
+
+# `std::basic_ostream<char, std::char_traits<char> >` as C++ abbreviates it,
+# with an inline namespace of the standard library's (`std::__1::`) cut.
+function _stream_spelling(t::AbstractString)::String
+    s = String(strip(t))
+    m = match(r"^std::(?:__\w+::)?basic_([io])stream<char(?:, ?std::(?:__\w+::)?char_traits<char> ?)?>$", s)
+    m !== nothing && return "std::$(m.captures[1])stream"
+    m = match(r"^std::__\w+::([io]stream)$", s)
+    return m === nothing ? s : "std::$(m.captures[1])"
+end
+
+"""
+    stream_keys(func, structs, record_abi; demangle) -> Vector{Tuple{Int,String,Bool}}
+
+The parameters of `func` (its row in the metadata) that MAY be a standard
+stream a Julia `IO` is taken for: `(position, key, asked)`, the position in
+`func["parameters"]`, and the type's name in the metadata's `ownership`
+(`streams`, `not_streams`). The build and GeneratorCpp both ask this, so the
+two agree on the positions.
+
+A name nominates, and nothing more: a parameter by a reference that is not
+`const` to a `basic_…stream<…>`, in any namespace. `asked` is whether the
+build puts the type to its compiler: `basic_ostream` and `basic_istream`, whose
+answer is the `streams` entry, or the reason in `not_streams`. Any other
+`basic_…stream` (`std::ofstream&`: a stream of a derived class, which a
+string stream is not) is never asked and never taken.
+
+The key is how the function's demangled name spells the type, `std::ostream`,
+`std::basic_ostream<wchar_t, std::char_traits<wchar_t> >`,
+`lib::basic_ostream<char>`: the DWARF gives all but the first two one bare
+name, and a library's own class must not take the standard one's answer. Where
+the name carries no parameter list (C linkage) it is the scope the type's
+definition was read in, else `std::`, which the compile judges.
+"""
+function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::Vector{Tuple{Int,String,Bool}}
+    out = Tuple{Int,String,Bool}[]
+    raw = get(func, "parameters", Any[])
+    hits = Tuple{Int,String,String,Bool}[]        # position, name in its scope, C type, asked
+    for (i, p) in enumerate(raw)
+        p isa AbstractDict || continue
+        c = String(strip(String(get(p, "c_type", ""))))
+        (endswith(c, "&") && !endswith(c, "&&") && occursin("stream", c)) || continue
+        c = String(strip(chop(c)))
+        (occursin(r"^const\s|\sconst$", c) || occursin(r"[*&(\[]", FG._outside_template_args(c))) && continue
+        for cand in FG._scope_suffixes(c)
+            m = match(r"^(?:basic_(\w*)stream(?:<|$)|std::([io])stream$)", cand)
+            m === nothing && continue
+            asked = m.captures[2] !== nothing || m.captures[1] in ("o", "i")
+            push!(hits, (i, String(cand), c, asked))
+            break
+        end
+    end
+    isempty(hits) && return out
+    spelled = _demangled_parameters(func, demangle)
+    # The positions the demangled list spells: not the object, nor what the
+    # compiler adds after it (a VTT).
+    written = Int[i for (i, p) in enumerate(raw)
+                  if !(p isa AbstractDict && (String(get(p, "name", "")) == "this" || get(p, "artificial", false) == true))]
+    for (i, cand, c, asked) in hits
+        k = findfirst(==(i), written)
+        name = nothing
+        if spelled !== nothing && k !== nothing && length(spelled) == length(written)
+            d = String(strip(spelled[k]))
+            endswith(d, "&") && !endswith(d, "&&") && (name = String(strip(chop(d))))
+        end
+        if name === nothing
+            own = own_name(cand, c, structs, record_abi)
+            name = own !== nothing ? own[1] : occursin("::", FG._outside_template_args(c)) ? c : "std::" * cand
+        end
+        push!(out, (i, _stream_spelling(name), asked))
+    end
+    return out
+end
+
+# The parameters of `func` as its demangled name spells them, or `nothing`.
+function _demangled_parameters(func, demangle)
+    dm = get(func, "demangled", nothing)
+    (dm === nothing || !occursin('(', String(dm))) && (dm = demangle(String(get(func, "mangled", ""))))
+    dm === nothing && return nothing
+    d = String(dm)
+    (open, _) = Compiler._param_list_paren(d)
+    open == 0 && return nothing
+    close = Compiler._matching_paren(d, open)
+    close == 0 && return nothing
+    inner = strip(d[nextind(d, open):prevind(d, close)])
+    return (isempty(inner) || inner == "void") ? String[] : String[String(x) for x in Compiler._split_depth0_commas(inner)]
+end
+
+"Why a parameter that is some other `basic_…stream` takes no Julia `IO`."
+const NOT_ASKED_STREAM = "it is not `std::ostream` or `std::istream` itself: a function that takes this class needs " *
+                         "an object of it, which a stream made for a Julia `IO` is not"
+
+"Why a type the build asked about is no stream a Julia `IO` is taken for (`checked!`)."
+const NOT_A_STREAM = "the build's compiler says it is neither `std::ostream` nor `std::istream` (the standard " *
+                     "library's streams of `char`)"
+
+# One `stream` row per type the functions name (`stream_keys`), after every
+# other row, in key order; a type never asked about is skipped with why. Both
+# standard streams get a row where either is named, since a module that takes
+# one makes lasting ones of both kinds.
+function _add_stream_rows!(candidates, skipped, functions, structs, record_abi, demangle, owner_headers, named_headers)
+    asked = Dict{String,Tuple{Vector{String},String}}()       # type => (headers, from)
+    for f in functions
+        Compiler._is_vtable_only(f) && continue
+        for (i, name, ask) in stream_keys(f, structs, record_abi; demangle)
+            from = "parameter $i of $(get(f, "mangled", ""))"
+            if !ask
+                any(s -> s["key"] == _STREAM_KEY * name, skipped) ||
+                    push!(skipped, Dict{String,Any}("key" => _STREAM_KEY * name, "reason" => NOT_ASKED_STREAM))
+            elseif startswith(name, "std::")
+                # Declared by the block's own header (`STREAM_PREAMBLE`).
+                get!(asked, name, (String[], from))
+            else
+                (hs, first_from) = get!(asked, name, (String[], from))
+                asked[name] = (unique(vcat(hs, owner_headers(f), named_headers(name))), first_from)
+            end
+        end
+    end
+    if haskey(asked, "std::ostream") || haskey(asked, "std::istream")
+        for name in ("std::istream", "std::ostream")
+            get!(asked, name, (String[], "the maker of a stream that lasts"))
+        end
+    end
+    for name in sort!(collect(keys(asked)))
+        if !_spellable(name)
+            push!(skipped, Dict{String,Any}("key" => _STREAM_KEY * name, "reason" => "its name cannot be written in a unit"))
+            continue
+        end
+        (hs, from) = asked[name]
+        push!(candidates, Dict{String,Any}("key" => _STREAM_KEY * name, "stream" => true, "expr" => name,
+                                           "headers" => hs, "from" => from, "rank" => 0, "c_type" => name,
+                                           "ret" => false, "id" => length(candidates), "bytes" => nothing))
+    end
+    return nothing
+end
+
+"""
+The C++ a unit with a `stream` row (`stream_keys`) adds after the other blocks,
+and only such a unit, so that every other unit's text is what it was: whether
+the type is the standard library's output or input stream of `char`, and the
+five functions that make a string stream a wrapper passes for one.
+
+The type is judged by the compiler, never by its name: `strm<T>` has functions
+that do anything only for `std::ostream` and `std::istream` themselves, so a
+library's own `basic_ostream`, and a stream of wide characters, state flags 0.
+The object is C++'s own from first to last: it is allocated and freed here, and
+Julia has its address, the address of its stream part (a string stream converts
+to it, which is this block's compile), and, for an output stream, where the
+characters written so far are and how many. Those are the object's own copy of
+them (`text`), good until the next call on the object. No layout of a stream or
+of a string is read in Julia, and no `std::string` crosses.
+"""
+const STREAM_PREAMBLE = raw"""
+// ── A string stream, passed where C++ takes a std::ostream& or std::istream& ──
+// (see OwnershipUnit.STREAM_PREAMBLE; convention 1)
+// `make(p, n)`: a new stream, an input one holding a copy of the n bytes at p;
+// null when that threw. `base(s)`: its std::ostream (std::istream) part.
+// `data(s, p, n)`: the bytes written to it so far; `clear(s)`: forget them,
+// and any error state. 0 when done, 1 when it threw, 2 where T has no such
+// thing. `end(s)`: delete it. `strm_facts<n, version, flags>` is instantiated
+// so that its NAME says which stream T is: 1 output, 2 input, 0 neither.
+#include <cstddef>
+#include <sstream>
+
+namespace replibuild_force {
+
+template <class T> struct strm {
+    enum : unsigned long long { flags = 0 };
+    static void* make(const char*, std::size_t) { return nullptr; }
+    static void* base(void*) { return nullptr; }
+    static int data(void*, const char**, std::size_t*) { return 2; }
+    static int clear(void*) { return 2; }
+    static void end(void*) {}
+};
+struct strm_out { std::ostringstream s; std::string text; };
+template <> struct strm<std::ostream> {
+    enum : unsigned long long { flags = 1 };
+    static void* make(const char*, std::size_t) { return new strm_out(); }
+    static void* base(void* s) { return static_cast<std::ostream*>(&static_cast<strm_out*>(s)->s); }
+    static int data(void* s, const char** p, std::size_t* n) {
+        strm_out* o = static_cast<strm_out*>(s);
+        o->text = o->s.str();
+        *p = o->text.data();
+        *n = o->text.size();
+        return 0;
+    }
+    static int clear(void* s) {
+        strm_out* o = static_cast<strm_out*>(s);
+        o->s.str(std::string());
+        o->s.clear();
+        o->text = std::string();
+        return 0;
+    }
+    static void end(void* s) { delete static_cast<strm_out*>(s); }
+};
+template <> struct strm<std::istream> {
+    enum : unsigned long long { flags = 2 };
+    static void* make(const char* p, std::size_t n) { return new std::istringstream(n ? std::string(p, n) : std::string()); }
+    static void* base(void* s) { return static_cast<std::istream*>(static_cast<std::istringstream*>(s)); }
+    static int data(void*, const char**, std::size_t*) { return 2; }
+    static int clear(void*) { return 2; }
+    static void end(void* s) { delete static_cast<std::istringstream*>(s); }
+};
+
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags> void strm_facts() {}
+
+}  // namespace replibuild_force
+
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+#  define RB_OWN_CATCH_NULL catch (...) { return nullptr; }
+#else
+#  define RB_OWN_CATCH_NULL
+#endif
+
+#define RB_OWN_STREAM_ROW(n, ...) \
+    template void replibuild_force::strm_facts<n, 1, replibuild_force::strm<__VA_ARGS__>::flags>(); \
+    extern "C" { \
+    RB_OWN_EXPORT void* replibuild_own_strmnew_##n(const char* p, std::size_t len) { \
+        RB_OWN_TRY { return replibuild_force::strm<__VA_ARGS__>::make(p, len); } RB_OWN_CATCH_NULL } \
+    RB_OWN_EXPORT void* replibuild_own_strmbase_##n(void* s) { return replibuild_force::strm<__VA_ARGS__>::base(s); } \
+    RB_OWN_EXPORT int replibuild_own_strmdata_##n(void* s, const char** p, std::size_t* len) { \
+        RB_OWN_TRY { return replibuild_force::strm<__VA_ARGS__>::data(s, p, len); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT int replibuild_own_strmclear_##n(void* s) { \
+        RB_OWN_TRY { return replibuild_force::strm<__VA_ARGS__>::clear(s); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT void replibuild_own_strmend_##n(void* s) { replibuild_force::strm<__VA_ARGS__>::end(s); } }
+"""
+
+"""
+    strm_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per `stream` row id: `(version, flags)`, read off
+the mangled names of the `replibuild_force::strm_facts<n, version, flags>`
+instantiations it defines (`STREAM_PREAMBLE`).
+"""
+function strm_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :flags),Tuple{Int,Int}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force10strm_factsIL[a-z](\d+)EL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
+        m === nothing && continue
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), flags = parse(Int, m.captures[3]))
+    end
+    return out
+end
+
+# What a `stream` row's flags say (`strm<T>::flags` in `STREAM_PREAMBLE`).
+const STREAM_OUT = 0x01   # the row's type is std::ostream
+const STREAM_IN  = 0x02   # the row's type is std::istream
+
+# Why a `stream` row is refused, or `nothing` with its answer on the row.
+function _stream_refusal!(r::AbstractDict, stated, defined)::Union{Nothing,String}
+    f = get(stated, Int(r["id"]), nothing)
+    (f === nothing || f.version != STREAM_VERSION) && return "the compiled unit states nothing for it"
+    all(k -> helper(k, Int(r["id"])) in defined, STREAM_HELPERS) || return "the compiled unit does not define its functions"
+    f.flags in (STREAM_OUT, STREAM_IN) || return NOT_A_STREAM
+    r["input"] = f.flags == STREAM_IN
+    return nothing
+end
+
+"""
+    stream_metadata(plan) -> (streams, not_streams)
+
+The `streams` and `not_streams` of the metadata's `ownership`: per type
+(`stream_keys`) the compiler says is a standard stream, the convention's
+`version`, whether it is `input`, its row's `id` and the names of its five
+functions; and the types named like one that take no Julia `IO`, each with the
+reason, sorted.
+"""
+function stream_metadata(plan::AbstractDict)
+    streams = Dict{String,Any}()
+    for r in get(plan, "rows", Any[])
+        (row_kind(r) === :stream && haskey(r, "input")) || continue
+        id = Int(r["id"])
+        streams[String(chopprefix(String(r["key"]), _STREAM_KEY))] = Dict{String,Any}(
+            "version" => STREAM_VERSION, "input" => r["input"], "id" => id, "from" => String(r["from"]),
+            "new_symbol" => helper("strmnew", id), "base_symbol" => helper("strmbase", id),
+            "data_symbol" => helper("strmdata", id), "clear_symbol" => helper("strmclear", id),
+            "end_symbol" => helper("strmend", id))
+    end
+    not_streams = sort!(Dict{String,Any}[Dict{String,Any}("key" => String(chopprefix(String(s["key"]), _STREAM_KEY)),
+                                                          "reason" => String(s["reason"]))
+                                         for s in get(plan, "skipped", Any[]) if _is_stream_key(s["key"])];
+                        by = s -> s["key"])
+    return (streams, not_streams)
+end
+_is_stream_key(key) = startswith(String(key), _STREAM_KEY)
 
 "The C++ in front of the rows: the helper that names a function's return type, and what a row compiles."
 const PREAMBLE = raw"""
@@ -2063,8 +2386,9 @@ which only a unit with one has), `RB_OWN_FN_ROW` for a `function` row (after
 `ARRAY_PREAMBLE`, likewise; `row_kind`), and `RB_OWN_FIXED_ROW` for a `fixed`
 row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
 array (after `FIXED_PREAMBLE`, likewise; `states_fixed`), and `RB_OWN_PTR_ROW`
-for a `pointer` row (after `PTR_PREAMBLE`, likewise), and `RB_OWN_LIST_ROW` for
-a `list` row (after `LIST_PREAMBLE`, likewise). Every row is exactly one line, which
+for a `pointer` row (after `PTR_PREAMBLE`, likewise), `RB_OWN_LIST_ROW` for
+a `list` row (after `LIST_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
+`stream` row (after `STREAM_PREAMBLE`, likewise). Every row is exactly one line, which
 is how a compiler diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
@@ -2107,12 +2431,17 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, PTR_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :stream, rows)
+        print(io, STREAM_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
+              kind === :stream ? "RB_OWN_STREAM_ROW" :
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
@@ -2123,7 +2452,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|PTR_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|PTR_|STREAM_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -2799,6 +3128,9 @@ is no smart pointer is kept as a plain row. A `list` row takes the compiler's
 answer as `list_desc` (`list_facts`, `list_elems`); one that is no list of
 initial values is named in the plan's `not_lists` and skipped when it was
 written for its function alone.
+A `stream` row has none of this:
+it takes which standard stream its type is (`strm_facts`), and is skipped when
+the compiler says it is neither.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compiler._demangle)
     stated = facts(ir_path)
@@ -2815,9 +3147,12 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     list_stated = list_facts(ir_path)
     list_type = isempty(list_stated) ? Dict{Int,String}() : list_elems(ir_path; demangle)
     not_lists = get!(() -> Dict{String,Any}[], plan, "not_lists")
+    strm_stated = strm_facts(ir_path)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
+        # A `stream` row states facts of its own and has functions of its own.
+        row_kind(r) === :stream && return _stream_refusal!(r, strm_stated, defined)
         f = get(stated, id, nothing)
         f === nothing && return "the compiled unit states nothing for it"
         all(k -> helper(k, id) in defined, row_helpers(r)) ||
@@ -2991,6 +3326,10 @@ none of those; a class that is plain data, or that C++ cannot copy, has none. `n
 where there is one: the types the build asked about and the compiler said are
 no such list, each with the reason.
 
+`streams` and `not_streams`, only where there is one: the standard streams a
+function takes by reference and the functions that make one, and the types
+named like one that take no Julia `IO` (`stream_metadata`).
+
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
 with. The unit's own debug info can give a type a layout it had none of
@@ -3096,7 +3435,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
-                                     if !haskey(types, String(s["key"]))];
+                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"])];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
     isempty(views) || (out["views"] = views)
@@ -3122,6 +3461,9 @@ function metadata(plan::AbstractDict, structs, record_abi)
         push!(not_lists, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
     end
     isempty(not_lists) || (out["not_lists"] = not_lists)
+    (streams, not_streams) = stream_metadata(plan)
+    isempty(streams) || (out["streams"] = streams)
+    isempty(not_streams) || (out["not_streams"] = not_streams)
     return out
 end
 
