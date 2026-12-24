@@ -79,7 +79,10 @@ end
 probe("string_view") do p
     msg = "hello world"
     GC.@preserve msg begin
-        v = M.tail_view(pointer(msg), 5)
+        # A view of characters comes back as text; its record is what the
+        # function returned before, under `_struct`.
+        check(p, "tail_view", M.tail_view(pointer(msg), 5), "world")
+        v = M.tail_view_struct(pointer(msg), 5)
         check(p, "length", Int(v._M_len), 5)
         check(p, "text", unsafe_string(v._M_str, v._M_len), "world")
     end
