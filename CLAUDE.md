@@ -2120,7 +2120,18 @@ the test named when you touch the area.
   spell them (`_effective_scopes`: a split entry lists `""`), and every other
   check is the same; the importer binds its own name and the owner's
   (`TContext` and `TDirectory_TContext`), `type_imports.json` names
-  `owner_key`, and the owner's `legacy_name` is not copied. (`test_cross_library_types.jl`,
+  `owner_key`, and the owner's `legacy_name` is not copied. **The owner's owning
+  type passes where the importer takes the class by reference or by pointer**
+  (2026-12-23, `_imported_owners`; before, only at an untyped pointer, and a
+  `const X&` was a `MethodError`). The manifest's `managed_ref`, read off the
+  owner's text, says whether that type converts to `Ref{X}` (made with `new`):
+  a reference position asks it, never the name, and an owner's manifest
+  without the key changes nothing. The importer aliases the type
+  (`const ManagedX = ….ManagedX`) and never emits one. Which names are free is
+  known only when the text is whole, so a signature is written with a mark
+  that `_name_imported_owners` replaces: by the alias, or, where the module
+  binds that name itself (a function, an enum, an enumerator), by the owner's
+  own name, with a `wrap:` line. (`test_cross_library_types.jl`,
   devtests `test_cross_library_types_live.jl` on `test/xlib_test/`.)
 - **Receiver (`this`) gates**: `FunctionGen._has_receiver` and GeneratorCpp's
   `_cpp_this_param` must agree (corpus test in `test_symbol_hygiene.jl` over the

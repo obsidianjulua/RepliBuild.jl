@@ -35,4 +35,16 @@ Pt xb_pt(Pt p);
 int mode_twice(Mode m);
 int dir_ctx_sum(Dir::Ctx c);       // xa's Dir::Ctx, the only Ctx xb knows
 
+// xa's classes by reference, through a thunk and (noexcept) a plain call, and
+// by pointer where an overload set has to tell the pointers apart.
+int tank_twice(const Tank &t);
+int tank_peek(const Tank &t) noexcept;
+int pour(const Tank *t);
+int pour(const Holder *h);
+int name_of(const Shape *s);
+int name_of(const Holder *h);
+// xb binds the name xa gives Keg's owning type.
+int keg_size(const Keg &k);
+int ManagedKeg(int n);
+
 #endif

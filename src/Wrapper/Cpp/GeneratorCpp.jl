@@ -7181,9 +7181,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # A reference to a class made with `new`: its owning type passes there too.
     heap_owned_set = Set{String}(heap_owned)
+    # ...and so does the owning type of a class another library of the graph
+    # owns, where that wrapper gave it the conversion (`_imported_owners`).
+    imported_owners = _imported_owners(dwarf_structs, _sanitize_cpp_type_name)
     _managed_ref(ct) = begin
-        isempty(heap_owned_set) && return nothing
+        (isempty(heap_owned_set) && isempty(imported_owners)) && return nothing
         m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ct))
+        own = m === nothing ? nothing : get(imported_owners, String(m.captures[1]), nothing)
+        own === nothing || return own.by_ref ? own.spelled : nothing
         (m !== nothing && String(m.captures[1]) in heap_owned_set) ? "Managed" * String(m.captures[1]) : nothing
     end
     # A reference to a class a return hands back as the object itself.
@@ -7198,6 +7203,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         haskey(idiomatic_classes, jn) && push!(out, jn)
         any(k -> _sanitize_cpp_type_name(k) == jn && !haskey(idiomatic_classes, jn), keys(deleters)) &&
             push!(out, "Managed" * jn)
+        # A class another library of the graph owns: its owning type there.
+        haskey(imported_owners, jn) && push!(out, imported_owners[jn].spelled)
         # A class a by-value return hands back as the object itself passes
         # where its pointer or reference is taken.
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
@@ -9782,9 +9789,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     fresh_enums = _split_new_enum_names(dwarf_structs, _sanitize_cpp_type_name)
     reserved = Set{String}(first(m) for c in enum_chunks if c isa _PendingEnum && !(c.name in fresh_enums)
                            for m in c.members)
-    (imports_section, imported_enum_names) =
+    pending_names = union(_pending_enum_type_names(enum_chunks),
+                          (String(first(m)) for c in enum_chunks if c isa _PendingEnum for m in c.members))
+    (imports_section, imported_enum_names, managed_aliases) =
         _type_imports_chunk(dwarf_structs, _sanitize_cpp_type_name, metadata, get_output_path(config),
-                            _toplevel_names(own_text); reserved = reserved)
+                            _toplevel_names(own_text); reserved = reserved, pending = pending_names)
     taken = _toplevel_names(own_text * imports_section)
     (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken; fresh = fresh_enums)
     # A member of an enum the old rule kept, which the collision rule prefixes,
@@ -9842,6 +9851,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             _enums, _structs,
                             union_accessor_defs, introspection, export_statement,
                             function_section, _funcs, footer])
+    # The owning types of other libraries' classes, under the names just bound.
+    wrapper_content = _name_imported_owners(wrapper_content, imported_owners, managed_aliases)
     if emitted_facts !== nothing
         # What a wrap leaves for the libraries after it (`_type_manifest`).
         emitted_facts["layouts"] = @isdefined(jl_layouts) ?
