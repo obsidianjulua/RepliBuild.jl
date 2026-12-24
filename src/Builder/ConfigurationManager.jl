@@ -282,6 +282,19 @@ struct IngestConfig
     extra_link_libs::Vector{String}  # additional -l libs to thread into the wrapper at load time
 end
 
+"""Nested struct for [types] section - Type validation settings"""
+struct TypesConfig
+    strictness::Symbol              # :strict, :warn, :permissive
+    allow_unknown_structs::Bool
+    allow_unknown_enums::Bool
+    allow_function_pointers::Bool
+    custom_mappings::Dict{String,String}  # User-defined type mappings
+    templates::Vector{String}             # C++ templates to explicitly instantiate
+    template_headers::Vector{String}      # Headers required to instantiate the templates
+    records::Vector{String}               # Header-only classes no library source mentions, to make visible
+    instantiate::Vector{String}           # Functions the build emits from the headers (`Compiler.generate_instantiated_functions`)
+end
+
 """
 Nested struct for [graph] section.
 
@@ -311,6 +324,10 @@ every library itself (`GraphBuild`) and extracts each library's metadata;
   at run time and no generator step needs (data files, plugin tables; ROOT's
   `move_artifacts`). The build cannot say what a library reads, so the recipe
   does. Each must be a target of the configured graph.
+- `types`: the `[graph.types.<target>]` tables, by the name each was written
+  under (a target's name or File API id): the `templates`, `template_headers`,
+  `records` and `instantiate` of `[types]`, for that one library.
+  `GraphBuild.library_types` finds the library each names.
 - `cmake_dir`, `out_dir`: where the configure runs (`<[paths] build>/cmake`)
   and where the libraries, their wrappers and the graph module land
   (`[paths] output`). Derived at load, absolute and `/`-separated, never
@@ -325,9 +342,11 @@ struct GraphConfig
     cmake_dir::String
     out_dir::String
     project_targets::Vector{String}
+    types::Dict{String,TypesConfig}
 end
-GraphConfig(source, dependency, targets, options, build_type, cmake_dir, out_dir) =
-    GraphConfig(source, dependency, targets, options, build_type, cmake_dir, out_dir, String[])
+GraphConfig(source, dependency, targets, options, build_type, cmake_dir, out_dir, project_targets = String[]) =
+    GraphConfig(source, dependency, targets, options, build_type, cmake_dir, out_dir, project_targets,
+                Dict{String,TypesConfig}())
 
 """
 Nested struct for [rust] section.
@@ -375,19 +394,6 @@ struct RustConfig
 end
 RustConfig(manifest, dependency, package, opt_level, features, default_features, target_dir) =
     RustConfig(manifest, dependency, package, opt_level, features, default_features, target_dir, String[])
-
-"""Nested struct for [types] section - Type validation settings"""
-struct TypesConfig
-    strictness::Symbol              # :strict, :warn, :permissive
-    allow_unknown_structs::Bool
-    allow_unknown_enums::Bool
-    allow_function_pointers::Bool
-    custom_mappings::Dict{String,String}  # User-defined type mappings
-    templates::Vector{String}             # C++ templates to explicitly instantiate
-    template_headers::Vector{String}      # Headers required to instantiate the templates
-    records::Vector{String}               # Header-only classes no library source mentions, to make visible
-    instantiate::Vector{String}           # Functions the build emits from the headers (`Compiler.generate_instantiated_functions`)
-end
 
 """
 Main immutable configuration structure.
@@ -557,11 +563,14 @@ end
 `[types] instantiate` names C++ functions a generated unit emits
 (`Compiler.generate_instantiated_functions`), so a project that compiles no
 such unit refuses it here instead of ignoring it: a C project, a Rust
-project (its generic functions are listed in `[rust] instantiate`), and a
-graph-mode project, whose libraries are what the project's own build system
-compiles and which runs none of the generated units.
+project (its generic functions are listed in `[rust] instantiate`).
+
+A graph-mode project is several libraries, so every entry of the section is
+refused there, whichever key it is under: each library states its own in
+`[graph.types.<target>]` (`_parse_graph_types`).
 """
 function _check_instantiate(types::TypesConfig, wrap::WrapConfig, graph, toml_path::AbstractString)::TypesConfig
+    graph === nothing || _refuse_graph_top_level_types(types, toml_path)
     isempty(types.instantiate) && return types
     wrap.language === :rust &&
         error("$toml_path: [types] instantiate names C++ functions. A Rust project lists the generic " *
@@ -569,10 +578,32 @@ function _check_instantiate(types::TypesConfig, wrap::WrapConfig, graph, toml_pa
     wrap.language === :cpp ||
         error("$toml_path: [types] instantiate names C++ functions, and [wrap] language is " *
               "$(repr(string(wrap.language))).")
-    graph === nothing ||
-        error("$toml_path: [types] instantiate is not applied in graph mode: a [graph] project's libraries " *
-              "are what its own build system compiles, and RepliBuild adds no generated unit to them.")
     return types
+end
+
+"""
+The keys of `[types]` a library of a graph states in its own
+`[graph.types.<target>]` table: the lists the build's generated units are made
+from.
+"""
+const GRAPH_TYPES_KEYS = ("templates", "template_headers", "records", "instantiate")
+
+"The heading of the table a graph library's type keys are written under, for messages."
+graph_types_table(target::AbstractString)::String =
+    "[graph.types." * (occursin(r"^[A-Za-z0-9_-]+$", target) ? String(target) : repr(String(target))) * "]"
+
+"An error when a graph recipe's top-level `[types]` has entries, saying where they go."
+function _refuse_graph_top_level_types(types::TypesConfig, toml_path::AbstractString)
+    lists = (types.templates, types.template_headers, types.records, types.instantiate)
+    given = String[k for (k, v) in zip(GRAPH_TYPES_KEYS, lists) if !isempty(v)]
+    isempty(given) ||
+        error("$toml_path: [types] $(join(given, ", ")): a [graph] project is several libraries, and [types] " *
+              "does not say which of them the entries are for. Write them under [graph.types.<target>], " *
+              "where <target> is the CMake target of the library that is to have them.")
+    isempty(types.custom_mappings) ||
+        error("$toml_path: [types.custom] is not applied in graph mode. A library's own type entries " *
+              "($(join(GRAPH_TYPES_KEYS, ", "))) are written under [graph.types.<target>].")
+    return nothing
 end
 
 """
@@ -1317,7 +1348,7 @@ function parse_ingest_config(data::Dict, toml_path::String)::Union{Nothing,Inges
 end
 
 "The keys a `[graph]` section may have."
-const GRAPH_KEYS = ("source", "dependency", "targets", "options", "build_type", "project_targets")
+const GRAPH_KEYS = ("source", "dependency", "targets", "options", "build_type", "project_targets", "types")
 
 "The dependency types whose checkout is a source tree a `[graph]` can configure."
 const GRAPH_DEPENDENCY_TYPES = ("git", "archive", "local")
@@ -1379,7 +1410,35 @@ function parse_graph_config(data::Dict, root::AbstractString, paths::PathsConfig
     return GraphConfig(source, dependency, unique(strs("targets")), strs("options"),
                        str("build_type", "Release"),
                        under_root(joinpath(paths.build, "cmake")), under_root(paths.output),
-                       unique(strs("project_targets")))
+                       unique(strs("project_targets")), _parse_graph_types(get(g, "types", Dict{String,Any}())))
+end
+
+"""
+    _parse_graph_types(tables) -> Dict{String,TypesConfig}
+
+The `[graph.types.<target>]` tables, each read as `[types]` is
+(`parse_types_config`) with the keys `GRAPH_TYPES_KEYS` and no other. Strict,
+like the rest of `[graph]`. Whether a name is a library of the graph is known
+once CMake has configured it (`GraphBuild.library_types`).
+"""
+function _parse_graph_types(tables)::Dict{String,TypesConfig}
+    shape = "a table per library, e.g.\n[graph.types.mylib]\ntemplates = [\"ns::Box<int>\"]"
+    tables isa AbstractDict || error("[graph] types must be $shape")
+    out = Dict{String,TypesConfig}()
+    for target in sort!(collect(String, keys(tables)))
+        t = tables[target]
+        t isa AbstractDict || error("[graph.types] $target: [graph.types] holds $shape")
+        table = graph_types_table(target)
+        for k in sort!(collect(String, keys(t)))
+            k in GRAPH_TYPES_KEYS ||
+                error("$table $k: unknown key; the table takes $(join(GRAPH_TYPES_KEYS, ", "))")
+            v = t[k]
+            (v isa AbstractVector && all(x -> x isa AbstractString && !isempty(strip(x)), v)) ||
+                error("$table $k must be a list of non-empty strings, got $(repr(v))")
+        end
+        out[target] = parse_types_config(Dict{String,Any}("types" => t))
+    end
+    return out
 end
 
 """
@@ -1840,6 +1899,13 @@ function save_config(config::RepliBuildConfig)
         isempty(config.graph.targets) || (graph_dict["targets"] = config.graph.targets)
         isempty(config.graph.options) || (graph_dict["options"] = config.graph.options)
         isempty(config.graph.project_targets) || (graph_dict["project_targets"] = config.graph.project_targets)
+        if !isempty(config.graph.types)
+            graph_dict["types"] = Dict{String,Any}(
+                target => Dict{String,Any}(k => v for (k, v) in zip(GRAPH_TYPES_KEYS,
+                                               (t.templates, t.template_headers, t.records, t.instantiate))
+                                           if !isempty(v))
+                for (target, t) in config.graph.types)
+        end
         data["graph"] = graph_dict
     end
 
