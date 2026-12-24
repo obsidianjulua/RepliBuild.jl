@@ -877,10 +877,10 @@ library changed it. A string with its own allocator reads the same way.
 A struct you **copied** out of C++ (`unsafe_load(q)`, or `t.owner`) holds the
 string's bytes, which only C++ can read. Read the string from the object or
 the pointer, as above. A wide string, an array of strings and a pointer to a
-string are not read as text either. To change a string member, call a function
-of the library that does: Julia cannot assign one.
+string are not read as text either.
 
-A wrapper made by an earlier RepliBuild gets this on a re-wrap.
+`RepliBuild.setmember!(q, :name, "new")` writes one: [Members of an object](@ref)
+has that, and every other kind of member.
 
 ## std::vector
 
@@ -1319,13 +1319,73 @@ a number beside an `int` where this one takes a `std::optional<int>`. Pass the
   hands out no address for one (`std::vector<bool>`).
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
   visit their elements; `std::any`; a view (`std::span`).
-- A pointer to a container (`std::map<K, V>*`), and a container that is a member
-  of a struct.
+- A pointer to a container (`std::map<K, V>*`).
 - A `std::variant` of plain data (`std::variant<int, double>`) at a parameter or
   return by value. By reference it is converted.
 
 `wrap` names each type it found and does not convert, with the reason. A library
 built by an earlier RepliBuild gets all of this on a rebuild, not on a re-wrap.
+
+## Members of an object
+
+A struct or a class of the library often holds containers, strings, smart pointers
+and atomics. `RepliBuild.member` reads one from the C++ object, and
+`RepliBuild.setmember!` writes one:
+
+```julia
+r = M.lib_make_record()                             # Record make_record(), held by Julia
+
+RepliBuild.member(r, :numbers)                      # Int32[1, 2, 3]            (std::vector<int> numbers)
+RepliBuild.member(r, :attrs)                        # Dict{String, Int32}       (std::map<std::string, int> attrs)
+RepliBuild.member(r, :note)                         # "noted", or nothing       (std::optional<std::string> note)
+RepliBuild.member(r, :middle, :inner, :text)        # C++'s r.middle.inner.text
+r.numbers                                           # the same as `member(r, :numbers)`
+
+RepliBuild.setmember!(r, :numbers, 1:10)
+RepliBuild.setmember!(r, :attrs, Dict("POSITION" => 0))
+RepliBuild.setmember!(r, :note, nothing)
+RepliBuild.setmember!(r, :middle, :inner, :text, "new")
+
+j = M.lib_the_job()                                 # Job* the_job(), the library's own
+RepliBuild.member(j, :count)                        # 3                         (std::atomic<int> count)
+RepliBuild.setmember!(j, :count, 5)
+RepliBuild.member(j, :owned)                        # a Ptr{Part}, or nothing   (std::unique_ptr<Part> owned)
+```
+
+Both take an object a function returned, a `Managed` object, a factory class's object,
+or a pointer the library gave you. A name after a name goes into a struct held by value.
+
+| The member | You read | You write |
+|:-----------|:---------|:----------|
+| a container, an optional, a variant | what a function returning one gives | what a function taking one takes |
+| `std::string` | a `String` | any string |
+| `std::atomic<T>`, or a class with `load()` and `store(v)` | the value, loaded | a value, stored |
+| `std::shared_ptr<X>`, `std::unique_ptr<X>`, a library's own | a `Ptr{X}`, or `nothing` when empty | no |
+| a number, an enum, a pointer, an array, a struct of plain data | its value | a value of its type |
+
+- **What you read is a copy**, as the member is now. Changing it changes nothing in
+  C++ until you write it back. A pointer read from a smart pointer is good for as
+  long as the object holds what it points at.
+- **A write is C++'s own assignment.** The new value is made first, so a value that
+  does not fit is an error and the member stays as it was. What the member held is
+  destroyed by C++.
+- The object belongs to the library as much as to you. Whether it may be changed at
+  that moment, and whether another thread is reading it, RepliBuild cannot know.
+  `private` is not checked.
+- Refused with an `ArgumentError` that gives the reason: writing a `const` member, a
+  reference, a smart pointer (which side would own the object?), a struct that has one of the
+  first two, or a member of a class C++ does not copy as plain bytes. For the last,
+  write that object's own members, by a longer path.
+- **A struct you copied out of C++ has no members to read this way**
+  (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
+  That is an `ArgumentError` too. Use the object or the pointer.
+- A `std::function` member, a wide string, a mutex and a container RepliBuild does not
+  convert ([What is not converted](@ref "Maps, sets, lists and optionals")) read as bytes, and are not
+  written. `wrap` names the container types.
+
+A library built by an earlier RepliBuild gets this on a rebuild. Until then a string
+member reads, and nothing says which plain members are `const`: do not use
+`setmember!` with such a wrapper.
 
 ## Containers
 

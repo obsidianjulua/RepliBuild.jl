@@ -20,8 +20,10 @@
 # Needs clang++ and libJLCS.
 #
 # Negative checks (2026-12-23), each undone:
-#   * NEG1
-#   * NEG2
+#   * `CxxContainers.assign!` made to copy the new object's bytes over the member and end
+#     it: "paths" ends the process (a container pointing at freed memory);
+#   * `CxxObjects._member` made to read from a copy of the struct: "read_a_held_object"
+#     does not return (a `std::map`'s end is in the object, and the copy's walk passes it).
 # =============================================================================
 
 using Test

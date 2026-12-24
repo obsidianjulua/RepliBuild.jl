@@ -1,10 +1,10 @@
 # Container mapping
 
-2026-12-23. A design, built a step at a time. **Built: step 1, lists of initial values,
-step 2, streams, and steps 4, 5 and 6, the containers themselves** (all 2026-12-23; what
+2026-12-23. A design, built a step at a time. **Built: steps 1 to 6, lists of initial
+values, streams, members and the containers themselves** (all 2026-12-23; what
 differs from the text is said in [Lists of initial values](#lists-of-initial-values),
-[Streams](#streams) and [Containers, as built](#containers-as-built)). The rest is not
-built.
+[Streams](#streams), [Members](#members) and [Containers, as built](#containers-as-built)).
+Step 7 is not built.
 
 ## The aim
 
@@ -251,6 +251,30 @@ does for text.
   and move-assigns it. This also closes "a string member cannot be assigned".
 - A path goes through records held by value, as today: `member(model, :asset, :generator)`.
 
+**Built 2026-12-23** (`Builder/OwnershipMembers.jl`, `Runtime/CxxMembers.jl`,
+`Wrapper/Cpp/MembersCpp.jl`; `test_members.jl`, `test_members_live.jl`). What the text
+above leaves open, or says otherwise:
+
+- A member's type is one row however many members have it, and a type a function names
+  shares that function's row. What only a member asks for is filed apart
+  (`ownership.members`), so no call changes because of a member.
+- A row only a member has compiles no more than a member needs: an atomic its load and
+  store, a string one function that sets it, a smart pointer the one that reads it (so a
+  `std::unique_ptr` to a class the headers only declare is read too).
+- A container has its own assignment; an array and a string get one compiled beside
+  them. A string is set by its own `assign`, with no second string made.
+- Plain data is written as its bytes. Which members are not plain, and which are `const` or a
+  reference, is read off the debug information: a new fact per member, from a rebuild.
+- An object member of a class C++ does not copy as bytes is not assigned whole; its own
+  members are, by a longer path.
+- An iterator has an `operator->` like a smart pointer. A type that can be stepped
+  (`operator++`), or that C++ copies as its bytes, is not taken for one.
+- Reading works for a record with no fields in Julia too (packed, with bitfields) and for
+  a factory class's object. A bitfield itself has the accessors it had.
+- `private` is not asked: the compiler's answer is about the type, not the member.
+- A shared pointer to a string (`shared_ptr<const std::string>`) is a `Ptr{Cvoid}`: a string
+  has no struct in a wrapper.
+
 ## What it does not do
 
 - It copies. A Julia `Dict` made from a C++ map is a copy, and changing it changes
@@ -275,7 +299,7 @@ is useful without the ones after it.
 |:--|:--|--:|:--|
 | 1 (built) | Lists of initial values | 640 | spdlog's sink-list constructors |
 | 2 (built) | Streams (buffered, plus the two makers) | 629 | tinygltf, tomlplusplus, spdlog, yaml-cpp stream checks |
-| 3 | Members: read any described member, `setmember!` | 564 vector, 356 string, 399 smart pointer, 311 atomic | tinygltf's vector and string members, tomlplusplus's `source_region::path` |
+| 3 (built) | Members: read any described member, `setmember!` | 564 vector, 356 string, 399 smart pointer, 311 atomic | tinygltf's vector and string members, tomlplusplus's `source_region::path` |
 | 4 (built) | Ranges that are not contiguous, sets, class elements | 68, plus `vector` of classes | yaml-cpp's `vector<Node>`, reactphysics3d's `Array` if it has `begin`/`end` |
 | 5 (built) | Maps | 216 | re2's named groups, tinygltf's attributes and `ExtensionMap` |
 | 6 (built) | `optional`, `variant`, tuples inside containers | 25 + 2 | tomlplusplus's optional value |

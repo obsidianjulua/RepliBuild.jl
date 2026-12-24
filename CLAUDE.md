@@ -591,7 +591,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -3529,13 +3529,43 @@ the test named when you touch the area.
     freed memory. Never read text out of a copied value, and never give that
     field a type that reads itself.
   - Not text: a wide string, an array of strings, a pointer or reference to
-    one, and a member whose size is not the record's. Nothing assigns a
-    string member from Julia.
+    one, and a member whose size is not the record's.
   - The reader is `StdStrings`' own, which the by-value return has used
     since 2026-11-13: metadata with `string_layout` gets this on a re-wrap.
 
   (`test_string_members.jl`, devtests `test_string_members_live.jl` on
   `test/string_members_test`.)
+- **Any member of a live object is read and written where it is, by a form the
+  wrapper names for it** (2026-12-23, `Builder/OwnershipMembers.jl`,
+  `Runtime/CxxMembers.jl`, `Wrapper/Cpp/MembersCpp.jl`). `RepliBuild.member` reads,
+  `RepliBuild.setmember!` writes; `CxxObjects.members(::Type{T})` says per member
+  where it is and how (`Text`, `Elements`, `Container`, `Cell`, `Pointer`, `Field`,
+  `Object`, `ReadOnly`). `text_members` stays as it was, for wrappers built before.
+  - **A member never changes a call.** Its type is nominated by the functions a
+    position uses (`member_kind`); a type a function names shares that row, marked
+    `member`, and any other gets one whose key starts with `member ` and whose answers
+    are filed in `ownership.members` alone. A row that stops compiling with what the
+    member adds loses that first (`demote_containers!`).
+  - **Two C++ types under one name are told apart by the member's own scope**
+    (`type_scope`): a library's `vector<int, …>` is never read with the standard one's
+    functions, nor the other way round.
+  - **Which members are not plain data comes from the parser** (`_member_type_facts`:
+    `readonly`, `nontrivial`), walked over the DIEs, since `T *const` and `const T *`
+    have one spelling. The three keys take no part in `_canonical_text`. Never write a
+    member's bytes without them: a field with no entry is plain only in a wrapper whose
+    build marked the others, and one held as bytes is refused.
+  - **A struct with nothing but plain members gets no line**, so a library with no such
+    member keeps its wrapper byte for byte. That is why `setmember!` refuses a
+    `char[16]` of a struct that has nothing else to say, and why a `const` member of a
+    wrapper from before this is not known to be one.
+  - A write makes the value first and has C++ assign it (`ctrassign`, `setobj`, a
+    string's own `assign`, `store`); a temporary is ended either way. A smart pointer is
+    never written. One is not guessed from `operator->` alone: an iterator has it, and
+    asked at the end of a range it can end the process.
+  - `MEMBER_VERSION` and `CxxMembers.CONVENTION` are one number, refused by name at wrap.
+  - Needs a rebuild.
+
+  (`test_members.jl`, devtests `test_members_live.jl` on `test/members_test`.)
 - **A view of characters is known by what it has, and the build's compiler
   builds it** (2026-12-05). A parameter by value or by `const&` whose type
   is one takes a Julia string: `std::string_view`, fmt's
@@ -5752,7 +5782,8 @@ DWARF-resolved destructors — **is** built.)
   record the wrapper emits `mutable` (a class with bitfields and a
   destructor: its storage is already the Julia object, and only a finalizer
   is missing), a factory class returned by value, and a type aligned above
-  16. `Owned` reads a record's fields and has no setters. Nothing reads the
+  16. (An `Owned` record's members are written with `RepliBuild.setmember!` since
+  2026-12-23.) Nothing reads the
   elements of a HELD container from Julia (the `create_std_*` wrappers are a
   separate type; a `std::vector` of plain data returned by value is a Julia
   vector since 2026-12-07, and held only under `<name>_held`). A finalizer runs on the collector's thread, which a
@@ -5955,12 +5986,14 @@ DWARF-resolved destructors — **is** built.)
     that reason; so is an element aligned above 16, a `long double` and a
     128-bit integer. An integer literal's suffix (`2ul`, `2UL`) is matched
     since 2026-12-08.
-  - Not read from Julia: a vector that is a member of a struct (253 in the
-    Hub), the elements of a held vector or of a `CppVector` made elsewhere, a
-    `std::vector<T>*`. (A `std::array` element is a tuple since 2026-12-08.)
-  - **Containers, what is left** (2026-12-23): a member of a struct (the next
-    step of `docs/updates/CONTAINER_MAPPING.md`; `CxxContainers.read` and `assign!`
-    are its two halves); a view (`std::span`); `stack`, `queue` and
+  - Not read from Julia: the elements of a held vector or of a `CppVector` made
+    elsewhere, a `std::vector<T>*`. (A vector that is a member of a struct is read and
+    written since 2026-12-23. A `std::array` element is a tuple since 2026-12-08.)
+  - **Members, what is left** (2026-12-23): a `std::function` member; a smart pointer
+    to a string, which is a `Ptr{Cvoid}`; a bitfield, which keeps its accessors; a member of
+    a union; an object member of a class C++ does not copy as bytes, assigned whole; a
+    member type `[wrap] surface_types_only` drops still has its row in the library.
+  - **Containers, what is left** (2026-12-23): a view (`std::span`); `stack`, `queue` and
     `priority_queue`; a `std::variant` of plain data by value
     (`variant<int, double>`: the DWARF gives the toolchain record no layout here, so
     the call is the refusal it was; by reference it is converted); an element C++
@@ -5991,9 +6024,9 @@ DWARF-resolved destructors — **is** built.)
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
   callback's own call, then members, then "Finish text": views, a string
   with its own allocator, a `const std::string&` return, all built). A
-  string member cannot be ASSIGNED from Julia. A string inside an
-  `optional`, a `variant` or a `path` is not a direct member and is not
-  read. (The elements of a `std::vector<std::string>` are a `Vector{String}`
+  string inside a `path` is not a direct member and is not
+  read. (A string member is assigned with `RepliBuild.setmember!`, and one inside an
+  `optional` or a `variant` is read and written with it, since 2026-12-23. The elements of a `std::vector<std::string>` are a `Vector{String}`
   since 2026-12-07, the JLCS invariants on arrays.) A
   `std::string*` return is an address nothing reads (it may be null or an
   array). A `std::string&` the function writes takes a module's
