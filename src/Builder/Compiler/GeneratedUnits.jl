@@ -378,11 +378,11 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                       get(meta_now, "record_abi", Dict{String,Any}()),
                                                       u.linked_records)
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
-        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
-                         template_headers = String[String(h) for h in config.types.template_headers],
-                         # A smart pointer an object Julia implements is given to is held
-                         # even where the library takes it only by reference.
-                         pointers = _override_unit().smart_types(forced_plans === nothing ? nothing : forced_plans.overrides))
+        # ...and a smart pointer an object Julia implements is given to is held
+        # even where the library takes it only by reference (`OverrideUnit`).
+        pointers = _override_unit().smart_types(forced_plans === nothing ? nothing : forced_plans.overrides)
+        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; pointers = pointers, strings = strings,
+                         template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             # What a row's functions may call (`_library_provides`, as for the
             # forced unit): a type whose row reaches anything else is refused
