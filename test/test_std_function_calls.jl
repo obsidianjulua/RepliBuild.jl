@@ -105,6 +105,9 @@ end
     ra = Dict{String,Any}(
         _SC_F => Dict{String,Any}("byte_size" => "0x20", "pass" => "reference", "scope" => "std"),
         "variant<int, std::string>" => Dict{String,Any}("byte_size" => "0x28", "pass" => "reference", "scope" => "std"),
+        "any_thing<int>" => Dict{String,Any}("byte_size" => "0x28", "pass" => "reference", "scope" => "std"),
+        "variant<bool, double>" => Dict{String,Any}("byte_size" => "0x10", "pass" => "value", "scope" => "std"),
+        "variant<S>" => Dict{String,Any}("pass" => "reference", "scope" => "std"),
         "function<void ()>" => Dict{String,Any}("pass" => "reference", "scope" => "std"),
         "function<bool ()>" => Dict{String,Any}("byte_size" => "0x20", "pass" => "reference", "conflict" => true))
     fn(mangled, ret, ps = []) = Dict{String,Any}(
@@ -123,11 +126,19 @@ end
         @test bytes("const $_SC_F*", ra) == 0
         # Any other record returned through a hidden pointer, a size the DWARF
         # did not give, a name several types share, a type nothing describes.
-        @test bytes("variant<int, std::string>", ra) == 0
+        @test bytes("any_thing<int>", ra) == 0
         @test bytes("function<void ()>", ra) == 0
         @test bytes("function<bool ()>", ra) == 0
         @test bytes("function<double ()>", ra) == 0
         @test bytes("int", ra) == 0 && bytes("void", ra) == 0
+        # A variant is the one other such return (2026-12-23), on the same
+        # terms: by value, through a hidden pointer, at a size the DWARF gave.
+        @test bytes("variant<int, std::string>", ra) == 40
+        @test bytes("const std::variant<int, std::string>", ra) == 40
+        @test bytes("const variant<int, std::string>&", ra) == 0
+        @test bytes("variant<int, std::string>*", ra) == 0
+        @test bytes("variant<bool, double>", ra) == 0
+        @test bytes("variant<S>", ra) == 0
 
         structs = Dict{String,Any}()
         @test _SC_FG.by_value_crossing(_SC_F, structs, ra; ret = true)[1] === :indirect
@@ -135,7 +146,9 @@ end
         @test !_SC_FG.returns_in_caller_buffer(fn("_Z5twicev", "const $_SC_F*"), structs, ra)
         @test _SC_FG.thunk_crossings(fn("_Z5adderi", _SC_F, ["int"]), structs, ra).trap === nothing
         # Every other such return keeps its refusal, word for word.
-        for (ret, m) in (("variant<int, std::string>", "_Z4makev"), ("function<void ()>", "_Z4nonev"))
+        @test _SC_FG.returns_in_caller_buffer(fn("_Z4pickv", "variant<int, std::string>"), structs, ra)
+        @test _SC_FG.thunk_crossings(fn("_Z4pickv", "variant<int, std::string>"), structs, ra).trap === nothing
+        for (ret, m) in (("any_thing<int>", "_Z4makev"), ("function<void ()>", "_Z4nonev"), ("variant<S>", "_Z4sizev"))
             c = _SC_FG.thunk_crossings(fn(m, ret), structs, ra)
             @test (ret, c.trap) == (ret, "returns `$ret` by value, which C++ returns through a hidden pointer the thunk does not pass")
             @test !_SC_FG.returns_in_caller_buffer(fn(m, ret), structs, ra)
@@ -159,11 +172,16 @@ end
             # statement, at the size the DWARF gave.
             @test (abi, occursin("\"sret:32\"", ir)) == (abi, abi === :aapcs64)
         end
+        # A variant's thunk is the same one.
+        ir = _SC_FG.generate_function_thunks(Any[fn("_Z4pickv", "variant<int, std::string>")], structs;
+                                             may_throw = true, record_abi = ra, abi = :sysv)
+        @test occursin("func.func private @_Z4pickv(!llvm.ptr) \n", ir)
+        @test occursin("func.func @_Z4pickv_thunk_inplace(%args_ptr: !llvm.ptr)", ir) && !occursin("_Z4pickv_thunk(", ir)
         # The other record: no thunk, and the line says why.
         refused = Dict{String,String}()
-        ir = _SC_FG.generate_function_thunks(Any[fn("_Z4makev", "variant<int, std::string>")], structs;
+        ir = _SC_FG.generate_function_thunks(Any[fn("_Z4makev", "any_thing<int>")], structs;
                                              may_throw = true, record_abi = ra, refused = refused)
-        @test occursin("// no thunk for _Z4makev: returns `variant<int, std::string>` by value", ir)
+        @test occursin("// no thunk for _Z4makev: returns `any_thing<int>` by value", ir)
         @test haskey(refused, "_Z4makev")
     end
 
@@ -292,7 +310,8 @@ end
             wfn("named", "_Z5namedv", _SC_F, _SC_F, []),            # the metadata's other spelling of the return
             wfn("twice", "_Z5twicev", "const $_SC_F*", "Ptr{Cvoid}", []),
             wfn("apply", "_Z5applyRKSt8functionIFiiEEi", "int", "Cint", [("f", "const $_SC_F&", "Ref{$_SC_F}"), ("x", "int", "Cint")]),
-            wfn("make", "_Z4makev", "variant<int, std::string>", "Any", [])]
+            wfn("make", "_Z4makev", "any_thing<int>", "Any", []),
+            wfn("pick", "_Z4pickv", "variant<int, std::string>", "Any", [])]
         own = Dict{String,Any}(_SC_F => Dict{String,Any}(
             "size" => 32, "align" => 8, "ends" => true, "copy" => true, "move" => true, "bitwise" => false,
             "end_symbol" => "replibuild_own_end_0", "copy_symbol" => "replibuild_own_copy_0",
@@ -340,6 +359,8 @@ end
         @test occursin("\n(f::Ptr{function_int_int})(args...) = RepliBuild.CxxFunctions.call(_RB_FN_0, Ptr{Cvoid}(f), nothing, args...)\n", text)
         # Any other record returned through a hidden pointer is refused, as it was.
         @test occursin("which C++ returns through a hidden pointer the thunk does not pass", body(text, "make"))
+        # ...and a variant the build said nothing of, with that reason.
+        @test occursin("Base.error(", body(text, "pick")) && occursin("It returns `variant<int, std::string>` by value", body(text, "pick"))
         ex = Meta.parseall(text)
         @test !any(e -> e isa Expr && e.head in (:incomplete, :error), ex.args)
 

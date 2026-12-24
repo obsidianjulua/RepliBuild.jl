@@ -342,6 +342,13 @@ function _ct_methods(code)
         foreach(d -> get!(tags, d, Symbol(sym)), Base.invokelatest(methods, f))
         sigs[sym] = sig
     end
+    # ...and the refusals of what two of them would both take.
+    for m in eachmatch(r"\(`_dedup_method_chunks`\)\.\nfunction (\w+)\(([^\n]*)\)\n", code)
+        n = Symbol(m.captures[1])
+        before = isdefined(mod, n) ? Set(Base.invokelatest(methods, Base.invokelatest(getfield, mod, n))) : Set{Method}()
+        f = Core.eval(mod, Meta.parse("$n($(m.captures[2])) = nothing"))
+        foreach(d -> d in before || get!(tags, d, :REFUSED), Base.invokelatest(methods, f))
+    end
     return (mod, sigs, tags)
 end
 function _ct_call(tags, @nospecialize(f), args::Vector{Any})
@@ -393,7 +400,7 @@ end
                 kept += 1
                 a === b || @test (name, what, b) == (name, what, a)
             end
-            a !== b && a !== :AMBIGUOUS && a !== :NONE && (gained += 1)
+            a !== b && !(a in (:AMBIGUOUS, :NONE, :REFUSED)) && (gained += 1)
         end
     end
     println("  dispatch: $calls calls asked, $kept worked before and go where they went, $gained reach a function they did not")
@@ -410,7 +417,7 @@ end
             ("intp", "Vector{Cint}", 2), ("intp", "Ptr{Cint}", 2), ("dintp", "Vector{Cint}", 2), ("dintp", "Vector{Cdouble}", 1),
             ("void", "Vector{Cint}", 2), ("mapvoid", "Dict{String,Cint}", 2), ("mapvoid", "Ptr{Cvoid}", 2),
             ("optint", "Int", 2), ("optint", "Cint", 2), ("opttext", "a string", 2), ("optother", "a string", 2), ("optother", "Cint", 1),
-            ("optother", "nothing", 1), ("opts", "Cint", 1), ("opts", "Cdouble", 2), ("opts", "nothing", :AMBIGUOUS), ("varint", "Int", 2),
+            ("optother", "nothing", 1), ("opts", "Cint", 1), ("opts", "Cdouble", 2), ("opts", "nothing", :REFUSED), ("varint", "Int", 2),
             # Beside an input stream: bytes and text are the container's, an IO the stream's.
             ("stream", "Vector{UInt8}", 1), ("stream", "Vector{Cchar}", 1), ("stream", "an IO", 2),
             ("ustream", "Vector{UInt8}", 1), ("ustream", "an IO", 2),
@@ -418,7 +425,14 @@ end
             ("streammap", "Dict{String,Cint}", 1), ("streammap", "an IO", 2),
             ("second", "Dict{String,Cint}, Int", 1), ("second", "Dict{String,Int}, Cdouble", 2),
             ("crossed", "Dict{String,Cint}, Vector{Cint}", 1), ("crossed", "Vector{Cint}, Dict{String,Cint}", 2),
-            ("both", "Dict{String,Cint}, Ptr{Cint}", 1), ("both", "Set{Cint}, Ptr{Cint}", 2))
+            ("both", "Dict{String,Cint}, Ptr{Cint}", 1), ("both", "Set{Cint}, Ptr{Cint}", 2),
+            # What says nothing of which container it is calls neither, and never
+            # the one Julia would take for the more specific: an untyped pointer,
+            # and an object held as bytes of a size two of them have.
+            ("maps", "Ptr{Cvoid}", :REFUSED), ("maps", "a held map", :REFUSED), ("maps", "a Ref of a held map", :REFUSED),
+            ("forms", "Ptr{Cvoid}", :REFUSED), ("forms", "a held map", :REFUSED), ("forms", "a held deque", 3),
+            ("setvec", "a held vector", 2), ("seqs", "a held deque", :REFUSED),
+            ("crossed", "Ptr{Cvoid}, Ptr{Cvoid}", :AMBIGUOUS), ("both", "Ptr{Cvoid}, Ptr{Cint}", :REFUSED))
         @test (name, what, table[(name, what)]) == (name, what, tag(name, to))
     end
 end
