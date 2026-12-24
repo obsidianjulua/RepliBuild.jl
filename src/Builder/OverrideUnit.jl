@@ -61,6 +61,10 @@ function_name(class::AbstractString) = "_rb_over_" * replace(String(class), r"[^
 const PREAMBLE = raw"""
 // ── Virtual functions implemented in Julia (see Builder/OverrideUnit.jl; convention 1) ──
 #pragma clang diagnostic ignored "-Weverything"
+// The debug information files a typedef under its bare name, and one of these
+// (`entry`, `type`) would be read as the library's own. Only the functions
+// that make an object are described: the wrapper reads their parameters.
+#define RB_OVER_ND __attribute__((nodebug))
 namespace replibuild_force {
 
 template <class T> using over_id = T;             // lets any type spelling stand in a declarator
@@ -70,13 +74,15 @@ struct over_slot { void* call; void* holder; };   // one per function: the C fun
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
 struct over_pure : std::exception {
     const char* text;
-    explicit over_pure(const char* t) : text(t) {}
-    const char* what() const noexcept override { return text; }
+    RB_OVER_ND explicit over_pure(const char* t) : text(t) {}
+    RB_OVER_ND const char* what() const noexcept override { return text; }
 };
-[[noreturn]] inline void over_unset(const char* t) { throw over_pure(t); }
+[[noreturn]] RB_OVER_ND inline void over_unset(const char* t) { throw over_pure(t); }
 #else
-[[noreturn]] inline void over_unset(const char*) { std::terminate(); }
+[[noreturn]] RB_OVER_ND inline void over_unset(const char*) { std::terminate(); }
 #endif
+
+template <class T> RB_OVER_ND inline T&& over_forward(T& r) { return static_cast<T&&>(r); }
 
 // One function's call: R(A...), `Nx` when the function is noexcept.
 template <class R, bool Nx, class... A> struct over_sig {
@@ -87,33 +93,35 @@ template <class R, bool Nx, class... A> struct over_sig {
                      fn_arg_code<A>::value..., fn_arg_code<A>::target...> codes;
     enum : unsigned long long { flags = Nx ? 0ull : (unsigned long long)fn_flags };
     typedef std::integral_constant<int, fn_text_ret<R>::value ? 2 : std::is_void<R>::value ? 1 : 0> how;
-    static void run(std::integral_constant<int, 1>, const over_slot& s, A... a) {
+    // Copied, not cast: a cast's type goes to the debug information.
+    RB_OVER_ND static entry at(const over_slot& s) { entry f; __builtin_memcpy(&f, &s.call, sizeof f); return f; }
+    RB_OVER_ND static void run(std::integral_constant<int, 1>, const over_slot& s, A... a) {
         unsigned long long thrown = 0;
-        reinterpret_cast<entry>(s.call)(s.holder, &thrown, fn_lend<A>::of(a)...);
+        at(s)(s.holder, &thrown, fn_lend<A>::of(a)...);
         if (thrown) fn_raise(thrown);
     }
-    static CR run(std::integral_constant<int, 0>, const over_slot& s, A... a) {
+    RB_OVER_ND static CR run(std::integral_constant<int, 0>, const over_slot& s, A... a) {
         unsigned long long thrown = 0;
-        CR r = reinterpret_cast<entry>(s.call)(s.holder, &thrown, fn_lend<A>::of(a)...);
+        CR r = at(s)(s.holder, &thrown, fn_lend<A>::of(a)...);
         if (thrown) fn_raise(thrown);
-        return static_cast<CR&&>(r);
+        return over_forward<CR>(r);
     }
-    static typename std::remove_cv<R>::type run(std::integral_constant<int, 2>, const over_slot& s, A... a) {
+    RB_OVER_ND static typename std::remove_cv<R>::type run(std::integral_constant<int, 2>, const over_slot& s, A... a) {
         typename std::remove_cv<R>::type r;
         fn_sink k = { &r, &fn_put<typename std::remove_cv<R>::type>::into };
         unsigned long long thrown = 0;
-        reinterpret_cast<entry>(s.call)(s.holder, &thrown, &k, fn_lend<A>::of(a)...);
+        at(s)(s.holder, &thrown, &k, fn_lend<A>::of(a)...);
         if (thrown) fn_raise(thrown);
         return r;
     }
-    static R call(const over_slot& s, A... a) { return run(how(), s, static_cast<A&&>(a)...); }
+    RB_OVER_ND static R call(const over_slot& s, A... a) { return run(how(), s, static_cast<A&&>(a)...); }
 };
 template <class P> struct over_of { typedef typename std::remove_pointer<P>::type type; };
 
 // `delete` through the class where that ends any object of it; through the
 // subclass where the class's destructor is not virtual, or not public.
-template <class B, class D, bool Any> struct over_end { static void go(B* p) { delete p; } };
-template <class B, class D> struct over_end<B, D, false> { static void go(B* p) { delete static_cast<D*>(p); } };
+template <class B, class D, bool Any> struct over_end { RB_OVER_ND static void go(B* p) { delete p; } };
+template <class B, class D> struct over_end<B, D, false> { RB_OVER_ND static void go(B* p) { delete static_cast<D*>(p); } };
 template <class B> struct over_any {
     enum : bool { value = std::has_virtual_destructor<B>::value && std::is_destructible<B>::value };
 };
@@ -318,7 +326,8 @@ _base_call(m, args) = "this->$(m["decl"])::$(m["name"])($(join(args, ", ")))"
     method_line(n, k, m) -> String
 
 Method `k` of class row `n`, on one line of the subclass's body: a declaration
-that names the call's types (`rb_sig_<k>`, never defined), and the override.
+that names the call's types (`rb_sig_<k>`, never defined; a template, so the
+subclass's debug information does not bring its types), and the override.
 The return type and whether the function is `noexcept` are the compiler's
 reading of a qualified call to the base's version, made where a protected
 member may be named; a mangled name carries neither.
@@ -334,8 +343,8 @@ function method_line(n::Integer, k::Integer, m::AbstractDict)::String
     otherwise = m["pure"] ?
         "replibuild_force::over_unset(\"$(_shown(m)) is pure virtual, and no Julia function was given for it\");" :
         "return $(_base_call(m, args));"
-    return "    auto rb_sig_$k()$quals -> $sig*; " *
-           "auto $(m["name"])($decl)$quals noexcept(noexcept($probe)) -> $R override { " *
+    return "    template <class = void> auto rb_sig_$k()$quals -> $sig*; " *
+           "RB_OVER_ND auto $(m["name"])($decl)$quals noexcept(noexcept($probe)) -> $R override { " *
            "typedef replibuild_force::over_of<decltype(this->rb_sig_$k())>::type S; " *
            "if (rb_slots[$k].call) return S::call($(join(vcat(["rb_slots[$k]"], args), ", "))); $otherwise }" *
            "   // rb_method $n $k"
@@ -370,12 +379,12 @@ function unit_text(headers::AbstractVector, classes::AbstractVector; probe::Bool
         println(io, "namespace $NAMESPACE { namespace {")
         println(io, "struct dir_$n : $B {   // rb_class $n")
         println(io, "    replibuild_force::fn_ctx* rb_ctx; replibuild_force::over_slot rb_slots[$nslots];")
-        println(io, "    template <class... A> dir_$n(const void* s, void* c, A&&... a) : $B(static_cast<A&&>(a)...), " *
+        println(io, "    template <class... A> RB_OVER_ND dir_$n(const void* s, void* c, A&&... a) : $B(static_cast<A&&>(a)...), " *
                     "rb_ctx(static_cast<replibuild_force::fn_ctx*>(c)) { " *
                     "for (int i = 0; i < $nslots; ++i) rb_slots[i] = static_cast<const replibuild_force::over_slot*>(s)[i]; " *
                     "__atomic_add_fetch(&rb_ctx->copies, 1, __ATOMIC_SEQ_CST); }")
         println(io, "    dir_$n(const dir_$n&) = delete;")
-        println(io, "    ~dir_$n() { __atomic_sub_fetch(&rb_ctx->copies, 1, __ATOMIC_SEQ_CST); " *
+        println(io, "    RB_OVER_ND ~dir_$n() { __atomic_sub_fetch(&rb_ctx->copies, 1, __ATOMIC_SEQ_CST); " *
                     "__atomic_add_fetch(&rb_ctx->released, 1, __ATOMIC_SEQ_CST); }   // rb_class $n")
         for (k, m) in enumerate(c["methods"])
             println(io, method_line(n, k - 1, m))
@@ -389,7 +398,7 @@ function unit_text(headers::AbstractVector, classes::AbstractVector; probe::Bool
             println(io, "namespace $NAMESPACE { RB_OWN_EXPORT $B* m$(f["id"])($decl) { return new dir_$n($args); } }   // rb_ctor $(f["id"])")
         end
         any = "replibuild_force::over_any<$B>::value"
-        println(io, "extern \"C\" { RB_OWN_EXPORT void $END_PREFIX$n($B* p) { " *
+        println(io, "extern \"C\" { RB_OWN_EXPORT RB_OVER_ND void $END_PREFIX$n($B* p) { " *
                     "if (p) replibuild_force::over_end<$B, $NAMESPACE::dir_$n, $any>::go(p); } }   // rb_class $n")
         if probe
             println(io, "template void replibuild_force::over_class<$n, $any ? 1 : 0>();   // rb_class $n")

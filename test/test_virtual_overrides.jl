@@ -106,6 +106,8 @@ const _VO_CLASS() = Dict{String,Any}("id" => 3, "class" => "L", "type" => "n::L"
     @test occursin("auto g() const noexcept(noexcept(this->n::B::g())) -> decltype(this->n::B::g()) override", g)
     @test occursin("n::L* m7(void* slots, void* context, replibuild_force::over_id<int> a0)", line((:ctor, 7, 0)))
     @test count("replibuild_over_end_3(", text) == 1
+    # Nothing but the function that makes an object is described to the DWARF.
+    @test all(r -> occursin("RB_OVER_ND", line(r)), [(:method, 3, 0), (:method, 3, 1)]) && !occursin("RB_OVER_ND", line((:ctor, 7, 0)))
     # What the compiler is asked is in the probe's text alone.
     asks = r"^template void replibuild_force::over_"m
     @test !occursin(asks, text)

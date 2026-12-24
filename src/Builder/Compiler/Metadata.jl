@@ -198,7 +198,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # (`nounwind`, which `_mark_noexcept!` records beside `is_noexcept`): ccall
     # is where those already were, so that only narrows.
     candidates = config.wrap.language == :c ? Set{String}() :
-                 _scan_noexcept_functions(source_files, get_include_dirs(config))
+                 _scan_noexcept_functions(filter(!=(_override_unit().unit_path(config)), source_files), get_include_dirs(config))
     # The pure virtual member functions: no symbol defines one, so each gets
     # its row here, from its declaration (`_vtable_only_plan`). In front of
     # the symbols' rows, so where one Julia signature stands for a pure

@@ -254,18 +254,20 @@ end
 
 # `ccall(fptr, T, (types...), args...)`, made collection-safe: the thread says
 # it is in foreign code for the length of the call, and a Julia function called
-# back on it says it is not. The arguments are preserved by the caller. The
-# call is counted while it runs (`IN_FLIGHT`).
+# back on it says it is not. The arguments are preserved by the caller.
 function _safe_ccall(ret, types, args)
     typed = [Expr(:(::), a, t) for (a, t) in zip(args, types)]
-    call = Expr(:macrocall, Symbol("@ccall"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), :(gc_safe = true),
+    return Expr(:macrocall, Symbol("@ccall"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), :(gc_safe = true),
                 Expr(:(::), Expr(:call, Expr(:$, :fptr), typed...), ret))
-    return quote
-        Threads.atomic_add!(IN_FLIGHT, 1)
-        _r = $call
-        Threads.atomic_sub!(IN_FLIGHT, 1)
-        _r
-    end
+end
+
+# That call, counted while it runs (`IN_FLIGHT`): what every thunk call is
+# while C++ holds a Julia function.
+_counted_safe_ccall(ret, types, args) = quote
+    Threads.atomic_add!(IN_FLIGHT, 1)
+    _r = $(_safe_ccall(ret, types, args))
+    Threads.atomic_sub!(IN_FLIGHT, 1)
+    _r
 end
 
 # =============================================================================
@@ -474,7 +476,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
             return :(ccall(($(QuoteNode(g)), $lib), $T,
                            (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, inner_ptrs))
         end
-        safe = _safe_ccall(T, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
+        safe = _counted_safe_ccall(T, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
         return :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, $T, (Ptr{Ptr{Cvoid}},), inner_ptrs))
     else
         # Struct return: void ciface(T* sret, void** args_ptr) — sret convention
@@ -496,7 +498,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
                 :(ccall((:jlcs_guard_sret, $lib), Cvoid,
                         (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, p, inner_ptrs))
             else
-                safe = _safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:p, :inner_ptrs))
+                safe = _counted_safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:p, :inner_ptrs))
                 :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, Cvoid, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), p, inner_ptrs))
             end
             return quote
@@ -521,7 +523,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
                 ret_buf[]
             end
         end
-        safe = _safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:ret_ptr, :inner_ptrs))
+        safe = _counted_safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:ret_ptr, :inner_ptrs))
         return quote
             ret_buf = Ref{$T}()
             GC.@preserve ret_buf begin
@@ -559,7 +561,7 @@ throw (`test_aot_thunks.jl`, probe `throw_void`).
         return :(ccall((:jlcs_guard_void, $lib), Cvoid,
                        (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, inner_ptrs))
     end
-    safe = _safe_ccall(:Cvoid, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
+    safe = _counted_safe_ccall(:Cvoid, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
     return :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, Cvoid, (Ptr{Ptr{Cvoid}},), inner_ptrs))
 end
 

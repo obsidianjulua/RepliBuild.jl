@@ -107,6 +107,10 @@ if requires("virtual functions implemented in Julia, live", :libJLCS, :clangxx)
         @test !any(s -> occursin("onText", s) || occursin("8ListenerD", s), symbols)
         @test !any(k -> occursin("replibuild_over", k) || k == "_ZTVN2vo8ListenerE", keys(meta["globals"]))
         @test !any(k -> occursin("dir_", k) || occursin("over_", k), keys(meta["struct_definitions"]))
+        # A typedef is filed under its bare name: none of the unit's own, and no
+        # name its text says `noexcept` of, is taken for the library's.
+        @test !any(k -> k in ("CR", "entry", "how", "codes", "ret"), keys(meta["typedef_table"]))
+        @test isempty(f["mangled"] for f in meta["functions"] if get(f, "is_noexcept", false) == true && f["name"] in ("peek", "weight", "scale"))
         ours = filter(s -> occursin("replibuild_over", s), symbols)
         @test length(ours) == sum(length(c["ctors"]) for c in values(classes))
         exported = Set{String}()
