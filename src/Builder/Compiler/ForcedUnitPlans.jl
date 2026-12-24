@@ -551,6 +551,8 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
             m isa AbstractDict || continue
             sym = String(get(m, "symbol", ""))
             (isempty(sym) || sym in defined) && continue
+            # A constructor template's instance the library has, by its variants.
+            occursin(r"C4I", sym) && any(in(defined), _constructor_variants(sym)) && continue
             (get(m, "artificial", false) == true || get(m, "deleted", false) == true ||
              get(m, "virtual", false) == true || get(m, "accessibility", "public") != "public") && continue
             dm = demangle(sym)
@@ -1116,14 +1118,19 @@ is this constructor's and not another's, is the unit's compile and its IR to
 answer, as for `_default_argument_plan`; so is whether the class is plain
 data (`replibuild_force::heap_object`), which a Julia value is, never a heap
 object. Left out: what `_default_argument_plan` leaves out of a record, a
-deleted, private or protected constructor, a constructor template, one
+deleted, private or protected constructor, a constructor template's instance
+`[types] instantiate` does not name (`instantiated`), one
 `[wrap] exclude_symbols` drops, and a prefix another constructor declares in
 full. Sorted by class, then symbol, longest prefix first.
 """
 function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
                                 exclude_patterns::Vector{String}; demangle = _demangle,
-                                template_headers = String[])
+                                template_headers = String[], instantiated = Set{String}())
     rows = Dict{String,Any}[]
+    # A constructor template's instance is a row only where the recipe names
+    # it (`instantiated`: the `[types] instantiate` symbols). The debug info
+    # declares it among the class's `methods`.
+    named(sym) = any(in(instantiated), _constructor_variants(sym))
     for name in sort!(collect(String, keys(struct_defs)))
         startswith(name, "__enum__") && continue
         def = struct_defs[name]
@@ -1131,7 +1138,10 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
         entry = get(record_abi, name, nothing)
         entry isa AbstractDict || continue
         ctors = get(entry, "constructors", nothing)
-        (ctors isa AbstractVector && !isempty(ctors)) || continue
+        ctors isa AbstractVector || (ctors = Any[])
+        isempty(instantiated) || (ctors = vcat(ctors, Any[m for m in get(entry, "methods", Any[])
+            if m isa AbstractDict && occursin(r"C4I", String(get(m, "symbol", ""))) && named(String(m["symbol"]))]))
+        isempty(ctors) && continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
         headers = _record_unit_headers(def, template_headers)
@@ -1140,7 +1150,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
         for c in ctors
             c isa AbstractDict || continue
             sym = String(get(c, "symbol", ""))
-            (isempty(sym) || occursin(r"C4I", sym)) && continue
+            (isempty(sym) || (occursin(r"C4I", sym) && !named(sym))) && continue
             dm = demangle(sym)
             dm === nothing && continue
             sp = _constructor_spelling(_without_abi_tags(dm))

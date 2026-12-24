@@ -1229,7 +1229,8 @@ the test named when you touch the area.
   under Subprocesses), never from DWARF `c_type`s: a
   declaration's parameters carry no names, so the parser keeps none, and a
   bare name cannot qualify `btRigidBody::btRigidBodyConstructionInfo`.
-  Skipped and named: a constructor template, a deleted, private or protected
+  Skipped and named: a constructor template (its instances are the recipe's to
+  name: the rule on functions with no address, below), a deleted, private or protected
   one, an implicit one, a conflicted name, a record with no header, an
   unspellable name, one `exclude_symbols` drops, a header that does not
   compile on its own; the unit's guard (`is_abstract`, `is_constructible`)
@@ -1409,6 +1410,7 @@ the test named when you touch the area.
     deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
+  `test_member_gaps_live.jl`,
   `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
   `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
   the cast spellings in `test_inline_constructors.jl`.)
@@ -1651,8 +1653,29 @@ the test named when you touch the area.
   object is the compiler's answer (`_instance_kinds`: `ns::f` and `C::f`
   are spelled alike). This also takes a function template's arguments that
   C++ deduces from the parameter list (`ns::twice(double)`).
+  **A function with no address to take is named by a use** (2026-12-23,
+  `_use_line`, `_next_form`): a function of the unit, never called, makes the
+  call, and the compiler says what the entry means.
+  - A constructor template's instance is `ns::C::C(params)`, written as C++'s
+    own explicit instantiation (`template ns::C::C(params);`), so the compiler
+    deduces the template arguments and checks the list. C++ has no spelling
+    for a constructor's template arguments, and an entry with them is an
+    error saying so: one spelling, not two. The use is in the probe alone, and
+    that probe is compiled without LLVM's passes, or an `always_inline`
+    constructor is gone from it. The heap rows take such an instance
+    (`_heap_constructor_plan`'s `instantiated`), so `Managed<X>(args)` works.
+  - A friend defined in its class is spelled as any function of its
+    namespace; the unqualified call is tried only where no address compiles.
+    That a call compiles is not enough: the function it reaches has to have
+    the entry's name, namespace and exactly its parameters
+    (`_use_row_symbols`), or the entry is refused naming what it reached.
+    Its use stays in the unit, `optnone`, so the friend is not inlined into it.
+  - Friends are not found without an entry: clang writes no DWARF for one.
+  - A constructor template's instance is a constructor to
+    `_structor_bindings`, whose `C1` is bound; named `Box<int>` it was not,
+    and the dedup kept its `C2`.
   (`test_instantiate.jl`, devtests `test_instantiate_live.jl`,
-  `test_overload_template_live.jl`.)
+  `test_overload_template_live.jl`, `test_member_gaps_live.jl`.)
 - **A graph library gets the units a single library gets, from the same
   function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
   forced unit), 4d (ownership) and 4c (thread-local accessors), each planned

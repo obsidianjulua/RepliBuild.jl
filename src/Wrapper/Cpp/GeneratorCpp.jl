@@ -2059,7 +2059,9 @@ demangles to, which is what a variant is.
 """
 function _structor_variant(func)
     name = String(get(func, "name", ""))
-    _is_ctor_or_dtor_cpp(String(get(func, "class", "")), name) || return nothing
+    # A constructor template's instance is named with its arguments (`Box<int>`).
+    bare = startswith(name, "~") ? name : String(first(split(name, '<'; limit = 2)))
+    _is_ctor_or_dtor_cpp(String(get(func, "class", "")), bare) || return nothing
     haskey(func, "default_arguments") && return nothing
     sym = String(get(func, "mangled", ""))
     if startswith(name, "~")

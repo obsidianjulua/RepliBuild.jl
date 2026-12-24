@@ -595,9 +595,16 @@ Hol.hol_Meter_as_int(Ref(Hol.Meter(7.9))) # 7
   type.
 - The functions are in the library even under
   `visibility = "hidden"` ([Leaving things out](#Leaving-things-out)).
-- Constructors are not entries. A class's constructors written in the header
-  are compiled for you once the class is fully described
+- A constructor that is a template (`template <class T> Box(const T&)`) is
+  named by its parameter list for the type you want:
+  `"hol::Box::Box(const int&)"`. The compiler works the template arguments out
+  from the list, so they are not written, and every parameter is, one with a
+  default value too. A class's other constructors written in the header are
+  not entries: they are compiled for you once the class is fully described
   ([Types declared only in headers](#Types-declared-only-in-headers)).
+- A friend function defined inside a class (`friend bool operator==(const Day&,
+  const Day&) { … }`) is named as a function of the class's namespace, always
+  with its parameter list: `"hol::operator==(const hol::Day&, const hol::Day&)"`.
 - A function in namespace `std` is an entry like any other. `"std::make_shared<ns::Widget, int>"`
   gives `std_make_shared_ns_Widget_int(Ref{Cint}(7))`, the `std::shared_ptr`
   a library function takes by value, and the members of a library's own

@@ -21,13 +21,15 @@ function _unit_compiles(config::RepliBuildConfig, path::String, text::String)
 end
 
 """
-    _unit_probe(config, path, text; ir = nothing) -> (ok, output)
+    _unit_probe(config, path, text; ir = nothing, extra = String[]) -> (ok, output)
 
 Compile `text`, written to `path`, with the project's flags and no error
 limit: `-fsyntax-only`, or to LLVM IR at `ir` (`-O0`, no debug info), which
-is what says whether the unit DEFINES a member or only declares it.
+is what says whether the unit DEFINES a member or only declares it. `extra`
+flags follow those.
 """
-function _unit_probe(config::RepliBuildConfig, path::String, text::String; ir::Union{Nothing,String} = nothing)
+function _unit_probe(config::RepliBuildConfig, path::String, text::String; ir::Union{Nothing,String} = nothing,
+                     extra::Vector{String} = String[])
     write(path, text)
     probe = _probe_compiler(:cpp)
     flags = get_compile_flags(config)
@@ -36,7 +38,7 @@ function _unit_probe(config::RepliBuildConfig, path::String, text::String; ir::U
     mode  = ir === nothing ? ["-fsyntax-only"] : ["-O0", "-g0", "-S", "-emit-llvm", "-o", ir]
     errbuf = IOBuffer()
     try
-        p = run(pipeline(ignorestatus(`$probe $flags $incs $defs -ferror-limit=0 $mode $path`),
+        p = run(pipeline(ignorestatus(`$probe $flags $incs $defs -ferror-limit=0 $mode $extra $path`),
                          stdout = devnull, stderr = errbuf))
         return (p.exitcode == 0, String(take!(errbuf)))
     catch e
