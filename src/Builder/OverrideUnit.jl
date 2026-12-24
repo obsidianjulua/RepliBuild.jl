@@ -564,13 +564,6 @@ function facts(ir_path::AbstractString)
     return (methods, classes)
 end
 
-# The first line of a compiler's output that says `error`.
-function _first_error(out::AbstractString)::String
-    lines = split(out, '\n')
-    k = findfirst(l -> occursin("error", l), lines)
-    return String(strip(k === nothing ? first(out, 200) : lines[k]))
-end
-
 # The unit's own strong definitions; anything else a header defined.
 _foreign(ir_path) = filter!(s -> !startswith(s, END_PREFIX) && !startswith(s, "replibuild_over_smart_") && !startswith(s, "_ZN$(length(NAMESPACE))$NAMESPACE"),
                             Compiler._strong_definitions(ir_path))
@@ -626,8 +619,11 @@ with what their calls carry, its constructors with their functions' symbols,
 its `end_symbol`) and `skipped`. The unit is compiled whole; a row a diagnostic
 names is dropped (a method keeps the base's behaviour, unless it is pure; a
 call a header has no defaults for is dropped without a word) and the unit
-compiled again. When no row is named the headers are checked one by one, then
-the classes. With nothing left `cpp_files` is returned as given and a stale
+compiled again. When no row is named and the include block does not compile the
+headers are checked one by one, then the classes. A header that defines what
+the library's own unit defines leaves the unit, judged in the include block
+(`Compiler._defining_headers_in_block`): one that compiles only after another
+is not at fault. With nothing left `cpp_files` is returned as given and a stale
 unit removed.
 """
 function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
@@ -676,7 +672,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         local h = compiled(hs, Any[], tag; ir = hir)
         local defines = h.ok ? _foreign(hir) : String[]
         rm(hir; force = true)
-        h.ok || return "its header does not compile on its own: $(_first_error(h.out))"
+        h.ok || return "its header does not compile on its own: $(Compiler._first_error_line(h.out))"
         isempty(defines) || return "its header defines `$(something(Compiler._demangle(defines[1]), defines[1]))`, which the " *
                                 "library's own unit defines, and a second inclusion would define it twice"
         return nothing
@@ -704,11 +700,34 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         end
         return true
     end
+    block_compiles() = compiled(headers(), Any[], "_i").ok
+    # What the headers define that is the library's own, or `nothing` where
+    # they do not compile.
+    function definitions_of(hs, tag)
+        local dir = joinpath(cache, "replibuild_over_probe_d_$tag.ll")
+        local found = compiled(hs, Any[], "_d_$tag"; ir = dir).ok && isfile(dir) ? _foreign(dir) : nothing
+        rm(dir; force = true)
+        return found
+    end
+    function drop_defining!()
+        local bad = Compiler._defining_headers_in_block(definitions_of, headers())
+        isempty(bad) && return false
+        filter!(h -> !haskey(bad, h), umbrella)
+        keep!() do c
+            local good = String[h for h in c["headers"] if !haskey(bad, h)]
+            if isempty(good) && !isempty(c["headers"])
+                return "its header defines `$(Compiler._demangled_or_self(bad[first(c["headers"])]))`, which the " *
+                       "library's own unit defines, and a second inclusion would define it twice"
+            end
+            c["headers"] = good
+            nothing
+        end
+        return true
+    end
 
     ir = joinpath(cache, "replibuild_over_probe.ll")
-    let inc = judged(headers(), "_i")
-        inc === nothing || check_headers!()
-    end
+    block_compiles() || check_headers!()
+    drop_defining!()
     ok = false
     alone = false
     while !isempty(classes)
@@ -723,14 +742,14 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         unmade = Dict{Int,String}(parse(Int, m.captures[2]) => String(m.captures[1])
                                   for m in eachmatch(r"unimplemented pure virtual method '([^']+)' in 'dir_(\d+)'", r.out))
         if isempty(named)
-            check_headers!() && continue
-            alone && (keep!(_ -> "the unit did not compile: $(_first_error(r.out))"); break)
+            !checked && !block_compiles() && check_headers!() && continue
+            alone && (keep!(_ -> "the unit did not compile: $(Compiler._first_error_line(r.out))"); break)
             alone = true
             cs = classes
             hs = headers()
             v = Compiler._alone_verdicts(length(cs)) do g, round, k
                 one = compiled(hs, cs[g], "_a$(round)_$k")
-                one.ok ? nothing : _first_error(one.out)
+                one.ok ? nothing : Compiler._first_error_line(one.out)
             end
             at = Dict{Int,Int}(Int(c["id"]) => i for (i, c) in enumerate(cs))
             keep!(c -> v[at[Int(c["id"])]] === nothing ? nothing : "does not compile: $(v[at[Int(c["id"])]])")
@@ -773,7 +792,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         # the classes are judged once more without it.
         left = _foreign(ir)
         if !isempty(left)
-            again = !checked && check_headers!() && !isempty(classes)
+            again = drop_defining!() && !isempty(classes)
             ok = again && compiled(headers(), classes, ""; ir = ir).ok && isempty(_foreign(ir))
             ok || keep!(_ -> "the unit would define `$(something(Compiler._demangle(left[1]), left[1]))`, which the library's own unit defines")
         end
