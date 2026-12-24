@@ -4551,7 +4551,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # function that builds one (`_view_param_plan`).
     own_views = let o = get(metadata, "ownership", nothing)
         v = o isa AbstractDict ? get(o, "views", nothing) : nothing
-        v isa AbstractDict ? v : Dict{String,Any}()
+        # (One whose functions follow a convention this RepliBuild does not
+        # know is not acted on. An entry that names none is of the first.)
+        served(e) = e isa AbstractDict && Int(get(e, "version", 1)) in StdStrings.VIEW_SERVED
+        views = v isa AbstractDict ? v : Dict{String,Any}()
+        for k in sort!(String[String(k) for (k, e) in views if !served(e)])
+            println("  wrap: C++ `$k` takes no Julia string and is not read into one: the library was built by a RepliBuild whose ",
+                    "functions for it follow a convention this one does not serve ($(first(StdStrings.VIEW_SERVED)) to ",
+                    "$(last(StdStrings.VIEW_SERVED))). Run RepliBuild.build again")
+        end
+        all(served, values(views)) ? views : filter(p -> served(last(p)), views)
     end
     # The types the build's compiler said are views of elements, and the ones
     # it asked about and said are none (`ViewsCpp.jl`).
@@ -7872,6 +7881,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _elem_view_taken(c, ct) = (vp = _elem_view_of(c, ct, (:value, :const_ref, :rvalue_ref));
                                vp !== nothing && vp.builds ? vp : nothing)
     _elem_view_returned(c, ct) = _elem_view_of(c, ct, (:value,))
+    # A view of characters a function returns, read into a `String`
+    # (`_text_view_return_plan`).
+    _text_view_returned(c, ct) = _text_view_return_plan(String(c), String(ct), dwarf_structs, record_abi; own_views,
+                                                        value_struct = _value_struct)
     # An overload that reads an array beside its twin that writes it: one
     # Julia signature, and the twin that writes is the one a Julia vector
     # reaches (`_array_const_shadowed`).
@@ -7894,6 +7907,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing ||
         (!isempty(own_elem_views) && JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
          _elem_view_returned(c, _sanitize_cpp_type_name(JLCSIRGenerator.FunctionGen._strip_top_cv(String(c)))) !== nothing) ||
+        (!isempty(own_views) &&
+         _text_view_returned(c, _sanitize_cpp_type_name(JLCSIRGenerator.FunctionGen._strip_top_cv(String(c)))) isa NamedTuple) ||
         (JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
          _string_return_plan(String(c), record_abi; own_types) isa Tuple) ||
         (ap = _array_of(c);
@@ -8261,6 +8276,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             (any(((pi, p),) -> _elem_view_param(mangled, pi, String(get(p, "c_type", "")), _ct_of(p)) !== nothing,
                                  enumerate(func["parameters"])) ||
                              _elem_view_returned(String(get(get(func, "return_type", Dict()), "c_type", "void")), _ct_of(get(func, "return_type", Dict()))) !== nothing))
+        # A view of characters returned is read there too.
+        use_mlir_dispatch = use_mlir_dispatch || (!isempty(own_views) &&
+                            _text_view_returned(String(get(get(func, "return_type", Dict()), "c_type", "void")), _ct_of(get(func, "return_type", Dict()))) isa NamedTuple)
         # So is a string stream made for a Julia `IO` (`_stream_positions`).
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(pi -> _stream_param(mangled, pi) !== nothing, eachindex(func["parameters"]))
@@ -9349,6 +9367,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             elem_view_def(head, call) = _elem_view_return_pair(julia_name, param_sig, head, call, elem_view_ret, String(jit_ret_type);
                 doc_comment = _array_return_doc(doc_comment, elem_view_ret.jtype),
                 with_struct = !("$(julia_name)_struct" in library_function_names))
+            # A view of characters comes back as a `String`, a copy of what it is over; the
+            # view itself stays reachable as `<name>_struct`, or `<name>_ptr` for a `const&`.
+            text_view_ret = (isempty(own_views) || is_void_ret || is_cstring_ret || in_place || empty_ret) ? nothing :
+                            _text_view_returned(String(jit_c_ret), String(jit_ret_type))
+            text_view_sibling = text_view_ret isa NamedTuple &&
+                                !(_text_view_sibling(julia_name, text_view_ret) in library_function_names)
+            text_view_def(head, call, raw) = _text_view_return_pair(julia_name, param_sig, head,
+                _with_strings(_text_view_read(text_view_ret, raw, param_names, julia_name)), call, text_view_ret, String(jit_ret_type);
+                doc_comment, with_sibling = text_view_sibling)
 
             if config.compile.aot_thunks
                 # AOT dispatch is the JIT dispatch with a different way of
@@ -9429,6 +9456,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                          string_setup, invoke_call)
                 elseif elem_view_ret !== nothing
                     func_def = elem_view_def("    # [Tier 2] Dispatch to MLIR AOT Thunk\n    " * string_setup, invoke_call)
+                elseif text_view_ret isa NamedTuple
+                    func_def = text_view_def("    # [Tier 2] Dispatch to MLIR AOT Thunk\n    " * string_setup, invoke_call, raw_call)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -9491,6 +9520,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                          string_setup, invoke_call)
                 elseif elem_view_ret !== nothing
                     func_def = elem_view_def("    # [Tier 2] Dispatch to MLIR JIT\n    " * string_setup, invoke_call)
+                elseif text_view_ret isa NamedTuple
+                    func_def = text_view_def("    # [Tier 2] Dispatch to MLIR JIT\n    " * string_setup, invoke_call, raw_call)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -9510,8 +9541,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 end
             end
 
+            func_def = _with_view_note(func_def, julia_name, text_view_ret)
             push!(func_chunks, func_def)
             push!(exports, julia_name)
+            text_view_sibling && push!(exports, _text_view_sibling(julia_name, text_view_ret))
             (is_cstring_ret || (string_ref_reader !== nothing && string_ref_ptr) || array_ref_ptr) &&
                 push!(exports, "$(julia_name)_ptr")
             array_held && push!(exports, "$(julia_name)_held")
@@ -9867,6 +9900,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             end
         end
 
+        isempty(own_views) || (func_def = _with_view_note(func_def, julia_name,
+            _text_view_returned(String(get(func["return_type"], "c_type", "void")), _ct_of(func["return_type"]))))
         push!(func_chunks, func_def)
         push!(exports, julia_name)
 
@@ -10566,6 +10601,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
     _report_elem_views(elem_view_plans, elem_view_refusals, own_not_elem_views, _funcs)
+    isempty(own_views) || _report_text_views(_funcs)
     _report_streams(stream_positions, stream_refusals, own_not_streams, stream_constructors)
     _report_containers(containers.nodes, container_refusals, own_not_containers, container_returns, _funcs)
     _report_unheld_floats(unheld_float_refusals, _funcs)

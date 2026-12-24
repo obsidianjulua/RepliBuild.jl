@@ -384,8 +384,8 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 nfn > 0 && println("  ownership: $(nfn) std::function type(s): compiling a function that makes one ",
                                    "from a Julia function, and one that calls it")
                 nview = count(r -> Own.row_kind(r) === :view, oplan["rows"])
-                nview > 0 && println("  ownership: $(nview) type(s) taken as parameters that may be a view of characters: ",
-                                     "asking the compiler, and compiling a function that builds one from a Julia string")
+                nview > 0 && println("  ownership: $(nview) type(s) taken, returned or held that may be a view of characters: ",
+                                     "asking the compiler, and compiling a function that builds one from a Julia string and one that reads one")
                 narr = count(r -> Own.row_kind(r) === :array, oplan["rows"])
                 narr > 0 && println("  ownership: $(narr) type(s) that may be an array (a std::vector): asking the compiler, ",
                                     "and compiling a function that builds one from elements and one that reads them")

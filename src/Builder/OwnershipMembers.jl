@@ -46,7 +46,8 @@ const _CELL_STORE = r"5store(?:B\d+[A-Za-z0-9_]+)*E"
 
 What a data member of C type `c_type` MAY be, held by value, that a wrapper reads and
 writes as a Julia value and not as bytes: `:text` (a `std::basic_string<char, …>` whose
-layout the build recorded), `:array` (`FunctionGen.array_key`), `:cell` (an `atomic<…>`
+layout the build recorded), `:view` (a view of characters, `FunctionGen.text_view_key`,
+which is read and not written), `:array` (`FunctionGen.array_key`), `:cell` (an `atomic<…>`
 by name, or a class that declares `load` and `store`), `:container`
 (`FunctionGen.container_key`) or `:pointer` (`may_point`); and the key its answers are
 filed under in `ownership.members`: its spelling with the cv-qualifiers cut. `nothing`
@@ -68,6 +69,8 @@ function member_kind(c_type::AbstractString, record_abi; nontrivial::Bool = true
         return startswith(c, "basic_string<char,") && entry isa AbstractDict &&
                get(entry, "string_layout", nothing) isa AbstractDict ? (:text, String(t)) : nothing
     end
+    # (A view owns nothing, so C++ copies it as its bytes.)
+    nontrivial || FG.text_view_key(t, _NO_STRUCTS, record_abi) === nothing || return (:view, String(t))
     FG.array_key(t) === nothing || return (:array, String(t))
     any(c -> startswith(c, "atomic<") || _declares_cell(get(record_abi, c, nothing)), cands) && return (:cell, String(t))
     if may_point(t, record_abi; demangle)
@@ -78,6 +81,7 @@ function member_kind(c_type::AbstractString, record_abi; nontrivial::Bool = true
     return nothing
 end
 
+const _NO_STRUCTS = Dict{String,Any}()
 _declares_step(entry) = entry isa AbstractDict &&
     any(r -> r isa AbstractDict && occursin(r"ppE[vi]$", String(get(r, "symbol", ""))), get(entry, "methods", Any[]))
 function _declares_cell(entry)
@@ -184,6 +188,8 @@ function _add_member_rows!(candidates, skipped, structs, record_abi, demangle, h
         elseif e["kind"] === :container
             r["container"] = r["container_only"] = true
             r["container_key"] = r["key"]
+        elseif e["kind"] === :view
+            r["view"] = r["view_only"] = true
         elseif e["kind"] === :text
             r["seen"] = r["member_text"] = true
         else
@@ -207,11 +213,13 @@ function _rows_of_type(candidates, kind::Symbol, key::AbstractString, scope::Abs
         (sc isa AbstractString && sc != scope) && return Any[]
         break
     end
-    names = (String(key), something(FG.owned_key(String(key), structs, record_abi), String(key)))
+    names = (String(key), something(FG.owned_key(String(key), structs, record_abi), String(key)),
+             something(FG.text_view_key(String(key), structs, record_abi), String(key)))
     return Any[r for r in candidates if get(r, "member_only", false) != true &&
                (kind === :array ? row_kind(r) === :array && get(r, "array_key", nothing) == key :
                 kind === :container ? row_kind(r) === :container && get(r, "container_key", nothing) == key :
                 kind === :pointer ? row_kind(r) === :pointer && String(r["key"]) in names :
+                kind === :view ? row_kind(r) === :view && String(r["key"]) in names :
                 kind === :text ? row_kind(r) in (:string, :plain) && String(r["key"]) in names : false)]
 end
 
@@ -388,7 +396,7 @@ end
     file_member!(types, r, id, flags, arrays) -> Bool
 
 Put what the unit answered for a member's row into the metadata's `members.types`,
-under the type's own key: `how` (`text`, `array`, `container`, `cell`, `pointer`), the
+under the type's own key: `how` (`text`, `view`, `array`, `container`, `cell`, `pointer`), the
 `scope` the type was read in, the entry a parameter of the type would have (`arrays`,
 `containers`, the smart pointer's `pointee`), and the function that writes one
 (`set_symbol`). Answers whether the row was only a member's, and is filed nowhere else.
@@ -410,6 +418,8 @@ function file_member!(types::AbstractDict, r, id::Int, flags::Int, arrays::Abstr
                                              "set_symbol" => helper("cellstore", id)))
     elseif haskey(r, "ptr")
         (how, e) = ("pointer", _pointee!(Dict{String,Any}(), r, id))
+    elseif get(r, "view_is", false) == true
+        (how, e) = ("view", Dict{String,Any}("version" => VIEW_VERSION, "read_symbol" => helper("viewread", id)))
     elseif sets === :text
         (how, e) = ("text", Dict{String,Any}("set_symbol" => helper("settext", id)))
     end
