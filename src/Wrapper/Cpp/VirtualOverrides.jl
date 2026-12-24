@@ -231,6 +231,10 @@ function _report_overrides(classes::AbstractDict, skipped, sanitize)
         isempty(left) || println("  wrap: $(length(left)) virtual function(s) of them cannot be a Julia function and keep the ",
                                  "class's own version: ", short(["$f ($w)" for (f, w) in left], 6))
     end
-    isempty(skipped) || println("  wrap: $(length(skipped)) class(es) with virtual functions cannot be implemented in Julia: ",
-                                short(["$k ($w)" for (k, w) in skipped], 6))
+    isempty(skipped) && return nothing
+    why = Dict{String,Vector{String}}()
+    foreach(((k, w),) -> push!(get!(() -> String[], why, w), k), skipped)
+    println("  wrap: $(length(skipped)) class(es) with virtual functions cannot be implemented in Julia: ",
+            short(["$(short(why[w], 4)) ($w)" for w in sort!(collect(keys(why)))], 6))
+    return nothing
 end

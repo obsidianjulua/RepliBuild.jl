@@ -11,7 +11,7 @@ function probe(f, name)
     catch e
         "threw " * first(sprint(showerror, e), 300)
     end
-    println("PROBE $name: ", r === true ? "PASS" : "FAIL $r")
+    println("PROBE $(replace(name, r"[^A-Za-z]+" => "_")): ", r === true ? "PASS" : "FAIL $r")
     flush(stdout)
 end
 same(got, want) = isequal(got, want) ? true : "got $(repr(got)), wanted $(repr(want))"
@@ -84,6 +84,10 @@ probe("a virtual base, a covariant return") do
     direct = V.vo_root_depth(r)
     q = V.ManagedRoot(self = () -> r)
     same((V.vo_root_depth(V.Leaf_as_Root(l)), direct, V.vo_root_depth(q)), (9, 3, 3))
+end
+probe("a class a factory function makes") do
+    g = V.ManagedGadget(spin = v -> 3v)
+    same((V.vo_spin_gadget(g, 5), V.vo_spin_gadget(V.ManagedGadget(2), 5)), (15, 7))
 end
 probe("no virtual destructor: made here, ended here") do
     collected()

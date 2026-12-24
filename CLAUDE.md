@@ -3390,6 +3390,36 @@ the test named when you touch the area.
 
   (`test_std_function.jl`, `test_std_function_calls.jl`, devtests
   `test_std_function_live.jl` on `test/std_function_test`.)
+- **A class's virtual functions are implemented in Julia through a subclass the
+  build compiles** (2026-12-23, `OverrideUnit`, `CxxOverrides`,
+  `Wrapper/Cpp/VirtualOverrides.jl`; design in
+  `docs/updates/JULIA_VIRTUAL_OVERRIDES.md`). `Managed<X>(args...; f = g)` makes
+  one, for every library class a unit can derive from. No recipe key.
+  - **The compiler lays out the object and its vtable, and says what may be
+    overridden.** Nothing in Julia reads or writes a vtable. One class member is
+    one line of the unit, compiled or dropped with its message; a function no C
+    call carries keeps the class's version, and a pure one refuses the class.
+  - **The call is the `std::function` unit's** (`FN_PREAMBLE`, included whole,
+    and `CxxFunctions.c_type`): no second copy of the text, error or code
+    rules. `OverrideUnit.VERSION` and `CxxOverrides.CONVENTION` are one number,
+    and a change of `FN_VERSION` moves it.
+  - **Such an object is deleted by `replibuild_over_end_<n>`, never by the
+    class's D0**, which the wrapper calls by symbol: it would skip the subclass
+    and leave the functions held. The owning type's `made` field says which.
+  - **What the unit makes clang emit is not the library's API**
+    (`brought!`, `own!`): deriving from a class emits its inline virtual
+    functions, destructors and vtable. Unfiltered they were new wrapper
+    functions, virtual ones called by symbol.
+  - A kept error is thrown by the running thunk call (`JITManager.KEPT`, asked
+    in `_check_pending_exception`), since no argument of that call names the
+    object. A new way of calling a thunk goes through both.
+  - The words the destructor counts are Julia memory of the `Object`
+    (`CxxFunctions._free_context`), so its owner may read them at any time.
+  - Metadata without `overrides` wraps as it did: a package gets this on a
+    rebuild, with its virtual classes' `Managed` types changed.
+
+  (`test_virtual_overrides.jl`, devtests `test_virtual_overrides_live.jl` on
+  `test/virtual_override_test`.)
 - **A `std::basic_string<char>` returned by value is a Julia `String`**
   (2026-11-13, `StdStrings`). It is read where C++ built it (the caller's buffer,
   above) and ended there, never from a copy: libstdc++'s short string points
@@ -5584,6 +5614,14 @@ DWARF-resolved destructors — **is** built.)
   4b's relink is not done; the ownership plan reads the functions the
   forced unit defines, so the two units would have to be planned from one
   extraction.
+- Virtual functions implemented in Julia, what is left (2026-12-23). An
+  override cannot call the class's own version; a function that takes or
+  returns a class by value is not implementable (spdlog's formatter `clone()`,
+  which returns a `std::unique_ptr`), nor is a private pure one; no
+  `std::shared_ptr` is made of an object made here; a class the DWARF only
+  declares (an interface wholly in a header, under plain `-g`) is not seen; a
+  `noexcept` method of the object that calls its own throwing function ends the
+  process; an ingested library has none.
 - `std::function`, what is left (2026-12-02; text built 2026-12-04). A
   signature whose call takes or returns a class by value other than a
   `std::string`, or a `long double`, is not made from Julia nor called (the

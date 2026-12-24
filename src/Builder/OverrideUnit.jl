@@ -434,7 +434,7 @@ function facts(ir_path::AbstractString)
             methods[(int(m.captures[1]), int(m.captures[2]))] = (flags = int(m.captures[4]), codes = codes)
             continue
         end
-        m = match(r"@\"?_ZN16replibuild_force10over_classILy(\d+)ELy(\d+)EEvv\"?\(", line)
+        m = match(r"@\"?_ZN16replibuild_force10over_classILy(\d+)ELy(\d+)EEEvv\"?\(", line)
         m === nothing || (classes[int(m.captures[1])] = int(m.captures[2]))
     end
     return (methods, classes)
@@ -530,22 +530,23 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     umbrella = String[String(h) for h in config.wrap.shim_headers]
     headers() = Compiler._include_block(umbrella, String[h for c in classes for h in c["headers"]], late_headers)
     function compiled(hs, cs, tag; ir = nothing)
-        p = joinpath(cache, "replibuild_over_probe$tag.cpp")
-        text = unit_text(hs, cs; probe = true)
-        (ok, out) = Compiler._unit_probe(config, p, text; ir = ir)
-        bad = ok ? Dict{Int,String}() : Compiler._unit_bad_lines(out, p)
+        # `local`: these run in parallel, and `generate` has names of its own.
+        local p = joinpath(cache, "replibuild_over_probe$tag.cpp")
+        local text = unit_text(hs, cs; probe = true)
+        local (compiles, out) = Compiler._unit_probe(config, p, text; ir = ir)
+        local bad = compiles ? Dict{Int,String}() : Compiler._unit_bad_lines(out, p)
         rm(p; force = true)
-        return (; ok, out, bad, text)
+        return (; ok = compiles, out, bad, text)
     end
     # What is wrong with a header included by itself, or `nothing`: it does not
     # compile, or it defines what the library's own unit defines.
     function judged(hs, tag)
-        ir = joinpath(cache, "replibuild_over_probe$tag.ll")
-        r = compiled(hs, Any[], tag; ir = ir)
-        left = r.ok ? _foreign(ir) : String[]
-        rm(ir; force = true)
-        r.ok || return "its header does not compile on its own: $(OwnershipUnit._first_error(r.out))"
-        isempty(left) || return "its header defines `$(something(Compiler._demangle(left[1]), left[1]))`, which the " *
+        local hir = joinpath(cache, "replibuild_over_probe$tag.ll")
+        local h = compiled(hs, Any[], tag; ir = hir)
+        local defines = h.ok ? _foreign(hir) : String[]
+        rm(hir; force = true)
+        h.ok || return "its header does not compile on its own: $(OwnershipUnit._first_error(h.out))"
+        isempty(defines) || return "its header defines `$(something(Compiler._demangle(defines[1]), defines[1]))`, which the " *
                                 "library's own unit defines, and a second inclusion would define it twice"
         return nothing
     end
@@ -553,21 +554,21 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     function check_headers!()
         checked && return false
         checked = true
-        kept = String[]
+        local kept = String[]
         for (i, h) in enumerate(umbrella)
             judged(vcat(kept, [h]), "_u$i") === nothing && push!(kept, h)
         end
         umbrella = kept
-        hs = sort!(unique(String[h for c in classes for h in c["headers"]]))
-        why = Vector{Union{Nothing,String}}(nothing, length(hs))
+        local hs = sort!(unique(String[h for c in classes for h in c["headers"]]))
+        local why = Vector{Union{Nothing,String}}(nothing, length(hs))
         Threads.@threads for i in eachindex(hs)
             why[i] = judged(vcat(umbrella, Compiler._header_context(hs[i], classes, late_headers), [hs[i]]), "_h$i")
         end
-        bad = Dict{String,String}(hs[i] => why[i] for i in eachindex(hs) if why[i] !== nothing)
+        local bad = Dict{String,String}(hs[i] => why[i] for i in eachindex(hs) if why[i] !== nothing)
         keep!() do c
-            left = String[h for h in c["headers"] if !haskey(bad, h)]
-            (isempty(left) && !isempty(c["headers"])) && return bad[first(c["headers"])]
-            c["headers"] = left
+            local good = String[h for h in c["headers"] if !haskey(bad, h)]
+            (isempty(good) && !isempty(c["headers"])) && return bad[first(c["headers"])]
+            c["headers"] = good
             nothing
         end
         return true

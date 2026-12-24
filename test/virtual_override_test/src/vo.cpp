@@ -44,6 +44,11 @@ int Job::run(int n) { int sum = 0; for (int i = 0; i < n; ++i) sum += doStep(i);
 int run_job(Job& j, int n) { return j.run(n); }
 
 int plain_value(Plain* p) { return p->value(); }
+Gadget::~Gadget() {}
+int Gadget::spin(int v) { return v + n_; }
+Gadget* make_gadget(int n) { return new Gadget(n); }
+void delete_gadget(Gadget* g) { delete g; }
+int spin_gadget(Gadget& g, int v) { return g.spin(v); }
 int copy_one(Stream& s) { Reader& r = s; Writer& w = s; return w.write(r.read()); }
 int Leaf::depth() const { return 2; }
 int root_depth(Root& r) { return r.self()->depth(); }

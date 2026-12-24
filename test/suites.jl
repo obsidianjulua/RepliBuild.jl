@@ -250,6 +250,7 @@ const TESTS = TestFile[
     T("test_template_dtor_thunks.jl", :unit, [:build, :cpp, :dialect, :StlMethods]),
     T("test_std_function.jl", :unit, [:build, :cpp, :dialect]),
     T("test_std_function_calls.jl", :unit, [:cpp, :dialect]),
+    T("test_virtual_overrides.jl", :unit, [:build, :cpp, :dialect]),
     T("test_string_members.jl", :unit, [:cpp]),
     T("test_text_views.jl", :unit, [:cpp]),
     T("test_vectors.jl", :unit, [:build, :cpp, :Demangle]),
@@ -343,6 +344,10 @@ const TESTS = TestFile[
       locks = ["template_dtor_test"]),
     T("test_template_instance_ownership_live.jl", :dev, [:build, :cpp, :FirstPassUnits, :GeneratedUnits],
       locks = ["template_owned_test"]),
+    # A class's virtual functions implemented in Julia, called by the library.
+    T("test_virtual_overrides_live.jl", :dev,
+      [:build, :cpp, :dialect, :Symbols, :Demangle, :UnitTools, :ForcedUnitPlans, :GeneratedUnits, :DwarfRecords, :Metadata],
+      locks = ["virtual_override_test"], toolchain = true),
     T("test_std_function_live.jl", :dev,
       [:build, :cpp, :dialect, :Symbols, :Demangle, :ForcedUnitPlans, :GeneratedUnits, :DwarfDump],
       locks = ["std_function_test"], toolchain = true),

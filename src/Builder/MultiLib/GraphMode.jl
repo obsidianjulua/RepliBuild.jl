@@ -398,7 +398,7 @@ What the steps after a library's link are, as a version: a graph built before
 they compiled generated units has a metadata key without it, and is
 extracted again (with its units) on its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v2: generated units"
+const METADATA_STEPS = "replibuild-graph-metadata-v3: generated units, virtual functions implemented in Julia"
 
 """
     metadata_key(link_key; row_base = 0) -> String

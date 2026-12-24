@@ -76,6 +76,19 @@ public:
 };
 int plain_value(Plain* p);
 
+// A class a factory function makes, and a function that frees one.
+class Gadget {
+public:
+    explicit Gadget(int n = 1) : n_(n) {}
+    virtual ~Gadget();
+    virtual int spin(int v);
+private:
+    int n_;
+};
+Gadget* make_gadget(int n);
+void delete_gadget(Gadget* g);
+int spin_gadget(Gadget& g, int v);
+
 // Two bases, a virtual base, and a covariant return.
 class Reader { public: virtual ~Reader() {} virtual int read() = 0; };
 class Writer { public: virtual ~Writer() {} virtual int write(int v) = 0; };
