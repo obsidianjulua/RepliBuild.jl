@@ -25,6 +25,7 @@ module CxxStreams
 
 import Libdl
 import ..CxxObjects
+import ..CxxClasses
 import ..JITManager
 
 "The convention of the build's five functions this runtime was written with (`OwnershipUnit.STREAM_VERSION`)."
@@ -175,6 +176,9 @@ address(s::Stream) = (s.ptr == C_NULL && _refuse_ended(s); s.address)
 isalive(s::Stream) = s.ptr != C_NULL
 CxxObjects.isalive(s::Stream) = isalive(s)
 CxxObjects.release!(s::Stream) = _end!(s)
+
+CxxClasses.object_names(::Type{OutStream}) = (Symbol("basic_ostream<char>"), Symbol("basic_ostringstream<char>"))
+CxxClasses.object_names(::Type{InStream}) = (Symbol("basic_istream<char>"), Symbol("basic_istringstream<char>"))
 
 # Where C++ takes a pointer (`std::ostream*`): the stream's address too.
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, s::Stream) = address(s)

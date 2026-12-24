@@ -103,7 +103,7 @@ if requires("pointer arguments of a Tier 2 call, live", :libJLCS, :clangxx)
         # `CxxArrays.array_arg`, which copies a Julia vector's elements into a
         # C++ one and asks `pointer_arg` about anything else, with the same
         # declared type as before.
-        @test occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_\d+, Ptr\{RepliBuild\.JITManager\.Opaque\}, false, v\)",
+        @test occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_\d+, Ptr\{RepliBuild\.JITManager\.Declared\{:var\"vector<int, [^\n]*\"\}\}, false, v\)",
                        body("vec_sum"))
         # A container by value: the build asked its compiler about the type, so the
         # wrapper makes the temporary C++ would (a copy of a Julia vector's
@@ -111,7 +111,7 @@ if requires("pointer arguments of a Tier 2 call, live", :libJLCS, :clangxx)
         # `pointer_arg` what `v` may be) and never lends the caller's bytes.
         @test occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_\d+, [^\n]*, true, v\)", body("vec_sum_val"))
         @test occursin("finally RepliBuild.CxxObjects.settle!(_rb_a1) end", body("vec_sum_val"))
-        @test occursin(pa("Ptr{$jm.Opaque}", "s") * ", " * pa("Cstring", "x"), body("str_append"))
+        @test occursin(pa("Ptr{$jm.Declared{:var\"basic_string<char, std::char_traits<char>, std::allocator<char> >\"}}", "s") * ", " * pa("Cstring", "x"), body("str_append"))
         # A `std::string` the wrapper builds is not a pointer argument of the caller's.
         @test occursin("RepliBuild.StdStrings.string_arg(s, ", body("str_size_ref"))
         @test !occursin("pointer_arg", body("str_size_ref"))

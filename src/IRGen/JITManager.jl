@@ -12,6 +12,7 @@ import ..Compiler
 using Libdl
 import .._read_json
 import ..AlignedRecords
+import ..CxxClasses
 
 export get_jit_thunk, ensure_jit_initialized, JITContext, invoke, CxxException
 
@@ -588,6 +589,15 @@ Julia array is one, so none passes there.
 """
 abstract type Opaque end
 
+"""
+    Declared{N} <: Opaque
+
+An `Opaque` whose C++ type is known by name, the Symbol `N`
+(`Ptr{Declared{:var"basic_string<char, …>"}}` for a `std::string&`): an object
+of a class that is certainly another one is refused there (`CxxClasses`).
+"""
+abstract type Declared{N} <: Opaque end
+
 "The pointee `pointer_arg` is told for a function pointer (`Ptr{Code}`): a `Ptr` or a `@cfunction` closure."
 abstract type Code end
 
@@ -792,21 +802,31 @@ Accepted:
     wrapper's owning types (`Managed*`, a factory struct), the STL wrappers,
     a `@cfunction` closure. Never for a `char*`: an object is not a C string.
 
+Where the position points at an object of a class, an owning object or a `Ref`
+of a class that is certainly another one is an `ArgumentError` naming both
+(`CxxClasses`); one of a derived class passes at the address of its base part.
+A `Ptr` is the caller's word, whatever its element type, and passes as it is.
+
 Everything else is a `MethodError` of this function, with a hint under it
 that says what a pointer parameter takes (`_pointer_arg_hint`).
 """
 pointer_arg(::Type{P}, x) where {P} = _pointer_arg(P, x)
 function pointer_arg(::Type{ByValue{V}}, x) where {V}
-    x isa V || return _pointer_arg(Ptr{Opaque}, x)
+    x isa V || return _pointer_arg(Ptr{Opaque}, x)      # (`named_value` where the type's name is known)
     r = Ref{V}(x)
     return PointerArg(Base.unsafe_convert(Ptr{Cvoid}, r), r)
 end
 
+# A raw pointer passes whatever its element type says: it is the caller's word, as
+# at a `ccall`. Arithmetic keeps the type (`Ptr{Outer}(p) + offset` is the address
+# of what `Outer` holds there), so the type is no evidence of what is pointed at.
 _pointer_arg(::Type{P}, x::Ptr{X}) where {P, X} = PointerArg(Ptr{Cvoid}(_aligned(P, X, x)), nothing)
 
 function _pointer_arg(::Type{P}, x::Union{Base.RefValue{T}, Base.RefArray{T}}) where {P, T}
     (P === Ptr{Cvoid} || (P !== Ptr{Code} && _plain_data(T))) || _refuse_pointer_arg(P, x)
-    return PointerArg(Ptr{Cvoid}(_aligned(P, T, Base.unsafe_convert(Ptr{Cvoid}, x))), x)
+    _is_foreign(P, T) && _refuse_ref(P, T)
+    at = _is_class(T) ? _base_part(_position(P), T) : 0
+    return PointerArg(Ptr{Cvoid}(_aligned(P, T, Base.unsafe_convert(Ptr{Cvoid}, x) + at)), x)
 end
 
 # The address of a record C aligns above 16 bytes, checked as a `ccall` checks
@@ -931,9 +951,78 @@ _pointer_arg(::Type{P}, x::Symbol) where {P} =
 # every other refusal, instead of as a `MethodError` of `unsafe_convert`.
 function _pointer_arg(::Type{P}, x) where {P}
     (_char_pointee(P) || (P === Ptr{Code} && !(x isa Base.CFunction))) && _refuse_pointer_arg(P, x)
-    _is_byte_record(typeof(x)) && return PointerArg(pointer_from_objref(x), x)
+    # A C++ function's address is no object (`void*` and code aside).
+    (x isa Base.CFunction && _position(P) !== nothing) && _refuse_pointer_arg(P, x)
+    at = _object_at(P, held_class(typeof(x)), x)
+    _is_byte_record(typeof(x)) && return PointerArg(pointer_from_objref(x) + at, x)
     applicable(Base.unsafe_convert, Ptr{Cvoid}, x) || _refuse_pointer_arg(P, x)
-    return PointerArg(Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x)), x)
+    p = Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x))
+    return PointerArg(p == C_NULL ? p : p + at, x)
+end
+
+# ── An object of another class ───────────────────────────────────────────────
+#
+# A position that points at an object of a C++ class takes an object of that
+# class or of one derived from it; every other class's is refused
+# (`CxxClasses.relation` answers, from what the wrappers say of their classes).
+# The comparison of the two types is made when the method is compiled, so an
+# object of the position's own class costs nothing.
+
+# What the pointer position `P` takes, for `CxxClasses`: the wrapper's struct,
+# or a C++ name; `nothing` where it is no object (`void*`, characters, bytes,
+# code).
+@inline _position(::Type{P}) where {P} = nothing
+@inline _position(::Type{Ptr{T}}) where {T} =
+    (T === Cvoid || T === Code || T === UInt8 || T === Int8) ? nothing :
+    T <: Declared ? _declared_name(T) : T === Opaque ? Symbol("") : T
+@inline _declared_name(::Type{Declared{N}}) where {N} = N::Symbol
+
+# A struct with an identity: a wrapper's, never a tuple of bytes, a number, or
+# a struct of Julia's own.
+@inline _is_class(::Type{X}) where {X} =
+    isconcretetype(X) && isstructtype(X) && !(X <: Tuple) && parentmodule(X) !== Base && parentmodule(X) !== Core
+
+# Whether a `Ref` holding an `X` is certainly no object of what `P` takes: its
+# storage is one `X` and nothing else. One of bytes is storage for anything.
+@inline function _is_foreign(::Type{P}, ::Type{X}) where {P, X}
+    t = _position(P)
+    (t === nothing || t === X || X === UInt8 || X === Int8) && return false
+    _is_class(X) && return CxxClasses.unrelated_value(t, X)
+    return isprimitivetype(X) && CxxClasses.no_number(t)
+end
+
+@noinline _refuse_ref(::Type{P}, ::Type{X}) where {P, X} =
+    CxxClasses.refuse(_position(P), "a `Ref` to a `$(CxxClasses._shown(X))`")
+
+# Where the base a position takes is in a `Ref`'s struct of a derived class.
+@inline _base_part(t, ::Type{X}) where {X} = (t === nothing || t === X) ? 0 : _base_part_of(t, X)
+@noinline function _base_part_of(@nospecialize(t::CxxClasses.Position), @nospecialize(X::Type))::Int
+    (how, at, helper) = CxxClasses.relation(t, X)
+    how === :derives || return 0
+    at isa Int || CxxClasses.refuse_place(t, X, at, helper)
+    return at
+end
+
+# Where the part `P` takes is in an object of the class `C` that `x` holds: 0
+# for the class itself, and for a class nothing is known of. Anything else is
+# refused, and so is a base no constant places.
+@inline function _object_at(::Type{P}, ::Type{C}, x)::Int where {P, C}
+    t = _position(P)
+    (t === nothing || t === C) && return 0
+    return _object_at_position(t, C, x)
+end
+@noinline function _object_at_position(@nospecialize(t::CxxClasses.Position), @nospecialize(C::Type), @nospecialize(x))::Int
+    names = CxxClasses.object_names(C)
+    if !isempty(names)
+        want = CxxClasses.position_name(t)
+        # (A struct no wrapper listed says nothing; a number is no object.)
+        ((want === Symbol("") && !(t isa Type && isprimitivetype(t))) || any(n -> CxxClasses.same_name(n, want), names)) && return 0
+        CxxClasses.refuse(t, CxxClasses.describe(x, C))
+    end
+    (how, at, helper) = CxxClasses.relation(t, C)
+    how === :unrelated && CxxClasses.refuse(t, CxxClasses.describe(x, C))
+    at isa Int || CxxClasses.refuse_place(t, C, at, helper)
+    return at
 end
 
 # ── A reference to a class other classes derive from ─────────────────────────
@@ -988,6 +1077,26 @@ position or an upcast helper names, each class derived from it); `B` and `D`
 are the wrapper's own structs.
 """
 base_offset(::Type{B}, ::Type{D}) where {B, D} = B === D ? 0 : nothing
+
+"""
+    named_value(name, V, x) -> PointerArg
+
+`pointer_arg(ByValue{V}, x)` for the C++ type `name`, taken by value: an object
+of a class that is another one is refused, as at a reference to it.
+"""
+function named_value(name::Symbol, ::Type{V}, x) where {V}
+    x isa V && return pointer_arg(ByValue{V}, x)
+    if x isa Ptr                       # the caller's word
+    elseif x isa Ref
+        _is_foreign(Ptr{Declared{name}}, eltype(x)) && CxxClasses.refuse(name, "a `Ref` to a `$(CxxClasses._shown(eltype(x)))`")
+    elseif !(x isa _MemoryArray || x isa AbstractString)
+        # An object of a derived class is copied from its base's part.
+        at = _object_at_position(name, held_class(typeof(x)), x)
+        a = pointer_arg(ByValue{V}, x)
+        return at == 0 ? a : PointerArg(a.ptr + at, a.keep)
+    end
+    return pointer_arg(ByValue{V}, x)
+end
 
 """
     held_class(X) -> Type

@@ -262,6 +262,66 @@ probe("plain_data_alone") do p
     check(p, "written", lib("describe_plain")(), "2 0.5,5,6 7 plain")
 end
 
+probe("the_address_of_a_member") do p
+    memberptr = RepliBuild.memberptr
+    a = lib("the_assembly")()
+    same(what, x, T) = (x isa Ptr{T} && x != C_NULL) || push!(p, "$what: a $(typeof(x)), want Ptr{$T}")
+    # A member object is given to a function, a reference and its own methods.
+    q = memberptr(a, :main)
+    same("a class", q, M.Part)
+    check(p, "given on", (Int(lib("part_id")(q)), Int(lib("part_number")(q)), Int(M.lib_Part_id(q)), member(q, :label)), (31, 31, 31, "main"))
+    setmember!(q, :number, 41)
+    check(p, "it is the object itself", member(a, :main, :number), Int32(41))
+    s = memberptr(a, :spares)
+    same("an array, its first", s, M.Part)
+    check(p, "its elements", (Int(lib("part_id")(s)), Int(lib("part_id")(s + sizeof(M.Part)))), (32, 33))
+    # What a reference refers to, never the reference's own bytes.
+    c = memberptr(a, :chosen)
+    same("a reference", c, M.Part)
+    check(p, "what it refers to", (c == s + sizeof(M.Part), Int(lib("part_id")(c)), memberptr(a, :fixed) == q), (true, 33, true))
+    k = memberptr(a, :counter)
+    same("a reference to a number", k, Cint)
+    check(p, "the number", (unsafe_load(k), k == memberptr(a, :k)), (Int32(1), true))
+    # Where the wrapper has no struct for it, an address all the same.
+    t = memberptr(a, :title)
+    same("a string", t, Cvoid)
+    lib("append_to")(t, "!")
+    check(p, "a string written by C++", (member(a, :title), Int(lib("text_length")(t))), ("a title!", 8))
+    check(p, "an atomic", (Int(lib("tick")(memberptr(a, :ticks))), member(a, :ticks)), (1, Int32(1)))
+    same("an array of arrays, its first number", memberptr(a, :grid), Cint)
+    check(p, "a plain array", unsafe_load(memberptr(a, :grid), 5), Int32(5))
+    # By a path, from each holder of an object, held as fields or as bytes.
+    r = memberptr(a, :record, :middle, :inner)
+    same("a path", r, M.Inner)
+    check(p, "of it", member(r, :text), "deep")
+    check(p, "of the library's record", occursin("k=1 text=deep", describe(memberptr(a, :record))), true)
+    h = lib("make_record")()
+    GC.@preserve h begin
+        same("a held object's", memberptr(h, :at), M.Vec3)
+        check(p, "its bytes are the object's", unsafe_load(memberptr(h, :at, :y)), 2.0f0)
+        check(p, "a Ref of it", memberptr(Ref(h), :id) == memberptr(h, :id), true)
+    end
+    m = M.ManagedRecord()
+    GC.@preserve m begin
+        setmember!(m, :id, 5)
+        check(p, "a Managed object's", unsafe_load(memberptr(m, :id)), Int32(5))
+    end
+    j = memberptr(lib("the_job")(), :record)
+    same("in one C++ does not copy", j, M.Record)
+    packed = lib("the_packed")()
+    check(p, "a packed record's", unsafe_load(memberptr(packed, :v)), member(packed, :v))
+    # Refused.
+    refused(p, "a copied struct", () -> memberptr(h[], :at), "is a copy of a C++ object's bytes")
+    refused(p, "a bitfield", () -> memberptr(lib("the_bits")(), :low), "a bitfield")
+    refused(p, "through a container", () -> memberptr(a, :codes, :x), "a path goes on only through a record")
+    refused(p, "through a reference", () -> memberptr(a, :chosen, :number), "a path goes on only through a record")
+    refused(p, "no such member", () -> memberptr(a, :nothing_here), "no field of that name")
+    refused(p, "no name", () -> memberptr(a), "name the member")
+    refused(p, "a null pointer", () -> memberptr(Ptr{M.Record}(C_NULL), :id), "null")
+    RepliBuild.release!(h)
+    refused(p, "a released object", () -> memberptr(h, :id), "was released")
+end
+
 probe("ended_once") do p
     collected()
     r = lib("make_record")()
@@ -291,7 +351,8 @@ probe("no_growth") do p
     texts = fill(LONG, 100)
     write_all() = (setmember!(r, :attrs, big); setmember!(r, :words, texts); setmember!(r, :name, LONG); setmember!(r, :numbers, 1:1000); nothing)
     rss() = parse(Int, split(read("/proc/self/statm", String))[2]) * 4096
-    foreach(_ -> write_all(), 1:300)
+    # The process grows once, by some 30 MB, while the first rounds warm it up.
+    foreach(_ -> write_all(), 1:3000)
     collected()
     a = rss()
     foreach(_ -> write_all(), 1:3000)

@@ -615,7 +615,8 @@ position, `this` included:
     wrapper returns one as;
   * any other record C++ takes by value through the address of the caller's
     object, with no layout here (`object_address`, from
-    `FunctionGen.takes_object_address`: a `std::function`): `Ptr{Opaque}`;
+    `FunctionGen.takes_object_address`: a `std::function`): its name, as
+    the last case below;
   * a function pointer: `Ptr{Code}`;
   * a pointer to plain `char`: `Cstring`, or `CharBuffer` when the `char` is
     not `const` (`_points_to_writable_char`: the function may write into it,
@@ -627,7 +628,9 @@ position, `this` included:
     buffer): `Ptr{Cvoid}`;
   * a pointer or reference to a type the wrapper binds: `Ptr{T}`;
   * a pointer or reference to anything else (an STL container, a class only
-    declared): `Ptr{Opaque}`.
+    declared): `Ptr{Declared{…}}`, which carries the C++ type's name, so an
+    object of a class that is certainly another one is refused
+    (`_declared_pointer`); `Ptr{Opaque}` where there is no name to give.
 """
 function _pointer_arg_type(ctype::AbstractString, c_type::AbstractString; resolves = _ -> true,
                            record_abi = Dict{String,Any}(), object_address::Bool = false)
@@ -640,7 +643,7 @@ function _pointer_arg_type(ctype::AbstractString, c_type::AbstractString; resolv
         return "$jm.ByValue{NTuple{$(FG.stl_value_bytes(c, record_abi)), UInt8}}"
     # A record C++ takes by value through the address of the caller's object,
     # and that the wrapper has no value of (`FunctionGen.takes_object_address`).
-    object_address && return "Ptr{$jm.Opaque}"
+    object_address && return _declared_pointer(FG._strip_top_cv(c))
     # A `char*` whose `char` is not `const` may be written: a buffer, never a
     # Julia string (`JITManager.CharBuffer`).
     _points_to_writable_char(c) && (ctype == "Cstring" || occursin(r"^(?:Ptr|Ref)\{(?:UInt8|Int8|Cchar)\}$", ctype)) &&
@@ -661,10 +664,56 @@ function _pointer_arg_type(ctype::AbstractString, c_type::AbstractString; resolv
         pointee == "void" && return "Ptr{Cvoid}"
         mapped = JLCSIRGenerator.TypeUtils.map_cpp_type(pointee)
         scalar = !isempty(pointee) && mapped != "" && mapped != "!llvm.ptr" && !startswith(mapped, "!llvm.struct<\"")
-        return scalar ? "Ptr{Cvoid}" : "Ptr{$jm.Opaque}"
+        return scalar ? "Ptr{Cvoid}" : _declared_pointer(pointee)
     end
     names = (String(tok.match) for tok in eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner))
-    return all(resolves, names) ? "Ptr{$inner}" : "Ptr{$jm.Opaque}"
+    return all(resolves, names) ? "Ptr{$inner}" : _declared_pointer(pointee)
+end
+
+"""
+    _declared_pointer(name) -> String
+
+What a body tells `JITManager.pointer_arg` a pointer to an object of the C++
+type `name` is, where the wrapper has no Julia type for it:
+`Ptr{JITManager.Declared{:var"<name>"}}`. `Ptr{JITManager.Opaque}` for a type
+with no name of its own a caller could hold an object of: a pointer to a
+pointer, a lambda or another unnamed type (whose spelling is a file's path), a
+spelling the metadata does not have.
+"""
+function _declared_pointer(name::AbstractString)::String
+    jm = "RepliBuild.JITManager"
+    n = String(strip(name))
+    (isempty(n) || n in ("void", "unknown", "?") || endswith(n, "*") || endswith(n, "&") || endswith(n, "]") ||
+     occursin(r"lambda|unnamed|anonymous|\(\*|[\"\\\\/\$'\n]", n)) && return "Ptr{$jm.Opaque}"
+    return "Ptr{$jm.Declared{:var\"$n\"}}"
+end
+
+"""
+    _class_table_chunk(classes) -> String
+
+What each class of the module is to C++ (`CxxClasses.Class`): a constant and
+one line per class, from `(struct, C++ name, bases, unnamed, known)`, where
+`bases` lists `(struct, where, helper)` and `unnamed` `(C++ name, where)`, as
+the final text defines the structs. Written after every type. `""` for none.
+"""
+function _class_table_chunk(classes)::String
+    isempty(classes) && return ""
+    at(w) = w isa Integer ? string(w) : repr(w::Symbol)
+    io = IOBuffer()
+    println(io, "# What each class is to C++: its name, where its bases are in an object, and the bases this")
+    println(io, "# module has no struct for. An object of another class is refused where C++ takes one")
+    println(io, "# (`RepliBuild.CxxClasses`).")
+    println(io, "const _RB_CLASSES = RepliBuild.CxxClasses.Classes()")
+    for (jn, name, bases, unnamed, known) in classes
+        print(io, "RepliBuild.CxxClasses.class!(_RB_CLASSES, $jn, $(repr(name))")
+        isempty(bases) || print(io, "; bases = (", join(("($b, $(at(w))" * (isempty(h) ? "" : ", $(repr(h))") * ")" for (b, w, h) in bases), ", "), ",)")
+        isempty(unnamed) || print(io, isempty(bases) ? "; " : ", ", "unnamed = (",
+                                  join(("($(repr(b)), $(at(w)))" for (b, w) in unnamed), ", "), ",)")
+        known || print(io, isempty(bases) && isempty(unnamed) ? "; " : ", ", "known = false")
+        println(io, ")")
+    end
+    println(io)
+    return String(take!(io))
 end
 
 """
@@ -1808,6 +1857,71 @@ function _string_beside_char_pointer(chunk_lists)::Vector{NTuple{3,String}}
         chunks[c] = join(lines, '\n')
     end
     return changed
+end
+
+"A C++ string object a Julia caller holds and may have written: `std_string(text)`'s, and an STL wrapper's."
+const _STRING_OBJECT = "Union{RepliBuild.StdStrings.StdString, RepliBuild.STLWrappers.CppString}"
+
+"""
+    _string_object_twins!(func_chunks) -> Vector{String}
+
+Where one overload takes a `const std::string&` and another, its twin, the
+same parameters with `std::string&` there, C++ gives a string object that is
+not `const` to the twin and a temporary to the first. A Julia string is a
+temporary (the wrapper builds one for the call), so it goes to the `const&`
+overload, as it did. A string object Julia holds (`_STRING_OBJECT`) went
+there as well, `_STD_STRING_PARAM` being the more specific spelling, and
+`grow(std::string&)` was never reached with one. The twin's chunk gets one
+more method, for string objects at those positions, that calls the twin.
+
+So neither overload is dropped, unlike a vector's (`_array_const_shadowed`):
+there the twin takes a Julia vector too, by copy in and copy back, and here it
+cannot take a Julia string, which is immutable. A pointer keeps going where
+it went (`Ptr{Cvoid}` to the `const&` overload): nothing says whether what it
+points at may be written.
+
+Read off the final text, after the dedup: two definitions of one name and
+arity whose argument types are equal at every position but some, where one
+builds a `std::string` (`_builds_std_string`) and the other takes `Any` and
+its body converts the argument as a string (`Declared{:var"basic_string<char…"}`).
+Returns the names given such a method.
+"""
+function _string_object_twins!(func_chunks)::Vector{String}
+    head_re = r"^function\s+([A-Za-z_][A-Za-z0-9_!.]*)\("
+    defs = Dict{Tuple{String,Int},Vector{Any}}()
+    for (c, chunk) in enumerate(func_chunks)
+        occursin("function ", chunk) || continue
+        lines = split(chunk, '\n')
+        for (k, line) in enumerate(lines)
+            m = match(head_re, line)
+            m === nothing && continue
+            args = _definition_arguments(line, m.match)
+            args === nothing && continue
+            stop = something(findnext(==("end"), lines, k), length(lines))
+            push!(get!(() -> Any[], defs, (String(m.captures[1]), length(args))), (c, args, join(view(lines, k:stop), '\n')))
+        end
+    end
+    named = String[]
+    for key in sort!(collect(keys(defs)))
+        members = defs[key]
+        length(members) >= 2 || continue
+        written = Set{String}()
+        for (_, builds, _) in members, (c, args, body) in members
+            js = [j for j in 1:key[2] if _builds_std_string(builds[j][2]) && args[j][2] == "Any" &&
+                  occursin(Regex("JITManager\\.Declared\\{:var\"(?:std::)?(?:__cxx11::|__1::)?basic_string<char,[^\"]*\"\\}\\}, " *
+                                 args[j][1] * "\\)"), body)]
+            isempty(js) && continue
+            all(j in js || _concrete_sig_type(builds[j][2]) == _concrete_sig_type(args[j][2]) for j in 1:key[2]) || continue
+            sig = join((a[1] * "::" * (j in js ? _STRING_OBJECT : a[2]) for (j, a) in enumerate(args)), ", ")
+            sig in written && continue
+            push!(written, sig)
+            func_chunks[c] *= "# A string object that is not const goes to this overload, as in C++; a Julia string to the const one\n" *
+                              "$(key[1])($sig) =\n    Base.invoke($(key[1]), Base.Tuple{$(join(last.(args), ", "))}, " *
+                              "$(join(first.(args), ", ")))\n\n"
+            push!(named, key[1])
+        end
+    end
+    return unique!(named)
 end
 
 """
@@ -5459,6 +5573,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # declared, a smart pointer, a `std::function`. No value of one exists
     # (`_value_ref_bytes`).
     placeholder_struct_names = Set{String}()
+    placeholder_cxx_names = Dict{String,String}()          # ...and the C++ name each stands for
 
     # Emit forward declarations for:
     # 1. Truly opaque types (no DWARF definition) — as mutable struct
@@ -5524,6 +5639,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # to preserve inline C++ ABI layout (0-byte empty structs) if they are used by value.
             push!(struct_chunks, "struct $s_name end\n")
             push!(placeholder_struct_names, s_name)
+            placeholder_cxx_names[s_name] = String(name)
         end
         push!(struct_chunks, "\n")
         length(struct_chunks) == forward_banner_at + 1 &&
@@ -7843,6 +7959,57 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         get(_ref_index[], String(t), Tuple{String,Any}[])
     end
     _sig_ref_derived(t) = String[d for (d, at) in _ref_derived_all(t) if at isa Integer]
+    # Every class of this module as `_class_table_chunk` writes it, read once
+    # the structs' text is final. An imported class is its owner's to list.
+    _classes_of(text) = begin
+        emitted = setdiff(Set{String}(_defined_type_names(text)), imported_jl_names)
+        helpers = Set{String}(first.(upcast_pairs))
+        spelled(base) = replace(String(get(base, "type", "")), r"^(class|struct)\s+" => "")
+        scoped(n, sc) = sc isa AbstractString && !isempty(sc) && !startswith(n, sc * "::") ? "$(sc)::$(n)" : String(n)
+        entries_of(k) = Any[b for b in get(get(dwarf_structs, k, Dict{String,Any}()), "base_classes", Any[]) if b isa AbstractDict]
+        offset(b) = (o = get(b, "offset", 0); o isa Integer ? Int(o) : 0)
+        named(k) = Tuple{String,Bool,Int}[(b, get(e, "virtual", false) == true, offset(e))
+                                          for e in entries_of(k) for b in (_base_struct_key(e, k),) if b !== nothing]
+        out = Tuple{String,String,Vector{Tuple{String,Any,String}},Vector{Tuple{String,Any}},Bool}[]
+        seen = Set{String}()
+        for key in sort!(collect(keys(dwarf_structs)))
+            info = dwarf_structs[key]
+            (info isa AbstractDict && !_imported(key) && !startswith(key, "__enum__")) || continue
+            occursin(r"lambda|unnamed|anonymous", key) && continue
+            jn = _sanitize_cpp_type_name(key)
+            (jn in emitted && !(jn in seen)) || continue
+            push!(seen, jn)
+            bases = Tuple{String,Any,String}[]
+            unnamed = Tuple{String,Any}[]
+            above = _ancestor_offsets(key, named)
+            for b in sort!(collect(keys(above)))
+                bjn = _sanitize_cpp_type_name(b)
+                if bjn in emitted || bjn in imported_jl_names
+                    h = replace(jn, r"[^a-zA-Z0-9_]" => "_") * "_as_" * replace(bjn, r"[^a-zA-Z0-9_]" => "_")
+                    bjn == jn || push!(bases, (bjn, above[b], above[b] isa Integer || !(h in helpers) ? "" : h))
+                else
+                    push!(unnamed, (scoped(b, get(dwarf_structs[b], "scope", nothing)), above[b]))
+                end
+            end
+            for (k, at) in vcat(Tuple{String,Any}[(key, 0)], Tuple{String,Any}[(b, above[b]) for b in sort!(collect(keys(above)))])
+                for e in entries_of(k)
+                    _base_struct_key(e, k) === nothing || continue
+                    where_ = at isa Integer && get(e, "virtual", false) != true ? at + offset(e) :
+                             at isa Integer ? :virtual : at
+                    b = (scoped(spelled(e), get(e, "scope", nothing)), where_)
+                    b in unnamed || push!(unnamed, b)
+                end
+            end
+            push!(out, (jn, scoped(key, get(info, "scope", nothing)), bases, unnamed, get(info, "conflict", false) != true))
+        end
+        for jn in sort!(collect(placeholder_struct_names))
+            (jn in emitted && !(jn in seen)) || continue
+            n = get(placeholder_cxx_names, jn, "")
+            (isempty(n) || occursin(r"lambda|unnamed|anonymous", n)) && continue
+            push!(out, (jn, n, Tuple{String,Any,String}[], Tuple{String,Any}[], false))
+        end
+        return out
+    end
     # A reference to a class others derive from, where no sibling overload
     # takes a pointer to one of them at the position (`_class_ref_overlaps`,
     # filled once the functions the loop emits are known).
@@ -7873,7 +8040,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # The pointer a reference position is checked against: the placeholder's
     # typed pointer where the module has one.
     _function_pointer_type(fp) = (jn = _sanitize_cpp_type_name(fp.key);
-        jn in placeholder_struct_names ? "Ptr{$jn}" : "Ptr{RepliBuild.JITManager.Opaque}")
+        jn in placeholder_struct_names ? "Ptr{$jn}" : _declared_pointer(String(fp.key)))
     _function_param(c) = begin
         isempty(function_plans) && return nothing
         FG = JLCSIRGenerator.FunctionGen
@@ -9713,6 +9880,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 converted_name = "$(name)_c"
                 push!(ccall_param_names, converted_name)
                 conversion_code *= "    $converted_name = $(cstring_args[i])\n"
+            elseif pointer_types[i] !== nothing && c_type == "Ptr{Cvoid}" && occursin("JITManager.Declared{", pointer_types[i])
+                # An object the wrapper has no Julia type for (a `std::string&`):
+                # a bare `Ptr{Cvoid}` takes any object there, so this path asks
+                # what a thunk's body asks.
+                converted_name = "$(name)_c"
+                push!(ccall_param_names, converted_name)
+                conversion_code *= "    $converted_name = RepliBuild.JITManager.pointer_arg($(pointer_types[i]), $name)\n"
             elseif class_refs[i] !== nothing
                 # A reference to a class others derive from: the object of a
                 # derived class at its base part (`JITManager.ClassRef`),
@@ -10590,6 +10764,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     join(unique(first.(changed)), ", "))
     end
 
+    # A string object Julia holds goes to the `std::string&` overload beside a
+    # `const std::string&` one (`_string_object_twins!`).
+    let twins = _string_object_twins!(func_chunks)
+        isempty(twins) ||
+            println("  wrap: $(length(twins)) function(s) have a std::string& overload beside a const std::string& one: ",
+                    "a string object (`std_string(text)`) goes to the first, as in C++, and a Julia string to the second: ",
+                    join(first(twins, 8), ", "), length(twins) > 8 ? ", …" : "")
+    end
+
     # Each section is joined ONCE and reused for both the export filter and the
     # file, so the list of names exported and the text defining them cannot be
     # built from different inputs — which is exactly how 102 undefined exports
@@ -10697,7 +10880,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             haskey(emitted_enum_base, jn) || _value_struct(jn) || haskey(_byte_records, jn) ? jn : nothing)
     (member_section, member_kinds, members_not_read) =
         _members_section(member_records, own_member_types, member_context, record_abi;
-                         pointee_struct = _pointee_struct, resolve = _member_type_name)
+                         pointee_struct = _pointee_struct, resolve = _member_type_name,
+                         class_name = t -> (jn = String(_sanitize_cpp_type_name(String(t)));
+                                            (jn in defined_struct_names || jn in placeholder_struct_names) &&
+                                                !haskey(emitted_enum_base, jn) ? jn : nothing))
     foreach(k -> ownership_kinds[k.id] = k, member_kinds)
     _report_members(member_section, members_not_read)
     # What `RepliBuild.elements` reads in place, and the makers of a container that
@@ -10739,6 +10925,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # from it, for the references and upcast helpers the text has
     # (`_base_offset_chunk`), after every type it names.
     function_section *= _base_offset_chunk(_structs * _funcs, _ref_derived_all)
+    # ...and what each class is to C++ (`_class_table_chunk`).
+    function_section *= _class_table_chunk(_classes_of(_structs))
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)

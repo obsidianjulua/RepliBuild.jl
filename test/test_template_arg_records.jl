@@ -230,7 +230,7 @@ const _TAR_FN = "function<int (int)>"
         # a Julia function was boxed and the box read as the object.
         c = chunk(code, "fn_apply")
         @test occursin("function fn_apply(f::Any, x::Integer)", c)
-        @test occursin("RepliBuild.JITManager.pointer_arg(Ptr{RepliBuild.JITManager.Opaque}, f), Cint(x))", c)
+        @test occursin("RepliBuild.JITManager.pointer_arg(Ptr{RepliBuild.JITManager.Declared{:var\"function<int (int)>\"}}, f), Cint(x))", c)
         @test !occursin("ABI Safety Trap", c)
         @test occursin("function fn_empty(f::Ref{function_int_int})", code)       # a reference is what it was
         @test allunique(_TAR_W._method_sig_keys(code))

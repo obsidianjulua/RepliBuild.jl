@@ -475,6 +475,9 @@ include("Runtime/OpenEnums.jl")
 # storage Julia makes is (`@over_aligned`); wrappers name it, and so does a
 # Tier 2 call (`JITManager.pointer_arg`).
 include("Runtime/AlignedRecords.jl")
+# Which C++ class a Julia object is, and whether it may go where C++ takes
+# another; wrappers list their classes with it.
+include("Runtime/CxxClasses.jl")
 # A `std::string` returned by value, read into a `String`; wrappers name it.
 include("Runtime/StdStrings.jl")
 
@@ -559,7 +562,7 @@ using .JLCSIRGenerator
 using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
-using .CxxObjects: Owned, move, release!, isalive, member, setmember!, pointee
+using .CxxObjects: Owned, move, release!, isalive, member, memberptr, setmember!, pointee
 using .CxxElements: elements
 # `RepliBuild.disown!(x)`: C++ deletes the object from here on, not Julia;
 # `RepliBuild.shared(x)`: a `std::shared_ptr` owns it.
