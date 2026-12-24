@@ -664,7 +664,16 @@ library gave you.
 
 A Julia `String` passed to a `std::string` parameter becomes a C++ string for
 the length of the call, and is freed when the call returns. That is right for
-a function that reads the string during the call, which is most of them.
+a function that reads the string during the call, which is most of them. It is
+also right for one that returns its argument, or characters of it, as a
+`const std::string&` or a `const char*`: the wrapper copies the result into a
+Julia `String` before anything is freed.
+
+What a wrapper hands back as an address or a view is not copied: the
+`<name>_ptr` form of such a function, a returned `std::string_view`, a
+`const int&` into a vector. If it may point into an argument, pass a C++
+object that lasts (for a string, `std_string`, below) and keep it while you
+use the result.
 
 ### A string the function keeps
 
