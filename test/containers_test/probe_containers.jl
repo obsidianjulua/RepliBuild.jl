@@ -355,6 +355,31 @@ probe("overloads") do p
     check(p, "a vector where a pointer is taken", seen("only", [2.5]), (2, "only pointer 2.5"))
 end
 
+probe("beside_a_stream") do p
+    io = IOBuffer()
+    check(p, "a map printed", Int(lib("print_ages")(Dict("b" => 2, "a" => 1), io)), 2)
+    check(p, "what was written", String(take!(io)), "a=1\nb=2\n")
+    e = raised(() -> lib("print_ages")(Dict("a" => 1, "boom" => 2), io))
+    e === nothing && push!(p, "it did not throw")
+    check(p, "a throw writes nothing", String(take!(io)), "")
+    # Two containers and two streams: read, written, and the caller's own set.
+    (into, log) = (Set([9]), IOBuffer())
+    check(p, "read", Int(lib("read_into")([2], IOBuffer("1 2 3"), into, log)), 3)
+    check(p, "the set and the log", (into, String(take!(log))), (Set([9, 1, 3]), "skipped 2\n"))
+    e = raised(() -> lib("read_into")([2], IOBuffer("2 13"), into, log))
+    e === nothing && push!(p, "thirteen did not throw")
+    check(p, "after a throw neither is written", (into, String(take!(log))), (Set([9, 1, 3]), ""))
+    # A container that cannot be made is refused before the input is read.
+    in = IOBuffer("4 5")
+    e = raised(() -> lib("read_into")([2^40], in, into, log))
+    e isa InexactError || push!(p, "an element that does not fit: $(repr(e))")
+    check(p, "the input is unread", (position(in), into), (0, Set([9, 1, 3])))
+    # One position of two functions: bytes are the container, an IO the stream.
+    check(p, "bytes", seen("feed", UInt8['h', 'i']), (1, "feed deque hi"))
+    check(p, "Cchars", seen("feed", Cchar['h', 'i']), (1, "feed deque hi"))
+    check(p, "an IO", seen("feed", IOBuffer("hi")), (2, "feed stream hi"))
+end
+
 probe("a_throw") do p
     e = raised(() -> lib("always_throws")(Dict("a" => 1)))
     (e !== nothing && occursin("not this one", sprint(showerror, e))) || push!(p, "what it threw: $(repr(e))")

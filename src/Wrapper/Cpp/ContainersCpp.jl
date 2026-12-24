@@ -414,6 +414,13 @@ function _container_beside(plan, spelled::AbstractString, vectors)::Bool
 end
 
 """
+Whether a string or a byte vector may be a value of a container beside an input
+stream (`_stream_text_positions`): of anything but a map or a set. It then goes to the
+container, and the stream takes an `IO`.
+"""
+_container_takes_vectors_or_text(plan) = _is_container(plan) && !(plan.form in ("map", "set"))
+
+"""
 The line of a body that makes what the call is given of parameter `name` (`sym`), the
 argument it is, and whether that is an address. `alone`: no other function has the name
 and as many arguments. `took`: the type the position took before it took Julia values.

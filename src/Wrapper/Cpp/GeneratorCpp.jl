@@ -8040,6 +8040,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     stream_positions = _stream_positions(functions, stream_plans, dwarf_structs, record_abi)
     stream_text = _stream_text_positions(dispatch_functions, stream_positions, struct_types, (g, j) -> begin
         c = String(get(g["parameters"][j], "c_type", ""))
+        # (...and a container beside it that a string or a vector may be a value of.)
+        _container_takes_vectors_or_text(_array_of(c)) ||
         _takes_text_or_bytes(c, _ccall_param_type(String(get(g["parameters"][j], "julia_type", "Any")), c), dwarf_structs, record_abi)
     end)
     _stream_param(mangled, raw_i) = (sp = get(stream_positions, (String(mangled), raw_i), nothing);

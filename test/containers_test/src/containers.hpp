@@ -9,11 +9,13 @@
 #include <forward_list>
 #include <functional>
 #include <initializer_list>
+#include <istream>
 #include <iterator>
 #include <list>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <set>
 #include <stack>
 #include <string>
@@ -285,6 +287,13 @@ int only(const double* p);
 
 // Every kind of place at once: two containers a function writes, and one it returns.
 std::map<std::string, int> split(const std::vector<int>& v, std::set<int>& odd, std::deque<int>& even);
+
+// A container and a stream in one call.
+int print_ages(const std::map<std::string, int>& m, std::ostream& out);       // throws after writing where a key is "boom"
+int read_into(const std::deque<int>& skip, std::istream& in, std::set<int>& into, std::ostream& log);
+// ...and at one position of two functions.
+int feed(const std::deque<char>& bytes);
+int feed(std::istream& in);
 
 // A function that throws
 int always_throws(const std::map<std::string, int>& m);

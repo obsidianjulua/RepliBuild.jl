@@ -164,6 +164,13 @@ A `map<string, int>` of 1,000 entries is one call and 2,000 loads.
   too: the struct it was.
 - **Overloads.** `::Any` only where no other function has the name and as many arguments.
   Beside others a container takes its own form alone, and nothing another position took.
+- **The standard-library screen misses ref-qualified members.** `_is_stdlib_internal` knows
+  `_ZNSt` and `_ZNKSt`, not `_ZNKRSt`, so `std::optional`'s `value()` and `operator*` that a
+  library instantiates are bound as its own functions, as they were. The unit asks
+  `operator->` first so that it adds none. Closing the screen would take functions away
+  from wrappers that have them, and is not done here.
+- **Beside a stream**, containers are built first (an input `IO` stays unread when an
+  element is refused), and both are written back only when the call returned.
 - Not carried: a `std::variant` of plain data by value (its layout is not in the
   metadata, so the call was a refusal and still is), and an element C++ cannot copy.
 

@@ -14,6 +14,8 @@
 #     when a later element cannot be made;
 #   * an enum element, in a map and in a vector; pairs and tuples inside a list, and
 #     in a list of initial values;
+#   * a container and a stream in one call: made in that order, both written back only
+#     when the call returned, both ended;
 #   * overloads beside a vector, a string, a number, a pointer and each other;
 #   * what only looks like a container is none, and says so.
 #
@@ -39,7 +41,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 
 const CTL_DIR = joinpath(@__DIR__, "containers_test")
 const CTL_PROBES = ["maps_returned", "maps_given", "maps_written", "sets", "equal_to_the_library", "sequences", "enum_elements_of_a_vector",
-                    "objects", "every_object_ended_once", "optionals", "variants", "pairs_in_a_list", "overloads", "a_throw",
+                    "objects", "every_object_ended_once", "optionals", "variants", "pairs_in_a_list", "overloads", "beside_a_stream", "a_throw",
                     "assigned_over_one", "look_alikes", "large_and_often"]
 
 # Regenerated each run: it holds absolute, machine-local paths.

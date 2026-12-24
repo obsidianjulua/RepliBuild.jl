@@ -205,6 +205,24 @@ std::map<std::string, int> split(const std::vector<int>& v, std::set<int>& odd, 
     for (int i : v) { if (i % 2) odd.insert(i); else even.push_back(i); }
     return {{"even", static_cast<int>(even.size())}, {"odd", static_cast<int>(odd.size())}};
 }
+int print_ages(const std::map<std::string, int>& m, std::ostream& out) {
+    for (auto& e : m) {
+        out << e.first << '=' << e.second << '\n';
+        if (e.first == "boom") throw std::runtime_error("boom");
+    }
+    return static_cast<int>(m.size());
+}
+int read_into(const std::deque<int>& skip, std::istream& in, std::set<int>& into, std::ostream& log) {
+    int n = 0;
+    for (int v; in >> v; ++n) {
+        if (std::find(skip.begin(), skip.end(), v) != skip.end()) { log << "skipped " << v << '\n'; continue; }
+        into.insert(v);
+        if (v == 13) throw std::runtime_error("thirteen");
+    }
+    return n;
+}
+int feed(const std::deque<char>& bytes) { g_record = "feed deque " + std::string(bytes.begin(), bytes.end()); return 1; }
+int feed(std::istream& in) { std::string s; std::getline(in, s); g_record = "feed stream " + s; return 2; }
 int always_throws(const std::map<std::string, int>& m) { note("throws", m); throw std::out_of_range("not this one"); }
 
 }  // namespace lib

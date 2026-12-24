@@ -259,24 +259,28 @@ end
 
 const _CT_VEC = "vector<int, std::allocator<int> >"
 _ct_ref(t) = ("const $t&", "Ref{$t}")
+const _CT_IS = "basic_istream<char, std::char_traits<char> >"
 const _CT_P = Dict(
     :mapi => _ct_ref("map<S, int>"), :mapd => _ct_ref("map<S, double>"), :mapw => ("map<S, int>&", "Ref{map<S, int>}"),
     :set => _ct_ref("set<int>"), :deque => _ct_ref("deque<int>"), :dequed => _ct_ref("deque<double>"),
     :opti => _ct_ref("optional<int>"), :opts => _ct_ref("optional<S>"), :optd => _ct_ref("optional<double>"), :var => _ct_ref("variant<int, S>"),
     :vec => _ct_ref(_CT_VEC), :intp => ("const int*", "Ptr{Cint}"), :void => ("const void*", "Ptr{Cvoid}"), :text => ("const char*", "Ptr{UInt8}"),
-    :int => ("int", "Cint"), :double => ("double", "Cdouble"))
-const _CT_CONTAINERS = (:mapi, :mapd, :mapw, :set, :deque, :dequed, :opti, :opts, :optd, :var)
+    :int => ("int", "Cint"), :double => ("double", "Cdouble"),
+    :bytes => _ct_ref("deque<char>"), :ubytes => _ct_ref("vector<unsigned char, std::allocator<unsigned char> >"),
+    :in => ("$_CT_IS&", "Ref{$_CT_IS}"))
+const _CT_CONTAINERS = (:mapi, :mapd, :mapw, :set, :deque, :dequed, :opti, :opts, :optd, :var, :bytes)
 const _CT_SETS = [
     "alone" => [[:mapi]], "maps" => [[:mapi], [:mapd]], "forms" => [[:mapi], [:set], [:deque]], "seqs" => [[:deque], [:dequed]],
     "vector" => [[:deque], [:vec]], "setvec" => [[:set], [:vec]], "intp" => [[:deque], [:intp]], "dintp" => [[:dequed], [:intp]],
     "void" => [[:deque], [:void]], "mapvoid" => [[:mapi], [:void]], "optint" => [[:opti], [:int]], "opttext" => [[:opts], [:text]],
     "optother" => [[:opti], [:text]], "opts" => [[:opti], [:optd]], "varint" => [[:var], [:int]], "second" => [[:mapi, :int], [:mapi, :double]],
+    "stream" => [[:bytes], [:in]], "ustream" => [[:ubytes], [:in]], "streamopt" => [[:opts], [:in]], "streammap" => [[:mapi], [:in]],
     "crossed" => [[:mapi, :vec], [:vec, :mapi]], "both" => [[:mapi, :intp], [:set, :intp]]]
 
 function _ct_wrapper(containers::Bool)
     fns = Any[]
     for (name, members) in _CT_SETS, (i, ps) in enumerate(members)
-        push!(fns, _ct_fn("_Z$(length(name))$(name)_$(i)_$(join(ps, '_'))", "$(name)($(join((_CT_P[p][1] for p in ps), ", ")))",
+        push!(fns, _ct_fn("_Z$(length(name))$(name)_$(i)_$(join(ps, '_'))", "$(name)($(join((p === :in ? "std::istream&" : _CT_P[p][1] for p in ps), ", ")))",
                           [_CT_P[p] for p in ps]; name = String(name)))
     end
     byref(n) = Dict{String,Any}("byte_size" => n, "pass" => "reference", "scope" => "std")
@@ -286,11 +290,18 @@ function _ct_wrapper(containers::Bool)
         "deque<double>" => _ct_entry(5, "range", "std::deque<double>", _CT_DBL; size = 80),
         "optional<int>" => _ct_entry(6, "optional", "std::optional<int>", _CT_INT; size = 8), "optional<S>" => _ct_entry(7, "optional", "std::optional<S>", _CT_TXT; size = 40),
         "optional<double>" => _ct_entry(8, "optional", "std::optional<double>", _CT_DBL; size = 16),
+        "deque<char>" => _ct_entry(10, "range", "std::deque<char>", _ct_part(1, "char"; size = 1, align = 1, kind = 13); size = 80),
         "variant<int, S>" => _ct_entry(9, "variant", "std::variant<int, S>", _CT_INT, _CT_TXT; size = 40))
     abi = Dict{String,Any}(k => byref(string("0x", string(e["size"]; base = 16))) for (k, e) in entries)
-    abi[_CT_VEC] = byref("0x18")
-    own = Dict{String,Any}("skipped" => Any[], "types" => Dict{String,Any}(), "arrays" => Dict{String,Any}(_CT_VEC => _ct_array(20)))
-    containers && (own["containers"] = entries)
+    abi[_CT_VEC] = abi[_CT_P[:ubytes][1][7:end-1]] = byref("0x18")
+    own = Dict{String,Any}("skipped" => Any[], "types" => Dict{String,Any}(), "arrays" => Dict{String,Any}(_CT_VEC => _ct_array(20),
+        _CT_P[:ubytes][1][7:end-1] => _ct_array(21; leaf = _ct_part(0, "unsigned char"; size = 1, align = 1, kind = 3))))
+    if containers
+        own["containers"] = entries
+        # ...and the stream a Julia `IO` is taken for (test_streams.jl).
+        own["streams"] = Dict{String,Any}("std::istream" => merge!(Dict{String,Any}("id" => 30, "version" => 1, "input" => true),
+            Dict{String,Any}("$(k)_symbol" => "replibuild_own_strm$(k)_30" for k in ("new", "base", "data", "clear", "end"))))
+    end
     dir = mktempdir()
     write(joinpath(dir, "replibuild.toml"), """
     [project]
@@ -324,7 +335,7 @@ function _ct_methods(code)
     sigs = Dict{String,String}()
     for m in eachmatch(r"- Mangled symbol: `(\w+)`\n\"\"\"\nfunction (\w+)\(([^\n]*)\)(?:::[^\n]+)?\n", code)
         (sym, name, sig) = String.(m.captures)
-        for t in eachmatch(r"\b(?:map|set|deque|optional|variant|vector)_\w+", sig)
+        for t in eachmatch(r"\b(?:map|set|deque|optional|variant|vector|basic_istream)_\w+", sig)
             isdefined(mod, Symbol(t.match)) || Core.eval(mod, :(struct $(Symbol(t.match)) end))
         end
         f = Core.eval(mod, Meta.parse("$name($sig) = nothing"))
@@ -346,13 +357,14 @@ function _ct_values()
         "Set{Cint}" => Set(Cint[1]), "Set{Int}" => Set([1]), "Vector{Cint}" => Cint[1], "Vector{Int}" => [1], "Vector{Cdouble}" => [1.5],
         "Vector{UInt8}" => UInt8[1, 0], "a range" => 1:2, "a tuple" => (1, 2), "pairs" => ["a" => 1], "a string" => "abc", "Int" => 3, "Cint" => Cint(3),
         "Cdouble" => 2.5, "nothing" => nothing, "Ptr{Cvoid}" => Ptr{Cvoid}(8), "Ptr{Cint}" => Ptr{Cint}(8), "Ref{Cint}" => Ref(Cint(1)),
-        "a held map" => held(48), "a held deque" => held(80), "a held vector" => held(24), "a Ref of a held map" => Ref(held(48))]
+        "a held map" => held(48), "a held deque" => held(80), "a held vector" => held(24), "a Ref of a held map" => Ref(held(48)), "an IO" => IOBuffer(), "Vector{Cchar}" => Cchar[1]]
 end
 # Whether what a position did before took `x`, asked of the runtime itself.
 function _ct_took(p::Symbol, x)
     ok(f) = try f(); true catch; false end
     ptr(P) = ok(() -> RepliBuild.JITManager.pointer_arg(P, x))
-    return p === :vec ? (x isa AbstractVector ? ok(() -> _CT_CA._converted(Cint, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
+    return p === :ubytes ? (x isa AbstractVector ? ok(() -> _CT_CA._converted(UInt8, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
+           p === :vec ? (x isa AbstractVector ? ok(() -> _CT_CA._converted(Cint, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
            p === :intp ? ptr(Ptr{Cint}) : p === :void ? ptr(Ptr{Cvoid}) : p === :text ? ptr(Cstring) : p === :int ? x isa Integer :
            p === :double ? x isa Cdouble : ptr(Ptr{RepliBuild.JITManager.Opaque})
 end
@@ -399,6 +411,11 @@ end
             ("void", "Vector{Cint}", 2), ("mapvoid", "Dict{String,Cint}", 2), ("mapvoid", "Ptr{Cvoid}", 2),
             ("optint", "Int", 2), ("optint", "Cint", 2), ("opttext", "a string", 2), ("optother", "a string", 2), ("optother", "Cint", 1),
             ("optother", "nothing", 1), ("opts", "Cint", 1), ("opts", "Cdouble", 2), ("opts", "nothing", :AMBIGUOUS), ("varint", "Int", 2),
+            # Beside an input stream: bytes and text are the container's, an IO the stream's.
+            ("stream", "Vector{UInt8}", 1), ("stream", "Vector{Cchar}", 1), ("stream", "an IO", 2),
+            ("ustream", "Vector{UInt8}", 1), ("ustream", "an IO", 2),
+            ("streamopt", "a string", 1), ("streamopt", "nothing", 1), ("streamopt", "an IO", 2),
+            ("streammap", "Dict{String,Cint}", 1), ("streammap", "an IO", 2),
             ("second", "Dict{String,Cint}, Int", 1), ("second", "Dict{String,Int}, Cdouble", 2),
             ("crossed", "Dict{String,Cint}, Vector{Cint}", 1), ("crossed", "Vector{Cint}, Dict{String,Cint}", 2),
             ("both", "Dict{String,Cint}, Ptr{Cint}", 1), ("both", "Set{Cint}, Ptr{Cint}", 2))
@@ -420,7 +437,9 @@ end
     @test body(new, "_Z6vector_1_deque") == body(old, "_Z6vector_1_deque")
     @test body(new, "_Z6vector_2_vec") == body(old, "_Z6vector_2_vec")
     @test occursin("const _RB_CTR_1 = RepliBuild.CxxContainers.Shape(_RB_OWN_1, 1, :map, (RepliBuild.CxxContainers.Text(), RepliBuild.CxxContainers.Plain(4)), ", new)
-    @test !occursin("const _RB_CTR_7", new)                                  # `optional<S>` is taken nowhere: text goes to `const char*`
+    @test !occursin("_RB_CTR_7", body(new, "_Z7opttext_1_opts"))              # text goes to `const char*`
+    # Beside a stream's overload each has its own body.
+    @test occursin("_RB_CTR_10", body(new, "_Z6stream_1_bytes")) && occursin("CxxStreams.stream_arg(", body(new, "_Z6stream_2_in"))
 end
 
 # ── The runtime ──────────────────────────────────────────────────────────────

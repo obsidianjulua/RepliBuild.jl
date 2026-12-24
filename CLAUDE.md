@@ -3977,6 +3977,15 @@ the test named when you touch the area.
     `JITManager.pointer_arg` takes a `Ref` of any plain data, and `Ref(5)` read as a
     `std::optional<int>` is a wrong value with no error; a `Ref` of a value is the
     value (what a caller wrote around the returned struct).
+  - **Beside a stream** (one body): containers are built before the stream, whose
+    input `IO` is read to its end when it is made, so a refused element leaves it
+    unread; both are written back only when the call returned, the container first.
+    At one position of two overloads, a container that a string or a vector may be a
+    value of takes text and bytes from an input stream
+    (`_container_takes_vectors_or_text`): the `IO` alone is the stream's.
+  - **Open limit:** a `std::variant` of plain data (`variant<int, double>`) by value is
+    still the ABI refusal it was, as parameter and return: the metadata has no layout
+    of it. By reference it is converted.
   - **The unit must not instantiate a ref-qualified member of a `std` class**
     (`std::optional::operator*`): `_is_stdlib_internal` does not know the
     `_ZNKRSt` prefix and the wrapper bound it as the library's. `ctr_optional` asks
