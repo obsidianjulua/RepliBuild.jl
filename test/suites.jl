@@ -350,6 +350,8 @@ const TESTS = TestFile[
     T("test_virtual_overrides_live.jl", :dev,
       [:build, :cpp, :dialect, :Symbols, :Demangle, :UnitTools, :ForcedUnitPlans, :GeneratedUnits, :DwarfRecords, :Metadata],
       locks = ["virtual_override_test"], toolchain = true),
+    T("test_override_headers_live.jl", :dev, [:build, :cpp, :UnitTools, :GeneratedUnits, :ForcedUnitPlans],
+      locks = ["override_header_test"]),
     T("test_std_function_live.jl", :dev,
       [:build, :cpp, :dialect, :Symbols, :Demangle, :ForcedUnitPlans, :GeneratedUnits, :DwarfDump],
       locks = ["std_function_test"], toolchain = true),
