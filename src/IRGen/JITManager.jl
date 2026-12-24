@@ -79,8 +79,11 @@ Called after every JIT invoke to propagate C++ exceptions to Julia.
     if MLIRNative.has_pending_exception()
         msg = MLIRNative.get_pending_exception()
         MLIRNative.clear_pending_exception()
+        KEPT[] > 0 && foreach(report_julia_error, _take_kept())
         throw_cxx(msg)
     end
+    KEPT[] > 0 && _throw_kept()
+    return nothing
 end
 
 # =============================================================================
@@ -154,7 +157,8 @@ stands for, when its text carries the number of one still kept
 end
 
 """
-How many Julia functions C++ holds as a `std::function` (`CxxFunctions`). While
+How many Julia functions C++ holds as a `std::function` (`CxxFunctions`), and
+objects whose virtual functions are Julia's (`CxxOverrides`). While
 it is not 0, every thunk call is made collection-safe (`_invoke_call`,
 `_invoke_void`): a library may call such a function from a thread of its own
 while the Julia thread that called into it waits there, and a thread waiting
@@ -164,13 +168,104 @@ never returns. At 0 the call is the plain one it always was.
 """
 const SAFE_CALLS = Threads.Atomic{Int}(0)
 
+# =============================================================================
+# A Julia error no C++ exception can carry, thrown by the call it happened in
+#
+# A virtual function implemented in Julia (`CxxOverrides`) is called by the
+# library, not by the call that was given the object, so no argument of that
+# call can hand its error back. Where C++ cannot throw it (a `noexcept`
+# function, a thread Julia did not start) it is kept here, and the thunk call
+# that is running throws it when it returns (`_check_pending_exception`).
+# =============================================================================
+
+"""
+    KeptError(task, name, error, backtrace, thrown)
+
+A Julia error waiting for the call it happened in: `task` is the Julia task
+that call was made from, or `nothing` for a thread Julia did not start, whose
+error goes to the first running call that returns. `thrown` is run when it is
+taken.
+"""
+struct KeptError
+    task::Union{Nothing,Task}
+    name::String
+    error::Any
+    backtrace::Any
+    thrown::Any
+end
+
+"Thunk calls running now that were made while C++ held a Julia function."
+const IN_FLIGHT = Threads.Atomic{Int}(0)
+"How many `KeptError`s wait."
+const KEPT = Threads.Atomic{Int}(0)
+const _KEPT_ERRORS = KeptError[]
+
+function _with_kept(f)
+    # As `keep_julia_error`: no finalizer runs here while the lock is held.
+    GC.enable_finalizers(false)
+    lock(_JULIA_ERRORS_LOCK)
+    try
+        return f()
+    finally
+        unlock(_JULIA_ERRORS_LOCK)
+        GC.enable_finalizers(true)
+    end
+end
+
+"Keep `k` for the running call that throws it; `false` when none is running."
+keep_for_call(k::KeptError)::Bool = _with_kept() do
+    IN_FLIGHT[] > 0 || return false
+    push!(_KEPT_ERRORS, k)
+    Threads.atomic_add!(KEPT, 1)
+    return true
+end
+
+function _take_kept()
+    task = current_task()
+    taken = _with_kept() do
+        mine = findall(k -> k.task === nothing || k.task === task, _KEPT_ERRORS)
+        out = _KEPT_ERRORS[mine]
+        deleteat!(_KEPT_ERRORS, mine)
+        Threads.atomic_sub!(KEPT, length(mine))
+        out
+    end
+    foreach(k -> k.thrown(), taken)
+    return taken
+end
+
+@noinline function _throw_kept()
+    taken = _take_kept()
+    isempty(taken) && return nothing
+    foreach(report_julia_error, taken[2:end])
+    throw(taken[1].error)
+end
+
+# Written without switching tasks: this may be a thread Julia did not start.
+@noinline function report_julia_error(k::KeptError)
+    msg = try
+        sprint(showerror, k.error, k.backtrace)
+    catch
+        string(typeof(k.error))
+    end
+    Core.println(Core.stderr, "RepliBuild: a Julia function C++ called as `", k.name, "` threw, and no Julia call ",
+                 "is waiting that could throw the error. C++ was given a zero result.\n", msg)
+    return nothing
+end
+
 # `ccall(fptr, T, (types...), args...)`, made collection-safe: the thread says
 # it is in foreign code for the length of the call, and a Julia function called
-# back on it says it is not. The arguments are preserved by the caller.
+# back on it says it is not. The arguments are preserved by the caller. The
+# call is counted while it runs (`IN_FLIGHT`).
 function _safe_ccall(ret, types, args)
     typed = [Expr(:(::), a, t) for (a, t) in zip(args, types)]
-    return Expr(:macrocall, Symbol("@ccall"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), :(gc_safe = true),
+    call = Expr(:macrocall, Symbol("@ccall"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), :(gc_safe = true),
                 Expr(:(::), Expr(:call, Expr(:$, :fptr), typed...), ret))
+    return quote
+        Threads.atomic_add!(IN_FLIGHT, 1)
+        _r = $call
+        Threads.atomic_sub!(IN_FLIGHT, 1)
+        _r
+    end
 end
 
 # =============================================================================

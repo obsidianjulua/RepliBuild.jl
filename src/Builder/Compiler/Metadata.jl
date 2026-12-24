@@ -19,6 +19,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       inline_methods::Union{Nothing,AbstractDict}=nothing,
                                       default_arguments::Union{Nothing,AbstractDict}=nothing,
                                       heap_constructors::Union{Nothing,AbstractDict}=nothing,
+                                      overrides::Union{Nothing,AbstractDict}=nothing,
                                       thread_locals::Union{Nothing,Set{String}}=nothing,
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                       ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
@@ -98,6 +99,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         r === nothing && continue
         sym["demangled"] = _heap_function_name(String(r["class"])) * "(" * join(String[String(p) for p in r["parameters"]], ", ") * ")"
     end
+
+    # ...and one that makes an object whose virtual functions are Julia's
+    # (`OverrideUnit`) is `_rb_over_<Class>(slots, context, args)`.
+    # What else that unit made clang emit is not the library's API.
+    _override_unit().own!(symbols, global_vars, overrides)
 
     # Parse function signatures (basic type inference from symbol names)
     functions = parse_function_signatures(symbols, sig_struct_names, sig_enum_names)
@@ -210,6 +216,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     end
     _apply_default_argument_identity!(functions, bound_defaults)
     _apply_heap_identity!(functions, bound_heap)
+    _override_unit().identify!(functions, overrides)
     _mark_noexcept!(functions, candidates, nounwind)
     _mark_byval_params!(functions, byval)
 
@@ -433,6 +440,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         # Metadata version (for future compatibility)
         "metadata_version" => "1.0"
     )
+    # The classes whose virtual functions Julia can implement, and the ones
+    # refused (`OverrideUnit`); no key where the library has neither.
+    (overrides === nothing || (isempty(get(overrides, "classes", Any[])) && isempty(get(overrides, "skipped", Any[])))) ||
+        (metadata["overrides"] = filter(((k, _),) -> k != "brought", overrides))
 
     return metadata
 end
@@ -821,6 +832,7 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                    inline_methods::Union{Nothing,AbstractDict}=nothing,
                                    default_arguments::Union{Nothing,AbstractDict}=nothing,
                                    heap_constructors::Union{Nothing,AbstractDict}=nothing,
+                                   overrides::Union{Nothing,AbstractDict}=nothing,
                                    thread_locals::Union{Nothing,Set{String}}=nothing,
                                    tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                    ownership::Union{Nothing,AbstractDict}=nothing)::String
@@ -831,6 +843,7 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                             inline_methods=inline_methods,
                                             default_arguments=default_arguments,
                                             heap_constructors=heap_constructors,
+                                            overrides=overrides,
                                             thread_locals=thread_locals,
                                             tls_accessors=tls_accessors,
                                             ownership=ownership)

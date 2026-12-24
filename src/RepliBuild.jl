@@ -468,6 +468,11 @@ include("Runtime/CxxObjects.jl")
 # A Julia function where C++ takes a `std::function`, and a `std::function`
 # called from Julia; wrappers name it.
 include("Runtime/CxxFunctions.jl")
+# A C++ class's virtual functions implemented in Julia: the build's subclass of
+# each class (a step of the build, here because it writes `OwnershipUnit`'s
+# preamble), and the object a wrapper makes of one.
+include("Builder/OverrideUnit.jl")
+include("Runtime/CxxOverrides.jl")
 # A Julia vector where C++ takes or returns an array (a `std::vector`), copied
 # each way by the functions the build compiled for the type; wrappers name it.
 include("Runtime/CxxArrays.jl")
@@ -513,6 +518,8 @@ using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
 using .CxxObjects: Owned, move, release!, isalive, member, pointee
+# `RepliBuild.disown!(x)`: C++ deletes the object from here on, not Julia.
+using .CxxOverrides: disown!
 using .Wrapper
 using .STLWrappers
 using .ThunkBuilder

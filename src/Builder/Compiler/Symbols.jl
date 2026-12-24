@@ -672,6 +672,8 @@ function extract_symbols_from_binary(binary_path::String; api::AbstractSet{Strin
         # library returns by value (`OwnershipUnit`): a wrapper calls them for
         # the object it holds, and never offers them as functions.
         startswith(mangled_name, "replibuild_own_") && continue
+        # ...nor the ones that end an object whose virtual functions are Julia's.
+        startswith(mangled_name, "replibuild_over_end_") && continue
 
         push!(symbols, Dict(
             "mangled" => mangled_name,
