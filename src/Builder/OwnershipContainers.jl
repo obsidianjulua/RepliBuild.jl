@@ -842,7 +842,8 @@ function add_parts!(rows::Vector{Dict{String,Any}}, ir_path::AbstractString; dem
     changed = false
     arrays = arr_facts(ir_path)
     for r in rows
-        row_kind(r) === :array || continue
+        # (A view of objects is no container of them: `checked!` keeps it as it is.)
+        (row_kind(r) === :array && get(r, "elem_view", false) != true) || continue
         a = get(arrays, Int(r["id"]), nothing)
         (a !== nothing && (a.flags & ARR_IS) != 0 && (a.flags & (ARR_PLAIN | ARR_TEXT)) == 0) || continue
         delete!(r, "array")

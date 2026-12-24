@@ -4,8 +4,9 @@
 values, streams, members and the containers themselves** (all 2026-12-23; what
 differs from the text is said in [Lists of initial values](#lists-of-initial-values),
 [Streams](#streams), [Members](#members) and [Containers, as built](#containers-as-built)).
-Of step 7, reading a held container without a copy and a container that lasts are
-built ([Containers read in place](#containers-read-in-place)).
+**Step 7 is built too**: views at parameters and returns ([Views](#views)), reading a held
+container without a copy, and a container that lasts
+([Containers read in place](#containers-read-in-place)).
 
 ## The aim
 
@@ -303,6 +304,29 @@ each container's row; `test_held_elements.jl`, `test_held_elements_live.jl`).
   object, as before. Through a pointer to a class of the library's (`Bag*`) nothing says
   whether it was `const`, as for `setmember!`.
 
+## Views
+
+**Built 2026-12-23** (`Builder/OwnershipViews.jl`, `Runtime/CxxViews.jl`,
+`Wrapper/Cpp/ViewsCpp.jl`; `test_element_views.jl`, `test_element_views_live.jl`). A
+`std::span<T>`, an abseil `Span<T>` or a library's own view takes a Julia vector and comes
+back as one.
+
+- Nominated by the name `span<…>`, or by a record's declarations: a public
+  constructor from a pointer, `data()`, `size()`, and a pointer among its members. The
+  compiler is asked an array's question, and what it says owns its elements is none.
+- No function and no convention of its own: a view is an array's row
+  (`ARRAY_VERSION`), and `arrmake` makes one over the vector's memory.
+- A vector of exactly the element type is viewed where it is; any other is converted for
+  the call, or refused where the library writes through the view.
+- Returned by value it is a copy of the elements, with `<name>_struct` for the view.
+- Overloads: a view takes a Julia vector as a list of initial values does, and gives way
+  to a list and to any other container beside it.
+- Not carried: a view by a reference that is not `const`; one returned by reference; a
+  `std::span<T, N>` by value (its layout has an empty member, and the call was a refusal); a
+  returned `std::string_view`, which is still its struct (its row has no function that reads
+  one); a view as a data member. A class the debug information only declares cannot be
+  passed by value, as before.
+
 ## What it does not do
 
 - It copies. A Julia `Dict` made from a C++ map is a copy, and changing it changes
@@ -330,7 +354,7 @@ is useful without the ones after it.
 | 4 (built) | Ranges that are not contiguous, sets, class elements | 68, plus `vector` of classes | yaml-cpp's `vector<Node>`, reactphysics3d's `Array` if it has `begin`/`end` |
 | 5 (built) | Maps | 216 | re2's named groups, tinygltf's attributes and `ExtensionMap` |
 | 6 (built) | `optional`, `variant`, tuples inside containers | 25 + 2 | tomlplusplus's optional value |
-| 7 | Views (`span`, a library's own array class); reading held containers without a copy, and makers (built) | 19 | abseil's `Span<char>` |
+| 7 (built) | Views (`span`, a library's own); reading held containers without a copy, and makers | 19 | abseil's `Span<char>` |
 
 Steps 1 and 2 are first because they are the largest counts and the smallest
 mechanisms, and neither depends on the tree. Step 3 comes before maps because it needs

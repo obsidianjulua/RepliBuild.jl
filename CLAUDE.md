@@ -3888,6 +3888,36 @@ the test named when you touch the area.
   (`test_stdarray.jl`, devtests `test_stdarray_live.jl` on
   `test/stdarray_test`, whose `sa::array<double, 2>` holds one more than it
   counts.)
+- **A view of elements is an array's row that owns nothing, and a Julia vector's own
+  memory goes behind it** (2026-12-23, `OwnershipViews.jl`, `CxxViews`, `ViewsCpp.jl`). A
+  `std::span<T>`, abseil's `Span<T>`, a library's own, by value, by `const&` or by `&&`;
+  returned by value it is a `Vector` copy, the view under `<name>_struct`.
+  - **A name or a declaration only nominates** (`FunctionGen.element_view_key`): `span<…>`,
+    or a record with a public constructor from a pointer, `data()`, `size()` and a pointer
+    among its members (one with its elements inside it is no view). A view of characters is
+    `text_view_key`'s, first. The compiler's `ARR_VIEW` decides (`_elem_view_refusal!`): a class
+    that owns its elements has every declaration a view has. A key some function crosses
+    through an address (`by_value`) is not asked, nor a class with `begin()` and `end()`
+    whose `pass` fact is not `value` (Jolt's `Array`): that is a container's
+    (`_elem_view_nominee`), and a row has one kind.
+  - **The row is an `array` row** (`elem_view`), the same two functions and `ARRAY_VERSION`; its
+    entry is moved from `arrays` to `ownership.element_views` (`file_elem_view!`), so nothing that
+    reads `arrays` meets a view. A wrap refuses another version through `_array_plan_of`.
+  - **Viewed where it is only when Julia can say it is one block of exactly `T`**
+    (`CxxViews._block`: `Vector`, `Memory`, a contiguous view of one; never any `DenseArray`: a
+    GPU array and a string's `codeunits` are). Else a converted copy, or an `ArgumentError`
+    where the library writes through the view (`ARR_WRITES`). Nothing is ended.
+  - **The length of a `span<T, N>` is checked in Julia** (`_view_extent`, from the name): its
+    constructor is undefined for another count, and libstdc++ aborts on one in an
+    unoptimized build.
+  - **It crosses as a list does, and is spelled as one** (`_list_param_spelling`,
+    `_list_overload_positions`, without the tuple), and it gives way to a list, an array, a
+    container and a pointer to the same elements. A position that a container or an input
+    stream shares with it is told so (`_elem_view_taken`, `_takes_text_or_bytes`).
+  - Metadata without `element_views` wraps as it did: a package gets this on a rebuild.
+
+  (`test_element_views.jl`, devtests `test_element_views_live.jl` on
+  `test/element_views_test`, whose `Owner` and `Inline4` only look like a view.)
 - **A list of initial values is known by what it has, and the object says
   which of its two words is which** (2026-12-23, `OwnershipUnit.LIST_PREAMBLE`,
   `CxxArrays.list_arg`). A `std::initializer_list<T>` taken by value, by
@@ -5990,21 +6020,17 @@ DWARF-resolved destructors — **is** built.)
     was called through `ClipperD` and `ClipperOffset`; of llama.cpp's three
     such functions `gguf_write_to_buf` was called and the two
     `llama_model_loader` constructors were not.
-  - **Views**: `std::span<const T>` and `std::span<T>`. The compiler's
-    question already answers for one (the flags' view and writes bits,
-    `arrmake` builds one over the caller's memory and checks `data()` gives
-    that memory back), and `_array_plan` refuses it. Missing: the nomination
-    (`span<`), holding the Julia vector for the call instead of ending a
-    copy, a by-value position passing the wrapper's struct (as a view of
-    characters does, `StdStrings.view_value`), and the exact element type
-    where the library writes through the view.
+  - **Views, what is left** (2026-12-23): one by a reference that is not `const`;
+    one returned by `const&`; a `std::span<T, N>` by value (no layout: an empty member);
+    a returned view of characters (`std::string_view`), whose row has no reader; a
+    member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
   - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
     invariants): of elements C++ builds in place and cannot copy
     (`json_ref`, `table_init_pair`). (A list of pairs or tuples is built since
     containers are.) A list position spelled `::Any` (a type
     taken only by reference) beside a sibling that is `::Any` too is one
     signature, and the dedup refuses both as before.
-  - **A library's own array class**, nominated by its declarations (`data()`,
+  - **A library's own array class that owns its elements**, nominated by its declarations (`data()`,
     `size()`, a constructor from a pointer and a count or from two pointers):
     Jolt's `Array` where it is not `std::vector`. The compiler's question
     covers such a class already. Bullet's `btAlignedObjectArray` and imgui's
@@ -6028,7 +6054,7 @@ DWARF-resolved destructors — **is** built.)
     entry; a maker of an optional, a variant or a tuple; whether a `Ptr` to a
     library's own container class was `const` (`At{W}` types only the pointers the
     module has no struct for).
-  - **Containers, what is left** (2026-12-23): a view (`std::span`); `stack`, `queue` and
+  - **Containers, what is left** (2026-12-23): `stack`, `queue` and
     `priority_queue`; a `std::variant` of plain data by value
     (`variant<int, double>`: the DWARF gives the toolchain record no layout here, so
     the call is the refusal it was; by reference it is converted); an element C++

@@ -857,6 +857,73 @@ function text_view_key(c_type::AbstractString, structs, record_abi)
     return bare
 end
 
+# A public constructor whose first parameter is a pointer, by its linkage name.
+const _POINTER_CTOR = r"C[1-4](?:B\d+[A-Za-z0-9_]+)*EP.+$"
+
+# Whether the record's own declarations look like a view of elements: a public
+# constructor from a pointer and something more, and public `data()` and `size()`.
+function _declares_element_view(entry)
+    entry isa AbstractDict || return false
+    named(r, re) = r isa AbstractDict && get(r, "accessibility", "public") == "public" && get(r, "deleted", false) != true &&
+                   occursin(re, String(get(r, "symbol", "")))
+    methods = get(entry, "methods", Any[])
+    return any(r -> named(r, _POINTER_CTOR), get(entry, "constructors", Any[])) &&
+           any(r -> named(r, _TEXT_VIEW_DATA), methods) && any(r -> named(r, _TEXT_VIEW_SIZE), methods)
+end
+
+# Whether an object of the record `key` holds a pointer, itself or in a member or
+# base held by value. One that does not has its elements inside it and is no view of
+# anyone's memory. `true` where the layout is not known: the compiler says.
+function _holds_pointer(key::AbstractString, structs, depth::Int = 0)::Bool
+    def = get(structs, key, nothing)
+    (def isa AbstractDict && depth < 6) || return true
+    held = String[String(get(m, "c_type", "")) for m in get(def, "members", Any[]) if m isa AbstractDict]
+    append!(held, String[String(get(b, "type", get(b, "name", ""))) for b in get(def, "base_classes", Any[]) if b isa AbstractDict])
+    for t in held
+        occursin(r"\*(?:\s|const|volatile)*$", t) && return true
+        t = _strip_top_cv(t)
+        k = findfirst(c -> haskey(structs, c), _scope_suffixes(t))
+        k === nothing || (_holds_pointer(_scope_suffixes(t)[k], structs, depth + 1) && return true)
+    end
+    return false
+end
+
+"""
+    element_view_key(c_type, structs, record_abi) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its
+`element_views`) where it MAY be a view of elements someone else owns, which a
+Julia vector's own memory can be behind: `c_type` names it by value or by one
+reference (`array_position` says which). `nothing` for anything else, and for a
+view of characters (`text_view_key`), which takes a Julia string.
+
+This only NOMINATES: a `span<…>` by name, or a record whose own declarations look
+like one (`_declares_element_view`: abseil's `Span`, a library's own) and that
+holds a pointer. Whether the type IS such a view, and of what, is the build's
+compiler's answer (`OwnershipUnit.ARRAY_PREAMBLE`: `data()` and `size()`, trivially
+copyable and destructible), so a caller acts on the `element_views` entry filed under
+this key, never on the key alone. The build asks it which types to put to the
+compiler and GeneratorCpp which positions take and return a Julia vector
+(`_elem_view_plan`), so the two agree.
+"""
+function element_view_key(c_type::AbstractString, structs, record_abi)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    cands = _scope_suffixes(t)
+    any(c -> occursin(r"^basic_string(?:_view)?<", c), cands) && return nothing
+    for c in cands
+        entry = get(record_abi, c, nothing)
+        _declares_text_view(entry) && return nothing
+        startswith(c, "span<") && return String(c)
+        entry === nothing && continue
+        return _declares_element_view(entry) && _holds_pointer(c, structs) ? String(c) : nothing
+    end
+    return nothing
+end
+
 """
     array_key(c_type) -> Union{Nothing,String}
 

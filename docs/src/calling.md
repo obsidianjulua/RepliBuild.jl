@@ -1048,6 +1048,48 @@ A library built by an earlier RepliBuild gets all of this on a rebuild, not on
 a re-wrap. Code that used the object a vector-returning function gave back now
 gets a `Vector`: use the `_held` name where you need the object.
 
+## std::span and other views of elements
+
+A view is a pointer and a count over elements somebody else owns: `std::span<const T>`,
+`std::span<T>`, abseil's `Span<T>`, a library's own class of that kind. A parameter
+that is one, by value, by `const&` or by `&&`, takes a Julia vector:
+
+```julia
+M.ev_sum(Cint[1, 2, 3])                  # 6      (long sum(std::span<const int>))
+M.ev_sum(1:100)                          # 5050: converted first
+v = [1.0, 2.0]
+M.ev_scale(v, 3.0)                       # void scale(std::span<double>, double)
+v                                        # [3.0, 6.0]: the function wrote into v
+M.ev_table()                             # Int32[2, 3, 5, 7, 11]   (std::span<const int> table())
+```
+
+- **Nothing is copied when the vector already holds exactly `T`**: a `Vector{T}`, or a
+  contiguous `@view` of one. C++ reads your vector's own memory. Any other vector is
+  converted to one for the call, and an element that does not fit is an
+  `InexactError`.
+- **Where the elements are not `const`, the function writes into your vector**, so
+  it has to be a `Vector{T}` or a contiguous `@view` of one. Anything else is an
+  `ArgumentError` that says so. What a function wrote before it threw stays written.
+- A span of `char` takes bytes: a `Vector{UInt8}`, and where it is only read
+  `codeunits(s)` for a string `s`. A type made for text takes the string itself:
+  [std::string_view](@ref "std::string_view").
+- The view is good for the call and no longer. A function that keeps it reads
+  memory Julia may have freed.
+- **A view a function returns by value is a `Vector{T}`**, a copy of the elements
+  it is over. `<name>_struct` returns the view itself, as `<name>` did before; pass it
+  on where a view is taken, for as long as the library keeps the elements.
+- Where C++ also has an overload that takes a `std::vector`, a pointer to the same
+  elements or a `std::initializer_list` there, a Julia vector goes to that one, as it
+  did, and the view takes only its own struct. Beside a view of another element
+  type, each takes a vector of exactly its own.
+- A `std::span<T, 4>` takes a vector of exactly 4, by reference. By value the call is
+  refused.
+- Not converted: a `Span<T>&` the function may change, a view returned by
+  reference, and elements a vector is not converted for either
+  ([std::vector](@ref "std::vector")).
+
+A library built by an earlier RepliBuild gets this on a rebuild, not on a re-wrap.
+
 ## std::initializer_list
 
 A function or constructor written to be called with a list of values,
@@ -1321,7 +1363,8 @@ a number beside an `int` where this one takes a `std::optional<int>`. Pass the
 - A container whose elements C++ cannot copy (`std::unique_ptr`), or that
   hands out no address for one (`std::vector<bool>`).
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
-  visit their elements; `std::any`; a view (`std::span`).
+  visit their elements; `std::any`. A view (`std::span`) has
+  [rules of its own](@ref "std::span and other views of elements").
 - A pointer to a container (`std::map<K, V>*`).
 - A `std::variant` of plain data (`std::variant<int, double>`) at a parameter or
   return by value. By reference it is converted.

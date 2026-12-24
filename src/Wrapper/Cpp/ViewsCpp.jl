@@ -1,0 +1,116 @@
+# ViewsCpp.jl — a Julia vector where a C++ function takes or returns a view of
+# elements: `std::span<const T>`, `std::span<T>`, abseil's `Span<T>`, a library's own.
+#
+# Which types are views is the build's compiler's answer (the metadata's `ownership`,
+# `element_views`, `Builder/OwnershipViews.jl`); `RepliBuild.CxxViews` makes and reads one.
+# GeneratorCpp calls what is here at the places where it does the same for a list of
+# initial values (`_list_plan`), which crosses the same way: a small object over a block of
+# elements, by value its bytes as the wrapper's struct, by reference their address. So the
+# parameter's spelling (`_list_param_spelling`) and the overload rule
+# (`_list_overload_positions`) are the list's, without the tuple.
+
+const _VIEWS = "RepliBuild.CxxViews"
+
+"""
+    _elem_view_plan(key, entry, structs; value_struct, enum_name) -> nothing | NamedTuple | String
+
+What the build's compiler said about the view of elements filed under `key`
+(`FunctionGen.element_view_key`), as a wrapper acts on it: an array's plan
+(`_array_plan_of`: the convention, the shape, the element's Julia type, with the same
+refusals) and what is a view's own: `writes`, whether its elements are written through it;
+`chars`, whether they are plain `char`s; `extent`, the one length a `span<T, N>` takes, or -1;
+`size`, the object's. A `String` is why the wrapper does not carry it.
+"""
+function _elem_view_plan(key::AbstractString, entry, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing)
+    (entry isa AbstractDict && get(entry, "view", false) == true) || return nothing
+    p = _array_plan_of(key, merge(entry, Dict{String,Any}("view" => false)), structs; value_struct, enum_name)
+    p isa NamedTuple || return p
+    leaf = entry["leaf"]
+    return merge(p, (writes = get(entry, "writes", false) == true, chars = !p.text && Int(get(leaf, "kind", 15)) == 13,
+                     extent = _view_extent(key), size = p.kind.size))
+end
+
+# The length a `span<T, N>` is of, as its name says it: -1 for one of any length, whose `N` is
+# the largest `size_t` (or not there). Given another count a fixed one's constructor is undefined.
+function _view_extent(key::AbstractString)::Int
+    m = match(r"\b[sS]pan<.*,\s*(\d+)[uUlL]*\s*>$"s, String(key))
+    m === nothing && return -1
+    n = tryparse(UInt128, m.captures[1])
+    return (n === nothing || n >= typemax(UInt32)) ? -1 : Int(n)
+end
+
+# Whether a call passes or returns the view by value as `ctype`: a plain struct of this module
+# with the size the compiler stated.
+function _elem_view_struct(plan, ctype::AbstractString, structs, value_struct)::Bool
+    def = get(structs, plan.key, nothing)
+    return value_struct(String(ctype)) && def isa AbstractDict &&
+           JLCSIRGenerator.FunctionGen._parse_num(get(def, "byte_size", nothing)) == plan.size
+end
+
+# The line of a body that makes `sym` of parameter `name`, and the argument the call is given.
+function _elem_view_setup(sym, plan, by_value::Bool, ctype::AbstractString, name::AbstractString)
+    line = "$sym = $(_VIEWS).view_arg($(plan.jtype), $(_array_const(plan.kind)), $(plan.writes), $(plan.chars), " *
+           "$(plan.extent), $name)"
+    return (line, by_value ? "$(_VIEWS).view_value($ctype, $sym)" : "$(_VIEWS).view_pointer($sym)")
+end
+
+"""
+    _elem_view_return_pair(julia_name, param_sig, head, call, plan, was; doc_comment, with_struct) -> String
+
+The functions for a view of elements returned by value: `<name>`, a Julia vector holding a copy
+of the elements it is over; and `<name>_struct`, the wrapper's struct of the view, which is what
+`<name>` returned before. `head` is what a body opens with and `call` the expression that makes
+the call. With `with_struct = false` only `<name>` is written: the library has a function of
+the other name.
+"""
+function _elem_view_return_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
+                                call::AbstractString, plan, was::AbstractString;
+                                doc_comment::AbstractString = "", with_struct::Bool = true)::String
+    shown = replace(plan.key, r"[\r\n`]" => " ")
+    note = with_struct ? "" :
+        "    # The view itself is not offered as `$(julia_name)_struct`: the library has a function of that name.\n"
+    read = """
+    $doc_comment
+    function $julia_name($param_sig)::$(plan.jtype)
+    $(note)    # The elements the view is over are copied: the library owns them
+    $(head)return $(_VIEWS).read_value($(plan.jtype), $(_array_const(plan.kind)), $call)
+    end
+
+    """
+    with_struct || return read
+    return read * """
+    \"\"\"
+        $(julia_name)_struct($param_sig) -> $was
+
+    `$julia_name`, with what it returns left as the C++ `$shown` it is: where the library's
+    elements are and how many, good for as long as the library keeps them.
+    \"\"\"
+    function $(julia_name)_struct($param_sig)
+    $(head)return $call
+    end
+
+    """
+end
+
+"""
+    _report_elem_views(plans, refusals, not_views, text)
+
+The wrap's lines for views of elements: the element types a Julia vector is taken for or read into
+(the ones the final `text` names), each type the wrapper does not carry, with why, and the types
+the build asked about that its compiler said are none. Silent for a library with none of these.
+"""
+function _report_elem_views(plans::AbstractDict, refusals::AbstractDict, not_views, text::AbstractString)
+    used = sort!(unique(String[p.jtype for (id, p) in plans if occursin(Regex("\\b_RB_ARR_$(id)\\b"), text)]))
+    isempty(used) ||
+        println("  wrap: C++ views of elements (std::span and the like) take a Julia vector where it is, or come back as a ",
+                "copy, as: ", join(first(used, 8), ", "), length(used) > 8 ? ", …" : "")
+    for key in sort!(collect(keys(refusals)))
+        println("  wrap: ", refusals[key])
+    end
+    names = sort!(unique(String[String(get(n, "key", "")) for n in not_views if n isa AbstractDict]))
+    isempty(names) ||
+        println("  wrap: $(length(names)) type(s) that look like a view of elements take no Julia vector as one (the build's ",
+                "compiler says each is none, or owns what it holds): ", join(first(names, 6), "; "),
+                length(names) > 6 ? "; …" : "")
+    return
+end
