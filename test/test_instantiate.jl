@@ -78,10 +78,10 @@ const _INC = RepliBuild.ConfigurationManager
         err = try _INC._check_instantiate(types(["f"]), mk(:rust), nothing, "r.toml"); nothing
               catch e; sprint(showerror, e) end
         @test err !== nothing && occursin("[rust] instantiate", err)
-        # Graph mode runs no generated unit.
+        # A graph recipe states its entries per library.
         err = try _INC._check_instantiate(types(["f"]), mk(:cpp), :a_graph, "g.toml"); nothing
               catch e; sprint(showerror, e) end
-        @test err !== nothing && occursin("not applied in graph mode", err)
+        @test err !== nothing && occursin("Write them under [graph.types.<target>]", err)
         # Nothing listed: every project takes it, the config unchanged.
         t0 = types(String[])
         @test _INC._check_instantiate(t0, mk(:c), :a_graph, "x.toml") === t0

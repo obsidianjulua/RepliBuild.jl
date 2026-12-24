@@ -1,6 +1,7 @@
 module StructGen
 
 using ..TypeUtils
+import ..._metadata_int
 
 export generate_struct_definitions, get_struct_type_string, get_struct_definition_string, is_struct_packed, get_julia_offsets, get_llvm_equivalent_type_string, get_llvm_aligned_type_string
 
@@ -23,12 +24,7 @@ from its DWARF offsets, or crosses as its bytes. A member with no placement
 recorded at all has nothing to contradict the tiling.
 """
 function is_struct_packed(info::Any)
-    dwarf_size_str = get(info, "byte_size", "0")
-    dwarf_size = try
-        startswith(dwarf_size_str, "0x") ? parse(Int, dwarf_size_str[3:end], base=16) : parse(Int, dwarf_size_str)
-    catch
-        0
-    end
+    dwarf_size = _metadata_int(get(info, "byte_size", "0"), 0)
     
     if dwarf_size == 0
         return false
@@ -43,12 +39,7 @@ function is_struct_packed(info::Any)
     sum_size = 0
     
     for m in members
-        m_size = try
-            s = get(m, "size", 0)
-            s isa String ? parse(Int, s) : s
-        catch
-            0
-        end
+        m_size = _metadata_int(get(m, "size", 0), 0)
         sum_size += m_size
     end
     sum_size == dwarf_size || return false
@@ -81,12 +72,7 @@ function get_julia_offsets(info::Any, is_packed::Bool=false)
     current_offset = 0
     
     for m in members
-        m_size = try
-            s = get(m, "size", 0)
-            s isa String ? parse(Int, s) : s
-        catch
-            0
-        end
+        m_size = _metadata_int(get(m, "size", 0), 0)
         
         if !is_packed
             # Alignment heuristic: alignment = min(size, 8)
@@ -320,24 +306,14 @@ function _packed_literal_string(name::String, info::Any, all_structs, seen::Set{
     if name in seen
         # A by-value cycle only comes from malformed metadata; degrade to a
         # correctly-sized byte blob rather than recursing forever.
-        sz = try
-            s = get(info, "byte_size", "0")
-            startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s)
-        catch
-            0
-        end
+        sz = _metadata_int(get(info, "byte_size", "0"), 0)
         return "!llvm.array<$(max(sz, 1)) x i8>"
     end
     push!(seen, name)
     member_types = String[]
     for m in get(info, "members", [])
         t = get(m, "c_type", "void*")
-        m_size = try
-            s = get(m, "size", 0)
-            s isa String ? parse(Int, s) : s
-        catch
-            0
-        end
+        m_size = _metadata_int(get(m, "size", 0), 0)
         resolved = _resolve_struct_member_type(_member_mlir_type(t, all_structs), all_structs, seen;
                                                alias_form=false, fallback_size=m_size)
         # INVARIANT: a packed literal body contains no bare named struct refs.
@@ -384,17 +360,7 @@ const _SCALAR_LAYOUT = Dict{String,Tuple{Int,Int}}(
 
 _align_to(x::Int, a::Int) = a <= 1 ? x : ((x + a - 1) ÷ a) * a
 
-function _parse_num(x)
-    x === nothing && return nothing
-    x isa Integer && return Int(x)
-    s = String(strip(string(x)))
-    isempty(s) && return nothing
-    return try
-        startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s)
-    catch
-        nothing
-    end
-end
+_parse_num(x) = _metadata_int(x)
 
 """
     _split_type_list(body) -> Vector{String}
@@ -717,12 +683,7 @@ themselves packed (`!jlcs.c_struct`) can be inlined as LLVM literals instead
 of alias references (see `_resolve_struct_member_type`).
 """
 function get_struct_definition_string(name::String, info::Any, all_structs=nothing)
-    dwarf_size_str = get(info, "byte_size", "0")
-    dwarf_size = try
-        startswith(dwarf_size_str, "0x") ? parse(Int, dwarf_size_str[3:end], base=16) : parse(Int, dwarf_size_str)
-    catch
-        0
-    end
+    dwarf_size = _metadata_int(get(info, "byte_size", "0"), 0)
 
     kind = get(info, "kind", "")
     if kind == "union"
@@ -797,12 +758,7 @@ struct-typed members get inlined as LLVM literals (their bare named ref would
 otherwise be an opaque/JLCS type — see `_resolve_struct_member_type`).
 """
 function get_llvm_equivalent_type_string(name::String, info::Any, all_structs=nothing)
-    dwarf_size_str = get(info, "byte_size", "0")
-    dwarf_size = try
-        startswith(dwarf_size_str, "0x") ? parse(Int, dwarf_size_str[3:end], base=16) : parse(Int, dwarf_size_str)
-    catch
-        0
-    end
+    dwarf_size = _metadata_int(get(info, "byte_size", "0"), 0)
 
     is_packed = is_struct_packed(info)
 
@@ -833,12 +789,7 @@ Used for thunk return types so Julia can read the struct with natural alignment.
 Pass `all_structs` so packed struct-typed members get inlined as LLVM literals.
 """
 function get_llvm_aligned_type_string(name::String, info::Any, all_structs=nothing)
-    dwarf_size_str = get(info, "byte_size", "0")
-    dwarf_size = try
-        startswith(dwarf_size_str, "0x") ? parse(Int, dwarf_size_str[3:end], base=16) : parse(Int, dwarf_size_str)
-    catch
-        0
-    end
+    dwarf_size = _metadata_int(get(info, "byte_size", "0"), 0)
 
     is_packed = is_struct_packed(info)
 

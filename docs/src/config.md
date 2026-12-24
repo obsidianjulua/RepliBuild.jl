@@ -40,7 +40,7 @@ folder holding `replibuild.toml` unless they are absolute.
 | `optimization_level` | `"0"` | `"0"`, `"1"`, `"2"`, `"3"`, `"s"` or `"z"`. Use `"2"`. |
 | `link_libraries` | none | Libraries to link: `["m", "dl"]` is `-lm -ldl`. |
 | `link_dirs` | none | Folders to search for those libraries. The library found there is also the one loaded at run time. |
-| `enable_lto` | `true` for C, `false` for C++ | **Set to `false`.** `true` is an experimental calling mode ([Experimental keys](#Experimental-keys)). |
+| `enable_lto` | `false` | Not an optimization flag: `true` is an experimental calling mode ([Experimental keys](#Experimental-keys)). Optimization is `-O2` in `[compile] flags` and `optimization_level` above. |
 
 ## `[wrap]`
 
@@ -130,12 +130,17 @@ be a Julia type.
 | `templates` | none | C++ template instantiations to compile in: `"std::vector<double>"`. A library template's member functions are wrapped, under `[compile] visibility = "hidden"` too. |
 | `template_headers` | none | Headers those need, beyond the standard ones found automatically. `"<fmt/format.h>"` for a system-style include, `"mylib.h"` for a quoted one. A library template's instance that only this list makes gets its constructors from these headers. |
 | `records` | none | C++ classes that no source file of the library uses, to make them appear in the wrapper. Spelled as in C++ (`ns::Class`). Not for templates. |
-| `instantiate` | none | C++ functions to compile from the headers into the library, so that they are in the wrapper: an instance of a function template (`"ns::f<double>"`), a member of a class template's instance (`"ns::Box<int>::size"`), an inline function nothing in the library calls (`"ns::init"`). Spelled as in C++, without the return type. Where the name is several overloads, add the parameter list of the one meant, as declared: `"ns::f<double>(double)"`, `"ns::C::get() const"`. The headers are `[wrap] shim_headers`, then `template_headers`. An entry that cannot be compiled from them is an error naming it. C++ only, and not in graph mode: either is an error. |
+| `instantiate` | none | C++ functions to compile from the headers into the library, so that they are in the wrapper: an instance of a function template (`"ns::f<double>"`), a member of a class template's instance (`"ns::Box<int>::size"`), an inline function nothing in the library calls (`"ns::init"`). Spelled as in C++, without the return type. Where the name is several overloads, add the parameter list of the one meant, as declared: `"ns::f<double>(double)"`, `"ns::C::get() const"`. The headers are `[wrap] shim_headers`, then `template_headers`. An entry that cannot be compiled from them is an error naming it. C++ only: anything else is an error. |
 | `custom` | none | A table mapping a C type name to a Julia type, for a type the wrapper cannot map: `MyHandle = "Ptr{Cvoid}"`. |
 | `strictness` | `"warn"` | What to do with a type that has no exact Julia equivalent: `"strict"` fails, `"warn"` reports and continues, `"permissive"` continues silently. |
 | `allow_unknown_structs` | `true` | Treat an unknown struct as an opaque pointer instead of failing. |
 | `allow_unknown_enums` | `false` | Treat an unknown enum as a 32-bit integer. |
 | `allow_function_pointers` | `true` | Wrap function-pointer arguments as `Ptr{Cvoid}`. |
+
+In a [CMake project](graph.md) of several libraries, `templates`,
+`template_headers`, `records` and `instantiate` are written per library, under
+`[graph.types.<target>]` (in `[graph]`, below). Entries in `[types]` itself are an error
+there.
 
 ## `[dependencies.<name>]`
 
@@ -176,12 +181,27 @@ from CMake.
 | `options` | none | Arguments for CMake's configure step: `["-DBUILD_TESTING=OFF"]`. |
 | `build_type` | `"Release"` | `CMAKE_BUILD_TYPE`. |
 | `project_targets` | none | Targets of the project's own build that `build` also makes with it: files the libraries read when they run (data, plugin lists). Naming something that is not a target is an error. |
+| `types` | none | One table per C++ library, `[graph.types.<target>]`, below. |
+
+`[graph.types.<target>]` holds what `[types]` holds in a recipe for one
+library, for the library of that CMake target ([how to use
+it](graph.md#Templates-and-header-only-functions)):
+
+| Key | Default | Meaning |
+|:----|:--------|:--------|
+| `templates` | none | As `[types] templates`. |
+| `template_headers` | none | The headers the other keys need, found in the include folders CMake gives the library. |
+| `records` | none | As `[types] records`. |
+| `instantiate` | none | As `[types] instantiate`; its headers are `template_headers`. |
+
+`<target>` is spelled as in `targets`, and must be a C++ library this recipe
+builds. A name that is not one (unknown, a C library, a static library folded
+into another, a library that ends up with nothing to call) is an error.
 
 An unknown key or a wrong type in `[graph]` is an error. In a graph project
-`[compile]`, `[types]` and the `[wrap]` keys other than `module_name` do not
-apply: flags come from CMake. `[types] instantiate` and `[compile]
-header_sources` are an error there: the libraries are what CMake builds, and
-nothing is added to them.
+`[compile]` and the `[wrap]` keys other than `module_name` do not apply: flags
+come from CMake. `[compile] header_sources` is an error there, and so is a
+`[types]` section with entries.
 
 ## `[rust]`
 
@@ -286,7 +306,7 @@ alone. `discover(path; force = true)` scans again and rewrites it, keeping
 these keys from the old file:
 
 - `[dependencies]`, `[graph]`, `[rust]` and `[platform.*]`, whole;
-- `[types] templates`, `template_headers`, `records`;
+- `[types] templates`, `template_headers`, `records`, `instantiate`;
 - `[wrap] macros`, `varargs`, `cstring_owned`, `rename`, `shim_headers`,
   `shim_defines`, `exclude_symbols`, `surface_types_only`,
   `surface_types_extra`, `headers`, `tier1`;

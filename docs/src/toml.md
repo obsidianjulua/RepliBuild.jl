@@ -133,9 +133,9 @@ language = "c"
   include `-fPIC`. `discover` writes no `-O` flag, which is an unoptimized
   build: add `-O2`, and set **`[link] optimization_level = "2"`** to match.
   For C++, add the standard the library needs (`-std=c++17`).
-- **`[link] enable_lto = false`**. Keep this line in every recipe. `discover`
-  writes it; a C recipe written by hand without it switches on an experimental
-  calling mode.
+- **`[link] enable_lto`** is not an optimization flag, whatever its name says:
+  `true` switches on an experimental calling mode. It is off unless a recipe
+  sets it, so the `enable_lto = false` line `discover` writes can stay or go.
 
 ## Where the source is
 
@@ -550,6 +550,10 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
 
+In a [CMake project](graph.md) of several libraries these keys, and
+`instantiate` and `records`, go in a table per library:
+[`[graph.types.<target>]`](graph.md#Templates-and-header-only-functions).
+
 A library whose API uses no templates needs none of this. Functions that take
 or return `std::string` work without an entry.
 
@@ -792,7 +796,7 @@ other name is an error.
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
 | `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
 | `[dependencies]` | `[wrap.varargs]` |
-| `[types] templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
+| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |
 
 Running `build` when nothing it reads has changed costs almost nothing, so when

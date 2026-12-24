@@ -1229,9 +1229,11 @@ forced unit emitted, the forced rows the unit's guard declined (an abstract
 class, or a constructor not constructible from its declared parameters), and
 the rows skipped before the unit with their reasons. Nothing for metadata
 without the key, or with nothing to report. With `what = "member function"`
-the same lines for the metadata's `inline_methods`.
+the same lines for the metadata's `inline_methods`. With `graph`, for a library
+of a graph, a reason that names `[types] templates` names the table a graph
+recipe has instead.
 """
-function _report_inline_constructors(plan; what::String = "constructor")
+function _report_inline_constructors(plan; what::String = "constructor", graph::Bool = false)
     plan isa AbstractDict || return
     forced = [f for f in get(plan, "forced", Any[]) if f isa AbstractDict]
     skipped = [s for s in get(plan, "skipped", Any[]) if s isa AbstractDict]
@@ -1298,6 +1300,7 @@ function _report_inline_constructors(plan; what::String = "constructor")
         end
         for reason in sort!(collect(keys(by_reason)))
             classes = sort!(unique(by_reason[reason]))
+            graph && (reason = replace(reason, "[types] templates" => "[graph.types.<target>] templates"))
             println("  wrap: $(length(classes)) class(es) with an inline $(what) left undefined, $reason: ",
                     show(classes))
         end
@@ -4557,8 +4560,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "bound as <X>_delete_<X>, which frees the object: ", join(first(names, 8), ", "),
                 length(names) > 8 ? ", …" : "")
     end
-    _report_inline_constructors(get(metadata, "inline_constructors", nothing))
-    _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function")
+    _report_inline_constructors(get(metadata, "inline_constructors", nothing);
+                                graph = config.graph !== nothing)
+    _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function",
+                                graph = config.graph !== nothing)
     _report_vtable_methods(get(metadata, "vtable_methods", nothing))
     let bound = [r for r in get(get(metadata, "default_arguments", Dict{String,Any}()), "bound", Any[])
                  if r isa AbstractDict && get(r, "emitted", false) == true && get(r, "virtual", false) != true &&
@@ -6330,12 +6335,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # `STRUCT_SIZES` and `sizeof` agree and a holder measures it
                     # right; the 8-byte placeholder stays only for a record whose
                     # size the metadata does not know.
-                    byte_size = try
-                        s = string(get(struct_info, "byte_size", "0"))
-                        startswith(s, "0x") ? parse(Int, s[3:end], base = 16) : parse(Int, s)
-                    catch
-                        0
-                    end
+                    byte_size = _metadata_int(get(struct_info, "byte_size", "0"), 0)
                     if byte_size > 0
                         push!(blob_struct_names, julia_struct_name)
                         jl_layouts[julia_struct_name] = (byte_size, 1)

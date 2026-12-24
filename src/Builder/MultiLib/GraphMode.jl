@@ -38,6 +38,10 @@
 # Libraries go in load order, so a library's dependencies have theirs first,
 # and what a library it links already defines is left to that library.
 #
+# The units a single library's `[types]` section is compiled into before its
+# first link are made here from each library's `[graph.types.<target>]` table
+# (`GraphBuild.type_units`), and are part of that library's first link.
+#
 # Caching: GraphBuild skips the compile of an unchanged translation unit and
 # the link of a library whose link key is unchanged (`GraphBuild._link_key`),
 # and this module skips the units and the metadata of a library whose metadata
@@ -287,11 +291,7 @@ Every `[graph] targets` entry names a target of `g` (by name or File API id);
 an error that names the key and lists the library targets otherwise.
 """
 function check_targets(config::RepliBuildConfig, g::BuildGraph.TargetGraph)
-    known = Set{String}()
-    for t in g.targets
-        push!(known, t.id, t.name)
-    end
-    unknown = [x for x in config.graph.targets if !(x in known)]
+    unknown = [x for x in config.graph.targets if GraphBuild.find_target(g.targets, x) === nothing]
     isempty(unknown) && return nothing
     libs = sort!([t.name for t in g.targets if t.kind in (:shared, :module, :static)])
     error("[graph] targets in $(config.config_file) names $(join(repr.(unknown), ", ")), " *
@@ -300,7 +300,7 @@ end
 
 "The plan for `g` under the project's `[graph]` section."
 graph_plan(config::RepliBuildConfig, g::BuildGraph.TargetGraph)::GraphPlan =
-    GraphBuild.plan_graph(g, config.graph.out_dir; only = _only(config.graph))
+    GraphBuild.plan_graph(g, config.graph.out_dir; only = _only(config.graph), types = config.graph.types)
 
 """
     library_config(config, lib, names) -> RepliBuildConfig
@@ -580,7 +580,10 @@ in load order, so a library's dependencies are done before it: `nounwind`,
 `byval` and thread-locals off the linked IR, the first extraction, the
 generated units with their relinks and extractions
 (`Compiler.run_generated_units!`), its `graph_target.toml` naming them, and
-`verify_wrap_surface`; then its metadata key. A library whose metadata is
+`verify_wrap_surface`; then its metadata key. An entry of a library's
+`[graph.types.<target>]` table the build compiled and cannot offer is named,
+as a single library's is, and a table for a library that still has nothing to
+call (`no_surface`) is an error. A library whose metadata is
 current (`_metadata_current`) is passed over unless `force`. Returns how many
 were extracted. When it returns, every library is linked for good.
 """
@@ -616,10 +619,16 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
         library = GraphBuild._posix(units.binary_path)
         library == lib.library ||
             error("graph mode: $(lib.name) was relinked to $library, not to $(lib.library)")
-        generated = units.sources[length(r.sources)+1:end]
+        generated = units.sources[length(lib.tus)+1:end]   # its type units, then the steps' own
         GraphBuild._write_manifest(lib, library, GraphBuild._posix.(Compiler._ir_list(units.linked_ir));
                                    generated = generated)
+        Compiler._report_invisible_records(cfg, metadata)
+        Compiler._report_unbound_instances(cfg, metadata)
         Compiler.verify_wrap_surface(cfg, library, metadata)
+        no_surface(lib) && GraphBuild._has_types(lib) &&
+            error("$(Compiler._types_table(cfg)): $(lib.name) has no function or global to call even with these " *
+                  "entries, so it gets no wrapper to put them in. Name functions in `instantiate`, or give the " *
+                  "entries to a library that has a wrapper.")
         no_surface(lib) && println("  metadata: $(lib.name) has $_NO_SURFACE_NOTE")
         write(mkey, key)
         extracted += 1
@@ -655,6 +664,9 @@ function build_graph_project(config::RepliBuildConfig; force::Bool = false)::Str
 
     g = configure(config)
     check_targets(config, g)
+    # Which library each [graph.types.<target>] table is for, refused here
+    # rather than after the generators; `graph_plan` asks again.
+    GraphBuild.library_types(g, gc.types; only = _only(gc))
     # What a library reads at run time and no generator needs, made by the
     # project's own build (`[graph] project_targets`).
     GraphGenerators.make_project_targets(g, gc.project_targets;
