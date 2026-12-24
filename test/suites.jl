@@ -119,7 +119,7 @@ const PIPELINE = [:Cache, :CompileIR, :LinkIR, :Tier1IR, :Library, :Symbols, :De
 
 const TESTS = TestFile[
     # ── unit: toolchain-free regression tests (runtests.jl's old include list) ──
-    T("test_ingest.jl", :unit, [:build, PARSER..., :FirstPassUnits, :TlsUnit, :GeneratedUnits, :IRFacts, :StlMethods, :Ingest]),
+    T("test_ingest.jl", :unit, [:build, PARSER..., :CompileIR, :UnitTools, :FirstPassUnits, :TlsUnit, :GeneratedUnits, :IRFacts, :StlMethods, :Ingest]),
     T("test_registry.jl", :unit, [:build]),
     T("test_clean.jl", :unit, [:build]),
     T("test_discover_without_llvm.jl", :unit, [:build]),
@@ -482,6 +482,10 @@ const TESTS = TestFile[
       [:build, :dwarf, :cpp, :CompileIR, :Symbols, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits,
        :DwarfDump, :Metadata, :Project],
       locks = ["partial_template_test"], toolchain = true),
+    # A class an amalgamated source declares and a shipped header repeats (simdjson.cpp).
+    T("test_source_declared_live.jl", :dev,
+      [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits, :Metadata],
+      locks = ["amalgam_test"]),
     T("test_header_sources_live.jl", :dev, [:build, :c, :cpp, :Symbols, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump],
       locks = ["header_sources_test"]),
     T("test_sret_in_caller_buffer.jl", :dev, [:dialect, :cpp, PARSER...], locks = ["sret_inplace_test"], toolchain = true),

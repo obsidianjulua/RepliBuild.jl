@@ -498,6 +498,12 @@ classes without being asked:
 
 `wrap` prints a line for each, saying how many it added and what it skipped.
 
+**The library is one big source file.** Some libraries ship as a single `.cpp`
+with every declaration pasted into it, and a header for users beside it
+(`simdjson.cpp`, `simdjson.h`). These functions then need that header: name it
+in `[wrap] shim_headers`. Without it `wrap` lists the classes as "declared in
+no header the unit can include".
+
 **A class that still does not appear** is one that no source file of the
 library mentions at all. Name it:
 

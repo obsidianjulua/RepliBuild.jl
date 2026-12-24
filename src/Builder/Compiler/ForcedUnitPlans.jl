@@ -199,6 +199,10 @@ in this order:
    unit's row named a destructor defined nowhere. The include block puts such
    a header last (`_include_block`); `template_headers` are not late.
 
+A record with none of these, declared in the library's own source files, has
+the headers the build found it in otherwise (`umbrella_headers`,
+`_adopt_umbrella_headers!`), if any.
+
 `def` is the record's `struct_definitions` entry, or its `decl_files` alone.
 """
 function _record_unit_headers(def, template_headers = String[])::Vector{String}
@@ -208,12 +212,88 @@ function _record_unit_headers(def, template_headers = String[])::Vector{String}
     for h in get(def, "member_definition_files", String[])
         String(h) in hs || push!(hs, String(h))
     end
+    isempty(hs) && append!(hs, String[String(h) for h in get(def, "umbrella_headers", String[])])
     (isempty(template_headers) ||
      !any(f -> _is_template_instantiation_tu(String(f)), decl_files)) && return hs
     return unique(vcat(String[String(h) for h in template_headers], hs))
 end
 _record_unit_headers(decl_files::AbstractVector, template_headers = String[]) =
     _record_unit_headers(Dict{String,Any}("decl_files" => decl_files), template_headers)
+
+# What a user can do about a class declared in a source file alone. Including
+# the source would define the library a second time.
+const _NO_HEADER_ADVICE = "; if a header the library ships declares it too, name that header in [wrap] shim_headers"
+
+"""
+    _umbrella_candidates(struct_defs, record_abi, template_headers) -> Vector{NamedTuple}
+
+The library records no header declares, as the debug info says, that have a
+constructor or member function a unit could force: `(key, type, size)`, `type`
+as C++ names it from the global namespace, sorted by key. An amalgamated
+library (one `.cpp` with every header pasted in, as simdjson ships) declares
+all its classes so. A class no unit can name (in an anonymous namespace, local
+to a function) is not one.
+"""
+function _umbrella_candidates(struct_defs::AbstractDict, record_abi::AbstractDict, template_headers = String[])
+    out = NamedTuple{(:key, :type, :size),Tuple{String,String,Int}}[]
+    for key in sort!(collect(String, keys(struct_defs)))
+        startswith(key, "__enum__") && continue
+        def = struct_defs[key]
+        def isa AbstractDict || continue
+        (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
+        isempty(get(def, "decl_files", String[])) && continue
+        isempty(_record_unit_headers(def, template_headers)) || continue
+        entry = get(record_abi, key, nothing)
+        entry isa AbstractDict || continue
+        (isempty(get(entry, "constructors", Any[])) && isempty(get(entry, "methods", Any[]))) && continue
+        scope = get(def, "scope", nothing)
+        (scope isa AbstractString && !_is_stdlib_scope(scope)) || continue
+        type = isempty(scope) ? key : "$scope::$key"
+        (_class_spellable(type) && !occursin(r"lambda|unnamed|\{", type)) || continue
+        size = tryparse(Int, string(get(def, "byte_size", "")))
+        size === nothing && continue
+        push!(out, (key = key, type = type, size = size))
+    end
+    return out
+end
+
+"""
+    _adopt_umbrella_headers!(config, struct_defs, record_abi) -> Int
+
+Give each record declared in a source file alone (`_umbrella_candidates`) the
+recipe's own headers (`[wrap] shim_headers`, `[types] template_headers`) as
+`umbrella_headers`, where they declare it too: an amalgamated library ships a
+header with the declarations its source repeats. The compiler answers, one
+line per class: the name is a type there and has the size the library's has,
+so a class of another layout under that name is not taken for it. Those left
+keep their refusal, which says what to add. How many were found.
+"""
+function _adopt_umbrella_headers!(config::RepliBuildConfig, struct_defs::AbstractDict, record_abi::AbstractDict)::Int
+    headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
+                          String[String(h) for h in config.types.template_headers]))
+    isempty(headers) && return 0
+    left = _umbrella_candidates(struct_defs, record_abi, config.types.template_headers)
+    isempty(left) && return 0
+    cache_dir = get_cache_path(config)
+    mkpath(cache_dir)
+    path = joinpath(cache_dir, "replibuild_umbrella_probe.cpp")
+    ok = false
+    for _ in 1:2
+        isempty(left) && break
+        text = join([(startswith(h, "<") || startswith(h, "\"")) ? "#include $h" : "#include \"$h\"" for h in headers], "\n") *
+               "\n" * join(["static_assert(sizeof(::$(c.type)) == $(c.size), \"another layout\");" for c in left], "\n") * "\n"
+        (ok, out) = _unit_probe(config, path, text)
+        ok && break
+        bad = _unit_bad_lines(out, path)
+        left = [c for (i, c) in enumerate(left) if !haskey(bad, length(headers) + i)]
+    end
+    rm(path; force = true)
+    ok || return 0
+    for c in left
+        struct_defs[c.key]["umbrella_headers"] = headers
+    end
+    return length(left)
+end
 
 """
     _late_headers(structs) -> Set{String}
@@ -303,7 +383,7 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
                         "the name has distinct definitions in this library" :
                         isempty(headers) ?
                         "declared in no header the unit can include" *
-                        (isempty(decl_files) ? "" : " (" * join(decl_files, ", ") * ")") : nothing
+                        (isempty(decl_files) ? "" : " (" * join(decl_files, ", ") * ")") * _NO_HEADER_ADVICE : nothing
         for c in ctors
             c isa AbstractDict || continue
             sym = String(get(c, "symbol", ""))
@@ -548,7 +628,7 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
         headers = _record_unit_headers(def, template_headers)
         record_reason = get(def, "conflict", false) == true ?
                         "the name has distinct definitions in this library" :
-                        isempty(headers) ? "declared in no header the unit can include" : nothing
+                        isempty(headers) ? "declared in no header the unit can include" * _NO_HEADER_ADVICE : nothing
         for m in methods
             m isa AbstractDict || continue
             sym = String(get(m, "symbol", ""))

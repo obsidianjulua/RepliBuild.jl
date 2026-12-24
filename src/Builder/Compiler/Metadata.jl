@@ -203,10 +203,14 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # the ones the in-process demangler refuses are read here in one batch
     # (`_warm_demangler!`), never one process each.
     config.wrap.language == :cpp && _warm_demangler!(record_abi)
-    # The classes of `[types] templates` compiled one member at a time, for
-    # the plans below.
+    # The classes of `[types] templates` compiled one member at a time, and
+    # the headers of those only a source file declares, for the plans below
+    # and the ownership unit's.
     by_member = Set{String}()
-    config.wrap.language == :cpp && (by_member = _member_by_member_records!(config, struct_defs))
+    if config.wrap.language == :cpp
+        by_member = _member_by_member_records!(config, struct_defs)
+        _adopt_umbrella_headers!(config, struct_defs, record_abi)
+    end
     if config.wrap.language == :cpp
         _mark_abstract_records!(record_abi, struct_defs)
         vplan = _vtable_only_plan(struct_defs, record_abi, symbols, dwarf_return_types)

@@ -1375,6 +1375,15 @@ the test named when you touch the area.
     (`_rvalue_member_shadowed`: every object Julia holds is an lvalue, and
     nm lists `value() &&` after `value() const &`, so the dedup kept the one
     that empties it).
+  - **A class only the library's source declares takes the recipe's headers**
+    (2026-12-23, `_adopt_umbrella_headers!`; simdjson's amalgamation). The
+    debug info names no header, and including the source would define the
+    library twice. Where `[wrap] shim_headers` or `[types] template_headers`
+    declare the name with the library's size, which the compiler says in one
+    compile, the record gets them as `umbrella_headers`, which
+    `_record_unit_headers` answers with when it has nothing else, for every
+    unit. Any other such class is refused, and the reason says what to add
+    (`_NO_HEADER_ADVICE`).
   - **An ABI tag is part of a symbol, never of a spelling** (2026-12-12).
     On libstdc++ every function returning `std::string` whose parameters do
     not name one is tagged (`text[abi:cxx11]() const`,
@@ -1410,7 +1419,7 @@ the test named when you touch the area.
     deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
-  `test_member_gaps_live.jl`,
+  `test_member_gaps_live.jl`, `test_source_declared_live.jl`,
   `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
   `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
   the cast spellings in `test_inline_constructors.jl`.)

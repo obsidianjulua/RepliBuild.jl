@@ -150,7 +150,8 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
             "_ZN2im4Body6hiddenEv" => "dropped by [wrap] exclude_symbols",
             "_ZNK2im4Body2asIiEET_v" => "cannot be named in C++ (a member template, or a qualifier the unit does not spell)",
             "_ZN2im5Twice1fEv" => "the name has distinct definitions in this library",
-            "_ZN2im5NoHdr1fEv" => "declared in no header the unit can include")
+            "_ZN2im5NoHdr1fEv" => "declared in no header the unit can include; if a header the library " *
+                                                       "ships declares it too, name that header in [wrap] shim_headers")
         # Silent: the library's own definition, a constructor and a destructor,
         # a virtual, a protected, a private, an implicit and a deleted member,
         # a toolchain record's and a standard-library scope's.
@@ -534,6 +535,24 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test [r["symbol"] for r in p["forced"]] == ["_ZNK2pt3NumIdE3getEv"]
         @test [r["symbol"] for r in p["skipped"]] == ["_ZNK2pt5OtherIdE3getEv"]
         @test startswith(p["skipped"][1]["reason"], "a member of a class template's specialization")
+    end
+
+    # An amalgamated library: the class is declared in its one source file.
+    @testset "a class only a source file declares: asked of the recipe's headers" begin
+        src = ["/a/amal.cpp"]
+        asd = Dict{String,Any}(
+            "Counter" => def(decl_files = src, scope = "amal", byte_size = "4"),
+            "Hdr" => def(scope = "amal", byte_size = "4"),
+            "NoRows" => def(decl_files = src, scope = "amal", byte_size = "4"),
+            "Local" => def(decl_files = src, byte_size = "4"),                       # no scope known
+            "Anon" => def(decl_files = src, scope = "(anonymous namespace)", byte_size = "4"))
+        ara = Dict{String,Any}(k => Dict{String,Any}("methods" => [row("_Zx")]) for k in ("Counter", "Hdr", "Local", "Anon"))
+        @test _IM._umbrella_candidates(asd, ara) == [(key = "Counter", type = "amal::Counter", size = 4)]
+        @test _IM._record_unit_headers(asd["Counter"]) == String[]
+        adopted = merge(asd["Counter"], Dict{String,Any}("umbrella_headers" => ["amal.h"]))
+        @test _IM._record_unit_headers(adopted) == ["amal.h"]
+        # A class with a header of its own keeps it.
+        @test _IM._record_unit_headers(merge(asd["Hdr"], Dict{String,Any}("umbrella_headers" => ["amal.h"]))) == hdr
     end
 
     @testset "a member with no body names its header and what to do" begin
