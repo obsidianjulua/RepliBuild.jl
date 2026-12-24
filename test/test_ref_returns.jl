@@ -69,7 +69,8 @@ end
 const _RR_CALL = "call(Ptr{Cvoid}, _rb_s1, _rb_f2, _rb_o3)"
 const _RR_HEAD = "    # how the call is made\n    _rb_s1 = _rb_f2 = _rb_o3 = x\n    "
 _rr_within(raw; held = ["_rb_s1", "_rb_f2", "_rb_o3"], ends = ["finish(_rb_s1)", "finish(_rb_o3)"]) =
-    _RR_W._within_call(raw, held, ends, ["_rb_f2"], ["_rb_o3"])
+    _RR_W._within_call(raw, held, ends; checked = c -> "RepliBuild.CxxFunctions.checked(_rb_f2, $c)",
+                       written = c -> "RepliBuild.CxxArrays.written!(_rb_o3, $c)")
 
 @testset "A return read through an address, before the arguments end" begin
     within = _rr_within(_RR_CALL)
@@ -120,12 +121,12 @@ _rr_within(raw; held = ["_rb_s1", "_rb_f2", "_rb_o3"], ends = ["finish(_rb_s1)",
     end
 
     @testset "held and not ended: a view of the caller's string" begin
-        w = _RR_W._within_call("g(_rb_t1)", ["_rb_t1"], String[], String[], String[])
+        w = _RR_W._within_call("g(_rb_t1)", ["_rb_t1"], String[])
         @test w(c -> "begin; $c; end") == "(GC.@preserve _rb_t1 begin; g(_rb_t1); end)"
     end
 
     @testset "a call that builds nothing keeps its text" begin
-        @test _RR_W._within_call("g(x)", String[], String[], String[], String[]) === nothing
+        @test _RR_W._within_call("g(x)", String[], String[]) === nothing
         r = "RepliBuild.StdStrings.Reader(:pointer_length, 0, 8, -1, -1, -1, 0)"
         text = _RR_W._string_ref_wrapper_pair("f", "x::Any", "    ", "g(x)", _RR_READER)
         @test occursin("""

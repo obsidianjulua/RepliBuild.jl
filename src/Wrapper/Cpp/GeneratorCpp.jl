@@ -3442,7 +3442,7 @@ function _report_arrays(plans::AbstractDict, refusals::AbstractDict, not_arrays,
 end
 
 """
-    _within_call(raw, held, ends, fns, outs) -> nothing | Function
+    _within_call(raw, held, ends; checked, written) -> nothing | Function
 
 Where a return that is an address into C++ memory is read, for a call the
 wrapper builds something for. The address may be of an argument
@@ -3452,8 +3452,9 @@ call: read after that, the result was freed memory, with no error. So the read
 belongs inside the `try` whose `finally` ends them.
 
 `raw` is the call, `held` the locals it was built from (what a `GC.@preserve`
-keeps), `ends` the statements that end them, `fns` and `outs` the
-`std::function` and the written array among them. The answer takes `block`,
+keeps), `ends` the statements that end them. `checked` writes what goes around
+the call alone (a Julia error a callback kept is thrown), `written` what goes
+around the finished read (an array is written back). The answer takes `block`,
 which writes the read around the call's text (`_reference_block`,
 `_cstring_block`), and gives the whole expression: a kept Julia error is thrown
 before anything is read, the read is done before an array is written back, and
@@ -3463,13 +3464,12 @@ own: such a body reads its return after the call, as it always did.
 Every return the wrapper reads through an address goes through this one, a new
 one too: the read is never written after a `_with_strings` call.
 """
-function _within_call(raw::AbstractString, held::Vector{String}, ends::Vector{String},
-                      fns::Vector{String}, outs::Vector{String})::Union{Nothing,Function}
+function _within_call(raw::AbstractString, held::Vector{String}, ends::Vector{String};
+                      checked = identity, written = identity)::Union{Nothing,Function}
     isempty(held) && return nothing
-    call = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fns; init = String(raw))
+    call = checked(String(raw))
     return function (block)
-        read = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", outs;
-                     init = "GC.@preserve $(join(held, " ")) $(block(call))")
+        read = written("GC.@preserve $(join(held, " ")) $(block(call))")
         return isempty(ends) ? "($read)" : "(try $read finally $(join(ends, "; ")) end)"
     end
 end
@@ -8685,7 +8685,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
                 # A return read through an address is read inside the call.
-                within = _within_call(raw_call, vcat(held, fixed_syms), ends, fn_syms, out_syms)
+                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = _written)
                 if is_cstring_ret
                     _aot_head = "    # [Tier 2] Dispatch to MLIR AOT Thunk (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
@@ -8744,7 +8744,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
                 # A return read through an address is read inside the call.
-                within = _within_call(raw_call, vcat(held, fixed_syms), ends, fn_syms, out_syms)
+                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = _written)
                 if is_cstring_ret
                     _jit_head = "    # [Tier 2] Dispatch to MLIR JIT (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
