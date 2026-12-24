@@ -154,6 +154,12 @@ end
     @test more[1]["expr"] == "typename replibuild_force::ctr_part<2, std::map<int, lib::Tag>>::type"
     # Asked again of the same answers there is nothing to add: a type has one row.
     @test !_CT_OU.add_parts!(rows, ir)
+    # A row that does not compile as a container is tried as an object where one
+    # crosses by value or is inside another, and not where it was asked alone.
+    three = Dict{String,Any}[_ct_row(1, "A"; container_only = false), _ct_row(2, "B"), _ct_row(3, "C"; part_name = "C")]
+    @test _CT_OU.demote_containers!(three, Dict(1 => "no", 2 => "no", 3 => "no"))
+    @test _CT_OU.row_kind.(three) == [:plain, :container, :plain]
+    @test !_CT_OU.demote_containers!(three, Dict(2 => "no"))
     # A unit with no such row is never compiled twice for this.
     @test !_CT_OU.add_parts!(Dict{String,Any}[Dict{String,Any}("id" => 1, "key" => "T")], ir)
 

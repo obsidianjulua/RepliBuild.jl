@@ -771,6 +771,25 @@ function add_parts!(rows::Vector{Dict{String,Any}}, ir_path::AbstractString; dem
     return changed
 end
 
+"""
+    demote_containers!(rows, named) -> Bool
+
+Whether a row a diagnostic names (`named`, id => message) is tried again as less than
+a container: one that some function crosses by value, or that is inside another, is
+still an object to be copied and ended, which it was before the build asked what it
+holds. A row written for its three functions alone is dropped like any other.
+"""
+function demote_containers!(rows::Vector{Dict{String,Any}}, named::AbstractDict)::Bool
+    any_demoted = false
+    for r in rows
+        (haskey(named, Int(r["id"])) && row_kind(r) === :container) || continue
+        (get(r, "container_only", false) == true && !haskey(r, "part_name")) && continue
+        delete!(r, "container")
+        any_demoted = true
+    end
+    return any_demoted
+end
+
 "What `checked!` keeps of a `container` row: the compiler's answer, or `nothing` where it is no container."
 function container_described(f, types)
     (f !== nothing && f.version == CONTAINER_VERSION && 1 <= f.kind <= length(CONTAINER_FORMS)) || return nothing

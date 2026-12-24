@@ -3972,6 +3972,11 @@ the test named when you touch the area.
     beside a sibling it takes its own form alone (`CxxContainers.formed`): any
     iterable would be converted for whichever overload dispatch left it to.
     `test_containers.jl` asks Julia for every kind of argument, before and after.
+  - **A position that is `::Any` now and named its type before refuses what it had no
+    method for** (`CxxContainers.given`, the type it took as `took`).
+    `JITManager.pointer_arg` takes a `Ref` of any plain data, and `Ref(5)` read as a
+    `std::optional<int>` is a wrong value with no error; a `Ref` of a value is the
+    value (what a caller wrote around the returned struct).
   - **The unit must not instantiate a ref-qualified member of a `std` class**
     (`std::optional::operator*`): `_is_stdlib_internal` does not know the
     `_ZNKRSt` prefix and the wrapper bound it as the library's. `ctr_optional` asks

@@ -3054,6 +3054,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             ids = row_of_line(text)
             named = Dict{Int,String}(ids[line] => reason for (line, reason) in bad if haskey(ids, line))
             if !isempty(named)
+                demote_containers!(rows, named) && continue
                 drop!((_, r) -> haskey(named, Int(r["id"])) ? "does not compile: $(named[Int(r["id"])])" : nothing)
             elseif !headers_checked
                 check_headers!()
