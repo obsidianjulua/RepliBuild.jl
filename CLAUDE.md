@@ -604,7 +604,7 @@ If you are asked to work on it:
   then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
+  file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -3185,7 +3185,7 @@ the test named when you touch the area.
   stay `::Any`, and `_arg_marshal_plan` cannot tell a pointer position from a
   value's, so a struct value, a Julia function or a `Vector` was boxed and read
   as an address. `_pointer_arg_type` names the position (`Ptr{T}`,
-  `Ptr{Cvoid}`, `Cstring` for a pointer to plain `char`, `Ptr{Opaque}`,
+  `Ptr{Cvoid}`, `Cstring` for a pointer to plain `char`, `Ptr{Declared{…}}`,
   `Ptr{Code}`, `ByValue{V}` for an STL container taken by value, which the
   thunk takes by address; where the build described the type, the body
   makes a temporary with `CxxObjects.byvalue` instead and passes its
@@ -3196,6 +3196,40 @@ the test named when you touch the area.
   AND in `_integer_width_overloads`. The `ccall` path of a C++ wrapper does not
   use it. (`test_tier2_pointer_args.jl`, devtests
   `test_tier2_pointer_args_live.jl`.)
+- **An object of one class is refused where C++ takes another**
+  (2026-12-24, `Runtime/CxxClasses.jl`; simdjson's `iterate(std::string&)` ran
+  on a `padded_string`). An owning object converts to `Ptr{Cvoid}`, so any
+  object of any class passed at every pointer, reference and `this`.
+  - The wrapper lists its classes (`_RB_CLASSES`, `_class_table_chunk`: C++
+    name, bases with their offsets, bases with no struct here), and a position
+    with no Julia type carries the C++ name (`Ptr{Declared{:var"…"}}`,
+    `_declared_pointer`; `Ptr{Opaque}` only where there is no name).
+    `CxxClasses.relation` is the one answer; `pointer_arg`,
+    `CxxObjects._position_address` and by-value `named_value` ask it. A new way
+    of converting an object at a pointer position asks it too.
+  - **Only a certain "neither" is refused.** No table (an older wrapper, a
+    user's own type), a class only declared, a base nothing describes: passes
+    as before.
+  - **A raw `Ptr` passes whatever its element type**, on both call paths. It is
+    no evidence: `Ptr{Outer}(p) + offset` keeps the type, and is how the Hub's
+    Jolt reached an object held inside another. What is refused carries its
+    class with certainty: an owning object, and a `Ref` of another struct or of
+    a number (an empty class, an allocator, takes any). Never put the check
+    back on `Ptr`.
+  - An owning object (`Managed`, `Owned`) or a `Ref` of a derived class
+    passes at its base's part, a second base included; a virtual base names
+    the upcast. A `Ptr` is never adjusted.
+  - A RepliBuild type that is a C++ object says which (`object_names`:
+    `StdString`, `CppString`, the streams). A new one adds its method.
+  - The plain-call path asks only at a `Declared` position (it was a bare
+    `Ptr{Cvoid}`): at a `Ptr{T}` one `ccall` refuses another class's object.
+  - **A string object goes to `f(std::string&)`, a Julia string to its
+    `const&` twin** (`_string_object_twins!`, off the final text): a temporary
+    and an lvalue, as C++ chooses. Neither overload is dropped, unlike
+    `_array_const_shadowed`, since a Julia string cannot be written back.
+
+  Reaches a package on a re-wrap. (`test_foreign_objects.jl`, devtests
+  `test_foreign_objects_live.jl` on `test/foreign_ref_test`.)
 - **`<X>_<X>` is the complete-object constructor (C1) and `<X>_destroy_<X>` the
   complete-object destructor (D1)** (2026-11-18, `_structor_bindings`). C2/D2
   stand in only for a class with no virtual base; with one and no C1/D1 the
@@ -3375,9 +3409,9 @@ the test named when you touch the area.
   - **`pointer_arg(Ptr{X}, x)` for an `Owned{T}`**: `X === T`, its address;
     `X` the class its kind points at or a base that class begins with, the
     object it points at (null is an `ArgumentError`); `X` a struct with
-    fields and `T` bytes, an `ArgumentError` naming both; anything else
-    (`void*`, `Opaque`, a placeholder, a laid-out `T` at another laid-out
-    `X`, which may be its base) its address as before. A plain call's
+    fields and `T` bytes, an `ArgumentError` naming both; at any other
+    type `CxxClasses` answers (the rule on an object of one class where C++
+    takes another), and what it cannot tell passes its address as before. A plain call's
     `Ptr{X}` takes only the pointee case. A new way of converting a held
     object at a pointer position goes through `_position_address`.
   - **What a smart pointer points at is the compiler's answer**: a key that

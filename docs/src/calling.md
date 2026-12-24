@@ -506,8 +506,8 @@ method is checked before the C++ function runs. Each accepts:
 | You pass | Accepted for |
 |:---------|:-------------|
 | A `Ptr` of any type, including `C_NULL` | Everything |
-| `Ref(x)` or `Ref(array, i)`, where `x` is a number, a struct, a union or a bitfield record | Every pointer except a function pointer |
-| A `Managed` object, an object made by a factory, a container such as `CppVector`, or your own type that defines `Base.unsafe_convert(::Type{Ptr{Cvoid}}, x)` | A pointer to an object, and `void*` |
+| `Ref(x)` or `Ref(array, i)`, where `x` is a number, a struct, a union or a bitfield record | Every pointer except a function pointer; a struct of the library only where its class goes (below) |
+| A `Managed` object, an object made by a factory, a container such as `CppVector`, or your own type that defines `Base.unsafe_convert(::Type{Ptr{Cvoid}}, x)` | A pointer to an object of its class, and `void*` |
 | A union or bitfield record itself: `M.Flags_get_level(f)` | A pointer to an object, and `void*` |
 | A smart pointer a function returned (`std::shared_ptr<Box>`) | A pointer or reference to the `Box` it points at, the object of a `Box` method, and a reference to the smart pointer itself |
 | An `Array`, or a contiguous view, of `T` | `T*` where `T` is data (`const int*`), and `void*` |
@@ -527,6 +527,30 @@ base's part of the object, so `count_of(item)` for
 the one exception: its place is read from the object, so pass
 `Derived_as_Base(x)` ([Inheritance](@ref)), and the error says so. An object of
 a class that is not derived from it is a `MethodError`.
+
+An object of one class is refused where C++ takes another, as a C++ compiler
+refuses it. Where a function takes a `std::string&`, a `Box*` or the object of
+a `Box` method, an object of a class that is not that class and does not derive
+from it is an `ArgumentError` that names both:
+
+```julia
+p = M.ManagedPadded(5)
+M.fr_string_ref(p)             # long string_ref(std::string& s)
+# ERROR: ArgumentError: a `ManagedPadded` (a C++ `fr::Padded`) was passed where C++ takes a `basic_string<char, …>` …
+```
+
+- An object of a derived class passes, at its base's part of the object.
+- C++ may convert the object by itself (a `padded_string` to its view). The
+  wrapper does not: call the conversion (`M.fr_Padded_operator_fr_View(p)`) and
+  pass what it returns.
+- A `Ref` is checked the same way: one of another struct, or of a number, is no
+  `Box`.
+- A `Ptr` is your word that what it points at is what C++ takes, and passes
+  whatever its element type, as in a `ccall`. For an object held inside another,
+  `RepliBuild.memberptr(x, :name)` gives the right one
+  ([Members of an object](@ref)).
+- Where the wrapper cannot tell, because a base of the class is described
+  nowhere in the library, the object passes.
 
 Anything else is a `MethodError`, before any C++ runs: a bare struct where the
 object goes, a Julia function where a function pointer goes, a
@@ -557,6 +581,11 @@ must pass the right type:
   same position, a `String` goes to the `std::string` one, which takes all
   of it, zero bytes included. To call the `const char*` one, pass a
   `Cstring` or a byte vector that ends in a zero byte (below);
+- where one overload takes `const std::string&` and another `std::string&` at
+  the same position, a Julia `String` goes to the first, and a string made with
+  `std_string` or a `CppString` to the second, which may change it. C++ chooses
+  the same way between a temporary and a string you hold. A `Ptr{Cvoid}` to a
+  string goes to the first;
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
   `Int64(1)`).

@@ -29,6 +29,7 @@
 module CxxObjects
 
 import Libdl
+import ..CxxClasses
 import ..JITManager
 import ..StdStrings
 
@@ -606,7 +607,34 @@ function _position_address(::Type{X}, o::Owned{T}) where {X, T}
     X === T && return pointer_from_objref(o)
     _wants_pointee(_kind(o), X) && return _pointee_address(o)
     (_laid_out(X) && !_laid_out(T)) && _refuse_position(X, o)
-    return pointer_from_objref(o)
+    t = JITManager._position(Ptr{X})
+    t === nothing && return pointer_from_objref(o)
+    return _related_address(t, T, o)
+end
+
+# The same where the wrapper says which classes there are: the object of
+# another class is refused, and one of a derived class passes at its base part.
+@noinline function _related_address(@nospecialize(t::CxxClasses.Position), @nospecialize(T::Type), o::Owned)
+    k = _kind(o)
+    p = Ptr{Cvoid}(pointer_from_objref(o))
+    want = CxxClasses.position_name(t)
+    if want !== Symbol("") && k.pointee !== nothing && !isempty(k.pointee_name) &&
+       !CxxClasses.same_name(Symbol(k.name), want)
+        # A smart pointer to a class the position names, which has no struct here.
+        CxxClasses.same_name(Symbol(k.pointee_name), want) && return _pointee_address(o)
+        if k.pointee !== Cvoid
+            (how, at, _) = CxxClasses.relation(t, k.pointee)
+            (how === :derives && at isa Int) && return _pointee_address(o) + at
+        end
+    end
+    if CxxClasses.class_of(T) !== nothing
+        # (Held under its own name, whatever struct stands for its bytes.)
+        CxxClasses.named_relation(t, Symbol(k.name)) === :is && return p
+        return p + JITManager._object_at_position(t, T, o)
+    end
+    CxxClasses.named_relation(t, Symbol(k.name)) === :unrelated &&
+        CxxClasses.refuse(t, "a held C++ `$(k.name)`")
+    return p
 end
 
 # A thunk's pointer position. `Ref(x)` was how a returned container was
@@ -631,8 +659,12 @@ function JITManager._pointer_arg(::Type{P}, s::StdStrings.StdString) where {P}
     (P === Cstring || P === JITManager.CharBuffer || P === Ptr{UInt8} || P === Ptr{Int8}) &&
         return Base.invoke(JITManager._pointer_arg, Tuple{Type{P}, AbstractString}, P, s)
     P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, s)
+    JITManager._object_at(P, StdStrings.StdString, s)
     return JITManager.PointerArg(StdStrings.address(s), s)
 end
+
+# (Its characters are `char`, whatever its allocator: `StdStrings.Reader`.)
+CxxClasses.object_names(::Type{StdStrings.StdString}) = (Symbol("basic_string<char>"),)
 
 release!(s::StdStrings.StdString) = StdStrings._end_lasting!(s)
 isalive(s::StdStrings.StdString) = StdStrings.isalive(s)
@@ -795,7 +827,7 @@ function _byvalue(::Type{T}, k::Kind, x) where {T}
     # The owning type of an object of a class is no smart pointer: its address
     # would be read as one's bytes.
     (k.pointee === nothing || JITManager.held_class(typeof(x)) === typeof(x)) || _refuse_owner(k, x)
-    a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
+    a = JITManager.named_value(Symbol(k.name), T, x)
     (k.copies && a.ptr != C_NULL) || return Passed{T}(a.ptr, a.keep, nothing, nothing)
     c = _copy_from(T, k, a.ptr, a.keep)
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
@@ -839,7 +871,7 @@ end
 _copy_source(::Type{T}, k::Kind, m::Moved{T}) where {T} = (_copy_source(T, k, m.object)[1], m.object, m.object)
 _copy_source(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T} = _refuse_kind(k, x isa Moved ? x.object : x)
 function _copy_source(::Type{T}, k::Kind, x) where {T}
-    a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
+    a = JITManager.named_value(Symbol(k.name), T, x)
     return (a.ptr, a, nothing)
 end
 

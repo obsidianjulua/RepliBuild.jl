@@ -936,7 +936,7 @@ end
         @test sig("sum") == ["v::Any"]
         b = body("sum")
         @test occursin("_rb_a1 = RepliBuild.CxxArrays.array_arg(Vector{Int32}, NTuple{24, UInt8}, _RB_ARR_8, " *
-                       "Ptr{RepliBuild.JITManager.Opaque}, false, v)", b) ||
+                       "Ptr{RepliBuild.JITManager.Declared{:var\"vector<int, std::allocator<int> >\"}}, false, v)", b) ||
               occursin(r"_rb_a1 = RepliBuild\.CxxArrays\.array_arg\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_8, Ptr\{\w+\}, false, v\)", b)
         # Given to the call by its address, held for it, and ended after it
         # whether it returns or throws.
@@ -958,7 +958,7 @@ end
     @testset "a vector the function writes" begin
         @test sig("append") == ["v::Any, x::Integer"]
         b = body("append")
-        @test occursin(r"_rb_o1 = RepliBuild\.CxxArrays\.array_inout\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_8, Ptr\{[\w.]+\}, v\)", b)
+        @test occursin(r"_rb_o1 = RepliBuild\.CxxArrays\.array_inout\(Vector\{Int32\}, NTuple\{24, UInt8\}, _RB_ARR_8, Ptr\{[^\n]+\}, v\)", b)
         # Written back around the call, so only when it returned; ended in
         # the `finally`, so also when it threw.
         @test occursin("(try RepliBuild.CxxArrays.written!(_rb_o1, GC.@preserve _rb_o1 RepliBuild.JITManager.invoke(", b)
