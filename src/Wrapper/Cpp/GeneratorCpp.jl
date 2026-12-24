@@ -1249,9 +1249,11 @@ forced unit emitted, the forced rows the unit's guard declined (an abstract
 class, or a constructor not constructible from its declared parameters), and
 the rows skipped before the unit with their reasons. Nothing for metadata
 without the key, or with nothing to report. With `what = "member function"`
-the same lines for the metadata's `inline_methods`.
+the same lines for the metadata's `inline_methods`. With `graph`, for a library
+of a graph, a reason that names `[types] templates` names the table a graph
+recipe has instead.
 """
-function _report_inline_constructors(plan; what::String = "constructor")
+function _report_inline_constructors(plan; what::String = "constructor", graph::Bool = false)
     plan isa AbstractDict || return
     forced = [f for f in get(plan, "forced", Any[]) if f isa AbstractDict]
     skipped = [s for s in get(plan, "skipped", Any[]) if s isa AbstractDict]
@@ -1318,6 +1320,7 @@ function _report_inline_constructors(plan; what::String = "constructor")
         end
         for reason in sort!(collect(keys(by_reason)))
             classes = sort!(unique(by_reason[reason]))
+            graph && (reason = replace(reason, "[types] templates" => "[graph.types.<target>] templates"))
             println("  wrap: $(length(classes)) class(es) with an inline $(what) left undefined, $reason: ",
                     show(classes))
         end
@@ -1838,6 +1841,39 @@ function _rvalue_shadowed(functions)::Set{String}
 end
 
 """
+    _rvalue_member_shadowed(functions) -> Set{String}
+
+The mangled symbols of member functions declared `&&` (`T&& value() &&`)
+where the class has the same member for an object that is no temporary
+(`value() &`, `value() const &`): the same qualified name and parameters, as
+`_member_form` reads them off the demangled symbols. Both are one Julia
+signature, and the dedup keeps the last in nm's order, which lists
+`value() &&` after `value() const &` (and before `value() &`): the one kept
+emptied the object. Every object a Julia caller holds is an lvalue, which C++ gives to
+the other. A `&&` member with no such twin is emitted, and so is one with a
+Julia name of its own (a `[wrap.rename]` key on its symbol). A default-argument
+entry point stands for the member it calls, as in `_const_shadowed`.
+"""
+function _rvalue_member_shadowed(functions)::Set{String}
+    rows = Tuple{Any,Bool,String}[]                 # what it is, declared `&&`, symbol
+    for f in functions
+        d = get(f, "default_arguments", nothing)
+        mangled = String(get(f, "mangled", ""))
+        (sym, omitted) = d isa AbstractDict ? (String(get(d, "of", "")), Int(get(d, "omitted", 0))) : (mangled, 0)
+        # Only a member's symbol with a ref-qualifier (`_ZNR`, `_ZNKO`, …) is asked about.
+        occursin(r"^_ZN[VK]*[RO]", sym) || continue
+        fm = _member_form(sym, d isa AbstractDict ? nothing : get(f, "demangled", nothing))
+        fm === nothing && continue
+        class = String(get(f, "class", ""))
+        name = String(get(f, "name", ""))
+        jname = _julia_function_name(isempty(class) ? name : "$(class)_$(name)", mangled)
+        push!(rows, ((fm.key[1], fm.key[2], omitted, jname), endswith(fm.key[3], "&&"), mangled))
+    end
+    lvalue = Set{Any}(k for (k, rref, _) in rows if !rref)
+    return Set{String}(m for (k, rref, m) in rows if rref && k in lvalue)
+end
+
+"""
     _member_form(symbol, demangled = nothing) -> Union{Nothing,NamedTuple}
 
 Which member function `symbol` is, for pairing a `const` member with its twin
@@ -2064,7 +2100,9 @@ demangles to, which is what a variant is.
 """
 function _structor_variant(func)
     name = String(get(func, "name", ""))
-    _is_ctor_or_dtor_cpp(String(get(func, "class", "")), name) || return nothing
+    # A constructor template's instance is named with its arguments (`Box<int>`).
+    bare = startswith(name, "~") ? name : String(first(split(name, '<'; limit = 2)))
+    _is_ctor_or_dtor_cpp(String(get(func, "class", "")), bare) || return nothing
     haskey(func, "default_arguments") && return nothing
     sym = String(get(func, "mangled", ""))
     if startswith(name, "~")
@@ -3849,39 +3887,6 @@ function _report_arrays(plans::AbstractDict, refusals::AbstractDict, not_arrays,
 end
 
 """
-    _within_call(raw, held, ends; checked, written) -> nothing | Function
-
-Where a return that is an address into C++ memory is read, for a call the
-wrapper builds something for. The address may be of an argument
-(`const std::string& pick(const std::string& a, …)` returns `a`), and an
-argument made from a Julia string or vector is a C++ object that ends with the
-call: read after that, the result was freed memory, with no error. So the read
-belongs inside the `try` whose `finally` ends them.
-
-`raw` is the call, `held` the locals it was built from (what a `GC.@preserve`
-keeps), `ends` the statements that end them. `checked` writes what goes around
-the call alone (a Julia error a callback kept is thrown), `written` what goes
-around the finished read (an array is written back). The answer takes `block`,
-which writes the read around the call's text (`_reference_block`,
-`_cstring_block`), and gives the whole expression: a kept Julia error is thrown
-before anything is read, the read is done before an array is written back, and
-all of it before anything is ended. `nothing` where the call has nothing of its
-own: such a body reads its return after the call, as it always did.
-
-Every return the wrapper reads through an address goes through this one, a new
-one too: the read is never written after a `_with_strings` call.
-"""
-function _within_call(raw::AbstractString, held::Vector{String}, ends::Vector{String};
-                      checked = identity, written = identity)::Union{Nothing,Function}
-    isempty(held) && return nothing
-    call = checked(String(raw))
-    return function (block)
-        read = written("GC.@preserve $(join(held, " ")) $(block(call))")
-        return isempty(ends) ? "($read)" : "(try $read finally $(join(ends, "; ")) end)"
-    end
-end
-
-"""
     _reference_body(head, call, null_error, value, within) -> String
 
 The body of a function that reads what the reference it is given names: the
@@ -3911,11 +3916,6 @@ may point into an argument, so with `within` (`_within_call`) the read is inside
 """
 _value_return(call::AbstractString, read, within::Union{Nothing,Function})::String =
     "return " * (within === nothing ? read(call) : within(read))
-
-# What the docstring of an address (`<name>_ptr`) says where the call builds
-# its arguments: the address may be of one of them.
-_temporary_address_doc(within) = within === nothing ? "" :
-    "\nAn argument made from a Julia value ends with the call: an address into one is\nnot good after it."
 
 """
     _string_ref_return_plan(c_ret, record_abi) -> nothing | StdStrings.Reader
@@ -4834,6 +4834,18 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         deleters_mangled[cls] = String(sym)
         push!(deleting_dtors, cls)
     end
+    # 4. Else what ends an object whose virtual functions are Julia's, for a
+    #    class Julia can implement (VirtualOverrides.jl).
+    (override_classes, override_skipped) = _override_classes(metadata, struct_types, _imported)
+    override_only = Set{String}()              # classes with no deleter of their own
+    for cls in sort!(collect(keys(override_classes)))
+        haskey(deleters, cls) && continue
+        deleters[cls] = "delete"
+        deleters_mangled[cls] = String(override_classes[cls]["end_symbol"])
+        push!(deleting_dtors, cls)
+        push!(override_only, cls)
+    end
+    override_late = String[]                   # owning types that follow a factory class's struct
 
     # =============================================================================
     # IDIOMATIC CLASS WRAPPER PREPARATION
@@ -5024,8 +5036,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "bound as <X>_delete_<X>, which frees the object: ", join(first(names, 8), ", "),
                 length(names) > 8 ? ", …" : "")
     end
-    _report_inline_constructors(get(metadata, "inline_constructors", nothing))
-    _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function")
+    _report_inline_constructors(get(metadata, "inline_constructors", nothing);
+                                graph = config.graph !== nothing)
+    _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function",
+                                graph = config.graph !== nothing)
     _report_vtable_methods(get(metadata, "vtable_methods", nothing))
     let bound = [r for r in get(get(metadata, "default_arguments", Dict{String,Any}()), "bound", Any[])
                  if r isa AbstractDict && get(r, "emitted", false) == true && get(r, "virtual", false) != true &&
@@ -6810,12 +6824,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # `STRUCT_SIZES` and `sizeof` agree and a holder measures it
                     # right; the 8-byte placeholder stays only for a record whose
                     # size the metadata does not know.
-                    byte_size = try
-                        s = string(get(struct_info, "byte_size", "0"))
-                        startswith(s, "0x") ? parse(Int, s[3:end], base = 16) : parse(Int, s)
-                    catch
-                        0
-                    end
+                    byte_size = _metadata_int(get(struct_info, "byte_size", "0"), 0)
                     if byte_size > 0
                         push!(blob_struct_names, julia_struct_name)
                         jl_layouts[julia_struct_name] = (byte_size, 1)
@@ -7182,6 +7191,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # class names, which changes with the Julia release.
         for s_name in sort!(collect(keys(deleters)))
             deleter = deleters[s_name]
+            if haskey(override_classes, s_name)
+                jn = _sanitize_cpp_type_name(s_name)
+                hn = s_name in deleting_dtors ? get(heap_ctors, s_name, nothing) : nothing
+                c = override_classes[s_name]
+                chunk = _override_managed_chunk(c, jn, deleters_mangled[s_name],
+                                                !(s_name in override_only) || c["ends_any"] == true,
+                                                hn === nothing ? nothing : first(hn),
+                                                String[b for b in _primary_bases(s_name) if _base_defined_here(b)])
+                push!(haskey(idiomatic_classes, jn) || haskey(idiomatic_classes, s_name) ? override_late : managed_chunks, chunk)
+                continue
+            end
             # Skip: a full idiomatic wrapper will be generated for this class
             (haskey(idiomatic_classes, s_name) ||
              haskey(idiomatic_classes, _sanitize_cpp_type_name(s_name))) && continue
@@ -7721,9 +7741,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # A reference to a class made with `new`: its owning type passes there too.
     heap_owned_set = Set{String}(heap_owned)
+    # ...and so does the owning type of a class Julia can implement.
+    foreach(k -> push!(heap_owned_set, _sanitize_cpp_type_name(k)), keys(override_classes))
+    # ...and so does the owning type of a class another library of the graph
+    # owns, where that wrapper gave it the conversion (`_imported_owners`).
+    imported_owners = _imported_owners(dwarf_structs, _sanitize_cpp_type_name)
     _managed_ref(ct) = begin
-        isempty(heap_owned_set) && return nothing
+        (isempty(heap_owned_set) && isempty(imported_owners)) && return nothing
         m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ct))
+        own = m === nothing ? nothing : get(imported_owners, String(m.captures[1]), nothing)
+        own === nothing || return own.by_ref ? own.spelled : nothing
         (m !== nothing && String(m.captures[1]) in heap_owned_set) ? "Managed" * String(m.captures[1]) : nothing
     end
     # A reference to a class a return hands back as the object itself.
@@ -7738,6 +7765,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         haskey(idiomatic_classes, jn) && push!(out, jn)
         any(k -> _sanitize_cpp_type_name(k) == jn && !haskey(idiomatic_classes, jn), keys(deleters)) &&
             push!(out, "Managed" * jn)
+        # The owning type of a class Julia can implement, beside the factory
+        # struct or where the library has nothing that deletes one.
+        jn in heap_owned_set && !("Managed" * jn in out) && push!(out, "Managed" * jn)
+        # A class another library of the graph owns: its owning type there.
+        if haskey(imported_owners, jn)
+            o = imported_owners[jn]
+            o.factory && push!(out, jn)
+            o.spelled == jn || push!(out, o.spelled)
+        end
         # A class a by-value return hands back as the object itself passes
         # where its pointer or reference is taken.
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
@@ -7967,6 +8003,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # An rvalue-reference overload beside its lvalue twin is not emitted at
     # all (`_rvalue_shadowed`), so it takes no part in the prediction either.
     rvalue_shadowed = _rvalue_shadowed(functions)
+    # ...and neither is a member declared `&&` beside the one for an object
+    # that is no temporary (`_rvalue_member_shadowed`).
+    union!(rvalue_shadowed, _rvalue_member_shadowed(functions))
     # A `const` member beside its twin that is not `const`: one Julia
     # signature, and the twin is the one C++ calls on an object that is not
     # `const`, which is every object a Julia caller holds (`_const_shadowed`).
@@ -8352,6 +8391,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # So is a string stream made for a Julia `IO` (`_stream_positions`).
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(pi -> _stream_param(mangled, pi) !== nothing, eachindex(func["parameters"]))
+        # So is a call C++ declares `noexcept` that is given an object of a
+        # class Julia can implement: that body keeps a Julia error C++ could
+        # not throw out of it (`CxxOverrides.NoThrow`). A method's own object
+        # does not ask for it: every `noexcept` getter would take a thunk.
+        no_throw_scope = !isempty(override_classes) && get(func, "is_noexcept", false) == true &&
+                         any(p -> get(p, "name", "") != "this" &&
+                                  _override_pointee(String(get(p, "c_type", ""))) in keys(override_classes), func["parameters"])
+        use_mlir_dispatch = use_mlir_dispatch || no_throw_scope
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -9177,17 +9224,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 (string_setup = (isempty(container_outs) ? "RepliBuild.CxxArrays" : _CTR) * ".distinct_outputs(" *
                                 join((param_names[oi] for (oi, w) in enumerate(array_outs) if w !== nothing), ", ") *
                                 ")\n    " * string_setup)
+            # The last line before the call: nothing between it and the call throws.
+            no_throw_scope && (string_setup *= "_rb_k = RepliBuild.CxxOverrides.NoThrow()\n    ")
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
             _written(call) = foldl((c, o) -> "$(_CTR).written!($o, $c)", container_outs;
                 init = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms; init = call))
-            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms, list_syms, container_syms, stream_syms)
+            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms, list_syms, container_syms, stream_syms,
+                        no_throw_scope ? ["_rb_k"] : String[])
             ends = String[["RepliBuild.StdStrings.release!($s)" for s in string_syms];
                           ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms];
                           ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms];
                           ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms];
                           ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms];
                           ["RepliBuild.CxxArrays.list_end!($l)" for l in list_syms]; container_ends;
-                          ["$(_STREAMS).settle!($s)" for s in stream_syms]]
+                          ["$(_STREAMS).settle!($s)" for s in stream_syms];
+                          no_throw_scope ? ["RepliBuild.CxxOverrides.settle!(_rb_k)"] : String[]]
             _with_strings(call) = begin
                 isempty(held) && return call
                 kept = _streamed(_written(_checked("GC.@preserve $(join(held, " ")) $call")))
@@ -9920,10 +9971,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # branch above and with the C generator — see _cstring_wrapper_pair.
             cstring_free_sym = get(config.wrap.cstring_owned, func_name, "")
             _cs_call = "ccall((:$mangled, LIBRARY_PATH), Cstring, $ccall_types, $ccall_args)"
+            # The characters may be a string argument's: read inside the call
+            # (`_text_arguments`).
+            _cs_within = _within_call(_cs_call, _text_arguments(ccall_param_names, param_types), String[])
             func_def = _cstring_wrapper_pair(julia_name, param_sig,
                 "$conversion_code    ptr = $_cs_call",
                 "$conversion_code    return $_cs_call",
-                cstring_free_sym; doc_comment=doc_comment)
+                cstring_free_sym; doc_comment=doc_comment, head="$conversion_code    ", within=_cs_within)
             push!(exports, "$(julia_name)_ptr")
         elseif !isempty(conversion_code)
             # Has parameter conversions
@@ -10333,6 +10387,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # filtered after it, they shifted the position (ROOT's Hist, 1,037 of
     # them: an index past the end; elsewhere enums exported out of place).
     all_exports = String[n for n in exports if !startswith(n, "_rb_")]
+    # ...nor the class's own version of a virtual function (`<f>_base`).
+    let own = _override_base_names(override_classes)
+        isempty(own) || filter!(n -> !(replace(n, r"_(?:ptr|held|struct)$" => "") in own || n in own), all_exports)
+    end
 
     # Enum types and enumerators go here, in `sort!(collect(enum_types))`
     # order, but are spliced in below once `_render_enum_chunks` has settled
@@ -10654,6 +10712,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     held_section = _held_containers_section(held_plans, container_pointers, makers, shared_makers,
         p -> (jn = String(_sanitize_cpp_type_name(p.key)); jn in defined_struct_names || jn in placeholder_struct_names ? (jn,) : ()))
     _report_makers(makers, shared_makers)
+    # An object Julia implements can be given to a smart pointer: those kinds too.
+    override_smart = _override_smart_section(override_classes, own_types, ownership_kinds)
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`),
     # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
     # So do those of the lists of initial values (`_list_chunk`).
@@ -10666,11 +10726,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     else
         array_section *= list_section * container_section
     end
-    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section * override_smart, ownership_kinds) * array_section
     thunk_slots *= _stream_kind_chunk(_funcs, stream_plans)
     # ...and what each smart pointer kind points at (`_pointee_chunk`), after the structs.
     function_section *= member_section * held_section
-    function_section *= _pointee_chunk(_funcs * container_section, ownership_kinds, _pointee_struct)
+    function_section *= _pointee_chunk(_funcs * container_section * override_smart, ownership_kinds, _pointee_struct)
+    # ...and the classes whose virtual functions Julia can implement.
+    function_section *= join(override_late) *
+                        _override_section(override_classes, n -> (s = _pointee_struct(n); s === nothing ? nothing : s[1])) * override_smart
+    _report_overrides(override_classes, override_skipped, _sanitize_cpp_type_name)
     # ...and where each class's part is in the objects of the classes derived
     # from it, for the references and upcast helpers the text has
     # (`_base_offset_chunk`), after every type it names.
@@ -10729,9 +10793,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     fresh_enums = _split_new_enum_names(dwarf_structs, _sanitize_cpp_type_name)
     reserved = Set{String}(first(m) for c in enum_chunks if c isa _PendingEnum && !(c.name in fresh_enums)
                            for m in c.members)
-    (imports_section, imported_enum_names) =
+    pending_names = union(_pending_enum_type_names(enum_chunks),
+                          (String(first(m)) for c in enum_chunks if c isa _PendingEnum for m in c.members))
+    (imports_section, imported_enum_names, managed_aliases) =
         _type_imports_chunk(dwarf_structs, _sanitize_cpp_type_name, metadata, get_output_path(config),
-                            _toplevel_names(own_text); reserved = reserved)
+                            _toplevel_names(own_text); reserved = reserved, pending = pending_names)
     taken = _toplevel_names(own_text * imports_section)
     (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken; fresh = fresh_enums)
     # A member of an enum the old rule kept, which the collision rule prefixes,
@@ -10789,6 +10855,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             _enums, _structs,
                             union_accessor_defs, introspection, export_statement,
                             function_section, _funcs, footer])
+    # The owning types of other libraries' classes, under the names just bound.
+    wrapper_content = _name_imported_owners(wrapper_content, imported_owners, managed_aliases)
     if emitted_facts !== nothing
         # What a wrap leaves for the libraries after it (`_type_manifest`).
         emitted_facts["layouts"] = @isdefined(jl_layouts) ?

@@ -278,6 +278,137 @@ function oar_behaviour(code, M)
     @test !occursin("gcframe", sprint(code_llvm, fill, (Ptr{S}, Int, Int)))
 end
 
+# Base's own reads and writes of an array of a declared record are Base's
+# (2026-12-23). `collect(reinterpret(UInt8, [x]))` was a `MethodError`: Base
+# converts the parent at `Ptr{T}`, which gives the checked value, and asks
+# that for a `Ptr{UInt8}` (the Hub's boostmultiprecision). And `pointer(v)`
+# was checked like an argument, so above 16, where most arrays are not at the
+# record's alignment, `write(io, v)` was an `ArgumentError`.
+#
+# Declared as a wrapper declares them: fields, and a byte blob, at 16 and 64.
+struct OarF16; a::NTuple{2, Cdouble}; b::NTuple{2, UInt64}; end
+struct OarB16; _data::NTuple{32, UInt8}; end
+struct OarF64; a::NTuple{6, UInt64}; b::NTuple{2, Cdouble}; end
+struct OarB64; _data::NTuple{64, UInt8}; end
+RepliBuild.AlignedRecords.@over_aligned OarF16 16
+RepliBuild.AlignedRecords.@over_aligned OarB16 16
+RepliBuild.AlignedRecords.@over_aligned OarF64 64
+RepliBuild.AlignedRecords.@over_aligned OarB64 64
+
+# The `k`th value of `T` and its bytes, neither through an array of `T`.
+oar_bytes(::Type{T}, k) where {T} = UInt8[(7k + i) % 251 for i in 1:sizeof(T)]
+oar_value(::Type{T}, k) where {T} =
+    (b = oar_bytes(T, k); GC.@preserve b unsafe_load(Ptr{T}(pointer(b))))
+oar_addr(v) = UInt(Base.unsafe_convert(Ptr{Cvoid}, Base.cconvert(Ptr{Cvoid}, v)))
+
+# Containers of three values, made until one is at `A` and, above 16, one is
+# not: both have to be reached, and Julia places them where it likes.
+function oar_placed(make, A)
+    hit = Dict{Bool,Any}(); kept = Any[]
+    for _ in 1:20_000
+        v = make(); push!(kept, v)
+        get!(hit, oar_addr(v) % A == 0, v)
+        length(hit) == (A > 16 ? 2 : 1) && break
+    end
+    return hit
+end
+
+# The record's own positions of a call: `memmove` declared as taking a `T*`.
+oar_take_ptr(::Type{T}, x) where {T} = @ccall memmove(x::Ptr{T}, C_NULL::Ptr{Cvoid}, 0::Csize_t)::Ptr{Cvoid}
+oar_take_ref(::Type{T}, x) where {T} = @ccall memmove(x::Ref{T}, C_NULL::Ptr{Cvoid}, 0::Csize_t)::Ptr{Cvoid}
+oar_take_void(x) = @ccall memmove(x::Ptr{Cvoid}, C_NULL::Ptr{Cvoid}, 0::Csize_t)::Ptr{Cvoid}
+
+function oar_base_operations(::Type{T}, make, vals, bytes) where {T}
+    v = make(); n = sizeof(T)
+    r = reinterpret(UInt8, v)
+    @test length(r) == length(bytes) && collect(r) == bytes
+    @test [r[i] for i in eachindex(r)] == bytes
+    r[n + 1] = 0xee                                   # written through, and back
+    @test reinterpret(UInt8, [v[2]])[1] == 0xee && v[1] == vals[1]
+    r[n + 1] = bytes[n + 1]
+    @test collect(v) == vals
+    @test collect(reinterpret(T, copy(bytes))) == vals
+    @test collect(reinterpret(NTuple{8, UInt8}, v)) == collect(reinterpret(NTuple{8, UInt8}, bytes))
+    GC.@preserve v begin
+        @test pointer(v) isa Ptr{T} && UInt(pointer(v)) == oar_addr(v)
+        @test pointer(v, 2) == pointer(v) + n
+        @test unsafe_load(pointer(v), 3) == vals[3]
+        @test copy(unsafe_wrap(Array, pointer(v), 3)) == vals
+        @test copy(unsafe_wrap(Array, Ptr{UInt8}(pointer(v)), 3n)) == bytes
+        @test UInt(oar_take_void(v)) == oar_addr(v)    # `void*` is no record's position
+    end
+    for d in (Vector{T}(undef, 3), Memory{T}(undef, 3))
+        @test collect(copyto!(d, v)) == vals
+        if (d isa Memory) == (v isa Memory)         # Base has no method between the two
+            d[2] = vals[1]
+            @test collect(unsafe_copyto!(d, 1, v, 1, 3)) == vals
+        end
+        d[2] = vals[1]
+        GC.@preserve d v unsafe_copyto!(pointer(d), pointer(v), 3)
+        @test collect(d) == vals
+    end
+    io = IOBuffer()
+    @test write(io, v) == 3n
+    @test take!(io) == bytes
+    w = make(); fill!(w, vals[1])
+    @test collect(read!(IOBuffer(bytes), w)) == vals
+    return nothing
+end
+
+# At a position that takes the record, an address that is not a multiple of
+# `A` is refused: the container's, a reference to it, and `pointer`'s result.
+function oar_positions(::Type{T}, v, A) where {T}
+    aligned = oar_addr(v) % A == 0
+    m = v isa Memory ? memoryref(v) : getfield(v, :ref)
+    GC.@preserve v for f in (() -> oar_take_ptr(T, v), () -> oar_take_ptr(T, m),
+                             () -> oar_take_ptr(T, pointer(v)), () -> oar_take_ref(T, pointer(v)),
+                             () -> oar_take_ref(T, Ref(v, 1)), () -> oar_take_ref(T, m),
+                             () -> OAR_JM.pointer_arg(Ptr{T}, v).ptr)
+        if aligned
+            @test UInt(f()) == oar_addr(v)
+        else
+            err = try f(); nothing catch e; e end
+            @test err isa ArgumentError && occursin("multiple of $A bytes", sprint(showerror, err))
+        end
+    end
+    # Eight bytes on is an address at neither alignment.
+    GC.@preserve v @test_throws ArgumentError oar_take_ptr(T, Ptr{T}(oar_addr(v) + 8))
+    return aligned
+end
+
+@testset "an array of an over-aligned record is Base's to read and write" begin
+    reached = 0
+    for (T, A) in ((OarF16, 16), (OarB16, 16), (OarF64, 64), (OarB64, 64))
+        vals = T[oar_value(T, k) for k in 1:3]
+        bytes = reduce(vcat, [oar_bytes(T, k) for k in 1:3])
+        vec() = T[vals[1], vals[2], vals[3]]
+        mem() = (m = Memory{T}(undef, 3); for i in 1:3; m[i] = vals[i]; end; m)
+        @testset "$T, $(nameof(C))" for (C, make) in ((Vector, vec), (Memory, mem))
+            placed = oar_placed(make, A)
+            @test sort!(collect(keys(placed))) == (A > 16 ? [false, true] : [true])
+            for (at, v) in placed
+                oar_base_operations(T, () -> v, vals, bytes)
+                @test oar_positions(T, v, A) == at
+                reached += 1
+            end
+        end
+    end
+    @test reached == 12
+    # The macro's methods are ambiguous with none of Base's.
+    for (T, C) in Iterators.product((OarF16, OarB64), (Vector, Matrix, Memory))
+        X = C === Memory ? Memory{T} : C{T}
+        for (f, sig) in ((Base.pointer, Tuple{X}), (Base.cconvert, Tuple{Type{Ptr{T}}, X}),
+                         (Base.unsafe_convert, Tuple{Type{Ptr{UInt8}}, OAR_AR.Checked{T, MemoryRef{T}}}),
+                         (Base.unsafe_convert, Tuple{Type{Ptr{T}}, OAR_AR.Checked{T, MemoryRef{T}}}))
+            @test which(f, sig).module in (OAR_AR, @__MODULE__)
+        end
+    end
+    ours = filter(detect_ambiguities(OAR_AR, @__MODULE__, Base)) do (a, b)
+        any(m -> occursin(r"Oar[FB]\d\d|AlignedRecords", string(m.sig)), (a, b))
+    end
+    @test isempty(ours)
+end
+
 @testset "a record aligned to 16 bytes or more is never handed to C misplaced" begin
     @testset "_record_storage_align" begin
         W = OAR_W

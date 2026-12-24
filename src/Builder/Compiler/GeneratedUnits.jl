@@ -267,10 +267,15 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         (plan, mplan, dplan, left) = _left_to_linked(plan, mplan, dplan, u.provided)
         _report_left_to_linked(plan, mplan, dplan)
     end
+    # ...and the classes whose virtual functions Julia can implement: a
+    # subclass of each, in a unit of its own linked with the forced unit
+    # (`OverrideUnit`).
+    vplan = _override_plan(u, first_meta)
     if config.wrap.language == :cpp && config.binary.type != :executable &&
        plan isa AbstractDict && mplan isa AbstractDict && dplan isa AbstractDict &&
        (left > 0 || !(isempty(get(plan, "forced", Any[])) && isempty(get(mplan, "forced", Any[])) &&
-                      isempty(get(dplan, "candidates", Any[])) && isempty(get(hplan, "candidates", Any[]))))
+                      isempty(get(dplan, "candidates", Any[])) && isempty(get(hplan, "candidates", Any[])) &&
+                      isempty(get(vplan, "candidates", Any[]))))
         planned = (plan, mplan, dplan)
         # What a row's definition may call: what the library's own IR
         # defines, hidden or not, and what the libraries it loads with
@@ -283,7 +288,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                                       provides = provides, heap = hplan,
                                                                       first_row = u.row_base,
                                                                       late_headers = _late_headers(get(first_meta, "struct_definitions", Dict{String,Any}())))
-        if length(sources_b) > length(u.sources)
+        (sources_v, vplan) = _override_unit().generate(config, sources_b, vplan; provides = provides,
+                                                       late_headers = _late_headers(get(first_meta, "struct_definitions", Dict{String,Any}())))
+        if length(sources_v) > length(u.sources)
             nforced = length(plan["forced"])
             nforced > 0 &&
                 println("  ctors: $(nforced) inline constructor(s) of $(length(unique(String[f["class"] for f in plan["forced"]]))) class(es) " *
@@ -300,12 +307,20 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             nheap > 0 &&
                 println("  new: $(nheap) way(s) to make an object of $(length(unique(String[h["class"] for h in hplan["bound"]]))) class(es) " *
                         "with C++ new; $(length(get(hplan, "plain", Any[]))) class(es) are plain data, made as Julia values")
+            nover = length(vplan["classes"])
+            nover > 0 &&
+                println("  overrides: $(nover) class(es) whose virtual functions Julia can implement: compiling a subclass of each")
             # The forced unit is RepliBuild's own addition to the library. If
             # the library does not build with it, the library the project's
             # sources make still does: it is linked again without the unit, and
             # every row is reported with the reason. The first link above is
             # the project's own and stays a hard error.
-            failed = _relink_with!(u, sources_b)
+            failed = _relink_with!(u, sources_v)
+            if failed !== nothing && nover > 0
+                # Without the subclasses first: the forced unit may be fine.
+                (vplan, failed) = _without_overrides!(u, vplan, sources_b, failed)
+            end
+            isempty(vplan["classes"]) || _override_unit().brought!(vplan, u.sources, u.ir_files, u.config)
             if failed !== nothing
                 why = _forced_unit_link_reason(failed)
                 # An undefined symbol the load check names: the rows that
@@ -333,9 +348,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                   nounwind=u.nounwind, byval=u.byval,
                                                   thread_locals=u.thread_locals,
                                                   inline_constructors=plan, inline_methods=mplan,
-                                                  default_arguments=dplan, heap_constructors=hplan)
+                                                  default_arguments=dplan, heap_constructors=hplan,
+                                                  overrides=vplan)
         forced_plans = (; inline_constructors = plan, inline_methods = mplan, default_arguments = dplan,
-                          heap_constructors = hplan)
+                          heap_constructors = hplan, overrides = vplan)
     end
 
     # Step 4d: what the compiler says about each type the library returns or
@@ -362,7 +378,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                       get(meta_now, "record_abi", Dict{String,Any}()),
                                                       u.linked_records)
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
-        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi;
+        # ...and a smart pointer an object Julia implements is given to is held
+        # even where the library takes it only by reference (`OverrideUnit`).
+        pointers = _override_unit().smart_types(forced_plans === nothing ? nothing : forced_plans.overrides)
+        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; pointers = pointers,
                          elsewhere = get(u.linked_records, "struct_definitions", Dict{String,Any}()), strings = strings,
                          template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
@@ -506,6 +525,37 @@ _own_unit_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "rep
 # `OwnershipUnit` is loaded after IRGen (which types need its facts is
 # `FunctionGen.owned_key`'s answer), so it is looked up when a build runs.
 _ownership_unit() = getfield(parentmodule(@__MODULE__), :OwnershipUnit)
+# `OverrideUnit`, loaded after `OwnershipUnit`, whose preamble its unit includes.
+_override_unit() = getfield(parentmodule(@__MODULE__), :OverrideUnit)
+
+# The classes a unit derives from (`OverrideUnit.plan`), planned from the first
+# extraction; none for C, or for an executable.
+function _override_plan(u::GeneratedUnits, meta::AbstractDict)
+    config = u.config
+    (config.wrap.language == :cpp && config.binary.type != :executable) ||
+        return Dict{String,Any}("candidates" => Any[], "skipped" => Any[])
+    return _override_unit().plan(get(meta, "struct_definitions", Dict{String,Any}()),
+                                 get(meta, "record_abi", Dict{String,Any}());
+                                 functions = get(meta, "functions", Any[]),
+                                 exclude = config.wrap.exclude_symbols, template_headers = config.types.template_headers,
+                                 linked = get(u.linked_records, "struct_definitions", Dict{String,Any}()),
+                                 first_id = u.row_base)
+end
+
+# The library did not link with the subclasses' unit in it: they are refused,
+# and it is linked with the forced unit alone, where there is one. Answers the
+# plan and what that second link failed with, or `nothing`.
+function _without_overrides!(u::GeneratedUnits, vplan::AbstractDict, sources::Vector{String}, failed)
+    why = _forced_unit_link_reason(failed)
+    @warn "The library did not build with RepliBuild's subclasses for virtual functions implemented in Julia; " *
+          "it is built without them." reason = why
+    rm(_override_unit().unit_path(u.config); force = true)
+    vplan = _override_unit().refused(vplan, why)
+    length(sources) > length(u.sources) && return (vplan, _relink_with!(u, sources))
+    _relink_without!(u)
+    return (vplan, nothing)
+end
+
 # The thunk generator, loaded after the Builder: the build asks it which
 # virtual calls it cannot make through the vtable (`_virtual_dispatch_plan`).
 _jlcs_ir_generator() = getfield(parentmodule(@__MODULE__), :JLCSIRGenerator)

@@ -133,9 +133,9 @@ language = "c"
   include `-fPIC`. `discover` writes no `-O` flag, which is an unoptimized
   build: add `-O2`, and set **`[link] optimization_level = "2"`** to match.
   For C++, add the standard the library needs (`-std=c++17`).
-- **`[link] enable_lto = false`**. Keep this line in every recipe. `discover`
-  writes it; a C recipe written by hand without it switches on an experimental
-  calling mode.
+- **`[link] enable_lto`** is not an optimization flag, whatever its name says:
+  `true` switches on an experimental calling mode. It is off unless a recipe
+  sets it, so the `enable_lto = false` line `discover` writes can stay or go.
 
 ## Where the source is
 
@@ -498,6 +498,12 @@ classes without being asked:
 
 `wrap` prints a line for each, saying how many it added and what it skipped.
 
+**The library is one big source file.** Some libraries ship as a single `.cpp`
+with every declaration pasted into it, and a header for users beside it
+(`simdjson.cpp`, `simdjson.h`). These functions then need that header: name it
+in `[wrap] shim_headers`. Without it `wrap` lists the classes as "declared in
+no header the unit can include".
+
 **A class that still does not appear** is one that no source file of the
 library mentions at all. Name it:
 
@@ -547,8 +553,15 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   declared by no header the build can find on its own: name its headers in
   `template_headers`, and it gets its constructors and its `Managed` type as
   well.
+- A member function that is not valid for the arguments you list (an operation
+  for integers only, in an instance for `double`) is left out, and `build`
+  names it with the compiler's reason. The other members are there.
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
+
+In a [CMake project](graph.md) of several libraries these keys, and
+`instantiate` and `records`, go in a table per library:
+[`[graph.types.<target>]`](graph.md#Templates-and-header-only-functions).
 
 A library whose API uses no templates needs none of this. Functions that take
 or return `std::string` work without an entry.
@@ -588,13 +601,23 @@ Hol.hol_Meter_as_int(Ref(Hol.Meter(7.9))) # 7
 - Where the name is several functions (overloads, or a template with more
   than one form), add the parameter list of the one you mean, written as the
   header declares it: `const double&`, not `double`. A `const` member function
-  has `const` after the list: `"hol::Meter::get() const"`. The names `nm -C`
-  prints for a library are this spelling, minus the return type.
+  has `const` after the list: `"hol::Meter::get() const"`. One declared with
+  `&` or `&&` has that after it too:
+  `"hol::Table::for_each<std::function<void(int)>>(std::function<void(int)>&&) &"`.
+  The names `nm -C` prints for a library are this spelling, minus the return
+  type.
 - The functions are in the library even under
   `visibility = "hidden"` ([Leaving things out](#Leaving-things-out)).
-- Constructors are not entries. A class's constructors written in the header
-  are compiled for you once the class is fully described
+- A constructor that is a template (`template <class T> Box(const T&)`) is
+  named by its parameter list for the type you want:
+  `"hol::Box::Box(const int&)"`. The compiler works the template arguments out
+  from the list, so they are not written, and every parameter is, one with a
+  default value too. A class's other constructors written in the header are
+  not entries: they are compiled for you once the class is fully described
   ([Types declared only in headers](#Types-declared-only-in-headers)).
+- A friend function defined inside a class (`friend bool operator==(const Day&,
+  const Day&) { … }`) is named as a function of the class's namespace, always
+  with its parameter list: `"hol::operator==(const hol::Day&, const hol::Day&)"`.
 - A function in namespace `std` is an entry like any other. `"std::make_shared<ns::Widget, int>"`
   gives `std_make_shared_ns_Widget_int(Ref{Cint}(7))`, the `std::shared_ptr`
   a library function takes by value, and the members of a library's own
@@ -792,7 +815,7 @@ other name is an error.
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
 | `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
 | `[dependencies]` | `[wrap.varargs]` |
-| `[types] templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
+| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |
 
 Running `build` when nothing it reads has changed costs almost nothing, so when

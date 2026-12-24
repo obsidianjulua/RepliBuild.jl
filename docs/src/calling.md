@@ -1867,6 +1867,125 @@ That name then makes neither and a pointer to one is not called; `wrap` prints
 a line naming them. A Julia function still goes wherever either type is a
 parameter, and one the library returns by value is held and called as above.
 
+## Implement a class's virtual functions
+
+Some libraries call you back through an object: you derive from their class,
+define its virtual functions, and hand the object over. From Julia, give the
+functions to the class's owning type, by their C++ names:
+
+```cpp
+class Listener {
+public:
+    virtual ~Listener() {}
+    virtual void onValue(int v) = 0;
+    virtual std::string onText(const std::string& s) { return "base:" + s; }
+};
+int fire(Listener& l, int v);
+void keep(Listener* l);
+```
+
+```julia
+l = M.ManagedListener(onValue = v -> println("got ", v))
+M.fire(l, 5)                          # got 5
+M.text(l, "x")                        # "base:x": a function you do not give keeps the class's own version
+```
+
+The object passes wherever C++ takes a pointer or a reference to the class or
+to one of its bases. The type's docstring lists the functions you can give.
+When exactly one function has to be given, a `do` block gives it, and
+constructor arguments come first:
+
+```julia
+j = M.ManagedJob("nightly", 3) do i   # Job(const std::string& name, int step), int doStep(int)
+    i * i
+end
+```
+
+Your functions are given what a [`std::function`](@ref "std::function") would
+give them: numbers, a `String` for a `std::string`, an enum as its integer, and
+a pointer for an object (`Ptr{M.Data}` for a `const Data&`: read it with
+`unsafe_load`, or pass it to the class's functions). When the class has several
+functions of one name, your function implements each one it has a method for:
+
+```julia
+scale(v::Int32) = v + 100             # implements scale(int); scale(double) stays the class's own
+t = M.ManagedTracked(scale = scale)
+```
+
+A function can use the class's own version of itself. It has the name of the
+class's function with `_base` at the end (not exported, and there is none for a
+pure virtual function):
+
+```julia
+l = M.ManagedListener(onValue = v -> nothing,
+                      onText = s -> M.vo_Listener_onText_base(l, s) * "!")
+M.text(l, "x")                        # "base:x!"
+```
+
+### Give it to a smart pointer
+
+Many libraries take the object as a `std::shared_ptr` or a `std::unique_ptr`.
+Pass the object itself where one is taken by value. The library owns it from
+then on, and Julia's object can no longer be used:
+
+```julia
+M.keep_shared(M.ManagedListener(onValue = record))     # void keep_shared(std::shared_ptr<Listener>)
+M.keep_unique(M.ManagedListener(onValue = record))     # void keep_unique(std::unique_ptr<Listener>)
+```
+
+To give one object to several functions, or to one that takes a
+`const std::shared_ptr<Listener>&`, make the `std::shared_ptr` yourself with
+`RepliBuild.shared`, and pass that:
+
+```julia
+s = RepliBuild.shared(M.ManagedListener(onValue = record))
+M.keep_shared(s)
+M.keep_shared_ref(s)
+M.fire(RepliBuild.pointee(s), 2)      # the object it points at
+```
+
+The object is deleted when its last owner lets go, on whatever thread that
+happens, and your functions stay alive until then. When the library takes
+smart pointers to more than one of the object's classes, name the one you want:
+`RepliBuild.shared(x, M.Listener)`.
+
+### How long it lives
+
+Keep the object for as long as the library may use it. Julia deletes it when it
+collects it, or when you call `RepliBuild.release!(l)`:
+
+```julia
+const listener = M.ManagedListener(onValue = record)
+M.keep(listener)                      # void keep(Listener*): stored
+```
+
+For a function that takes ownership (the library deletes the object itself),
+pass `RepliBuild.disown!(l)` instead of `l`. Your functions stay alive until C++
+deletes the object, whoever does it. Using the object afterwards is an error.
+
+### Errors and threads
+
+An error in your function comes out of the wrapper call that was running, as
+the error it was, just as for a [function the library calls](@ref "Errors in your function").
+Where C++ cannot throw (a function declared `noexcept`, a thread of the
+library's), C++ is given a zero and the running call throws the error when it
+returns. With no call running it is printed. A pure virtual function you did not
+give is such an error, and names the function.
+
+The library may call your functions from its own threads, during your call or
+later.
+
+Your function must not throw when the library calls it from inside a `noexcept`
+function that was not given the object: that ends the process, as in C++.
+
+### What cannot be implemented
+
+`wrap` lists the classes Julia can implement, and the ones it cannot with the
+reason: a `final` class, one without a constructor a subclass may call, or one
+with a function that must be given and that takes or returns a class by value.
+A class that is missing from both lists is not described by the library's debug
+information: add `-fstandalone-debug` to `[compile] flags`.
+
 ## Standard types passed by value
 
 When a function takes or returns one of these by value, the wrapper has a
@@ -1913,7 +2032,8 @@ A virtual method runs the override of the class the pointer really points at:
 method: `Animal_name(p)` works although `Animal` itself has no body for
 `name()`. An abstract class cannot be constructed: `Animal_Animal(p, 4)`
 raises an error, as C++ refuses `Animal a(4);`. Construct a class that defines
-the method, or take the object from the library.
+the method, take the object from the library, or
+[implement the class in Julia](@ref "Implement a class's virtual functions").
 
 With multiple or virtual inheritance a base class may not start at the
 beginning of the object. For those the wrapper defines

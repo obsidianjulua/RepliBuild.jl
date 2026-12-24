@@ -92,13 +92,16 @@ mutable struct Kind
     pointee_bases::Tuple
     pointee_symbol::String
     getter::Ptr{Cvoid}
+    # For a smart pointer an object Julia implements can be given to, what
+    # makes one of such an object (`CxxOverrides.held_by!`); else `nothing`.
+    takes::Any
     # For a container, what it holds (`CxxElements.Contents`, which `CxxElements.holds!`
     # sets); `nothing` for every other type.
     contents::Any
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
             String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
-            nothing, nothing, "", (), "", C_NULL, nothing)
+            nothing, nothing, "", (), "", C_NULL, nothing, nothing)
 end
 
 """
@@ -755,6 +758,10 @@ What a C++ by-value parameter of `kind` gets for the Julia argument `x`:
     bytes a wrapper used to return, the bytes themselves, an STL wrapper's
     object; `JITManager.pointer_arg` decides): a temporary copied from that
     address when the type can be copied, else that address, as before.
+
+A smart pointer parameter also takes the owning type of an object whose
+virtual functions are Julia's: the call gets a smart pointer that owns it
+(`CxxOverrides.held_by!`).
 """
 function byvalue(::Type{T}, kind::Kind, library::AbstractString, x) where {T}
     resolve!(kind, library)
@@ -781,11 +788,22 @@ function _byvalue(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T}
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
 end
 function _byvalue(::Type{T}, k::Kind, x) where {T}
+    if k.takes !== nothing
+        p = k.takes(T, k, x)
+        p === nothing || return p::Passed{T}
+    end
+    # The owning type of an object of a class is no smart pointer: its address
+    # would be read as one's bytes.
+    (k.pointee === nothing || JITManager.held_class(typeof(x)) === typeof(x)) || _refuse_owner(k, x)
     a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
     (k.copies && a.ptr != C_NULL) || return Passed{T}(a.ptr, a.keep, nothing, nothing)
     c = _copy_from(T, k, a.ptr, a.keep)
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
 end
+
+@noinline _refuse_owner(k::Kind, x) = throw(ArgumentError(
+    "a `$(typeof(x))` cannot be given to a C++ `$(k.name)` taken by value: the library has no function that would make " *
+    "one owning its object. Pass a smart pointer the library returned."))
 
 # A temporary copy-constructed from the object at `src`, which `keep` holds.
 function _copy_from(::Type{T}, k::Kind, src::Ptr{Cvoid}, keep) where {T}

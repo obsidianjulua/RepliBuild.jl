@@ -1,7 +1,42 @@
 # Compiler/FirstPassUnits.jl - part of `module Compiler`, included by Builder/Compiler.jl.
 # Units generated before the first link: the templates unit
 # (`[types] templates`), `[types] records`, `[types] instantiate`,
-# `[compile] header_sources`.
+# `[compile] header_sources`. `generate_type_units` writes the three of
+# `[types]`, for a single library and for a library of a graph.
+
+"""
+    _types_table(config) -> String
+
+The TOML table `config.types` was written in, for messages: `[types]`, or for
+a library of a graph its own `[graph.types.<target>]`, which names it.
+"""
+_types_table(config::RepliBuildConfig)::String =
+    config.graph === nothing ? "[types]" : ConfigurationManager.graph_types_table(config.project.name)
+
+"The keys that list the headers a `[types]` unit includes, for messages. A graph library has no `[wrap]` keys."
+_type_header_keys(config::RepliBuildConfig)::String =
+    config.graph === nothing ? "[wrap] shim_headers and [types] template_headers" :
+                               _types_table(config) * " template_headers"
+
+"""
+    generate_type_units(config, cpp_files) -> cpp_files
+
+`cpp_files` with the units `config.types` is compiled into, each only when its
+list has entries: the templates unit, the records unit and the instantiate
+unit. They are compiled in the first pass, so the first link and the first
+extraction have what they define, and once they are,
+`record_template_instance_symbols!` reads the templates unit's IR for the
+link. `compile_project` and graph mode (`GraphBuild.type_units`) both call it.
+"""
+function generate_type_units(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
+    cpp_files = generate_template_instantiations(config, cpp_files)
+    # ...the unit that makes `[types] records` visible to the DWARF.
+    cpp_files = generate_visible_records(config, cpp_files)
+    # ...and the unit emitting the functions `[types] instantiate` names. It
+    # writes its symbols beside it for every link of this build
+    # (`create_library`).
+    return generate_instantiated_functions(config, cpp_files)
+end
 
 """
 Auto-detect STL headers needed for template instantiations.
@@ -148,7 +183,7 @@ on this generated TU (see `_template_tu_compile_flags`) is what stops the
 ctor being inlined *into* this function at `-O2`; `noinline` on the function
 alone is not enough — clang still inlines `vector()` into a noinline caller.
 """
-function _template_force_body(instantiation_type::String, index::Int)::String
+function _template_force_body(instantiation_type::String, index::Int; exprs = _TEMPLATE_FORCE_EXPRS)::String
     io = IOBuffer()
     println(io, "namespace {")
     println(io, "#if defined(__GNUC__) || defined(__clang__)")
@@ -156,7 +191,7 @@ function _template_force_body(instantiation_type::String, index::Int)::String
     println(io, "#endif")
     println(io, "void replibuild_force_$(index)() {")
     println(io, "    $instantiation_type c;")
-    for expr in _TEMPLATE_FORCE_EXPRS
+    for expr in exprs
         println(io, "    RB_TOUCH($expr);")
     end
     println(io, "}")
@@ -177,8 +212,16 @@ clang 22 ignores `-fkeep-inline-functions`. This is not a per-file flag on
 library sources — it applies only to the file RepliBuild generated.
 """
 function _template_tu_compile_flags(cpp_file::AbstractString)::Vector{String}
-    _is_generated_force_tu(cpp_file) ? ["-fno-inline"] : String[]
+    _is_generated_force_tu(cpp_file) || return String[]
+    # A specialization left to the forced unit has no constructor here, and
+    # clang describes a class by default only where one is compiled.
+    return _lists_member_instances(cpp_file) ? ["-fno-inline", "-Xclang", "-fno-use-ctor-homing"] : ["-fno-inline"]
 end
+
+"Does this templates unit leave a specialization to the forced unit, member by member (`_write_template_tu`)?"
+_lists_member_instances(cpp_file::AbstractString)::Bool =
+    _is_template_instantiation_tu(cpp_file) && isfile(cpp_file) &&
+    any(startswith("template void replibuild_force::whole<"), eachline(IOBuffer(read(cpp_file))))
 
 """
 Per-file compile fingerprint: the templates TU carries extra flags the others do
@@ -191,14 +234,24 @@ function _file_compile_fingerprint(config_fp::String, cpp_file::AbstractString):
         ctx = SHA.SHA256_CTX()
         _key_feed!(ctx, config_fp)
         _key_feed!(ctx, "template-tu-fno-inline-v1")
+        _lists_member_instances(cpp_file) && _key_feed!(ctx, "no-ctor-homing")
         return bytes2hex(SHA.digest!(ctx))
     end
     return config_fp
 end
 
-"Write the instantiation TU. `force` adds the odr-use block; without it this is the bare form."
+"""
+Write the instantiation TU. `force` adds the odr-use block; without it this is
+the bare form. An entry of `by_member` has a member that does not compile for
+its arguments, so it is not instantiated whole: the unit only uses the class
+(`replibuild_force::whole<T>`), which describes it with every member it
+declares, and the forced unit compiles those one by one. One of the standard
+library's, whose members the forced unit never compiles, has the statements
+`touches` gives for it (`_compiling_touches`) as its odr-use block.
+"""
 function _write_template_tu(path::String, headers::Vector{String},
-                            instantiation_types::Vector{String}, force::Bool)
+                            instantiation_types::Vector{String}, force::Bool;
+                            by_member = Set{String}(), touches::AbstractDict = Dict{String,Vector{String}}())
     open(path, "w") do io
         println(io, "// Auto-generated by RepliBuild to force template instantiations")
         for header in headers
@@ -209,8 +262,10 @@ function _write_template_tu(path::String, headers::Vector{String},
             end
         end
         println(io, "")
+        isempty(by_member) ||
+            println(io, "namespace replibuild_force { template <class T> void whole(T*) { (void)sizeof(T); } }")
         for t in instantiation_types
-            println(io, "template class $t;")
+            println(io, t in by_member ? "template void replibuild_force::whole<$t>($t*);" : "template class $t;")
         end
         # One tag per entry, so the symbol table says how the compiler spells
         # each listed type: `template void replibuild_force::tag<T, N>(T*);`
@@ -233,8 +288,129 @@ function _write_template_tu(path::String, headers::Vector{String},
             println(io, "")
             println(io, "#undef RB_TOUCH")
             println(io, "#undef RB_SELF")
+        elseif !isempty(touches)
+            println(io, "")
+            println(io, _TEMPLATE_FORCE_PREAMBLE)
+            for (i, t) in enumerate(instantiation_types)
+                haskey(touches, t) || continue
+                println(io, "")
+                print(io, _template_force_body(t, i; exprs = touches[t]))
+            end
         end
     end
+end
+
+# =============================================================================
+# A SPECIALIZATION WITH A MEMBER THAT DOES NOT COMPILE
+# -----------------------------------------------------------------------------
+# `template class T;` compiles every member of T, and C++ asks that of no
+# program: a member is compiled where it is used, so a class template may have
+# members that are valid only for some arguments. Eigen's `Matrix(x, y, z)`
+# asserts a vector of three, Boost.Multiprecision's `%=` an integer type,
+# simdjson's `simdjson_result<double>` has a conversion nothing converts by.
+# One such member stopped the whole build, and the type could not be listed.
+#
+# Only when the bare unit does not compile, each entry is tried by itself: one
+# whose class is fine and whose `template class` is not is left to the forced
+# unit (`by_member`), which has a line per member, drops the ones the compiler
+# refuses with its message, and keeps the rest. An entry whose class does not
+# compile at all is written as it was, and its error stops the build.
+# =============================================================================
+
+"The sidecar naming the types the templates unit left to the forced unit, as the compiler names them (`_member_by_member_records!`)."
+_template_members_path(config::RepliBuildConfig) = joinpath(get_cache_path(config), "replibuild_template_members.json")
+
+"The include block of a generated unit's probe: each header as the templates unit includes it."
+_template_include_text(headers) =
+    join([startswith(h, "<") || startswith(h, "\\\"") ? "#include $h\n" : "#include \"$h\"\n" for h in headers])
+
+"""
+    _ill_formed_instances(config, headers, types) -> Set{String}
+
+The `[types] templates` entries that are classes the compiler accepts and
+whose explicit instantiation it refuses, each asked by itself.
+"""
+function _ill_formed_instances(config::RepliBuildConfig, headers, types)::Set{String}
+    inc = _template_include_text(headers)
+    verdict = fill(false, length(types))
+    Threads.@threads for i in eachindex(types)
+        path = joinpath(get_cache_path(config), "replibuild_templates_probe_$(i).cpp")
+        t = types[i]
+        (whole, _) = _unit_probe(config, path, inc * "template class $t;\n")
+        if !whole
+            (class, _) = _unit_probe(config, path, inc * "static_assert(sizeof($t) > 0, \"\");\n")
+            verdict[i] = class
+        end
+        rm(path; force = true)
+    end
+    return Set{String}(types[i] for i in eachindex(types) if verdict[i])
+end
+
+"""
+    _compiling_touches(config, headers, t) -> Union{Nothing,Vector{String}}
+
+The statements of the odr-use block (`_TEMPLATE_FORCE_EXPRS`) that compile for
+the standard container `t`: `if constexpr` leaves out a member `t` does not
+have, not one whose body is an error (`push_back(const T&)` of a vector of
+`std::unique_ptr`). `nothing` when no choice of them compiles.
+"""
+function _compiling_touches(config::RepliBuildConfig, headers, t::AbstractString)
+    exprs = copy(_TEMPLATE_FORCE_EXPRS)
+    path = joinpath(get_cache_path(config), "replibuild_templates_probe_touch.cpp")
+    for _ in 1:4
+        text = _template_include_text(headers) * _TEMPLATE_FORCE_PREAMBLE * "\n" * _template_force_body(String(t), 1; exprs = exprs)
+        (ok, out) = _unit_probe(config, path, text)
+        rm(path; force = true)
+        ok && return exprs
+        bad = _unit_bad_lines(out, path)
+        lines = split(text, '\n')
+        gone = Set{String}(m.captures[1] for (n, _) in bad if n <= length(lines)
+                           for m in (match(r"^    RB_TOUCH\((.*)\);$", lines[n]),) if m !== nothing)
+        isempty(gone) && return nothing
+        filter!(e -> !(e in gone), exprs)
+    end
+    return nothing
+end
+
+"""
+    _member_by_member_records!(config, struct_defs) -> Set{String}
+
+The `struct_definitions` keys of the types the templates unit left to the
+forced unit (`_ill_formed_instances`). Each is marked as declared for that
+unit too (`decl_files`), so its rows include `[types] template_headers`: an
+element type's header is among those, and the class template's own names none.
+"""
+function _member_by_member_records!(config::RepliBuildConfig, struct_defs::AbstractDict)::Set{String}
+    out = Set{String}()
+    path = _template_members_path(config)
+    isfile(path) || return out
+    for (_, spelled) in _read_json(path)
+        _record_defined(struct_defs, spelled) || continue
+        scoped = string(something(get(spelled, "scope", nothing), ""), "::", spelled["name"])
+        key = haskey(struct_defs, scoped) ? scoped : String(spelled["name"])
+        push!(out, key)
+        unit = joinpath(get_cache_path(config), "replibuild_templates.cpp")
+        files = String[String(f) for f in get(struct_defs[key], "decl_files", String[])]
+        unit in files || (struct_defs[key]["decl_files"] = sort!(push!(files, unit)))
+    end
+    return out
+end
+
+"Say, by type, which members of a `[types] templates` entry do not compile for its arguments and are left out (`_ill_formed_instances`)."
+function _report_dropped_members(config::RepliBuildConfig, metadata_path::AbstractString)
+    (isempty(config.types.templates) || config.wrap.language != :cpp) && return String[]
+    isfile(_template_members_path(config)) || return String[]
+    meta = _read_json(metadata_path)
+    keys_of = _member_by_member_records!(config, get(meta, "struct_definitions", Dict{String,Any}()))
+    out = String[]
+    for plan in ("inline_constructors", "inline_methods"), s in get(get(meta, plan, Dict{String,Any}()), "skipped", Any[])
+        reason = String(get(s, "reason", ""))
+        (String(get(s, "class", "")) in keys_of && startswith(reason, "does not compile")) || continue
+        push!(out, "$(something(_demangle(String(s["symbol"])), s["symbol"])): $reason")
+    end
+    isempty(out) || println("  templates: $(length(out)) member(s) of $(_types_table(config)) templates instances are left out, each invalid ",
+                            "for its class's arguments:\n", join(("    " * l for l in out), "\n"))
+    return out
 end
 
 """
@@ -264,6 +440,7 @@ Generate a dummy C++ file to explicitly instantiate requested templates
 so they appear in the DWARF metadata.
 """
 function generate_template_instantiations(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
+    rm(_template_members_path(config); force = true)
     if isempty(config.types.templates)
         return cpp_files
     end
@@ -296,10 +473,35 @@ function generate_template_instantiations(config::RepliBuildConfig, cpp_files::V
     # that works today cannot start failing because of this.
     _write_template_tu(dummy_file, all_headers, instantiation_types, true)
     (ok, output) = _template_tu_compiles(config, dummy_file)
+    ill_formed = Set{String}()
     if !ok
         _write_template_tu(dummy_file, all_headers, instantiation_types, false)
+        # Not even the bare form: a member that is an error for its class's
+        # arguments, whose class is then compiled member by member.
+        _template_tu_compiles(config, dummy_file)[1] ||
+            (ill_formed = _ill_formed_instances(config, all_headers, instantiation_types))
+    end
+    if !isempty(ill_formed)
+        listed = String[t for t in instantiation_types if t in ill_formed]
+        touches = Dict{String,Vector{String}}()
+        for t in listed
+            startswith(t, r"(::)?std::") || continue
+            exprs = _compiling_touches(config, all_headers, t)
+            exprs === nothing || (touches[t] = exprs)
+        end
+        _write_template_tu(dummy_file, all_headers, instantiation_types, false; by_member = ill_formed, touches = touches)
+        text = _template_include_text(all_headers) *
+               "namespace replibuild_force { template <class T> void whole(T*) { (void)sizeof(T); } }\n"
+        spelled = _record_spelling_probe(config, joinpath(cache_dir, "replibuild_templates_probe.cpp"), text, listed)
+        rm(joinpath(cache_dir, "replibuild_templates_probe.cpp"); force = true)
+        open(_template_members_path(config), "w") do io
+            JSON.print(io, something(spelled, Dict{String,Any}()))
+        end
+        println("  templates: $(join(listed, ", ")): a member does not compile for these arguments, so the ",
+                "members are compiled one at a time")
+    elseif !ok
         @warn """
-              Template odr-use forcing did not compile — falling back to bare explicit \
+              $(config.graph === nothing ? "" : _types_table(config) * " templates: ")Template odr-use forcing did not compile — falling back to bare explicit \
               instantiations. On libstdc++ that is the same thing; on libc++ any container \
               member your own code never calls will be missing from the build, and binding \
               it will fail with "no <method> thunk available".
@@ -341,11 +543,22 @@ not read. Sorted.
 """
 function _hidden_explicit_instantiations(ir_path::AbstractString)::Vector{String}
     out = String[]
+    std_abbrev = r"^_ZZ?N[KVRO]*S[abiosd]"
+    for (s, head) in _weak_odr_symbols(ir_path)
+        occursin(r"(?:^|\s)hidden(?:\s|$)", head) || continue
+        occursin(r"^_ZN[KVRO]*16replibuild_force", s) && continue
+        (_is_stdlib_internal(s, "") || occursin(std_abbrev, s)) && continue
+        push!(out, s)
+    end
+    return sort!(unique!(out))
+end
+
+"Every function and alias an IR file defines with `weak_odr` linkage (an explicit instantiation's), with the words before its name (linkage, visibility)."
+function _weak_odr_symbols(ir_path::AbstractString)::Vector{Tuple{String,String}}
+    out = Tuple{String,String}[]
     name = raw"((?:[\w\.\$]|\\[0-9a-fA-F]{2})+|\"[^\"]*\")"
     fn = Regex("@" * name * raw"\(")
     alias = Regex("^@" * name * raw" = (.*?)\balias\b")
-    has(head, w) = occursin(Regex("(?:^|\\s)" * w * "(?:\\s|\$)"), head)
-    std_abbrev = r"^_ZZ?N[KVRO]*S[abiosd]"
     for line in eachline(ir_path)
         (sym, head) = if startswith(line, "define ")
             m = match(fn, line)
@@ -358,13 +571,10 @@ function _hidden_explicit_instantiations(ir_path::AbstractString)::Vector{String
         else
             continue
         end
-        (has(head, "weak_odr") && has(head, "hidden")) || continue
-        s = String(strip(sym, '"'))
-        occursin(r"^_ZN[KVRO]*16replibuild_force", s) && continue
-        (_is_stdlib_internal(s, "") || occursin(std_abbrev, s)) && continue
-        push!(out, s)
+        occursin(r"(?:^|\s)weak_odr(?:\s|$)", head) || continue
+        push!(out, (String(strip(sym, '"')), String(head)))
     end
-    return sort!(unique!(out))
+    return out
 end
 
 """
@@ -389,7 +599,7 @@ function record_template_instance_symbols!(config::RepliBuildConfig, cpp_files::
         JSON.print(io, symbols)
     end
     isempty(symbols) ||
-        println("  templates: $(length(symbols)) hidden member(s) of [types] templates instances made exportable")
+        println("  templates: $(length(symbols)) hidden member(s) of $(_types_table(config)) templates instances made exportable")
     return symbols
 end
 
@@ -641,9 +851,9 @@ function generate_visible_records(config::RepliBuildConfig, cpp_files::Vector{St
             rok || push!(bad, "  $r: $(first_error(rout))")
         end
         rm(probe; force = true)
-        isempty(bad) && error("[types] records: the generated unit does not compile: $(first_error(out))")
-        error("[types] records: $(length(bad)) entr$(length(bad) == 1 ? "y does" : "ies do") not compile " *
-              "against the headers in [wrap] shim_headers and [types] template_headers " *
+        isempty(bad) && error("$(_types_table(config)) records: the generated unit does not compile: $(first_error(out))")
+        error("$(_types_table(config)) records: $(length(bad)) entr$(length(bad) == 1 ? "y does" : "ies do") not compile " *
+              "against the headers in $(_type_header_keys(config)) " *
               "($(isempty(headers) ? "none listed" : join(headers, ", "))):\n" * join(bad, "\n") *
               "\nAn entry is a class name as C++ spells it (`ns::Class`), and its header must be among those.")
     end
@@ -759,21 +969,24 @@ function _report_invisible_records(config::RepliBuildConfig, metadata_path::Abst
         (a isa AbstractDict && _is_system_decl_file(String(get(a, "file", "")))) ? push!(toolchain, r) : push!(homed, r)
     end
     isempty(toolchain) || @warn """
-        [types] records: $(length(toolchain)) class(es) declared in a system or toolchain header are not in \
+        $(_types_table(config)) records: $(length(toolchain)) class(es) declared in a system or toolchain header are not in \
         the metadata: $(join(toolchain, ", ")).
         The build keeps the layout of such a class only where an exported function or global holds or passes \
-        it by value; listing it in [types] records does not make it the library's own.
+        it by value; listing it in $(_types_table(config)) records does not make it the library's own.
         """
     if !isempty(homed)
+        where_flags = config.graph === nothing ? "[compile] flags" :
+                      "the CMake project's C++ flags ([graph] options: `-DCMAKE_CXX_FLAGS=…`, with " *
+                      "`-DCMAKE_CXX_COMPILER=clang++`, since CMake tries the flags with its own compiler)"
         advice = _full_class_debug_info(config) ?
             "The build already asks for every class's definition (`-fstandalone-debug` or " *
-            "`-fno-use-ctor-homing` is in [compile] flags), so constructor homing is not the reason: the " *
+            "`-fno-use-ctor-homing` is in $where_flags), so constructor homing is not the reason: the " *
             "build's debug information describes the class and the metadata did not keep it." :
             "Under clang's default `-g` a class with a constructor is defined only where a constructor of " *
             "it is emitted (constructor homing). Add `-fstandalone-debug` (or `-Xclang -fno-use-ctor-homing`) " *
-            "to [compile] flags."
+            "to $where_flags."
         @warn """
-            [types] records: $(length(homed)) class(es) compiled into the build and still have no \
+            $(_types_table(config)) records: $(length(homed)) class(es) compiled into the build and still have no \
             definition in its debug info: $(join(homed, ", ")).
             $advice
             """
@@ -824,15 +1037,31 @@ end
 # no overload takes, a virtual member (no address to take: its definition
 # comes with the class's virtual table), a function the headers only
 # declare (the library's sources define it, or nothing does), a constructor
-# or destructor (no address; the build defines a visible class's inline
-# constructors itself). The include block is compiled alone first, and a
+# that is no template (the build defines a visible class's inline constructors
+# itself), a destructor (no address). The include block is compiled alone first, and a
 # unit whose headers define a function with external linkage is refused:
 # linked beside the library's own unit it would define it twice.
 #
-# C++ only: a C project, a Rust project and a graph-mode project refuse the
-# key at load (`ConfigurationManager._check_instantiate`). Graph mode runs
-# none of the generated units; its libraries are what the project's own
-# build system compiles.
+# Two kinds of function have no address to take, and their rows make a call
+# instead, in a function of the unit that is never called
+# (`_NAMED_BY_USE_PREAMBLE`), so the compiler says what the entry names:
+#
+# - A constructor template's instance: `ct::Box::Box(const int&)`. The row is
+#   C++'s own explicit instantiation, `template ct::Box::Box(const int&);`,
+#   which deduces the template arguments from the parameter list and refuses
+#   any other list (C++ has no way to write a constructor's template
+#   arguments, so an entry has none). The call is in the probe alone, and
+#   says which symbol the instance is.
+# - A friend defined inside its class (`mini::operator==(const mini::Day&,
+#   const mini::Day&)`): no qualified name finds one, only a call with an
+#   argument of the class. The entry is spelled as any function of the
+#   namespace, and the call is tried where the name is not found.
+#
+# C++ only: a C project and a Rust project refuse the key at load
+# (`ConfigurationManager._check_instantiate`), and a graph recipe refuses the
+# whole section: each of its libraries has a table of its own,
+# `[graph.types.<target>]`, compiled into that library by the same functions
+# (`generate_type_units`).
 # =============================================================================
 
 "Generated unit emitting the functions `[types] instantiate` names."
@@ -851,10 +1080,10 @@ _instantiate_entries_path(config::RepliBuildConfig) = joinpath(get_cache_path(co
 """
     _parse_instance_entry(entry) -> NamedTuple or String
 
-One `[types] instantiate` entry read as `(name, params, isconst)`: the
+One `[types] instantiate` entry read as `(name, params, isconst, ref)`: the
 function's qualified name as written, its parameter list's text (`nothing`
-when the entry has none, `""` for `()` and `(void)`), and whether `const`
-follows the list. A trailing `noexcept` is dropped: it does not pick an
+when the entry has none, `""` for `()` and `(void)`), whether `const`
+follows the list, and the ref-qualifier after that (`"&"`, `"&&"`, else `""`). A trailing `noexcept` is dropped: it does not pick an
 overload. The parameter list is the last parenthesised group at the end of
 the entry, unless it closes an operator's name (`C::operator()` has none,
 `C::operator()(int)` has `(int)`). A `String` says what is wrong with the
@@ -865,6 +1094,7 @@ function _parse_instance_entry(entry::AbstractString)
     isempty(s) && return "an empty entry"
     occursin('\n', s) && return "an entry spans more than one line"
     s = String(rstrip(replace(s, r"\s+noexcept\s*$" => "")))
+    (s, ref) = _cut_ref_qualifier(s)
     isconst = false
     m = match(r"\)\s*const\s*$", s)
     if m !== nothing
@@ -873,7 +1103,7 @@ function _parse_instance_entry(entry::AbstractString)
     end
     if !endswith(s, ")")
         (isconst || occursin(r"\sconst$", s)) && return "`const` follows no parameter list"
-        return (name = s, params = nothing, isconst = false)
+        return (name = s, params = nothing, isconst = false, ref = "")
     end
     depth = 0
     open_at = 0
@@ -896,12 +1126,13 @@ function _parse_instance_entry(entry::AbstractString)
     if endswith(head, "operator")
         # `operator()`: the group is the operator's name, not a parameter list.
         isconst && return "`const` follows no parameter list"
-        return (name = s, params = nothing, isconst = false)
+        isempty(ref) || return "`$ref` follows no parameter list"
+        return (name = s, params = nothing, isconst = false, ref = "")
     end
     isempty(head) && return "no function name before the parameter list"
     params = String(strip(s[nextind(s, open_at):prevind(s, lastindex(s))]))
     params == "void" && (params = "")
-    return (name = head, params = params, isconst = isconst)
+    return (name = head, params = params, isconst = isconst, ref = ref)
 end
 
 "The C++ preamble of the instantiate unit: the overload-selecting address helper."
@@ -927,6 +1158,50 @@ template <class... A> struct instance {
 }  // namespace replibuild_force
 #define RB_INSTANCE __attribute__((used)) static const auto
 """
+
+"""
+The C++ a generated unit writes once one of its rows names a member with a
+ref-qualifier (`f() &`, `f() &&`, `f() const &`): the type of such a member's
+address holds the qualifier, which neither `instance` nor `args` accepts.
+Written only then, so every other unit is byte for byte as it was.
+"""
+const _REF_MEMBER_PREAMBLE = raw"""
+// ── Members with a ref-qualifier ────────────────────────────────────────────
+// `refargs<A...>::m(&T::f)` picks the member taking exactly (A...) declared
+// with `&`, `mc` the `const &` one, `mr` the `&&` one, `mcr` the `const &&` one.
+namespace replibuild_force {
+template <class... A> struct refargs {
+    template <class R, class C>
+    static constexpr auto m(R (C::*f)(A...) &) -> R (C::*)(A...) & { return f; }
+    template <class R, class C>
+    static constexpr auto mc(R (C::*f)(A...) const &) -> R (C::*)(A...) const & { return f; }
+    template <class R, class C>
+    static constexpr auto mr(R (C::*f)(A...) &&) -> R (C::*)(A...) && { return f; }
+    template <class R, class C>
+    static constexpr auto mcr(R (C::*f)(A...) const &&) -> R (C::*)(A...) const && { return f; }
+};
+}  // namespace replibuild_force
+"""
+
+"The same for a row that names such a member through a call (`_pick_definition`), after `_OVERLOAD_PICK_PREAMBLE`."
+const _REF_PICK_PREAMBLE = raw"""
+namespace replibuild_force {
+template <class R, class C, class... A> struct pick_exact_ref {
+    typedef typename pick_cret<R>::type K;
+    static constexpr auto m(R (C::*f)(A...) &) -> R (C::*)(A...) & { return f; }
+    static constexpr auto m(K (C::*f)(A...) &) -> K (C::*)(A...) & { return f; }
+    static constexpr auto mc(R (C::*f)(A...) const &) -> R (C::*)(A...) const & { return f; }
+    static constexpr auto mc(K (C::*f)(A...) const &) -> K (C::*)(A...) const & { return f; }
+    static constexpr auto mr(R (C::*f)(A...) &&) -> R (C::*)(A...) && { return f; }
+    static constexpr auto mr(K (C::*f)(A...) &&) -> K (C::*)(A...) && { return f; }
+    static constexpr auto mcr(R (C::*f)(A...) const &&) -> R (C::*)(A...) const && { return f; }
+    static constexpr auto mcr(K (C::*f)(A...) const &&) -> K (C::*)(A...) const && { return f; }
+};
+}  // namespace replibuild_force
+"""
+
+"Which overload of `args`, `instance` or `refargs` takes a member's address: `m`, `mc` for `const`, `mr` and `mcr` for `&&`."
+_member_selector(isconst::Bool, ref::AbstractString) = (isconst ? "mc" : "m") * (ref == "&&" ? "r" : "")
 
 """
 The C++ a generated unit writes once one of its rows names its function
@@ -1003,7 +1278,43 @@ function _split_qualified(name::AbstractString)
 end
 
 """
-    _pick_definition(fn, helper, sel, name; scope, kind) -> String
+The C++ the instantiate unit writes once one of its rows names a function by
+calling it (`_use_line`): a friend defined in its class, or in the probe a
+constructor template's instance.
+"""
+const _NAMED_BY_USE_PREAMBLE = raw"""
+// ── Functions named by a call (a friend defined in its class, a constructor) ─
+// Never called. `id<T>` lets any type spelling (a function pointer, an array)
+// stand in a declarator.
+#include <new>
+namespace replibuild_force { template <class T> using id = T; }
+"""
+
+"""
+    _use_line(k, p, form) -> String
+
+The function of the unit through which row `k` names what its entry `p`
+means, with parameters of exactly the entry's types: for `form = :friend` an
+unqualified call, which argument-dependent lookup resolves, and for `:ctor` a
+placement `new` of the entry's class. One line, no newline. A friend's stays
+in the library's unit, unoptimised, so that the friend is a function of its
+own there and not a body inlined into it.
+"""
+function _use_line(k::Integer, p, form::Symbol)::String
+    params = isempty(p.params) ? String[] : _split_depth0_commas(p.params)
+    decl = String["id<$t> a$(i - 1)" for (i, t) in enumerate(params)]
+    args = join(("static_cast<id<$t>&&>(a$(i - 1))" for (i, t) in enumerate(params)), ", ")
+    (scope, last) = _split_qualified(p.name)
+    if form === :ctor
+        return "namespace replibuild_force { __attribute__((used)) static void replibuild_use_$(k)" *
+               "($(join(vcat(["void* p"], decl), ", "))) { ::new (p) $(_global_name(scope))($args); } }"
+    end
+    return "namespace replibuild_force { __attribute__((used, noinline, optnone)) static void replibuild_use_$(k)" *
+           "($(join(decl, ", "))) { (void)$last($args); } }"
+end
+
+"""
+    _pick_definition(fn, helper, sel, name; scope, kind, ref = "") -> String
 
 The function template `replibuild_force::<fn>` a row's constant calls with
 the row's parameter types (`fn<A...>(0)`) when the address of `name`'s
@@ -1013,16 +1324,18 @@ was (`helper<A...>::sel(&name)`), and wins wherever that compiles: a row
 that compiles without this names the same function with it. Its second names
 the function through a call with arguments of exactly `A...`: on an object of
 `scope` (`kind = :member`; `const` for `sel == "mc"`; a static member is
-called the same way), or on no object (`kind = :free`). One line.
+called the same way; as an rvalue for `ref == "&&"`), or on no object
+(`kind = :free`). One line.
 """
 function _pick_definition(fn::AbstractString, helper::AbstractString, sel::AbstractString,
-                          name::AbstractString; scope::Union{Nothing,AbstractString}, kind::Symbol)::String
+                          name::AbstractString; scope::Union{Nothing,AbstractString}, kind::Symbol,
+                          ref::AbstractString = "")::String
     q = _global_name(name)
     a = "$helper<Z...>::$sel(&$q)"
     b = if kind === :member
         (cls, last) = (_global_name(scope), _split_qualified(name)[2])
-        obj = (sel == "mc" ? "const " : "") * cls * "&"
-        "pick_exact<decltype(pick_val< $obj>().$last(pick_val<Z>()...)), $cls, Z...>::$sel(&$q)"
+        obj = (startswith(sel, "mc") ? "const " : "") * cls * (ref == "&&" ? "&&" : "&")
+        "$(isempty(ref) ? "pick_exact" : "pick_exact_ref")<decltype(pick_val< $obj>().$last(pick_val<Z>()...)), $cls, Z...>::$sel(&$q)"
     else
         "pick_exact<decltype($q(pick_val<Z>()...)), pick_none, Z...>::m(&$q)"
     end
@@ -1031,7 +1344,7 @@ function _pick_definition(fn::AbstractString, helper::AbstractString, sel::Abstr
 end
 
 "Did taking a row's address fail because no return type could be deduced (the overload set holds a function template)?"
-_address_deduction_failed(why::AbstractString) = occursin(r"no matching function for call to '(m|mc)'", why)
+_address_deduction_failed(why::AbstractString) = occursin(r"no matching function for call to '(m|mc|mr|mcr)'", why)
 
 """
     _pick_notes(output, path) -> Dict{Int,String}
@@ -1060,15 +1373,19 @@ function _pick_notes(output::AbstractString, path::AbstractString)::Dict{Int,Str
                             for (ln, (_, why)) in best)
 end
 
-"One entry's line in the unit: the function's address, held by a `used` constant. `pick` (`:member` or `:free`) names it through a call (`_pick_definition`)."
-function _instance_line(k::Integer, entry::AbstractString, p; pick::Union{Nothing,Symbol} = nothing)::String
-    sel = p.isconst ? "mc" : "m"
+"One entry's line in the unit: the function's address, held by a `used` constant. `pick` (`:member` or `:free`) names it through a call (`_pick_definition`), `:friend` and `:ctor` by using it (`_use_line`; a constructor's use in the `probe` alone)."
+function _instance_line(k::Integer, entry::AbstractString, p; pick::Union{Nothing,Symbol} = nothing,
+                        probe::Bool = false)::String
+    pick === :friend && return "$(_use_line(k, p, :friend))   // $(entry)"
+    pick === :ctor && return (probe ? _use_line(k, p, :ctor) * " " : "") * "template $(p.name)($(p.params));   // $(entry)"
+    sel = _member_selector(p.isconst, p.ref)
+    helper = isempty(p.ref) ? "instance" : "refargs"
     if p.params !== nothing && pick !== nothing
         fn = "pick_instance_$(k)"
-        def = _pick_definition(fn, "instance", sel, p.name; scope = _split_qualified(p.name)[1], kind = pick)
+        def = _pick_definition(fn, helper, sel, p.name; scope = _split_qualified(p.name)[1], kind = pick, ref = p.ref)
         return "$def RB_INSTANCE replibuild_instance_$(k) = replibuild_force::$fn<$(p.params)>(0);   // $(entry)"
     end
-    target = p.params === nothing ? "&$(p.name)" : "replibuild_force::instance<$(p.params)>::$sel(&$(p.name))"
+    target = p.params === nothing ? "&$(p.name)" : "replibuild_force::$helper<$(p.params)>::$sel(&$(p.name))"
     return "RB_INSTANCE replibuild_instance_$(k) = $(target);   // $(entry)"
 end
 
@@ -1083,7 +1400,7 @@ compiler diagnostic is traced back to its entry (`_instance_row_of_line`).
 (`_instance_line`); with one, the preamble of those rows follows the unit's.
 """
 function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector;
-                                picks::AbstractDict = Dict{Int,Symbol}())::String
+                                picks::AbstractDict = Dict{Int,Symbol}(), probe::Bool = false)::String
     io = IOBuffer()
     println(io, "// Auto-generated by RepliBuild: the functions [types] instantiate names, each emitted with its definition")
     for h in headers
@@ -1093,12 +1410,25 @@ function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector
     println(io)
     print(io, _INSTANTIATE_PREAMBLE)
     println(io)
-    if !isempty(picks)
-        print(io, _OVERLOAD_PICK_PREAMBLE)
+    if any(((_, p),) -> !isempty(p.ref), entries)
+        print(io, _REF_MEMBER_PREAMBLE)
         println(io)
     end
+    called = Int[k for (k, how) in picks if how in (:member, :free)]
+    if any(how -> how === :friend || (probe && how === :ctor), values(picks))
+        print(io, _NAMED_BY_USE_PREAMBLE)
+        println(io)
+    end
+    if !isempty(called)
+        print(io, _OVERLOAD_PICK_PREAMBLE)
+        println(io)
+        if any(k -> !isempty(entries[k + 1][2].ref), called)
+            print(io, _REF_PICK_PREAMBLE)
+            println(io)
+        end
+    end
     for (k, (entry, p)) in enumerate(entries)
-        println(io, _instance_line(k - 1, entry, p; pick = get(picks, k - 1, nothing)))
+        println(io, _instance_line(k - 1, entry, p; pick = get(picks, k - 1, nothing), probe = probe))
     end
     return String(take!(io))
 end
@@ -1109,6 +1439,8 @@ function _instance_row_of_line(text::AbstractString)::Dict{Int,Int}
     for (i, line) in enumerate(split(text, '\n'))
         # A row named through a call starts with its helper's definition.
         m = match(r"^(?:namespace replibuild_force \{ .*? \} )?RB_INSTANCE replibuild_instance_(\d+) = ", line)
+        # ...and one named by a use is that use's function (`_use_line`).
+        m === nothing && (m = match(r"^namespace replibuild_force \{ __attribute__\(\([^)]*\)\) static void replibuild_use_(\d+)\(", line))
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -1122,7 +1454,7 @@ For each row (0-based => parsed entry) to be named through a call
 (`:member`: the scope of its name is a type, a class or a typedef of one) or
 on none (`:free`: a namespace, or no scope). Asked of the compiler, one line
 per row (`typedef <scope> …;`), since `ns::f` and `C::f` are spelled alike.
-A `const` entry is a member.
+A `const` entry is a member, and so is one with a ref-qualifier.
 """
 function _instance_kinds(config::RepliBuildConfig, cache_dir::AbstractString, headers::AbstractVector,
                          rows::AbstractDict)::Dict{Int,Symbol}
@@ -1130,7 +1462,7 @@ function _instance_kinds(config::RepliBuildConfig, cache_dir::AbstractString, he
     asked = Dict{Int,String}()
     for (r, p) in rows
         scope = _split_qualified(p.name)[1]
-        if p.isconst
+        if p.isconst || !isempty(p.ref)
             kinds[r] = :member
         elseif scope === nothing
             kinds[r] = :free
@@ -1190,6 +1522,109 @@ function _instance_symbols(ir_path::AbstractString)::Dict{Int,Vector{String}}
 end
 
 """
+    _use_row_symbols(ir_path, rows) -> Dict{Int,Tuple{Vector{String},String}}
+
+What each row named by a use names (`rows`: 0-based row => `(parsed entry,
+form)`), read off the probe's IR: `(symbols, why)`, `why` saying what is wrong
+where there is no symbol.
+
+A constructor's use calls the constructor the compiler chose, and it is the
+entry's when it is one the unit instantiates explicitly (`weak_odr`); both of
+its variants the unit defines are the row's. The probe is compiled without
+LLVM's passes for this, since an `always_inline` constructor is otherwise gone
+from its own use. A friend's use names the friend, the arguments' copies and
+their destructors: the friend is the one whose name is the entry's, in the
+entry's namespace (inline namespaces aside), and whose parameters are exactly
+the use's own, both as the demangler spells them.
+"""
+function _use_row_symbols(ir_path::AbstractString, rows::AbstractDict; demangle = _demangle)
+    out = Dict{Int,Tuple{Vector{String},String}}()
+    isempty(rows) && return out
+    (defined, _, _) = _ir_symbol_graph(ir_path)
+    explicit = Set{String}(s for (s, _) in _weak_odr_symbols(ir_path))
+    stem = "_ZN16replibuild_forceL"
+    parameters(dm) = begin
+        (open, _) = _param_list_paren(dm)
+        close = open == 0 ? 0 : _matching_paren(dm, open)
+        close == 0 && return nothing
+        inner = strip(dm[nextind(dm, open):prevind(dm, close)])
+        isempty(inner) ? String[] : _split_depth0_commas(inner)
+    end
+    bare(t) = (k = startswith(t, "operator") ? nothing : findfirst('<', t); k === nothing ? String(t) : String(t[1:prevind(t, k)]))
+    # `ns::f` names `ns::v1::f`: the written scopes in order, all of them.
+    within(written, real) = (i = 1; for r in real; i <= length(written) && r == written[i] && (i += 1); end; i > length(written))
+    for (sym, refs) in defined
+        startswith(sym, stem) || continue
+        a = _source_name_at(sym, ncodeunits(stem) + 1)
+        m = a === nothing ? nothing : match(r"^replibuild_use_(\d+)$", a[1])
+        m === nothing && continue
+        k = parse(Int, m.captures[1])
+        haskey(rows, k) || continue
+        (p, form) = rows[k]
+        if form === :ctor
+            hit = String[r for r in refs if r in explicit && _structor_marker(r, ("C1", "C2"); follow = ('E', 'I')) !== nothing]
+            names = String[]
+            for h in hit
+                r = _structor_marker(h, ("C1", "C2"); follow = ('E', 'I'))
+                append!(names, filter(in(explicit), [h[1:first(r)] * v * h[last(r)+1:end] for v in ("1", "2")]))
+            end
+            out[k] = (unique!(names), isempty(names) ? "is a constructor template's instance no C++ code can call: " *
+                      "an object made from exactly those arguments is made by another constructor of the class" : "")
+            continue
+        end
+        (scope, fname) = _split_qualified(p.name)
+        written = scope === nothing || isempty(scope) ? String[] : String.(split(scope, "::"; keepempty = false))
+        mine = demangle(sym)
+        wanted = mine === nothing ? nothing : parameters(_without_abi_tags(String(mine)))
+        names = String[]
+        other = ""
+        for r in refs
+            dm = demangle(r)
+            dm === nothing && continue
+            d = _without_abi_tags(String(dm))
+            parts = _qualified_name_parts(d)
+            (isempty(parts) || bare(parts[end]) != bare(fname)) && continue
+            if within(written, parts[1:end-1]) && parameters(d) == wanted
+                push!(names, r)
+            else
+                other = String(dm)
+            end
+        end
+        out[k] = (names, !isempty(names) ? "" : isempty(other) ?
+                  "is inlined into every caller (always_inline), so the library has no function for it" :
+                  "no function of that name takes exactly ($(p.params)): a call with arguments of exactly those types reaches `$other`")
+    end
+    return out
+end
+
+"""
+    _next_form(p, form, why, kind) -> Union{Nothing,Symbol}
+
+How a row the compiler refused is named next, or `nothing` when there is no
+other way: `form` is how it was named (`nothing`: by its address), `why` the
+compiler's error, `kind` whether its scope is a class (`:member`) or not
+(`:free`). An address that deduces no return type is named through a call
+(`_pick_definition`), a constructor by its explicit instantiation (that it is
+one is the compiler's answer: a namespace may hold a function of its own
+name, and an entry may name the class by an alias), and a free function no address names by a use, which is what finds a friend
+defined in its class.
+"""
+function _next_form(p, form::Union{Nothing,Symbol}, why::AbstractString, kind::Symbol)::Union{Nothing,Symbol}
+    p.params === nothing && return nothing
+    if form === nothing
+        # One written with template arguments has no such spelling (`_instance_row_error`).
+        _is_constructor_error(why) && return (p.isconst || !isempty(p.ref) || endswith(p.name, ">")) ? nothing : :ctor
+        _address_deduction_failed(why) && return kind
+    elseif form !== :free
+        return nothing
+    end
+    return kind === :free && !p.isconst && isempty(p.ref) ? :friend : nothing
+end
+
+"Does clang's error say the name whose address a row takes is a constructor?"
+_is_constructor_error(e::AbstractString) = occursin("constructor name", e) || occursin("address of a constructor", e)
+
+"""
     _instance_row_error(entry, p, err; note = nothing) -> String
 
 What to tell the recipe's author about an entry the compiler refused, from
@@ -1206,18 +1641,28 @@ function _instance_row_error(entry::AbstractString, p, err::AbstractString;
         return p.params === nothing ?
             "names more than one overload: add the parameter list of the one meant, as C++ declares it " *
             "(`$(p.name)(…)`, with `const` after it for a const member function)" :
-            "more than one overload takes exactly ($(p.params))$(p.isconst ? " const" : ""): spell the template arguments out"
-    elseif p.params !== nothing && (picked || occursin(r"no matching function for call to '(m|mc)'", e))
+            "more than one overload takes exactly ($(p.params))$(p.isconst ? " const" : "")$(p.ref): spell the template arguments out"
+    elseif p.params !== nothing && (picked || occursin(r"no matching function for call to '(m|mc|mr|mcr)'", e))
         # A named function of the set takes exactly these parameters when a
         # call with arguments of exactly their types reaches it: the note
         # says why that call did not compile.
-        return "no overload of `$(p.name)` takes exactly ($(p.params))$(p.isconst ? " const" : "")" *
+        return "no overload of `$(p.name)` takes exactly ($(p.params))$(p.isconst ? " const" : "")$(p.ref)" *
                (picked && note !== nothing ? " (a call with arguments of exactly those types: $(note))" : "") *
                (p.isconst ? "" : "; a const member function is written with `const` after its parameter list") *
+               (isempty(p.ref) ? ", one declared with `&` or `&&` with that after it" : "") *
                ", and the parameter types are spelled as declared (`const double&`, not `double`)"
-    elseif occursin("constructor name", e) || occursin("address of a constructor", e)
-        return "is a constructor, which has no address: the build defines a class's inline constructors itself " *
+    elseif _is_constructor_error(e) && p.params !== nothing && endswith(p.name, ">")
+        (scope, last) = _split_qualified(p.name)
+        return "C++ has no way to write a constructor's template arguments, and the compiler deduces them: " *
+               "write the parameter list alone (`$(scope)::$(first(split(last, '<')))($(p.params))`)"
+    elseif _is_constructor_error(e) || (occursin("explicit instantiation", e) && occursin("not an instantiation", e))
+        return "is a constructor" * (p.params === nothing ? ", and an entry names a constructor template's instance " *
+               "by its parameter list (`$(p.name)(…)`, every parameter as declared)" : " that is no template") *
+               ": the build defines a class's other inline constructors itself " *
                "once the class is in the debug info ([types] records makes a class no source uses visible)"
+    elseif occursin("explicit instantiation", e) || occursin("no matching constructor", e)
+        return "no constructor template of the class takes exactly ($(p.params)): every parameter is written as " *
+               "declared, one with a default value too, with the template arguments put in ($e)"
     elseif occursin("address of a destructor", e)
         return "is a destructor, which has no address"
     end
@@ -1249,7 +1694,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
         return cpp_files
     end
     config.wrap.language == :cpp ||
-        error("[types] instantiate names C++ functions, and this project's [wrap] language is " *
+        error("$(_types_table(config)) instantiate names C++ functions, and this project's [wrap] language is " *
               "$(repr(string(config.wrap.language))).")
     rm(symbols_path; force = true)
     rm(entries_path; force = true)
@@ -1258,11 +1703,11 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
                           String[String(h) for h in config.types.template_headers]))
     header_list = isempty(headers) ? "none listed" : join(headers, ", ")
-    fail(lines) = error("[types] instantiate: $(length(lines)) entr$(length(lines) == 1 ? "y" : "ies") " *
+    fail(lines) = error("$(_types_table(config)) instantiate: $(length(lines)) entr$(length(lines) == 1 ? "y" : "ies") " *
                         "cannot be emitted:\n" * join(lines, "\n") *
                         "\nAn entry is a function as C++ spells it (`ns::f<double>`, `ns::C::g`), " *
                         "with its parameter list where the name is several overloads (`ns::f<double>(double)`), " *
-                        "declared in the headers of [wrap] shim_headers and [types] template_headers ($(header_list)).")
+                        "declared in the headers of $(_type_header_keys(config)) ($(header_list)).")
 
     parsed = Any[]
     bad = String[]
@@ -1290,8 +1735,9 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
             hok || push!(hbad, "  $h: $(first_error(hout))")
         end
         cleanup()
-        error("[types] instantiate: the headers the unit includes ([wrap] shim_headers, then [types] " *
-              "template_headers) do not compile" *
+        error("$(_types_table(config)) instantiate: the headers the unit includes (" *
+              (config.graph === nothing ? "[wrap] shim_headers, then [types] template_headers" : _type_header_keys(config)) *
+              ") do not compile" *
               (isempty(hbad) ? " together: $(first_error(inc_out))" : ":\n" * join(hbad, "\n")))
     end
 
@@ -1309,27 +1755,47 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
         end
         return (named, notes)
     end
-    # A row whose address deduces no return type, because its overload set
-    # also holds a function template, is named again through a call
-    # (`_pick_definition`): on an object where the name's scope is a type,
-    # else as a free function (`_instance_kinds`). A row that compiled as
-    # first written is written the same way.
+    # A row the compiler refuses is named again the next way there is
+    # (`_next_form`): an address that deduces no return type, because its
+    # overload set also holds a function template, through a call
+    # (`_pick_definition`), on an object where the name's scope is a type,
+    # else as a free function (`_instance_kinds`); a constructor by its
+    # explicit instantiation; a free function no address names by a use, which
+    # finds a friend defined in its class. A row that compiled as first
+    # written is written the same way.
     picks = Dict{Int,Symbol}()
-    text = _instantiate_unit_text(headers, parsed)
+    kinds = Dict{Int,Symbol}()
+    said = Dict{Int,Tuple{String,Union{Nothing,String}}}()   # why a row was not nameable before its use was tried
+    text = _instantiate_unit_text(headers, parsed; picks = picks, probe = true)
     (ok, out) = _unit_probe(config, probe, text)
-    if !ok
-        (named, _) = traced(out, text)
-        retry = Int[r for (r, why) in named if parsed[r + 1][2].params !== nothing && _address_deduction_failed(why)]
-        if !isempty(retry)
-            merge!(picks, _instance_kinds(config, cache_dir, headers, Dict(r => parsed[r + 1][2] for r in retry)))
-            text = _instantiate_unit_text(headers, parsed; picks = picks)
-            (ok, out) = _unit_probe(config, probe, text)
+    for _ in 1:3
+        ok && break
+        (named, notes) = traced(out, text)
+        retry = Dict{Int,Any}(r => parsed[r + 1][2] for r in keys(named)
+                              if parsed[r + 1][2].params !== nothing && get(picks, r, :free) === :free && !haskey(kinds, r))
+        isempty(retry) || merge!(kinds, _instance_kinds(config, cache_dir, headers, retry))
+        moved = false
+        for (r, why) in named
+            form = _next_form(parsed[r + 1][2], get(picks, r, nothing), why, get(kinds, r, :member))
+            form === nothing && continue
+            form === :friend && (said[r] = (why, get(notes, r, nothing)))
+            picks[r] = form
+            moved = true
         end
+        moved || break
+        text = _instantiate_unit_text(headers, parsed; picks = picks, probe = true)
+        (ok, out) = _unit_probe(config, probe, text)
     end
     if !ok
         (named, notes) = traced(out, text)
+        # No use found a friend either: what the compiler said of the name.
+        for (r, (why, note)) in said
+            haskey(named, r) || continue
+            named[r] = why
+            note === nothing ? delete!(notes, r) : (notes[r] = note)
+        end
         cleanup()
-        isempty(named) && error("[types] instantiate: the generated unit does not compile: $(first_error(out))")
+        isempty(named) && error("$(_types_table(config)) instantiate: the generated unit does not compile: $(first_error(out))")
         fail(String["  $(parsed[r + 1][1]): $(_instance_row_error(parsed[r + 1][1], parsed[r + 1][2], named[r];
                                                                   note = get(notes, r, nothing)))"
                     for r in sort!(collect(keys(named)))])
@@ -1339,25 +1805,39 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     (irok, irout) = _unit_probe(config, probe, text; ir = probe_ir)
     if !(irok && isfile(probe_ir))
         cleanup()
-        error("[types] instantiate: the generated unit did not compile to IR: $(first_error(irout))")
+        error("$(_types_table(config)) instantiate: the generated unit did not compile to IR: $(first_error(irout))")
     end
     held = _instance_symbols(probe_ir)
     (defined, _) = _ir_defined_declared(probe_ir)
     foreign = _strong_definitions(probe_ir)
+    used = _use_row_symbols(probe_ir, Dict{Int,Any}(r => (parsed[r + 1][2], how) for (r, how) in picks if how === :friend))
+    ctors = Dict{Int,Any}(r => (parsed[r + 1][2], how) for (r, how) in picks if how === :ctor)
+    if !isempty(ctors)
+        (cok, cout) = _unit_probe(config, probe, text; ir = probe_ir, extra = ["-Xclang", "-disable-llvm-passes"])
+        cok || (cleanup(); error("$(_types_table(config)) instantiate: the generated unit did not compile to IR: $(first_error(cout))"))
+        named = _use_row_symbols(probe_ir, ctors)
+        # Definitions all, the complete-object one often as an alias of the
+        # base-object one, which `_ir_defined_declared` does not list.
+        foreach(((names, _),) -> union!(defined, names), values(named))
+        merge!(used, named)
+    end
     cleanup()
     if !isempty(foreign)
-        error("[types] instantiate: the headers the unit includes define $(length(foreign)) function(s) or " *
+        error("$(_types_table(config)) instantiate: the headers the unit includes define $(length(foreign)) function(s) or " *
               "variable(s) with external linkage ($(_demangle(first(foreign)))$(length(foreign) > 1 ? ", …" : "")). " *
-              "Such a header is an implementation file for one translation unit: list it in [compile] " *
-              "header_sources, which compiles it once by itself, and leave it out of [wrap] shim_headers and " *
-              "[types] template_headers.")
+              "Such a header is an implementation file for one translation unit: " *
+              (config.graph === nothing ?
+               "list it in [compile] header_sources, which compiles it once by itself, and leave it out of " :
+               "leave it out of ") * _type_header_keys(config) * ".")
     end
     symbols = String[]
     of_entry = Dict{String,Vector{String}}()
     bad = String[]
     for (k, (e, p)) in enumerate(parsed)
-        names = get(held, k - 1, String[])
-        if isempty(names)
+        (names, why) = get(used, k - 1, (get(held, k - 1, String[]), ""))
+        if !isempty(why)
+            push!(bad, "  $e: $why")
+        elseif isempty(names)
             push!(bad, "  $e: is a virtual member function, which has no address of its own: " *
                        "its definition comes with its class's virtual table")
         elseif !any(in(defined), names)
@@ -1371,7 +1851,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     end
     isempty(bad) || fail(bad)
 
-    _write_if_changed(unit_path, text)
+    _write_if_changed(unit_path, _instantiate_unit_text(headers, parsed; picks = picks))
     sort!(unique!(symbols))
     open(symbols_path, "w") do io
         JSON.print(io, symbols)
@@ -1379,7 +1859,8 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     open(entries_path, "w") do io
         JSON.print(io, of_entry)
     end
-    println("  instantiate: $(length(symbols)) function(s) [types] instantiate names, compiled from the headers")
+    # A constructor is one function under two symbols.
+    println("  instantiate: $(length(unique(values(of_entry)))) function(s) $(_types_table(config)) instantiate names, compiled from the headers")
     return vcat(cpp_files, [unit_path])
 end
 
@@ -1437,7 +1918,7 @@ function _report_unbound_instances(config::RepliBuildConfig, metadata_path::Abst
     entries = _instantiated_entries(config)
     isempty(entries) && return Tuple{String,String}[]
     unbound = _unbound_instances(entries, get(_read_json(metadata_path), "functions", Any[]))
-    isempty(unbound) || @warn "[types] instantiate: $(length(unbound)) entr$(length(unbound) == 1 ? "y is" : "ies are") " *
+    isempty(unbound) || @warn "$(_types_table(config)) instantiate: $(length(unbound)) entr$(length(unbound) == 1 ? "y is" : "ies are") " *
                               "compiled into the library and cannot be wrapped:\n" *
                               join(("  $e: $why" for (e, why) in unbound), "\n")
     return unbound

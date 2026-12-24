@@ -3083,12 +3083,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         if _sz == 0
             _bs = get(struct_defs[_key], "byte_size", nothing)
             if !isnothing(_bs)
-                _info["size"] = try
-                    _s = string(_bs)
-                    startswith(_s, "0x") ? parse(Int, _s[3:end], base=16) : parse(Int, _s)
-                catch
-                    0
-                end
+                _info["size"] = _metadata_int(_bs, 0)
             end
         end
     end

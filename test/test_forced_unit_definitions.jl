@@ -83,6 +83,62 @@ declare noundef i32 @_Z12gadget_totalRK6Gadget(ptr noundef nonnull align 4) #3
         @test _FUD._strong_definitions(clean) == ["_ZN18replibuild_default2d1Ev"]
     end
 
+    @testset "_defining_headers_in_block: the headers that bring a definition, where the unit has them" begin
+        # `brings`: what each header defines, its own includes' included;
+        # `needs`: headers it does not compile without, earlier in the block.
+        function judge(block, brings; needs = Dict{String,Vector{String}}(), open = Set{String}())
+            calls = Threads.Atomic{Int}(0)
+            defined = function (hs, tag)
+                Threads.atomic_add!(calls, 1)
+                for (i, h) in enumerate(hs)
+                    all(n -> n in hs[1:i-1], get(needs, h, String[])) || return nothing
+                end
+                (!isempty(hs) && hs[end] in open) && return nothing     # ends inside a scope
+                return sort!(unique!(String[d for h in hs for d in get(brings, h, String[])]))
+            end
+            return (_FUD._defining_headers_in_block(defined, block), calls[])
+        end
+        # spdlog's shape: nothing here compiles by itself but front.h.
+        (bad, _) = judge(["front.h", "pool.h", "pool-inl.h"], Dict("pool-inl.h" => ["post", "drop"]);
+                         needs = Dict("pool.h" => ["front.h"], "pool-inl.h" => ["front.h", "pool.h"]))
+        @test bad == Dict("pool-inl.h" => "drop")
+        # A header that includes a blamed one is found once that one is out.
+        (bad, _) = judge(["a.h", "impl.h", "z.h"], Dict("impl.h" => ["f"], "z.h" => ["f"]))
+        @test bad == Dict("impl.h" => "f", "z.h" => "f")
+        # Few at fault in a long block: far fewer compiles than headers.
+        block = ["h$(lpad(i, 3, '0')).h" for i in 1:200]
+        (bad, n) = judge(block, Dict(block[17] => ["f"], block[150] => ["g", "h"]))
+        @test bad == Dict(block[17] => "f", block[150] => "g")
+        @test n <= 20
+        # All at fault: each found, no more than one compile per header and sweep.
+        (bad, n) = judge(block, Dict(h => [h] for h in block))
+        @test length(bad) == 200 && n <= 200
+        # The first and the last; none; an empty block.
+        @test judge(["a", "b", "c"], Dict("a" => ["f"], "c" => ["g"]))[1] == Dict("a" => "f", "c" => "g")
+        @test judge(["a", "b"], Dict{String,Vector{String}}()) == (Dict{String,String}(), 1)
+        @test judge(String[], Dict{String,Vector{String}}()) == (Dict{String,String}(), 0)
+        # A prefix that ends inside a scope is passed over; where every
+        # prefix between does not compile, no header is blamed for it.
+        @test judge(["a", "begin", "end", "impl"], Dict("impl" => ["f"]); open = Set(["begin"]))[1] == Dict("impl" => "f")
+        @test isempty(judge(["begin", "end"], Dict("begin" => ["f"]); open = Set(["begin"]))[1])
+        # A block that does not compile without a blamed header: what was found stands.
+        @test judge(["impl", "user"], Dict("impl" => ["f"]); needs = Dict("user" => ["impl"]))[1] == Dict("impl" => "f")
+    end
+
+    @testset "_first_error_line: an error, not a path with the word in it" begin
+        out = "In file included from /x/heap-row-error-unnamed/unit.cpp:2:\n" *
+              "/x/stl_construct.h:133:38: error: call to deleted constructor of 'item'\n/x/a.h:1:1: note: here\n"
+        @test _FUD._first_error_line(out) == "/x/stl_construct.h:133:38: error: call to deleted constructor of 'item'"
+        @test _FUD._first_error_line("unit.cpp:1:10: fatal error: 'x.h' file not found\n") ==
+              "unit.cpp:1:10: fatal error: 'x.h' file not found"
+        @test _FUD._first_error_line("probe compiler unavailable") == "probe compiler unavailable"
+    end
+
+    @testset "_demangled_or_self: a C name is its own" begin
+        @test _FUD._demangled_or_self("_ZN2rp4pool4postEi") == "rp::pool::post(int)"
+        @test _FUD._demangled_or_self("export_version") == "export_version"
+    end
+
     @testset "_forced_unit_link_reason: the line that says why" begin
         e = ErrorException("Library creation failed: /usr/bin/ld: /tmp/replibuild_ctors-9e21b8.o: in function `Version':\n" *
                            "/x/clipper.export.h:553: multiple definition of `Version'; /tmp/export_tu-4e27d7.o:/x/clipper.export.h:553: first defined here\n" *

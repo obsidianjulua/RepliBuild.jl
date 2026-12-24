@@ -89,6 +89,11 @@ the wrapper is written and not discovered at the call site.
 
 `_tier1_preflight!` asks exactly this question for per-function slices. The
 monolithic path never had an equivalent.
+
+A library that cannot be opened answers nothing, so every declaration comes
+back unresolved and the module is refused, with a warning that says the
+library could not be opened. A module
+that declares nothing is never opened and stays accepted.
 """
 function _lto_unresolved_symbols(lto_ll::String, lib_path::String)::Vector{String}
     isfile(lto_ll) || return String[]
@@ -109,10 +114,18 @@ function _lto_unresolved_symbols(lto_ll::String, lib_path::String)::Vector{Strin
     # Loading it globally would leak this library's exports into every later
     # wrap in the session and verify the next package against symbols its
     # consumer will not have.
+    # A library that cannot be opened leaves every declaration unverified, and
+    # an unverified declaration is an unresolved one: the module is refused, as
+    # `_tier1_preflight!` refuses every slice of a library it cannot open.
+    # Answering "nothing unresolved" here handed the whole module to llvmcall
+    # on faith, on exactly the hosts where a declaration can fail to bind.
     handle = try
         Libdl.dlopen(lib_path, Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
-    catch
-        return String[]   # cannot verify ⇒ do not demote
+    catch e
+        @warn "Monolithic LTO: cannot dlopen '$(basename(lib_path))' to check what its " *
+              "LTO module declares, so none of its $(length(declared)) declaration(s) can " *
+              "be verified and all are treated as unresolved." exception=(e, catch_backtrace())
+        return sort!(collect(declared))
     end
     try
         return sort!(filter(s -> !_symbol_resolves_via(handle, s), collect(declared)))

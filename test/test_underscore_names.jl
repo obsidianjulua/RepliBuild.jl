@@ -258,16 +258,16 @@ end
         @test !occursin("return f_(", code)           # `f` is the keeper's signature
         @test !occursin("function g(", code)          # two helpers: neither
         @test allunique(_US_W._method_sig_keys(code))
-        # the dispatch table: the earlier name takes the new name's tier and
-        # kernel, at the place of the forwarder
+        # the dispatch table: the earlier name takes the new name's tier, at the
+        # place of the forwarder
         fwd(o, n) = "function $o(x::Integer)\n    return $n(x)\nend\n"
-        (t, k) = _US_W._dispatch_facts(["function t_(x::Integer)::Cint\n    return _TIER1_t_(x)\nend\n" * fwd("t", "t_"),
+        thunked = "function t_(x::Integer)::Cint\n    return RepliBuild.JITManager.invoke(\"_mlir_ciface_t__thunk\", Cint, x)\nend\n"
+        (t, _) = _US_W._dispatch_facts([thunked * fwd("t", "t_"),
                                          "function t()::Cint\n    ccall((:t, LIBRARY_PATH), Cint, ())\nend\n"];
                                         forwards = ["t" => "t_"])
-        @test t["t_"] === :tier1 && t["t"] === :mixed && !haskey(k, "t")
-        (t, k) = _US_W._dispatch_facts(["function t_(x::Integer)::Cint\n    return _TIER1_t_(x)\nend\n" * fwd("t", "t_")];
-                                        forwards = ["t" => "t_"])
-        @test t["t"] === :tier1 && k["t"] == "_TIER1_t_"
+        @test t["t_"] === :tier2 && t["t"] === :mixed
+        (t, _) = _US_W._dispatch_facts([thunked * fwd("t", "t_")]; forwards = ["t" => "t_"])
+        @test t["t"] === :tier2
         # without `forwards`, a forwarder is a helper, as before
         (t, _) = _US_W._dispatch_facts([fwd("t", "t_")])
         @test !haskey(t, "t")
