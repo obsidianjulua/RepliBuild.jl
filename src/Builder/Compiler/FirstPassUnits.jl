@@ -408,7 +408,7 @@ function _report_dropped_members(config::RepliBuildConfig, metadata_path::Abstra
         (String(get(s, "class", "")) in keys_of && startswith(reason, "does not compile")) || continue
         push!(out, "$(something(_demangle(String(s["symbol"])), s["symbol"])): $reason")
     end
-    isempty(out) || println("  templates: $(length(out)) member(s) of [types] templates instances are left out, each invalid ",
+    isempty(out) || println("  templates: $(length(out)) member(s) of $(_types_table(config)) templates instances are left out, each invalid ",
                             "for its class's arguments:\n", join(("    " * l for l in out), "\n"))
     return out
 end
@@ -1814,7 +1814,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     ctors = Dict{Int,Any}(r => (parsed[r + 1][2], how) for (r, how) in picks if how === :ctor)
     if !isempty(ctors)
         (cok, cout) = _unit_probe(config, probe, text; ir = probe_ir, extra = ["-Xclang", "-disable-llvm-passes"])
-        cok || (cleanup(); error("[types] instantiate: the generated unit did not compile to IR: $(first_error(cout))"))
+        cok || (cleanup(); error("$(_types_table(config)) instantiate: the generated unit did not compile to IR: $(first_error(cout))"))
         named = _use_row_symbols(probe_ir, ctors)
         # Definitions all, the complete-object one often as an alias of the
         # base-object one, which `_ir_defined_declared` does not list.
