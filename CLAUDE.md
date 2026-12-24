@@ -1243,7 +1243,8 @@ the test named when you touch the area.
   under Subprocesses), never from DWARF `c_type`s: a
   declaration's parameters carry no names, so the parser keeps none, and a
   bare name cannot qualify `btRigidBody::btRigidBodyConstructionInfo`.
-  Skipped and named: a constructor template, a deleted, private or protected
+  Skipped and named: a constructor template (its instances are the recipe's to
+  name: the rule on functions with no address, below), a deleted, private or protected
   one, an implicit one, a conflicted name, a record with no header, an
   unspellable name, one `exclude_symbols` drops, a header that does not
   compile on its own; the unit's guard (`is_abstract`, `is_constructible`)
@@ -1385,6 +1386,25 @@ the test named when you touch the area.
     `nonstatic`/`plainfn` deduce the same way and are not changed.
   - A skipped row's reason says what is true (`_method_skip_reason`): never
     a helper's name the reader cannot know.
+  - **A member's ref-qualifier is part of its address's type** (2026-12-23;
+    simdjson's `parser::parse(…) &`). `_method_spelling` returns it (`ref`),
+    a row states `ref` only where there is one, and such a row is written
+    through `refargs` (`_REF_MEMBER_PREAMBLE`), a block only a unit with such
+    a row has: `args`, `instance` and `nonstatic` are part of every other
+    unit's bytes and are not widened. A `&&` member is forced too; beside its
+    twin for an object that is no temporary the wrapper calls the twin
+    (`_rvalue_member_shadowed`: every object Julia holds is an lvalue, and
+    nm lists `value() &&` after `value() const &`, so the dedup kept the one
+    that empties it).
+  - **A class only the library's source declares takes the recipe's headers**
+    (2026-12-23, `_adopt_umbrella_headers!`; simdjson's amalgamation). The
+    debug info names no header, and including the source would define the
+    library twice. Where `[wrap] shim_headers` or `[types] template_headers`
+    declare the name with the library's size, which the compiler says in one
+    compile, the record gets them as `umbrella_headers`, which
+    `_record_unit_headers` answers with when it has nothing else, for every
+    unit. Any other such class is refused, and the reason says what to add
+    (`_NO_HEADER_ADVICE`).
   - **An ABI tag is part of a symbol, never of a spelling** (2026-12-12).
     On libstdc++ every function returning `std::string` whose parameters do
     not name one is tagged (`text[abi:cxx11]() const`,
@@ -1420,6 +1440,7 @@ the test named when you touch the area.
     deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
+  `test_member_gaps_live.jl`, `test_source_declared_live.jl`,
   `test_inline_methods_live.jl`, `test_heap_row_alone_live.jl`, `test_overload_template_live.jl`,
   `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
   the cast spellings in `test_inline_constructors.jl`.)
@@ -1670,8 +1691,43 @@ the test named when you touch the area.
   object is the compiler's answer (`_instance_kinds`: `ns::f` and `C::f`
   are spelled alike). This also takes a function template's arguments that
   C++ deduces from the parameter list (`ns::twice(double)`).
+  **A function with no address to take is named by a use** (2026-12-23,
+  `_use_line`, `_next_form`): a function of the unit, never called, makes the
+  call, and the compiler says what the entry means.
+  - A constructor template's instance is `ns::C::C(params)`, written as C++'s
+    own explicit instantiation (`template ns::C::C(params);`), so the compiler
+    deduces the template arguments and checks the list. C++ has no spelling
+    for a constructor's template arguments, and an entry with them is an
+    error saying so: one spelling, not two. The use is in the probe alone, and
+    that probe is compiled without LLVM's passes, or an `always_inline`
+    constructor is gone from it. The heap rows take such an instance
+    (`_heap_constructor_plan`'s `instantiated`), so `Managed<X>(args)` works.
+  - A friend defined in its class is spelled as any function of its
+    namespace; the unqualified call is tried only where no address compiles.
+    That a call compiles is not enough: the function it reaches has to have
+    the entry's name, namespace and exactly its parameters
+    (`_use_row_symbols`), or the entry is refused naming what it reached.
+    Its use stays in the unit, `optnone`, so the friend is not inlined into it.
+  - Friends are not found without an entry: clang writes no DWARF for one.
+  - A constructor template's instance is a constructor to
+    `_structor_bindings`, whose `C1` is bound; named `Box<int>` it was not,
+    and the dedup kept its `C2`.
   (`test_instantiate.jl`, devtests `test_instantiate_live.jl`,
-  `test_overload_template_live.jl`.)
+  `test_overload_template_live.jl`, `test_member_gaps_live.jl`.)
+- **A `[types] templates` entry with a member that is an error for its
+  arguments is compiled member by member** (2026-12-23,
+  `_ill_formed_instances`; Eigen's `Matrix`, `simdjson_result`,
+  Boost.Multiprecision's `number`). `template class T;` compiles every member,
+  so one `static_assert` stopped the build. Only when the bare unit does not
+  compile is each entry asked by itself: one whose class is fine is used
+  (`replibuild_force::whole<T>`) and left to the forced unit
+  (`_inline_method_plan`'s `by_member`), which drops the bad member with the
+  compiler's message; `build` names each. One of the standard library's, whose
+  members the forced unit never compiles, keeps the odr-use statements that
+  compile. The unit is then compiled with `-fno-use-ctor-homing`, since it
+  emits no constructor of the class. A project whose unit compiles is written
+  and compiled as before. (`test_inline_methods.jl`, devtests
+  `test_partial_templates_live.jl`.)
 - **A graph library gets the units a single library gets, from the same
   function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
   forced unit), 4d (ownership) and 4c (thread-local accessors), each planned
@@ -5656,7 +5712,7 @@ DWARF-resolved destructors — **is** built.)
 - The forced unit's reach (2026-11-15): a free
   inline function or operator, which no class DIE declares; an inline
   destructor nothing emitted (a destructor has no address to take); a
-  volatile or ref-qualified member; and a second pass for the records the
+  volatile member; and a second pass for the records the
   forced definitions themselves make visible.
 - Array-view Julia-side accessors for the rank-1 thunks, plus rank ≥ 2 members.
 - `is_struct_packed` over-classifies padding-free structs (wasted work, not wrong).

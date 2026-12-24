@@ -624,6 +624,7 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
                                    generated = generated)
         Compiler._report_invisible_records(cfg, metadata)
         Compiler._report_unbound_instances(cfg, metadata)
+        Compiler._report_dropped_members(cfg, metadata)
         Compiler.verify_wrap_surface(cfg, library, metadata)
         no_surface(lib) && GraphBuild._has_types(lib) &&
             error("$(Compiler._types_table(cfg)): $(lib.name) has no function or global to call even with these " *

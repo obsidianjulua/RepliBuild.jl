@@ -609,7 +609,14 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             shim = haskey(f, "default_arguments")
             if sp !== nothing && !sp.structor && !shim
                 args = join(sp.parameters, ", ")
-                expr = "decltype(replibuild_force::own_args<$args>::$(sp.isconst ? "mc" : "m")(&$(sp.type)::$(sp.name)))"
+                expr = if isempty(sp.ref)
+                    "decltype(replibuild_force::own_args<$args>::$(sp.isconst ? "mc" : "m")(&$(sp.type)::$(sp.name)))"
+                else
+                    # A ref-qualified member is no argument of `own_args`:
+                    # the type of a call of it instead.
+                    vals = join(("std::declval<$a>()" for a in sp.parameters), ", ")
+                    "decltype(std::declval<$(sp.isconst ? "const " : "")$(sp.type)$(sp.ref)>().$(sp.name)($vals))"
+                end
                 add!(rkey, ret_c, true, isempty(headers) ? 2 : 0, expr, headers, "$mangled returns it")
             elseif fs !== nothing && !shim
                 args = join(fs.parameters, ", ")
