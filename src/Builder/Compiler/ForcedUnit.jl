@@ -100,10 +100,15 @@ function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
         member = "replibuild_force::plainfn<$full>::f(&$(f["type"])::$(f["name"]))"
         return "namespace replibuild_default { auto s$(id)($decl) -> decltype((void)$member, $call) { return $call; } }" * tail
     end
-    call = "self->$(f["name"])($args)"
-    member = "replibuild_force::nonstatic<$full>::$(get(f, "const", false) == true ? "mc" : "m")(&$(f["type"])::$(f["name"]))"
+    ref = _row_ref(f)
+    # A member with a ref-qualifier is named by `refargs`, and a `&&` one is
+    # called on the object as an rvalue, the only way it can be.
+    obj = ref == "&&" ? "static_cast<$(get(f, "const", false) == true ? "const " : "")$(f["type"])&&>(*self)." : "self->"
+    call = "$obj$(f["name"])($args)"
+    member = "replibuild_force::$(isempty(ref) ? "nonstatic" : "refargs")<$full>::" *
+             "$(_member_selector(get(f, "const", false) == true, ref))(&$(f["type"])::$(f["name"]))"
     check = probe ? " namespace replibuild_check { __attribute__((used)) static void c$(id)($sig) " *
-                    "{ (void)self->$(f["type"])::$(f["name"])($args); } }" : ""
+                    "{ (void)$obj$(f["type"])::$(f["name"])($args); } }" : ""
     if get(f, "virtual", false) == true
         # The member's whole call on the object, through its vtable
         # (`_virtual_dispatch_plan`).
@@ -197,13 +202,15 @@ call (`_pick_definition`).
 """
 function _inline_method_line(i::Integer, f::AbstractDict)::String
     params = join(String[String(p) for p in f["parameters"]], ", ")
-    sel = get(f, "const", false) == true ? "mc" : "m"
+    ref = _row_ref(f)
+    sel = _member_selector(get(f, "const", false) == true, ref)
+    helper = isempty(ref) ? "args" : "refargs"
     if get(f, "by_call", false) == true
         fn = "pick_member_$(i)"
-        def = _pick_definition(fn, "args", sel, "$(f["type"])::$(f["name"])"; scope = String(f["type"]), kind = :member)
+        def = _pick_definition(fn, helper, sel, "$(f["type"])::$(f["name"])"; scope = String(f["type"]), kind = :member, ref = ref)
         return "$def RB_FORCE_MEMBER replibuild_member_$(i) = replibuild_force::$fn<$params>(0);   // $(f["symbol"])"
     end
-    return "RB_FORCE_MEMBER replibuild_member_$(i) = replibuild_force::args<$params>::$sel(" *
+    return "RB_FORCE_MEMBER replibuild_member_$(i) = replibuild_force::$helper<$params>::$sel(" *
            "&$(f["type"])::$(f["name"]));   // $(f["symbol"])"
 end
 
@@ -245,7 +252,7 @@ function _method_skip_reason(f::AbstractDict, why::AbstractString, note::Union{N
         return "does not compile: $why"
     params = join(String[String(p) for p in f["parameters"]], ", ")
     return "no overload of `$(f["type"])::$(f["name"])` that takes exactly ($params)" *
-           (get(f, "const", false) == true ? " const" : "") * " can be named by its address" *
+           (get(f, "const", false) == true ? " const" : "") * _row_ref(f) * " can be named by its address" *
            (note === nothing ? "" : " (a call with arguments of exactly those types: $note)")
 end
 
@@ -305,6 +312,10 @@ function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
     println(io)
     print(io, _INLINE_CTOR_PREAMBLE)
     println(io)
+    if any(f -> !isempty(_row_ref(f)), methods) || any(f -> !isempty(_row_ref(f)), defaults)
+        print(io, _REF_MEMBER_PREAMBLE)
+        println(io)
+    end
     for f in forced
         params = String[String(p) for p in f["parameters"]]
         args = join(vcat([String(f["type"])], params), ", ")
@@ -318,6 +329,10 @@ function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
         if any(f -> get(f, "by_call", false) == true, methods)
             print(io, _OVERLOAD_PICK_PREAMBLE)
             println(io)
+            if any(f -> get(f, "by_call", false) == true && !isempty(_row_ref(f)), methods)
+                print(io, _REF_PICK_PREAMBLE)
+                println(io)
+            end
         end
         for (i, f) in enumerate(methods)
             println(io, _inline_method_line(i - 1, f))

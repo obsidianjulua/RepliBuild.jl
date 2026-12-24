@@ -50,7 +50,7 @@ const _AT = RepliBuild.Compiler
             @test s !== nothing && !occursin("[abi:", s.type * s.name * join(s.parameters))
         end
         s = sp("tg::Label::text[abi:cxx11]() const")
-        @test s == (type = "tg::Label", name = "text", parameters = String[], isconst = true, structor = false)
+        @test s == (type = "tg::Label", name = "text", parameters = String[], isconst = true, ref = "", structor = false)
         @test sp("geo::V::operator()[abi:cxx11](int) const").name == "operator()"
         @test sp("at::Box::put(at::Tagged[abi:t1] const&, int)").parameters == ["at::Tagged const&", "int"]
         # A constructor or destructor never inherits a tag (it has no return
@@ -61,10 +61,14 @@ const _AT = RepliBuild.Compiler
         @test sp("at::L::L[abi:x](int)").structor
         # What the unit cannot name is refused as before, tag or not.
         for bad in ("std::string[abi:cxx11] tg::Label::as<int>() const",   # a member template
-                    "tg::Label::f[abi:cxx11]() &&", "tg::Label::f[abi:cxx11](char const*, ...)",
+                    "tg::Label::f[abi:cxx11]() volatile", "tg::Label::f[abi:cxx11](char const*, ...)",
                     "(anonymous namespace)::C::f[abi:cxx11](int)", "f[abi:cxx11](int)")
             @test (bad, sp(bad)) == (bad, nothing)
         end
+        # A tag and a ref-qualifier together: the short call keeps both.
+        rq = sp("tg::Label::f[abi:cxx11](int, int) &&")
+        @test (rq.name, rq.ref, rq.parameters) == ("f", "&&", ["int", "int"])
+        @test _AT._short_call_demangled("tg::Label::f[abi:cxx11](int, int) &&", rq, 1) == "tg::Label::f[abi:cxx11](int)&&"
         # The demangled-name helper is one, and leaves a name with no tag alone.
         @test _AT._without_abi_tags("vr::Shape::name[abi:cxx11]() const") == "vr::Shape::name() const"
         @test _AT._without_abi_tags("im::Body::position() const") == "im::Body::position() const"

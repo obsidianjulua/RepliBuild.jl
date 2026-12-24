@@ -91,23 +91,23 @@ const _INC = RepliBuild.ConfigurationManager
 
     @testset "an entry: the name, the parameter list, const" begin
         p(e) = _IN._parse_instance_entry(e)
-        @test p("boost::math::tgamma<double>") == (name = "boost::math::tgamma<double>", params = nothing, isconst = false)
-        @test p("boost::math::tgamma<double>(double)") == (name = "boost::math::tgamma<double>", params = "double", isconst = false)
-        @test p("ns::C::get() const") == (name = "ns::C::get", params = "", isconst = true)
-        @test p("f(void)") == (name = "f", params = "", isconst = false)
+        @test p("boost::math::tgamma<double>") == (name = "boost::math::tgamma<double>", params = nothing, isconst = false, ref = "")
+        @test p("boost::math::tgamma<double>(double)") == (name = "boost::math::tgamma<double>", params = "double", isconst = false, ref = "")
+        @test p("ns::C::get() const") == (name = "ns::C::get", params = "", isconst = true, ref = "")
+        @test p("f(void)") == (name = "f", params = "", isconst = false, ref = "")
         # noexcept picks nothing and is dropped.
-        @test p("ns::bump(int) noexcept") == (name = "ns::bump", params = "int", isconst = false)
-        @test p("ns::C::g(int) const noexcept") == (name = "ns::C::g", params = "int", isconst = true)
+        @test p("ns::bump(int) noexcept") == (name = "ns::bump", params = "int", isconst = false, ref = "")
+        @test p("ns::C::g(int) const noexcept") == (name = "ns::C::g", params = "int", isconst = true, ref = "")
         # Parentheses inside template arguments are not a parameter list.
         @test p("ns::Quad<double, 15>::integrate<double (*)(double)>") ==
-              (name = "ns::Quad<double, 15>::integrate<double (*)(double)>", params = nothing, isconst = false)
+              (name = "ns::Quad<double, 15>::integrate<double (*)(double)>", params = nothing, isconst = false, ref = "")
         # ...and a parameter list holding a function pointer is read whole.
         @test p("ns::Quad<double, 15>::integrate<double (*)(double)>(double (*)(double), double, double)") ==
               (name = "ns::Quad<double, 15>::integrate<double (*)(double)>",
-               params = "double (*)(double), double, double", isconst = false)
+               params = "double (*)(double), double, double", isconst = false, ref = "")
         # An operator's own parentheses are its name.
-        @test p("ns::C::operator()") == (name = "ns::C::operator()", params = nothing, isconst = false)
-        @test p("ns::C::operator()(int) const") == (name = "ns::C::operator()", params = "int", isconst = true)
+        @test p("ns::C::operator()") == (name = "ns::C::operator()", params = nothing, isconst = false, ref = "")
+        @test p("ns::C::operator()(int) const") == (name = "ns::C::operator()", params = "int", isconst = true, ref = "")
         # What is wrong with an entry, said.
         @test p("   ") == "an empty entry"
         @test p("f) const") isa String

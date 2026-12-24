@@ -52,9 +52,9 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         sp = _IM._method_spelling
         @test sp("btRigidBody::applyCentralImpulse(btVector3 const&)") ==
               (type = "btRigidBody", name = "applyCentralImpulse", parameters = ["btVector3 const&"],
-               isconst = false, structor = false)
+               isconst = false, ref = "", structor = false)
         @test sp("im::Body::getVelocity() const") ==
-              (type = "im::Body", name = "getVelocity", parameters = String[], isconst = true, structor = false)
+              (type = "im::Body", name = "getVelocity", parameters = String[], isconst = true, ref = "", structor = false)
         # A nested class and a class template's specialization keep their spelling.
         @test sp("btCollisionWorld::RayResultCallback::hasHit() const").type == "btCollisionWorld::RayResultCallback"
         s = sp("btAlignedObjectArray<btCollisionObject*>::at(int)")
@@ -82,7 +82,7 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         # of the spelling, test_abi_tagged_inline_methods.jl.)
         for bad in ("int im::Body::as<int>() const",              # a member template: a return type
                     "bool ns::C::operator==<int>(int const&) const",
-                    "C::f() volatile", "C::f() &", "C::f() &&", "C::f() const &",
+                    "C::f() volatile",
                     "C::log(char const*, ...)",
                     "(anonymous namespace)::C::f(int)",
                     "f(int)::Local::g()",
@@ -472,6 +472,57 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test _IM._header_context("/y/node/impl.h", rows, late) == ["/y/node/node.h"]
         @test _IM._header_context("/y/node/node.h", rows, late) == String[]
         @test _IM._header_context("/y/mark.h", rows, late) == String[]
+    end
+
+    # A member declared `&` or `&&` (simdjson's `dom::parser::parse`): its
+    # address has a type of its own, which `args` does not take (2026-12-23).
+    @testset "a member with a ref-qualifier is forced, by a helper only its unit has" begin
+        sp = _IM._method_spelling
+        @test (sp("C::f(int) &").ref, sp("C::f(int) &").isconst, sp("C::f(int) &").parameters) == ("&", false, ["int"])
+        @test (sp("C::f() const &").ref, sp("C::f() const &").isconst) == ("&", true)
+        @test (sp("C::f() const&&").ref, sp("C::f() const&&").isconst) == ("&&", true)
+        @test sp("C::operator()(int) &&").name == "operator()"
+        # A conversion to a reference has none: a qualifier follows the list.
+        @test (sp("C::operator int&() const").name, sp("C::operator int&() const").ref) == ("operator int&", "")
+        @test _IM._short_call_demangled("C::f(int, int) const &", sp("C::f(int, int) const &"), 1) == "C::f(int) const&"
+
+        rq = Dict{String,Any}("P" => Dict{String,Any}("methods" => [
+            row("_ZNR2rq1P4fillEi"), row("_ZNO2rq1P4fillEi"; deleted = true), row("_ZNKR2rq1P4peekEv"),
+            row("_ZNO2rq1P5drainEv"), row("_ZN2rq1P5plainEi")]))
+        rsd = Dict{String,Any}("P" => def(scope = "rq"))
+        p = _IM._inline_method_plan(rsd, rq, Any[], String[])
+        f = Dict(String(r["symbol"]) => r for r in p["forced"])
+        @test isempty(p["skipped"]) && length(f) == 4
+        @test f["_ZNR2rq1P4fillEi"]["ref"] == "&" && f["_ZNO2rq1P5drainEv"]["ref"] == "&&"
+        @test !haskey(f["_ZN2rq1P5plainEi"], "ref")               # other rows are as they were
+        text = _IM._inline_ctor_unit_text(["p.h"], Any[], p["forced"])
+        @test occursin("replibuild_force::refargs<int>::m(&rq::P::fill);", text)
+        @test occursin("replibuild_force::refargs<>::mc(&rq::P::peek);", text)
+        @test occursin("replibuild_force::refargs<>::mr(&rq::P::drain);", text)
+        @test occursin("replibuild_force::args<int>::m(&rq::P::plain);", text)
+        @test !occursin("refargs", _IM._inline_ctor_unit_text(["p.h"], Any[], [f["_ZN2rq1P5plainEi"]]))
+        # Named through a call, on an object of the kind the member takes.
+        @test occursin("pick_exact_ref<decltype(pick_val< ::rq::P&&>().drain(",
+                       _IM._inline_method_line(0, merge(f["_ZNO2rq1P5drainEv"], Dict("by_call" => true))))
+        # Its calls with default arguments left out: one row, none on no object.
+        d = [r for r in _IM._default_argument_plan(rsd, rq, Any[], String[])["candidates"] if r["symbol"] == "_ZNR2rq1P4fillEi"]
+        @test length(d) == 1 && d[1]["ref"] == "&" && d[1]["demangled"] == "rq::P::fill()&"
+        @test occursin("replibuild_force::refargs<int>::m(&rq::P::fill), self->fill()", _IM._default_argument_line(d[1]))
+        rv = merge(d[1], Dict{String,Any}("ref" => "&&", "const" => true))
+        @test occursin("refargs<int>::mcr(&rq::P::fill), static_cast<const rq::P&&>(*self).fill()", _IM._default_argument_line(rv))
+    end
+
+    @testset "of two members told apart by `&&`, the wrapper calls the one an object takes" begin
+        W = RepliBuild.Wrapper
+        fn(sym, name; kw...) = merge(Dict{String,Any}("mangled" => sym, "class" => "rq::P", "name" => name),
+                                     Dict{String,Any}(String(k) => v for (k, v) in kw))
+        rows = Any[fn("_ZNR2rq1P4takeEv", "take"), fn("_ZNO2rq1P4takeEv", "take"),
+                   fn("_ZNKR2rq1P5valueEv", "value"), fn("_ZNO2rq1P5valueEv", "value"),
+                   fn("_ZNO2rq1P5drainEv", "drain"), fn("_ZNO2rq1P4takeEi", "take"),
+                   fn("_ZN2rq1P5plainEi", "plain")]
+        shadowed = W._rvalue_member_shadowed(rows)
+        # `drain` has no other, and `take(int)` is another member.
+        @test shadowed == Set(["_ZNO2rq1P4takeEv", "_ZNO2rq1P5valueEv"])
     end
 
     @testset "a member with no body names its header and what to do" begin

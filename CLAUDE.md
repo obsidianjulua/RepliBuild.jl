@@ -1364,6 +1364,16 @@ the test named when you touch the area.
     `nonstatic`/`plainfn` deduce the same way and are not changed.
   - A skipped row's reason says what is true (`_method_skip_reason`): never
     a helper's name the reader cannot know.
+  - **A member's ref-qualifier is part of its address's type** (2026-12-23;
+    simdjson's `parser::parse(…) &`). `_method_spelling` returns it (`ref`),
+    a row states `ref` only where there is one, and such a row is written
+    through `refargs` (`_REF_MEMBER_PREAMBLE`), a block only a unit with such
+    a row has: `args`, `instance` and `nonstatic` are part of every other
+    unit's bytes and are not widened. A `&&` member is forced too; beside its
+    twin for an object that is no temporary the wrapper calls the twin
+    (`_rvalue_member_shadowed`: every object Julia holds is an lvalue, and
+    nm lists `value() &&` after `value() const &`, so the dedup kept the one
+    that empties it).
   - **An ABI tag is part of a symbol, never of a spelling** (2026-12-12).
     On libstdc++ every function returning `std::string` whose parameters do
     not name one is tagged (`text[abi:cxx11]() const`,
@@ -5541,7 +5551,7 @@ DWARF-resolved destructors — **is** built.)
 - The forced unit's reach (2026-11-15): a free
   inline function or operator, which no class DIE declares; an inline
   destructor nothing emitted (a destructor has no address to take); a
-  volatile or ref-qualified member; and a second pass for the records the
+  volatile member; and a second pass for the records the
   forced definitions themselves make visible.
 - Array-view Julia-side accessors for the rank-1 thunks, plus rank ≥ 2 members.
 - `is_struct_packed` over-classifies padding-free structs (wasted work, not wrong).

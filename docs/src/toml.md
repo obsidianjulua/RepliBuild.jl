@@ -588,8 +588,11 @@ Hol.hol_Meter_as_int(Ref(Hol.Meter(7.9))) # 7
 - Where the name is several functions (overloads, or a template with more
   than one form), add the parameter list of the one you mean, written as the
   header declares it: `const double&`, not `double`. A `const` member function
-  has `const` after the list: `"hol::Meter::get() const"`. The names `nm -C`
-  prints for a library are this spelling, minus the return type.
+  has `const` after the list: `"hol::Meter::get() const"`. One declared with
+  `&` or `&&` has that after it too:
+  `"hol::Table::for_each<std::function<void(int)>>(std::function<void(int)>&&) &"`.
+  The names `nm -C` prints for a library are this spelling, minus the return
+  type.
 - The functions are in the library even under
   `visibility = "hidden"` ([Leaving things out](#Leaving-things-out)).
 - Constructors are not entries. A class's constructors written in the header

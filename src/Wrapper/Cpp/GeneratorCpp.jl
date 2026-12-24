@@ -1800,6 +1800,39 @@ function _rvalue_shadowed(functions)::Set{String}
 end
 
 """
+    _rvalue_member_shadowed(functions) -> Set{String}
+
+The mangled symbols of member functions declared `&&` (`T&& value() &&`)
+where the class has the same member for an object that is no temporary
+(`value() &`, `value() const &`): the same qualified name and parameters, as
+`_member_form` reads them off the demangled symbols. Both are one Julia
+signature, and the dedup keeps the last in nm's order, which lists
+`value() &&` after `value() const &` (and before `value() &`): the one kept
+emptied the object. Every object a Julia caller holds is an lvalue, which C++ gives to
+the other. A `&&` member with no such twin is emitted, and so is one with a
+Julia name of its own (a `[wrap.rename]` key on its symbol). A default-argument
+entry point stands for the member it calls, as in `_const_shadowed`.
+"""
+function _rvalue_member_shadowed(functions)::Set{String}
+    rows = Tuple{Any,Bool,String}[]                 # what it is, declared `&&`, symbol
+    for f in functions
+        d = get(f, "default_arguments", nothing)
+        mangled = String(get(f, "mangled", ""))
+        (sym, omitted) = d isa AbstractDict ? (String(get(d, "of", "")), Int(get(d, "omitted", 0))) : (mangled, 0)
+        # Only a member's symbol with a ref-qualifier (`_ZNR`, `_ZNKO`, …) is asked about.
+        occursin(r"^_ZN[VK]*[RO]", sym) || continue
+        fm = _member_form(sym, d isa AbstractDict ? nothing : get(f, "demangled", nothing))
+        fm === nothing && continue
+        class = String(get(f, "class", ""))
+        name = String(get(f, "name", ""))
+        jname = _julia_function_name(isempty(class) ? name : "$(class)_$(name)", mangled)
+        push!(rows, ((fm.key[1], fm.key[2], omitted, jname), endswith(fm.key[3], "&&"), mangled))
+    end
+    lvalue = Set{Any}(k for (k, rref, _) in rows if !rref)
+    return Set{String}(m for (k, rref, m) in rows if rref && k in lvalue)
+end
+
+"""
     _member_form(symbol, demangled = nothing) -> Union{Nothing,NamedTuple}
 
 Which member function `symbol` is, for pairing a `const` member with its twin
@@ -7369,6 +7402,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # An rvalue-reference overload beside its lvalue twin is not emitted at
     # all (`_rvalue_shadowed`), so it takes no part in the prediction either.
     rvalue_shadowed = _rvalue_shadowed(functions)
+    # ...and neither is a member declared `&&` beside the one for an object
+    # that is no temporary (`_rvalue_member_shadowed`).
+    union!(rvalue_shadowed, _rvalue_member_shadowed(functions))
     # A `const` member beside its twin that is not `const`: one Julia
     # signature, and the twin is the one C++ calls on an object that is not
     # `const`, which is every object a Julia caller holds (`_const_shadowed`).

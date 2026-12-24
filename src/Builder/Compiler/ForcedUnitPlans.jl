@@ -354,9 +354,9 @@ end
     _method_spelling(demangled) -> Union{Nothing,NamedTuple}
 
 How the forced unit names a demangled member function: `(type, name,
-parameters, isconst, structor)`, `("btRigidBody", "applyCentralImpulse",
-["btVector3 const&"], false, false)` for `btRigidBody::applyCentralImpulse(
-btVector3 const&)`. The parameter list is the LAST paren group, so
+parameters, isconst, ref, structor)`, `("btRigidBody", "applyCentralImpulse",
+["btVector3 const&"], false, "", false)` for `btRigidBody::applyCentralImpulse(
+btVector3 const&)`. `ref` is the member's ref-qualifier (`"&"`, `"&&"`, or `""`). The parameter list is the LAST paren group, so
 `operator()(int) const` reads as `operator()`; the name is cut at the last
 depth-0 `::`, or at `::operator` for an operator (a conversion operator's
 name holds a type, `operator float*`). `structor` says the name is the
@@ -364,7 +364,7 @@ class's own or starts with `~`.
 
 `nothing` when the unit cannot take its address by that spelling: a member
 function template or anything else whose demangling opens with a return type
-(a depth-0 space before the name), a `volatile` or ref-qualified member, a
+(a depth-0 space before the name), a `volatile` member, a
 variadic list, an anonymous namespace, a lambda or local class, or a name with
 no class part.
 
@@ -373,13 +373,13 @@ member returning `std::string` demangles as `C::text[abi:cxx11]() const`, and
 `&C::text` names it; clang puts the tag back into the symbol it emits.
 """
 function _method_spelling(demangled::AbstractString)
-    s = String(strip(_without_abi_tags(demangled)))
+    (s, ref) = _cut_ref_qualifier(String(strip(_without_abi_tags(demangled))))
     isconst = false
     if endswith(s, " const")
         isconst = true
         s = String(strip(s[1:end-6]))
     end
-    endswith(s, ")") || return nothing              # volatile, `&`, `&&`
+    endswith(s, ")") || return nothing              # volatile
     # The opening paren of the last group.
     depth = 0
     open = 0
@@ -443,8 +443,26 @@ function _method_spelling(demangled::AbstractString)
     bare(t) = (k = findfirst('<', t); k === nothing ? t : t[1:prevind(t, k)])
     structor = startswith(name, "~") || name == bare(last_part)
     return (type = String(type), name = String(name), parameters = params,
-            isconst = isconst, structor = structor)
+            isconst = isconst, ref = ref, structor = structor)
 end
+
+"""
+    _cut_ref_qualifier(s) -> (rest, ref)
+
+`s`, a member function's spelling, without the ref-qualifier after its
+parameter list (and `const`), and that qualifier: `"&"`, `"&&"` or `""`. A
+conversion operator to a reference (`C::operator int&`) ends in `&` and has
+none: a qualifier follows a `)` or `const`.
+"""
+function _cut_ref_qualifier(s::AbstractString)
+    m = match(r"(?<=\))\s*(const)?\s*(&&?)\s*$", s)
+    m === nothing && return (String(s), "")
+    head = String(rstrip(s[1:prevind(s, m.offset)]))
+    return (m.captures[1] === nothing ? head : head * " const", String(m.captures[2]))
+end
+
+"A plan row's ref-qualifier (its `ref`, stated only where the member has one)."
+_row_ref(f::AbstractDict)::String = String(get(f, "ref", ""))
 
 """
     _inline_method_plan(struct_defs, record_abi, symbols, exclude_patterns;
@@ -487,9 +505,9 @@ spelling, as it always was.
 """
 function _short_call_demangled(dm::AbstractString, sp, k::Integer)::String
     if !occursin("[abi:", dm)
-        return "$(sp.type)::$(sp.name)($(join(sp.parameters[1:k], ", ")))" * (sp.isconst ? " const" : "")
+        return "$(sp.type)::$(sp.name)($(join(sp.parameters[1:k], ", ")))" * (sp.isconst ? " const" : "") * sp.ref
     end
-    s = String(strip(dm))
+    (s, _) = _cut_ref_qualifier(String(strip(dm)))
     endswith(s, " const") && (s = String(strip(s[1:end-6])))
     # The opening paren of the last group: tags hold no parentheses.
     depth = 0
@@ -504,7 +522,7 @@ function _short_call_demangled(dm::AbstractString, sp, k::Integer)::String
     end
     inner = strip(s[nextind(s, open):prevind(s, lastindex(s))])
     params = isempty(inner) ? String[] : _split_depth0_commas(inner)
-    return s[1:prevind(s, open)] * "(" * join(params[1:k], ", ") * ")" * (sp.isconst ? " const" : "")
+    return s[1:prevind(s, open)] * "(" * join(params[1:k], ", ") * ")" * (sp.isconst ? " const" : "") * sp.ref
 end
 
 function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
@@ -568,6 +586,7 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
             push!(forced, Dict{String,Any}("class" => name, "symbol" => sym, "type" => spelled.type,
                                            "name" => spelled.name, "parameters" => spelled.parameters,
                                            "const" => spelled.isconst, "headers" => headers))
+            isempty(spelled.ref) || (forced[end]["ref"] = spelled.ref)
         end
     end
     return Dict{String,Any}("forced" => forced, "skipped" => skipped)
@@ -931,7 +950,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
             push!(spelled, (sym, m, sp))
             demangled_of[sym] = String(dm)
         end
-        full = Set{Any}((sp.type, sp.name, sp.isconst, sp.parameters) for (_, _, sp) in spelled)
+        full = Set{Any}((sp.type, sp.name, sp.isconst, sp.ref, sp.parameters) for (_, _, sp) in spelled)
         seen = Set{Any}()
         for (sym, m, sp) in spelled
             (get(m, "artificial", false) == true || get(m, "deleted", false) == true ||
@@ -950,7 +969,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
             end
             for k in (length(sp.parameters)-1):-1:0
                 prefix = sp.parameters[1:k]
-                key = (sp.type, sp.name, sp.isconst, prefix)
+                key = (sp.type, sp.name, sp.isconst, sp.ref, prefix)
                 key in full && continue
                 # Per member: a sibling sharing the prefix has its own row,
                 # and the unit's IR says which of them the call is.
@@ -962,10 +981,11 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
                     "omitted" => length(sp.parameters) - k,
                     "headers" => headers, "defined" => is_defined,
                     "demangled" => _short_call_demangled(demangled_of[sym], sp, k))
+                isempty(sp.ref) || (row["ref"] = sp.ref)
                 push!(rows, row)
                 # ...and the same call of a static member, with no object: of
                 # the two rows exactly one compiles (`plainfn`, `nonstatic`).
-                (ctor || sp.isconst) || push!(rows, merge(row, Dict{String,Any}("static" => true)))
+                (ctor || sp.isconst || !isempty(sp.ref)) || push!(rows, merge(row, Dict{String,Any}("static" => true)))
             end
         end
     end
@@ -1072,6 +1092,7 @@ function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractD
                 "const" => sp.isconst, "parameters" => sp.parameters, "full" => sp.parameters,
                 "omitted" => 0, "headers" => headers, "virtual" => true,
                 "demangled" => String(dm)))
+            isempty(sp.ref) || (rows[end]["ref"] = sp.ref)
         end
     end
     for (i, r) in enumerate(rows)

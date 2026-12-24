@@ -851,10 +851,10 @@ _instantiate_entries_path(config::RepliBuildConfig) = joinpath(get_cache_path(co
 """
     _parse_instance_entry(entry) -> NamedTuple or String
 
-One `[types] instantiate` entry read as `(name, params, isconst)`: the
+One `[types] instantiate` entry read as `(name, params, isconst, ref)`: the
 function's qualified name as written, its parameter list's text (`nothing`
-when the entry has none, `""` for `()` and `(void)`), and whether `const`
-follows the list. A trailing `noexcept` is dropped: it does not pick an
+when the entry has none, `""` for `()` and `(void)`), whether `const`
+follows the list, and the ref-qualifier after that (`"&"`, `"&&"`, else `""`). A trailing `noexcept` is dropped: it does not pick an
 overload. The parameter list is the last parenthesised group at the end of
 the entry, unless it closes an operator's name (`C::operator()` has none,
 `C::operator()(int)` has `(int)`). A `String` says what is wrong with the
@@ -865,6 +865,7 @@ function _parse_instance_entry(entry::AbstractString)
     isempty(s) && return "an empty entry"
     occursin('\n', s) && return "an entry spans more than one line"
     s = String(rstrip(replace(s, r"\s+noexcept\s*$" => "")))
+    (s, ref) = _cut_ref_qualifier(s)
     isconst = false
     m = match(r"\)\s*const\s*$", s)
     if m !== nothing
@@ -873,7 +874,7 @@ function _parse_instance_entry(entry::AbstractString)
     end
     if !endswith(s, ")")
         (isconst || occursin(r"\sconst$", s)) && return "`const` follows no parameter list"
-        return (name = s, params = nothing, isconst = false)
+        return (name = s, params = nothing, isconst = false, ref = "")
     end
     depth = 0
     open_at = 0
@@ -896,12 +897,13 @@ function _parse_instance_entry(entry::AbstractString)
     if endswith(head, "operator")
         # `operator()`: the group is the operator's name, not a parameter list.
         isconst && return "`const` follows no parameter list"
-        return (name = s, params = nothing, isconst = false)
+        isempty(ref) || return "`$ref` follows no parameter list"
+        return (name = s, params = nothing, isconst = false, ref = "")
     end
     isempty(head) && return "no function name before the parameter list"
     params = String(strip(s[nextind(s, open_at):prevind(s, lastindex(s))]))
     params == "void" && (params = "")
-    return (name = head, params = params, isconst = isconst)
+    return (name = head, params = params, isconst = isconst, ref = ref)
 end
 
 "The C++ preamble of the instantiate unit: the overload-selecting address helper."
@@ -927,6 +929,50 @@ template <class... A> struct instance {
 }  // namespace replibuild_force
 #define RB_INSTANCE __attribute__((used)) static const auto
 """
+
+"""
+The C++ a generated unit writes once one of its rows names a member with a
+ref-qualifier (`f() &`, `f() &&`, `f() const &`): the type of such a member's
+address holds the qualifier, which neither `instance` nor `args` accepts.
+Written only then, so every other unit is byte for byte as it was.
+"""
+const _REF_MEMBER_PREAMBLE = raw"""
+// ── Members with a ref-qualifier ────────────────────────────────────────────
+// `refargs<A...>::m(&T::f)` picks the member taking exactly (A...) declared
+// with `&`, `mc` the `const &` one, `mr` the `&&` one, `mcr` the `const &&` one.
+namespace replibuild_force {
+template <class... A> struct refargs {
+    template <class R, class C>
+    static constexpr auto m(R (C::*f)(A...) &) -> R (C::*)(A...) & { return f; }
+    template <class R, class C>
+    static constexpr auto mc(R (C::*f)(A...) const &) -> R (C::*)(A...) const & { return f; }
+    template <class R, class C>
+    static constexpr auto mr(R (C::*f)(A...) &&) -> R (C::*)(A...) && { return f; }
+    template <class R, class C>
+    static constexpr auto mcr(R (C::*f)(A...) const &&) -> R (C::*)(A...) const && { return f; }
+};
+}  // namespace replibuild_force
+"""
+
+"The same for a row that names such a member through a call (`_pick_definition`), after `_OVERLOAD_PICK_PREAMBLE`."
+const _REF_PICK_PREAMBLE = raw"""
+namespace replibuild_force {
+template <class R, class C, class... A> struct pick_exact_ref {
+    typedef typename pick_cret<R>::type K;
+    static constexpr auto m(R (C::*f)(A...) &) -> R (C::*)(A...) & { return f; }
+    static constexpr auto m(K (C::*f)(A...) &) -> K (C::*)(A...) & { return f; }
+    static constexpr auto mc(R (C::*f)(A...) const &) -> R (C::*)(A...) const & { return f; }
+    static constexpr auto mc(K (C::*f)(A...) const &) -> K (C::*)(A...) const & { return f; }
+    static constexpr auto mr(R (C::*f)(A...) &&) -> R (C::*)(A...) && { return f; }
+    static constexpr auto mr(K (C::*f)(A...) &&) -> K (C::*)(A...) && { return f; }
+    static constexpr auto mcr(R (C::*f)(A...) const &&) -> R (C::*)(A...) const && { return f; }
+    static constexpr auto mcr(K (C::*f)(A...) const &&) -> K (C::*)(A...) const && { return f; }
+};
+}  // namespace replibuild_force
+"""
+
+"Which overload of `args`, `instance` or `refargs` takes a member's address: `m`, `mc` for `const`, `mr` and `mcr` for `&&`."
+_member_selector(isconst::Bool, ref::AbstractString) = (isconst ? "mc" : "m") * (ref == "&&" ? "r" : "")
 
 """
 The C++ a generated unit writes once one of its rows names its function
@@ -1003,7 +1049,7 @@ function _split_qualified(name::AbstractString)
 end
 
 """
-    _pick_definition(fn, helper, sel, name; scope, kind) -> String
+    _pick_definition(fn, helper, sel, name; scope, kind, ref = "") -> String
 
 The function template `replibuild_force::<fn>` a row's constant calls with
 the row's parameter types (`fn<A...>(0)`) when the address of `name`'s
@@ -1013,16 +1059,18 @@ was (`helper<A...>::sel(&name)`), and wins wherever that compiles: a row
 that compiles without this names the same function with it. Its second names
 the function through a call with arguments of exactly `A...`: on an object of
 `scope` (`kind = :member`; `const` for `sel == "mc"`; a static member is
-called the same way), or on no object (`kind = :free`). One line.
+called the same way; as an rvalue for `ref == "&&"`), or on no object
+(`kind = :free`). One line.
 """
 function _pick_definition(fn::AbstractString, helper::AbstractString, sel::AbstractString,
-                          name::AbstractString; scope::Union{Nothing,AbstractString}, kind::Symbol)::String
+                          name::AbstractString; scope::Union{Nothing,AbstractString}, kind::Symbol,
+                          ref::AbstractString = "")::String
     q = _global_name(name)
     a = "$helper<Z...>::$sel(&$q)"
     b = if kind === :member
         (cls, last) = (_global_name(scope), _split_qualified(name)[2])
-        obj = (sel == "mc" ? "const " : "") * cls * "&"
-        "pick_exact<decltype(pick_val< $obj>().$last(pick_val<Z>()...)), $cls, Z...>::$sel(&$q)"
+        obj = (startswith(sel, "mc") ? "const " : "") * cls * (ref == "&&" ? "&&" : "&")
+        "$(isempty(ref) ? "pick_exact" : "pick_exact_ref")<decltype(pick_val< $obj>().$last(pick_val<Z>()...)), $cls, Z...>::$sel(&$q)"
     else
         "pick_exact<decltype($q(pick_val<Z>()...)), pick_none, Z...>::m(&$q)"
     end
@@ -1031,7 +1079,7 @@ function _pick_definition(fn::AbstractString, helper::AbstractString, sel::Abstr
 end
 
 "Did taking a row's address fail because no return type could be deduced (the overload set holds a function template)?"
-_address_deduction_failed(why::AbstractString) = occursin(r"no matching function for call to '(m|mc)'", why)
+_address_deduction_failed(why::AbstractString) = occursin(r"no matching function for call to '(m|mc|mr|mcr)'", why)
 
 """
     _pick_notes(output, path) -> Dict{Int,String}
@@ -1062,13 +1110,14 @@ end
 
 "One entry's line in the unit: the function's address, held by a `used` constant. `pick` (`:member` or `:free`) names it through a call (`_pick_definition`)."
 function _instance_line(k::Integer, entry::AbstractString, p; pick::Union{Nothing,Symbol} = nothing)::String
-    sel = p.isconst ? "mc" : "m"
+    sel = _member_selector(p.isconst, p.ref)
+    helper = isempty(p.ref) ? "instance" : "refargs"
     if p.params !== nothing && pick !== nothing
         fn = "pick_instance_$(k)"
-        def = _pick_definition(fn, "instance", sel, p.name; scope = _split_qualified(p.name)[1], kind = pick)
+        def = _pick_definition(fn, helper, sel, p.name; scope = _split_qualified(p.name)[1], kind = pick, ref = p.ref)
         return "$def RB_INSTANCE replibuild_instance_$(k) = replibuild_force::$fn<$(p.params)>(0);   // $(entry)"
     end
-    target = p.params === nothing ? "&$(p.name)" : "replibuild_force::instance<$(p.params)>::$sel(&$(p.name))"
+    target = p.params === nothing ? "&$(p.name)" : "replibuild_force::$helper<$(p.params)>::$sel(&$(p.name))"
     return "RB_INSTANCE replibuild_instance_$(k) = $(target);   // $(entry)"
 end
 
@@ -1093,9 +1142,17 @@ function _instantiate_unit_text(headers::AbstractVector, entries::AbstractVector
     println(io)
     print(io, _INSTANTIATE_PREAMBLE)
     println(io)
+    if any(((_, p),) -> !isempty(p.ref), entries)
+        print(io, _REF_MEMBER_PREAMBLE)
+        println(io)
+    end
     if !isempty(picks)
         print(io, _OVERLOAD_PICK_PREAMBLE)
         println(io)
+        if any(k -> !isempty(entries[k + 1][2].ref), keys(picks))
+            print(io, _REF_PICK_PREAMBLE)
+            println(io)
+        end
     end
     for (k, (entry, p)) in enumerate(entries)
         println(io, _instance_line(k - 1, entry, p; pick = get(picks, k - 1, nothing)))
@@ -1122,7 +1179,7 @@ For each row (0-based => parsed entry) to be named through a call
 (`:member`: the scope of its name is a type, a class or a typedef of one) or
 on none (`:free`: a namespace, or no scope). Asked of the compiler, one line
 per row (`typedef <scope> …;`), since `ns::f` and `C::f` are spelled alike.
-A `const` entry is a member.
+A `const` entry is a member, and so is one with a ref-qualifier.
 """
 function _instance_kinds(config::RepliBuildConfig, cache_dir::AbstractString, headers::AbstractVector,
                          rows::AbstractDict)::Dict{Int,Symbol}
@@ -1130,7 +1187,7 @@ function _instance_kinds(config::RepliBuildConfig, cache_dir::AbstractString, he
     asked = Dict{Int,String}()
     for (r, p) in rows
         scope = _split_qualified(p.name)[1]
-        if p.isconst
+        if p.isconst || !isempty(p.ref)
             kinds[r] = :member
         elseif scope === nothing
             kinds[r] = :free
@@ -1206,14 +1263,15 @@ function _instance_row_error(entry::AbstractString, p, err::AbstractString;
         return p.params === nothing ?
             "names more than one overload: add the parameter list of the one meant, as C++ declares it " *
             "(`$(p.name)(…)`, with `const` after it for a const member function)" :
-            "more than one overload takes exactly ($(p.params))$(p.isconst ? " const" : ""): spell the template arguments out"
-    elseif p.params !== nothing && (picked || occursin(r"no matching function for call to '(m|mc)'", e))
+            "more than one overload takes exactly ($(p.params))$(p.isconst ? " const" : "")$(p.ref): spell the template arguments out"
+    elseif p.params !== nothing && (picked || occursin(r"no matching function for call to '(m|mc|mr|mcr)'", e))
         # A named function of the set takes exactly these parameters when a
         # call with arguments of exactly their types reaches it: the note
         # says why that call did not compile.
-        return "no overload of `$(p.name)` takes exactly ($(p.params))$(p.isconst ? " const" : "")" *
+        return "no overload of `$(p.name)` takes exactly ($(p.params))$(p.isconst ? " const" : "")$(p.ref)" *
                (picked && note !== nothing ? " (a call with arguments of exactly those types: $(note))" : "") *
                (p.isconst ? "" : "; a const member function is written with `const` after its parameter list") *
+               (isempty(p.ref) ? ", one declared with `&` or `&&` with that after it" : "") *
                ", and the parameter types are spelled as declared (`const double&`, not `double`)"
     elseif occursin("constructor name", e) || occursin("address of a constructor", e)
         return "is a constructor, which has no address: the build defines a class's inline constructors itself " *
