@@ -66,5 +66,8 @@ Plain make_plain(int x, double y);
 int color_value(Color c);
 Pt xa_shift(Pt p, int d);
 int shape_get(const Shape *s);
+// Told apart by the pointer: an overload set.
+int kind_of(const Shape *s);
+int kind_of(const Leaf *l);
 
 #endif

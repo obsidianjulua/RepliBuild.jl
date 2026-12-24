@@ -159,7 +159,8 @@ flags = ["-O2", "-fPIC", "-std=c++17", "-fstandalone-debug"]
 ```
 
 `wrap` reports what it added and what it skipped: private, deleted and
-template members, and abstract classes, are skipped.
+template members, and abstract classes, are skipped. A template member, a
+constructor included, is one you name for the types you want (next section).
 
 Two things are not covered:
 
@@ -190,7 +191,9 @@ function: `hol_twice`, `hol_biggest_double`, `hol_Meter_as_int`.
 
 A name that is several functions needs the parameter list of the one meant,
 as the header declares it, and `const` after it for a `const` member
-function. [C++ functions only the headers define](toml.md#C-functions-only-the-headers-define)
+function, `&` or `&&` for one declared so. A constructor that is a template and
+a friend function defined inside its class are entries too, by their parameter
+lists. [C++ functions only the headers define](toml.md#C-functions-only-the-headers-define)
 has the rules. An entry that does not compile against the headers stops the
 build with an error naming it.
 

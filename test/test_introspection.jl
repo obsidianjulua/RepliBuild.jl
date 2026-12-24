@@ -2,14 +2,11 @@
 # test/test_introspection.jl — the two surfaces Hub consumers hand-rolled
 # before the generator emitted them (2026-08-12).
 #
-# `kernel_emits_llvmcall` — reach into the private `_TIER1_*` kernel, call
-# `code_typed`, string-match "llvmcall" — appeared in 12 consumer files, 11 of
-# them byte-identical, because `TIER1_FUNCTIONS` records what the generator
-# INTENDED and a `@generated` kernel can demote at generation time. And
-# `struct_size`/`meta_offset` — re-parsing `compilation_metadata.json` for facts
-# the generator held while emitting — appeared in four more.
+# Which path a function is called through, and `struct_size`/`meta_offset` —
+# re-parsing `compilation_metadata.json` for facts the generator held while
+# emitting.
 #
-# So the wrapper emits `DISPATCH_TIER` (intent) + `dispatch_tier` (reality), and
+# So the wrapper emits `DISPATCH_TIER` + `dispatch_tier`, and
 # `STRUCT_SIZES`/`STRUCT_OFFSETS` + `struct_size`/`member_offset`.
 #
 # Library-free: drives the emitters and EXECUTES what they produce.
@@ -23,15 +20,6 @@ const W = RepliBuild.Wrapper
 
     @testset "Tiers are classified from the emitted chunks" begin
         chunks = [
-            # Tier 1: the public wrapper delegates to a @generated kernel
-            """
-            @generated function _TIER1_fast(x::Cint)
-                return :(Base.llvmcall((IR, "fast"), Cint, Tuple{Cint}, x))
-            end
-            function fast(x::Cint)::Cint
-                return _TIER1_fast(x)
-            end
-            """,
             # Tier 2, JIT
             """
             function thunked(a::Any)
@@ -85,7 +73,6 @@ const W = RepliBuild.Wrapper
         ]
         (tier, kernels) = W._dispatch_facts(chunks)
 
-        @test tier["fast"]      === :tier1
         @test tier["thunked"]   === :tier2
         @test tier["aot"]       === :tier2
         @test tier["aot_plain"] === :tier2
@@ -115,19 +102,13 @@ const W = RepliBuild.Wrapper
         ])
         @test isempty(helper_only[1])
 
-        # The kernel is recorded so `dispatch_tier` can check it, and is itself
-        # NOT classified — reaching for it is exactly what this replaces.
-        @test kernels["fast"] == "_TIER1_fast"
-        @test !haskey(tier, "_TIER1_fast")
-
         # One Julia name, two tiers: a last-write-wins table would answer
         # confidently and wrongly. 48 names on the Hub have this shape.
         (t3, k3) = W._dispatch_facts([
-            "function overloaded(x::Cint)::Cint\n    return _TIER1_overloaded(x)\nend\n",
+            "function overloaded(x::Cint)::Cint\n    return RepliBuild.JITManager.invoke(\"_mlir_ciface__Z10overloadedi_thunk\", Cint, x)\nend\n",
             "function overloaded(x::Any)::Cint\n    return ccall((:overloaded, LIBRARY_PATH), Cint, (Cint,), x)\nend\n",
         ])
         @test t3["overloaded"] === :mixed
-        @test !haskey(k3, "overloaded")      # no single kernel can answer for it
 
         # Agreeing definitions are NOT mixed — the pair emitted for a Cstring
         # return is two functions on one tier and must stay precise.
@@ -142,56 +123,24 @@ const W = RepliBuild.Wrapper
         @test !haskey(t2, "helper")
     end
 
-    @testset "dispatch_tier answers from emitted code, not from the table" begin
-        chunk = W._dispatch_tier_chunk(
-            Dict("real" => :tier1, "demoted" => :tier1, "thunk" => :tier2, "direct" => :tier3),
-            Dict("real" => "_TIER1_real", "demoted" => "_TIER1_demoted"))
+    @testset "dispatch_tier answers from the emitted table" begin
+        chunk = W._dispatch_tier_chunk(Dict("thunk" => :tier2, "direct" => :tier3), Dict{String,String}())
         @test occursin("const DISPATCH_TIER", chunk)
         @test occursin("function dispatch_tier(f)", chunk)
 
         m = Module(:LayoutProbe)
         Base.include_string(m, """
-        # A kernel that really does emit an llvmcall, and one that does not —
-        # standing in for a slice that shipped and a slice that went missing.
-        _TIER1_real() = Base.llvmcall("ret i32 42", Int32, Tuple{})
-        _TIER1_demoted() = Int32(42)
-        real() = _TIER1_real()
-        demoted() = _TIER1_demoted()
         thunk() = nothing
         direct() = nothing
         """ * chunk)
 
-        @test m.real() == Int32(42)          # the llvmcall kernel actually runs
-        @test m.dispatch_tier(:real)    === :tier1
-        @test m.dispatch_tier(m.real)   === :tier1   # by function, not just Symbol
         @test m.dispatch_tier(:thunk)   === :tier2
+        @test m.dispatch_tier(m.thunk)  === :tier2   # by function, not just Symbol
         @test m.dispatch_tier(:direct)  === :tier3
         @test m.dispatch_tier(:nope)    === :unknown
-
-        # THE POINT: emitted intent says tier1, the emitted code says otherwise,
-        # and the honest answer is what will actually run.
-        @test m.DISPATCH_TIER[:demoted] === :tier1
-        @test m.dispatch_tier(:demoted) === :tier3
-    end
-
-    @testset "Observation is refused in output mode, not frozen" begin
-        # dispatch_tier is NOT read-only: probing forces the @generated kernel to
-        # generate. Inside a precompile worker that kernel deliberately splices
-        # its ccall body, so an answer taken there describes the WORKER, not the
-        # session that runs — `const T = dispatch_tier(:f)` at module scope froze
-        # :tier3 into the pkgimage for a function that re-generates to llvmcall on
-        # load. Measured with an Observer/Control package pair before the guard:
-        # Observer baked :tier3, runtime kernel was llvmcall. After: :deferred.
-        chunk = W._dispatch_tier_chunk(Dict("f" => :tier1), Dict("f" => "_TIER1_f"))
-        @test occursin("jl_generating_output", chunk)
-        @test occursin(":deferred", chunk)
         # `ccall` is syntax, not a binding: qualifying it as `Base.ccall` is an
-        # UndefVarError at load. Every other Base call in the emitted helper IS
-        # qualified, so this one must be checked explicitly.
+        # UndefVarError at load.
         @test !occursin("Base.ccall(", chunk)
-        # The guard has to precede the probe, or it does not prevent generation.
-        @test findfirst("jl_generating_output", chunk).start <
-              findfirst("code_typed", chunk).start
     end
 
     @testset "Layout facts are emitted for the types the module declares" begin

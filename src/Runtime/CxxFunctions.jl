@@ -330,14 +330,30 @@ end
 
 _released(ctx::Ptr{Cvoid}) = unsafe_load(Ptr{UInt}(ctx), 3)
 
+# What becomes of a released context: `_make` allocated its own. Another
+# module that roots a holder here (`_root!`) keeps its contexts its own way.
+_free_context(@nospecialize(f), ctx::Ptr{Cvoid}) = Libc.free(ctx)
+
+# Keep `h`, and what it calls, until C++ has released the context at `ctx`.
+# Called before C++ can call it; every thunk call is collection-safe from here
+# on (see the head of this file).
+function _root!(ctx::Ptr{Cvoid}, h::Holder)
+    Threads.atomic_add!(JITManager.SAFE_CALLS, 1)
+    lock(_LIVE_LOCK) do
+        _LIVE[ctx] = h
+        _arm()
+    end
+    return nothing
+end
+
 function _sweep_locked()
     n = 0
-    for ctx in collect(keys(_LIVE))
+    for (ctx, h) in collect(_LIVE)
         r = _released(ctx)
         r == 0 && continue
         r > 1 && Threads.atomic_add!(RELEASED_TWICE, 1)
         delete!(_LIVE, ctx)
-        Libc.free(ctx)
+        _free_context(h.f, ctx)
         Threads.atomic_add!(RELEASED, 1)
         Threads.atomic_sub!(JITManager.SAFE_CALLS, 1)
         n += 1
@@ -400,13 +416,7 @@ function _make(::Type{T}, sig::Signature, f, collecting::Bool, keep::Bool) where
     unsafe_store!(Ptr{Ptr{Cvoid}}(ctx), pointer_from_objref(h), 1)
     unsafe_store!(Ptr{UInt}(ctx), UInt(0), 2)
     unsafe_store!(Ptr{UInt}(ctx), UInt(0), 3)
-    # Rooted before C++ can call it, and every thunk call collection-safe from
-    # here on (see the head of this file).
-    Threads.atomic_add!(JITManager.SAFE_CALLS, 1)
-    lock(_LIVE_LOCK) do
-        _LIVE[ctx] = h
-        _arm()
-    end
+    _root!(ctx, h)
     rc = GC.@preserve o h ccall(sig.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
                                 pointer_from_objref(o), sig.entry_ptr, ctx)
     if rc != 0

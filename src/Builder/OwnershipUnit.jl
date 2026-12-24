@@ -493,11 +493,11 @@ names is written `std::` and its DWARF name.
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
-function returns or takes it by value): a smart pointer nothing hands out is
-never held.
+function returns or takes it by value, or `pointers` names it: `OverrideUnit`
+gives one an object Julia implements): any other is never held.
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[],
-              template_headers = String[])
+              template_headers = String[], pointers = Tuple{String,String,Vector{String}}[])
     # A declared member's symbol => the record that declares it.
     owner = Dict{String,String}()
     for name in sort!(collect(String, keys(record_abi)))
@@ -609,7 +609,14 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             shim = haskey(f, "default_arguments")
             if sp !== nothing && !sp.structor && !shim
                 args = join(sp.parameters, ", ")
-                expr = "decltype(replibuild_force::own_args<$args>::$(sp.isconst ? "mc" : "m")(&$(sp.type)::$(sp.name)))"
+                expr = if isempty(sp.ref)
+                    "decltype(replibuild_force::own_args<$args>::$(sp.isconst ? "mc" : "m")(&$(sp.type)::$(sp.name)))"
+                else
+                    # A ref-qualified member is no argument of `own_args`:
+                    # the type of a call of it instead.
+                    vals = join(("std::declval<$a>()" for a in sp.parameters), ", ")
+                    "decltype(std::declval<$(sp.isconst ? "const " : "")$(sp.type)$(sp.ref)>().$(sp.name)($vals))"
+                end
                 add!(rkey, ret_c, true, isempty(headers) ? 2 : 0, expr, headers, "$mangled returns it")
             elseif fs !== nothing && !shim
                 args = join(fs.parameters, ", ")
@@ -671,6 +678,12 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 get!(unnamed, pkey, "its spelling in $dm cannot be written in a unit")
             end
         end
+    end
+
+    # The smart pointers something else needs a row for (`pointers`: key,
+    # spelling, headers): one the functions above cross only by reference.
+    for (key, spelled, headers) in pointers
+        haskey(found, key) || add!(key, key, false, 2, spelled, unique(vcat(headers, std_headers(spelled))), "an object Julia implements")
     end
 
     # The type's own name, for every key: the headers are its own where the
@@ -2202,12 +2215,6 @@ const FN_IS     = 0x02   # the row's type is a specialization of `std::function`
 _foreign_definitions(ir_path::AbstractString)::Vector{String} =
     filter!(s -> !startswith(s, HELPER_PREFIX), Compiler._strong_definitions(ir_path))
 
-_first_error(out::AbstractString) = begin
-    lines = split(out, '\n')
-    k = findfirst(l -> occursin("error", l), lines)
-    k === nothing ? String(strip(first(out, 200))) : String(strip(lines[k]))
-end
-
 """
     generate(config, cpp_files, plan) -> (cpp_files, plan)
 
@@ -2219,12 +2226,14 @@ another key's type spelled another way, which have no row of their own
 (`merged`).
 
 The unit is compiled whole. A row a diagnostic names is dropped and the unit
-compiled again; when no row is named, the include block is checked header by
-header (one that does not compile alone leaves the unit) and then each row is
-tried alone. A header that DEFINES functions with external linkage is an
+compiled again; when no row is named, an include block that does not compile
+is checked header by header (one that does not compile alone leaves the unit)
+and then each row is tried alone. A header that DEFINES functions with external linkage is an
 implementation file the library's own unit already includes: it leaves the
 unit too, since linking it twice is "multiple definition of"
-(`Compiler._strong_definitions`). With no candidate, or none left, `cpp_files`
+(`Compiler._strong_definitions`): each header is asked by itself, then, where
+the unit still defines one, in the unit's own include block
+(`Compiler._defining_headers_in_block`). With no candidate, or none left, `cpp_files`
 is returned as given and a stale unit removed.
 """
 function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
@@ -2290,7 +2299,11 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         for i in eachindex(hs)
             verdict[i] === nothing || (bad[hs[i]] = verdict[i])
         end
+        return leave_out!(bad)
+    end
+    function leave_out!(bad)
         isempty(bad) && return false
+        filter!(h -> !haskey(bad, h), shim_headers)
         for r in rows
             r["headers"] = String[h for h in r["headers"] if !haskey(bad, h)]
         end
@@ -2300,30 +2313,40 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         p = joinpath(cache_dir, "replibuild_own_probe_$(tag).cpp")
         (ok, out) = Compiler._unit_probe(config, p, unit_text(hs, Any[]))
         rm(p; force = true)
-        ok ? nothing : _first_error(out)
+        ok ? nothing : Compiler._first_error_line(out)
     end
-    defines(hs, tag) = begin
+    # What the headers define that is the library's own, or `nothing` where
+    # they do not compile.
+    definitions_of(hs, tag) = begin
         p = joinpath(cache_dir, "replibuild_own_probe_$(tag).cpp")
         ir = joinpath(cache_dir, "replibuild_own_probe_$(tag).ll")
         (ok, _) = Compiler._unit_probe(config, p, unit_text(hs, Any[]); ir = ir)
-        found = ok && isfile(ir) ? _foreign_definitions(ir) : String[]
+        found = ok && isfile(ir) ? _foreign_definitions(ir) : nothing
         rm(p; force = true)
         rm(ir; force = true)
-        isempty(found) ? nothing : first(found)
+        found
+    end
+    # `nothing`, too, for a header that does not compile here: it is not
+    # judged, and `drop_defining_in_block!` is what judges it.
+    defines(hs, tag) = (found = definitions_of(hs, tag); found === nothing || isempty(found) ? nothing : first(found))
+    left_out = Set{String}()
+    function drop_defining_in_block!()
+        bad = Compiler._defining_headers_in_block(definitions_of, headers())
+        union!(left_out, keys(bad))
+        return leave_out!(bad)
     end
 
     # The include block by itself first: a header that does not compile alone
     # puts its errors on the lines of rows that are fine.
     headers_checked = false
     check_headers!() = (headers_checked || (headers_checked = true; drop_headers!(compiles, "c")); nothing)
-    let (inc_ok, _) = Compiler._unit_probe(config, probe, unit_text(headers(), Any[]))
-        inc_ok || check_headers!()
-    end
+    block_compiles() = first(Compiler._unit_probe(config, probe, unit_text(headers(), Any[])))
+    block_compiles() || check_headers!()
 
     ok = false
     msg = ""
     tried_alone = false
-    for pass in 1:2
+    for pass in 1:3
         for _ in 1:12
             isempty(rows) && break
             text = unit_text(headers(), rows)
@@ -2334,7 +2357,9 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             named = Dict{Int,String}(ids[line] => reason for (line, reason) in bad if haskey(ids, line))
             if !isempty(named)
                 drop!((_, r) -> haskey(named, Int(r["id"])) ? "does not compile: $(named[Int(r["id"])])" : nothing)
-            elseif !headers_checked
+            elseif !headers_checked && !block_compiles()
+                # Asked again: the headers may have changed since. In a block
+                # that compiles, one that compiles only after another is fine.
                 check_headers!()
             elseif !tried_alone
                 tried_alone = true
@@ -2344,25 +2369,29 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
                     p = joinpath(cache_dir, "replibuild_own_probe_r$(round)_$(k).cpp")
                     (rok, rout) = Compiler._unit_probe(config, p, unit_text(hs, all_rows[g]))
                     rm(p; force = true)
-                    rok ? nothing : _first_error(rout)
+                    rok ? nothing : Compiler._first_error_line(rout)
                 end
                 drop!((k, _) -> verdicts[k] === nothing ? nothing : "does not compile: $(verdicts[k])")
             else
-                msg = _first_error(out)
+                msg = Compiler._first_error_line(out)
                 break
             end
         end
-        (ok && pass == 1 && isfile(probe_ir) && !isempty(_foreign_definitions(probe_ir))) || break
-        drop_headers!(defines, "d"; excuse = true) || break
+        (ok && pass < 3 && isfile(probe_ir) && !isempty(_foreign_definitions(probe_ir))) || break
+        (pass == 1 && drop_headers!(defines, "d"; excuse = true)) || drop_defining_in_block!() || break
         ok = false
+        tried_alone = false          # another include block: its rows are judged afresh
     end
+    isempty(left_out) ||
+        println("  ownership unit: left out $(length(left_out)) header(s) that define what the library's own unit defines: ",
+                join(sort!(String[basename(h) for h in left_out]), ", "))
     if !ok && !isempty(rows)
         drop!((_, _) -> "the unit did not compile: $msg")
     end
     if ok && isfile(probe_ir)
         left = _foreign_definitions(probe_ir)
         isempty(left) ||
-            drop!((_, _) -> "the unit would define a function the library's own unit defines ($(Compiler._demangle(first(left))))")
+            drop!((_, _) -> "the unit would define a function the library's own unit defines ($(Compiler._demangled_or_self(first(left))))")
     end
     # A type whose functions reach a symbol nothing the library loads with
     # defines is refused alone, before the relink (`unreached`): one such

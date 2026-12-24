@@ -4309,10 +4309,13 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             # management, passing along, avoiding the copy).
             cstring_free_sym = get(config.wrap.cstring_owned, func_name, "")
             _cs_call = "ccall((:$mangled, LIBRARY_PATH), Cstring, $ccall_types, $ccall_args)"
+            # The characters may be a string argument's: read inside the call
+            # (`_text_arguments`).
+            _cs_within = _within_call(_cs_call, _text_arguments(ccall_param_names, param_types), String[])
             func_def = _cstring_wrapper_pair(julia_name, param_sig,
                 "$conversion_code    ptr = $_cs_call",
                 "$conversion_code    return $_cs_call",
-                cstring_free_sym; doc_comment=doc_comment)
+                cstring_free_sym; doc_comment=doc_comment, head="$conversion_code    ", within=_cs_within)
             push!(exports, "$(julia_name)_ptr")
         elseif !isempty(conversion_code)
             # Has parameter conversions

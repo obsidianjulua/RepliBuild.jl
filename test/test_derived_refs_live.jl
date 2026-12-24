@@ -15,7 +15,7 @@
 # (`Gizmo`); `dr::Item : Named, Counted` has its `Counted` 32 bytes in and is
 # returned by value; `dr::Left` has `VBase` as a virtual base; `dr::Both` has
 # two `Counted`s. Functions take `const Shape&` (a thunk, and a `noexcept`
-# plain call), `Shape&`, `const Counted&` (both paths), `const VBase&`, an
+# one), `Shape&`, `const Counted&` (a thunk and a plain call), `const VBase&`, an
 # overload pair on the reference (`kind`) and a reference beside a pointer to
 # a derived class (`touch`). The probe calls them in a child with each kind of
 # object a caller holds, values against C++, and checks the refusals.
@@ -81,7 +81,10 @@ if requires("a reference to a base class takes a derived object, live", :libJLCS
         @test heads("dr_set_tag") == ["s::Any, t::Integer"]
         # the thunk and the plain call both check with `ClassRef`
         @test occursin("JITManager.pointer_arg(RepliBuild.JITManager.ClassRef{Shape}, s)", code)
-        @test occursin(r"function dr_read_id_fast\(s::Any\)::Cint\n\s*s_c = RepliBuild\.JITManager\.pointer_arg\(RepliBuild\.JITManager\.ClassRef\{Shape\}, s\)\n\s*return ccall\(", code)
+        @test occursin(r"function dr_count_of_fast\(c::Any\)::Cint\n\s*c_c = RepliBuild\.JITManager\.pointer_arg\(RepliBuild\.JITManager\.ClassRef\{Counted\}, c\)\n\s*return ccall\(", code)
+        # a `noexcept` function given an object whose virtual functions can be
+        # Julia's is a thunk call that keeps an error C++ could not throw out of it
+        @test occursin(r"function dr_read_id_fast\(s::Any\)\n(?:\s*#[^\n]*\n)?\s*_rb_k = RepliBuild\.CxxOverrides\.NoThrow\(\)\n[^\n]*JITManager\.pointer_arg\(RepliBuild\.JITManager\.ClassRef\{Shape\}, s\)\) finally RepliBuild\.CxxOverrides\.settle!\(_rb_k\) end\)\n", code)
         # the overload pair: each its class and the classes derived from it at a static offset
         k = heads("dr_kind")
         @test length(k) == 2
@@ -89,8 +92,9 @@ if requires("a reference to a base class takes a derived object, live", :libJLCS
         @test occursin("Ref{Circle}", ks) && occursin("Ref{Square}", ks) && occursin("Gizmo", ks) && occursin("ManagedCircle", ks)
         kc = only(filter(h -> startswith(h, "arg0::Union{Ref{Counted}"), k))
         @test occursin("Ref{Item}", kc) && occursin("RepliBuild.CxxObjects.Owned{Item}", kc) && !occursin("Both", kc)
-        # beside a pointer to a derived class the reference keeps what it took
-        @test heads("dr_touch") == ["arg0::Any", "arg0::Ref{Shape}"]
+        # beside a pointer to a derived class the reference takes the class
+        # itself, its owning type included, and no derived class
+        @test heads("dr_touch") == ["arg0::Any", "arg0::Union{Ref{Shape}, ManagedShape}"]
         # where each base is, for the text's references
         @test occursin("RepliBuild.JITManager.base_offset(::Type{Counted}, ::Type{Item}) = 32\n", code)
         @test occursin("RepliBuild.JITManager.base_offset(::Type{Shape}, ::Type{Circle}) = 0\n", code)

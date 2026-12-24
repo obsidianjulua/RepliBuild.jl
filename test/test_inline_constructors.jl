@@ -206,7 +206,8 @@ _ic_rows(ra, name) = sort([Dict(r) for r in ra[name]["constructors"]]; by = r ->
         @test skipped == Dict("Priv" => "private", "Del" => "deleted", "Templ" => "a constructor template",
                               "Imp" => "an implicit constructor, never declared",
                               "Twice" => "the name has distinct definitions in this library",
-                              "NoHdr" => "declared in no header the unit can include (/src/lib/src/nohdr.cpp)",
+                              "NoHdr" => "declared in no header the unit can include (/src/lib/src/nohdr.cpp); if a header " *
+                                         "the library ships declares it too, name that header in [wrap] shim_headers",
                               "Hidden" => "dropped by [wrap] exclude_symbols",
                               "Odd" => "cannot be spelled in C++: (anonymous namespace)::Odd::Odd(int)")
         # Defined by the library (either variant): not forced, not reported.

@@ -113,6 +113,10 @@ xl_probe_code(load::String, prelude::String) = """
     RepliBuild.release!(t)
     gone = try M.Xb.tank_twice(t); "called" catch e; e isa ArgumentError ? "" : sprint(showerror, e) end
     check("managed_released", gone == "", gone)
+    # A Shape whose virtual function is Julia's, in xa's own overload set and in xb.
+    j = M.Xa.ManagedShape(1; get = () -> 77)
+    check("override_in_overloads", M.Xa.kind_of(j) == 577 && M.Xa.kind_of(s) == 570 && M.Xa.kind_of(M.Xa.ManagedLeaf(3)) == 603,
+          (M.Xa.kind_of(j), M.Xa.kind_of(s)))
     println("PROBE_DONE")
     """
 
@@ -121,7 +125,8 @@ const XL_PROBES = ["identity_plain", "identity_color", "identity_shape", "identi
                    "subleaf_virtual", "derived_fields", "subleaf_fields", "holder", "layout_table",
                    "leaf_layout_not_handle", "shape_factory_struct", "identity_ctx", "ctx_value", "imports_listed",
                    "managed_alias", "managed_by_ref", "managed_in_overloads", "factory_in_overloads",
-                   "overloads_refuse_others", "managed_name_taken", "managed_released"]
+                   "overloads_refuse_others", "managed_name_taken", "managed_released",
+                   "override_in_overloads"]
 
 function xl_run(load::String; prelude::String = "")
     r = run_isolated(`-e $(xl_probe_code(load, prelude))`; timeout = 600)
@@ -185,8 +190,11 @@ else
                    "Dir" => "struct", "Pad" => "struct", "Dir::Ctx" => "struct", "Pad::Ctx" => "struct",
                    "Tank" => "struct", "Keg" => "struct")
         @test xa["Tank"]["managed"] == "ManagedTank" && xa["Tank"]["managed_ref"] === true
-        @test xa["Shape"]["managed_ref"] === false && !haskey(xa["Plain"], "managed_ref")
-        @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] === nothing
+        @test xa["Shape"]["managed_ref"] === true && !haskey(xa["Plain"], "managed_ref")
+        # Shape's factory struct owns what `create_shape` makes; `ManagedShape`
+        # is the owning type of one whose virtual functions are Julia's.
+        @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] == "ManagedShape"
+        @test xa["Plain"]["managed"] === nothing && xa["Dir"]["managed"] === nothing
         @test !haskey(xa, "Pt")                                             # imported, so not its own
         xb = W._read_type_manifest(libdir("xb"))["types"]
         @test Dict(k => v["kind"] for (k, v) in xb) ==

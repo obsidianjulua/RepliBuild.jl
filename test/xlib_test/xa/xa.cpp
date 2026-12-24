@@ -24,5 +24,7 @@ Plain make_plain(int x, double y) { Plain p = { x, y }; return p; }
 int color_value(Color c) { return static_cast<int>(c) * 100; }
 Pt xa_shift(Pt p, int d) { p.a += d; return p; }
 int shape_get(const Shape *s) { return s->get(); }
+int kind_of(const Shape *s) { return s->get() + 500; }
+int kind_of(const Leaf *l) { return l->value() + 600; }
 Dir::Ctx make_dir_ctx(int depth, int id) { Dir::Ctx c = { depth, id }; return c; }
 Pad::Ctx make_pad_ctx(double zoom) { Pad::Ctx c = { zoom }; return c; }

@@ -116,14 +116,7 @@ end
 Parse a value that may be decimal, hex (0x…), or a non-string number.
 Returns 0 on failure.
 """
-function _parse_int_or_hex(raw)::Int
-    s = raw isa String ? raw : string(raw)
-    try
-        (startswith(s, "0x") || startswith(s, "0X")) ? parse(Int, s[3:end], base=16) : parse(Int, s)
-    catch
-        0
-    end
-end
+_parse_int_or_hex(raw)::Int = _metadata_int(raw, 0)
 
 """
     _parse_dwarf_size(s_info) -> Int

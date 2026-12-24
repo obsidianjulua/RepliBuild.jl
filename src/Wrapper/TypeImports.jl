@@ -32,7 +32,7 @@
 # And one write-time guard, `_assert_no_imported_redefinition`: a loop that
 # forgets the predicate is a refused wrap, not a load-time redefinition.
 
-import ..Compiler: _layout_signature, _canonical_text
+import ..Compiler: _layout_signature, _canonical_text, _is_template_instantiation_tu
 
 "The manifest of the types a wrapper emitted as its own, beside the library."
 const TYPE_MANIFEST = "type_manifest.json"
@@ -467,11 +467,16 @@ private to the file that defines it: C has one tag scope, so two libraries'
 `typedef struct {…} MemBuffer;` in two `.c` files meet on name and scope and
 are still two types (libwebp's decoder and demuxer). Decided by extension
 alone, so it does not depend on how either library spelled the path. Unknown
-`decl_files` (metadata from before provenance) is not local.
+`decl_files` (metadata from before provenance) is not local. Neither is an
+instance of a class template the build's templates unit instantiated
+(`[graph.types.<target>] templates`): the DWARF declares it where the explicit
+instantiation stands, in that unit, and the template is in a header.
 """
 function _tu_local(entry)::Bool
     files = get(entry, "decl_files", nothing)
-    files isa AbstractVector && !isempty(files) || return false
+    files isa AbstractVector || return false
+    files = [f for f in files if !_is_template_instantiation_tu(String(f))]
+    isempty(files) && return false
     return all(f -> lowercase(last(splitext(String(f)))) in _TU_SOURCE_EXTS, files)
 end
 

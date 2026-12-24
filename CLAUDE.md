@@ -338,22 +338,36 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
 
 ### Tier 1 — quarantined side project
 
+**llvmcall is not used in the Hub, not tested in the wired suites, and not
+raised in sessions** (John, 2026-12-22: it is still in development, something
+he uses and tries). Leave its code out of audits and findings lists, add no
+test for it, and write no Hub recipe or Hub test that turns it on. The code
+and both keys stay and work for him. **The key `[link] enable_lto` is the
+llvmcall switch, not an optimization flag** (`src/` passes no `-flto`): when
+John says "LTO flags" he means `-O2`/`-O3` and `[link] optimization_level`,
+which this rule does not touch. Say "llvmcall" for the one and "optimization
+flags" for the other.
+
 `Base.llvmcall` dispatch is **John's side project**: it ships and works, but it is not
-a supported tier. `[wrap.tier1] enable` defaults false and every Hub config pins
-`[link] enable_lto = false` — but Hub recipes DO turn slicing on (lua, sqlite, zlib,
-cglm, … — `grep -l 'enable = true' packages/*/replibuild.toml` under `[wrap.tier1]`),
-so `use()` of those packages takes Tier 1. (This line said "no shipped package takes
-it" until 2026-09-26; it was wrong for as long as those recipes existed.) Its suites
-(`test_static_promotion`, `test_slicer`, `test_tier1_dispatch`) are **deliberately
-unwired** from devtests; `runtests.jl`'s wiring guard names them in an `experimental`
-list. They also need `test/slice_test/replibuild.toml`, which is gitignored and
-machine-local (John's call: document it, don't track it). The one Tier 1 test
-devtests runs is `test_tier1_alias_binding.jl` (§7e, John's call, 2026-10-24): it
-guards how a slice binds, which every Hub recipe with slicing on depends on. **Do
+a supported tier. Both switches default false (`[wrap.tier1] enable`, and
+`[link] enable_lto` for every language since 2026-12-22), and no Hub recipe sets
+either: the thirteen that turned slicing on, and quickjs's `enable_lto = true`,
+were turned off that day, so a Hub deep test asserts only that its wrapper has no
+`llvmcall` text and no `julia/slices` folder. Its test files
+(`test_static_promotion`, `test_slicer`, `test_tier1_dispatch`,
+`test_tier1_alias_binding`, `test_ir_sanitize_globals`) are **deliberately
+unwired**; `runtests.jl`'s wiring guard names them in the `EXPERIMENTAL` list of
+`test/suites.jl`, and no fixture of the dev suite turns either switch on. Some
+need `test/slice_test/replibuild.toml`, which is gitignored and machine-local
+(John's call: document it, don't track it). `test_tier1_alias_binding.jl` was
+wired from 2026-10-24 to 2026-12-22, while Hub recipes sliced; with it went the
+live check that a library binds its own exports to itself against a decoy
+loaded first, so `-Bsymbolic` is held by `test_codegen_flags.jl` alone. **Do
 not un-quarantine, re-wire or invest in it (M4/perf) unless John asks.**
 
 If you are asked to work on it:
-- Two independent payloads. `[link] enable_lto` (default true for C) embeds the whole
+- Two independent payloads. `[link] enable_lto` (default false for every language
+  since 2026-12-22; `true` for C before) embeds the whole
   linked module per call. It segfaults at library scale and duplicates file-local
   statics, so it is parked. `[wrap.tier1] enable` gives per-function
   declarations-only slices (`src/IRGen/Slicer.jl`) bound to the `.so` by symbol.
@@ -412,8 +426,8 @@ If you are asked to work on it:
 - **A slice is IR for the libLLVM that printed it**, and newer IR does not parse
   in an older LLVM (`icmp samesign` is LLVM 20; Julia 1.12 is 18). The slice cache
   is per libLLVM major (`_slice_cache_key`), and a kernel keeps its ccall body
-  when the running major is not the wrapper's `TIER1_LIBLLVM_MAJOR`
-  (`test_toolchain_switch.jl`). `slice_library` prunes every other key of the
+  when the running major is not the wrapper's `TIER1_LIBLLVM_MAJOR`.
+  `slice_library` prunes every other key of the
   running major and keeps other majors' (`_prune_slice_cache`): a prune across
   majors would make two Julias re-slice each other on every wrap.
 - **On Windows a longjmp cannot come back into a JIT'd slice frame.** Julia's JIT
@@ -591,7 +605,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -1042,7 +1056,7 @@ the test named when you touch the area.
   where a DLL never imports its own symbols). A new link site must pass it too, and
   a Tier 1 slice, being code outside the library, needs the `__rb_` aliases on top
   (Tier 1 section). `LD_DEBUG=bindings` says which file a reference bound to.
-  (`test_codegen_flags.jl`, `test_tier1_alias_binding.jl`.)
+  (`test_codegen_flags.jl`; `test_tier1_alias_binding.jl`, unwired.)
 
 - **The build does not load the library it built** (2026-12-02). A load
   runs the library's static initializers, and a library may refuse a second
@@ -1229,7 +1243,8 @@ the test named when you touch the area.
   under Subprocesses), never from DWARF `c_type`s: a
   declaration's parameters carry no names, so the parser keeps none, and a
   bare name cannot qualify `btRigidBody::btRigidBodyConstructionInfo`.
-  Skipped and named: a constructor template, a deleted, private or protected
+  Skipped and named: a constructor template (its instances are the recipe's to
+  name: the rule on functions with no address, below), a deleted, private or protected
   one, an implicit one, a conflicted name, a record with no header, an
   unspellable name, one `exclude_symbols` drops, a header that does not
   compile on its own; the unit's guard (`is_abstract`, `is_constructible`)
@@ -1284,6 +1299,12 @@ the test named when you touch the area.
     (`_alone_verdicts`), so only a row tried alone is ever given an error,
     under the file name it always had (the error line can name it). Keep a
     new row kind on one line.
+    **Every row kind has its turn alone before the unit is given up**
+    (2026-12-23, `alone`'s kinds): constructors, then members, then the
+    default-argument, `new` and `del<T>` rows. An implicit definition's error
+    (a defaulted copy over a `std::vector` of a move-only type, a protected
+    destructor under `del<T>`) names no row of any of them, and one spdlog
+    `new` row cost the library the whole unit. A new row kind is added there.
   - **The include block is compiled by itself before any row is judged**
     (2026-11-16). A header that is half of a pair (Jolt's
     `WrapShaderBegin.h` opens namespaces its partner closes; a class
@@ -1294,7 +1315,8 @@ the test named when you touch the area.
     alone, in parallel (`check_headers!`), dropped from every row's list,
     and a row left with none is skipped as "its header does not compile on
     its own", which the wrap report groups apart. Row tracing is only
-    sound once the includes are.
+    sound once the includes are. A block that compiles has no header at
+    fault, so none is asked alone then, whatever a row's error (2026-12-23).
   - **A row whose definition reaches, through the unit's own definitions, a
     symbol nothing the library loads with defines is skipped before the
     relink** (2026-12-10, `_unit_reach` over the probe's IR, against
@@ -1364,6 +1386,25 @@ the test named when you touch the area.
     `nonstatic`/`plainfn` deduce the same way and are not changed.
   - A skipped row's reason says what is true (`_method_skip_reason`): never
     a helper's name the reader cannot know.
+  - **A member's ref-qualifier is part of its address's type** (2026-12-23;
+    simdjson's `parser::parse(…) &`). `_method_spelling` returns it (`ref`),
+    a row states `ref` only where there is one, and such a row is written
+    through `refargs` (`_REF_MEMBER_PREAMBLE`), a block only a unit with such
+    a row has: `args`, `instance` and `nonstatic` are part of every other
+    unit's bytes and are not widened. A `&&` member is forced too; beside its
+    twin for an object that is no temporary the wrapper calls the twin
+    (`_rvalue_member_shadowed`: every object Julia holds is an lvalue, and
+    nm lists `value() &&` after `value() const &`, so the dedup kept the one
+    that empties it).
+  - **A class only the library's source declares takes the recipe's headers**
+    (2026-12-23, `_adopt_umbrella_headers!`; simdjson's amalgamation). The
+    debug info names no header, and including the source would define the
+    library twice. Where `[wrap] shim_headers` or `[types] template_headers`
+    declare the name with the library's size, which the compiler says in one
+    compile, the record gets them as `umbrella_headers`, which
+    `_record_unit_headers` answers with when it has nothing else, for every
+    unit. Any other such class is refused, and the reason says what to add
+    (`_NO_HEADER_ADVICE`).
   - **An ABI tag is part of a symbol, never of a spelling** (2026-12-12).
     On libstdc++ every function returning `std::string` whose parameters do
     not name one is tagged (`text[abi:cxx11]() const`,
@@ -1399,7 +1440,8 @@ the test named when you touch the area.
     deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
-  `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
+  `test_member_gaps_live.jl`, `test_source_declared_live.jl`,
+  `test_inline_methods_live.jl`, `test_heap_row_alone_live.jl`, `test_overload_template_live.jl`,
   `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
   the cast spellings in `test_inline_constructors.jl`.)
 - **The forced unit includes headers, and a header can define things**
@@ -1421,6 +1463,13 @@ the test named when you touch the area.
     the umbrella or every row's list (`drop_defining_headers!`), a row left
     with no header is skipped with that reason, and the rows are judged
     once more. A unit that still defines one is not linked at all.
+  - **A header that does not compile in that check is not judged by it,
+    never cleared** (2026-12-23, `_defining_headers_in_block`, the forced and
+    the ownership unit alike): spdlog's `thread_pool-inl.h` compiles only
+    after another class's header, was taken to define nothing, and refused
+    both units whole. Where the unit still defines something, the prefixes of
+    its own include block are compiled and bisected, and the header that
+    brings a definition leaves.
   - **A relink that fails with the forced unit falls back to the library
     without it** (`_forced_unit_refused`): the unit is RepliBuild's own
     addition, and the project's library builds without it. Every row is
@@ -1431,7 +1480,7 @@ the test named when you touch the area.
     `_is_forced_unit_own` has to learn it.
 
   (`test_forced_unit_definitions.jl`, devtests
-  `test_defining_headers_live.jl`.)
+  `test_defining_headers_live.jl`, `test_inl_header_live.jl`.)
 - **A header `[compile] header_sources` names is compiled once, by itself,
   and included by no other generated unit** (2026-12-02,
   `generate_header_sources`). Such a header defines functions with external
@@ -1625,7 +1674,8 @@ the test named when you touch the area.
   visibility no listed specialization's member reached the dynamic table.
   Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
-  C, Rust and graph projects refuse the key at load (`_check_instantiate`).
+  C and Rust projects refuse the key at load, and a graph recipe the whole
+  section (`_check_instantiate`; its libraries have `[graph.types.<target>]`).
   An entry's symbols are API in ANY namespace (2026-12-12): every
   standard-library screen between the symbol table and the wrapper asks
   `_stdlib_screened` with the sidecar's set, by symbol, so
@@ -1641,8 +1691,43 @@ the test named when you touch the area.
   object is the compiler's answer (`_instance_kinds`: `ns::f` and `C::f`
   are spelled alike). This also takes a function template's arguments that
   C++ deduces from the parameter list (`ns::twice(double)`).
+  **A function with no address to take is named by a use** (2026-12-23,
+  `_use_line`, `_next_form`): a function of the unit, never called, makes the
+  call, and the compiler says what the entry means.
+  - A constructor template's instance is `ns::C::C(params)`, written as C++'s
+    own explicit instantiation (`template ns::C::C(params);`), so the compiler
+    deduces the template arguments and checks the list. C++ has no spelling
+    for a constructor's template arguments, and an entry with them is an
+    error saying so: one spelling, not two. The use is in the probe alone, and
+    that probe is compiled without LLVM's passes, or an `always_inline`
+    constructor is gone from it. The heap rows take such an instance
+    (`_heap_constructor_plan`'s `instantiated`), so `Managed<X>(args)` works.
+  - A friend defined in its class is spelled as any function of its
+    namespace; the unqualified call is tried only where no address compiles.
+    That a call compiles is not enough: the function it reaches has to have
+    the entry's name, namespace and exactly its parameters
+    (`_use_row_symbols`), or the entry is refused naming what it reached.
+    Its use stays in the unit, `optnone`, so the friend is not inlined into it.
+  - Friends are not found without an entry: clang writes no DWARF for one.
+  - A constructor template's instance is a constructor to
+    `_structor_bindings`, whose `C1` is bound; named `Box<int>` it was not,
+    and the dedup kept its `C2`.
   (`test_instantiate.jl`, devtests `test_instantiate_live.jl`,
-  `test_overload_template_live.jl`.)
+  `test_overload_template_live.jl`, `test_member_gaps_live.jl`.)
+- **A `[types] templates` entry with a member that is an error for its
+  arguments is compiled member by member** (2026-12-23,
+  `_ill_formed_instances`; Eigen's `Matrix`, `simdjson_result`,
+  Boost.Multiprecision's `number`). `template class T;` compiles every member,
+  so one `static_assert` stopped the build. Only when the bare unit does not
+  compile is each entry asked by itself: one whose class is fine is used
+  (`replibuild_force::whole<T>`) and left to the forced unit
+  (`_inline_method_plan`'s `by_member`), which drops the bad member with the
+  compiler's message; `build` names each. One of the standard library's, whose
+  members the forced unit never compiles, keeps the odr-use statements that
+  compile. The unit is then compiled with `-fno-use-ctor-homing`, since it
+  emits no constructor of the class. A project whose unit compiles is written
+  and compiled as before. (`test_inline_methods.jl`, devtests
+  `test_partial_templates_live.jl`.)
 - **A graph library gets the units a single library gets, from the same
   function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
   forced unit), 4d (ownership) and 4c (thread-local accessors), each planned
@@ -1692,8 +1777,28 @@ the test named when you touch the area.
     again from its own units first (`_forget_unfinished_links`): its
     library on disk may be a relink, and the steps start from the first
     link. A graph built before this relinks each library once.
-  - Not in a graph: the first pass's units (`[types]`, `[compile]
-    header_sources`), which a `[graph]` recipe cannot state.
+  - **The first pass's `[types]` units are per library too** (2026-12-23,
+    `[graph.types.<target>]`, `GraphConfig.types`). One function writes them
+    for both builds (`Compiler.generate_type_units`); `GraphBuild.type_units`
+    compiles them under the unit group before any link, so they are in the
+    library's FIRST link, its link key and its first extraction. The table
+    reaches everything else as the library config's own `config.types`
+    (`LibraryPlan.types`, `_library_config`): a reader of `config.types`
+    needs no graph case, and a message about an entry names its table
+    through `Compiler._types_table`, never a literal `[types]`.
+    - `GraphBuild.library_types` alone says which library a table is for
+      (`find_target`, as `[graph] targets`) and refuses the rest, before the
+      generators run. A top-level `[types]` with entries is refused at load.
+    - The link key takes the entries as written beside the units' IR
+      (extraction keys the STL table by an entry's text), and nothing at
+      all for a library with no table: its key must not move.
+    - A template instance is declared, by the DWARF, in
+      `replibuild_templates.cpp`: `TypeImports._tu_local` leaves that unit
+      out, or a dependent emits its own copy of the type.
+
+    (`test_graph_types.jl`, devtests `test_graph_types_live.jl` on
+    `test/graph_types_test`.)
+  - Not in a graph: `[compile] header_sources`.
 
   (`test_graph_units.jl`, devtests `test_graph_units_live.jl` on
   `test/graph_units_test`.)
@@ -2511,7 +2616,16 @@ the test named when you touch the area.
   - The methods are written per argument family (`Ptr`, `Ref`, `Array`,
     `GenericMemory`, a value): Base has `cconvert(::Type{Ptr{T}}, x::C{T})`
     for several containers, and one for any `x` is ambiguous with each. A
-    view of an array of `T` converts as Base converts it, unchecked.
+    view of an array of `T` converts as Base converts it, through its
+    parent, whose address is what is checked, for the view's bytes too:
+    above 16, `write(io, view(v, 2:3))` can be refused.
+  - **Only a position that takes the record is checked** (2026-12-23). Base's
+    own code asks for the same conversions: `reinterpret(UInt8, v)` converts
+    `v` at `Ptr{T}` and then asks for a `Ptr{UInt8}`, and `write`, `read!`
+    and `unsafe_copyto!` go through `pointer(v)`. So `Checked` converts to a
+    pointer of another element type unchecked, and `pointer` of an array or
+    a `Memory` of `T` is unchecked; the `Ptr{T}` it gives is checked at the
+    call that takes it.
   - A `mutable struct` record keeps Base's `RefValue` (a function that fills
     `Ref(u)` fills `u`); its address is still checked.
   - Code that takes the address of a `Ref` reads it with `unsafe_convert`,
@@ -2602,6 +2716,31 @@ the test named when you touch the area.
   and its copy rooted, and Base roots a `Vector`'s memory across any `ccall`,
   so neither is safe at a function that longjmps. (`test_cstring_arg_roots.jl`,
   devtests `test_longjmp_wrappers_live.jl`.)
+- **A text argument is held until a returned `char*` is a Julia `String`, and
+  that costs no GC frame** (2026-12-24, `_text_arguments`, on the plain
+  `ccall` path of both generators and on the varargs path). `strchr`,
+  `strstr`, `strcpy` return a pointer into an argument, and `unsafe_string`
+  allocates before it copies: read after the call, the argument (the copy
+  `cstring_arg` made of a `SubString`, or a `String` the caller has no more
+  use for) was freed under it, a segfault with a large string (5.0.0). The
+  body is `GC.@preserve <args> begin ptr = ccall(…); … unsafe_string(ptr) end`,
+  through `_within_call`, as a thunk's is.
+  - **This and the rule above pull against each other, and the next change
+    keeps both.** `GC.@preserve` satisfies both because it holds exactly what
+    the `ccall` roots already: the same values, a little longer. A wrapper's
+    own argument is its caller's to root, and an inlined wrapper adds no slot
+    its caller did not have. Hold nothing the call itself does not take, and
+    make no object to hold it in (a `Ref`, a tuple, a closure).
+  - What is held is every argument passed at a byte pointer
+    (`_is_byte_pointer`: a typedef of `char` and `unsigned char*` take a string
+    too), a `char*` buffer included, and a variadic tail's string, which
+    is converted to a named copy first (`va_1_c`).
+  - A function with no such argument keeps its text, and `<name>_ptr` returns
+    the address and holds nothing.
+
+  Reaches a package on a re-wrap. (`test_cstring_arg_roots.jl`, devtests
+  `test_cstring_return_live.jl`, `test_longjmp_wrappers_live.jl`'s
+  `returns_text`.)
 - **A `String` holding a NUL is refused at every `const char*`, one that
   travels with a length included** (John, 2026-11-21: "Keep refusing").
   `mpack_write_str(w, "a\0b", 3)` and `lua_pushlstring(L, "a\0b\0c", 5)`
@@ -3401,6 +3540,48 @@ the test named when you touch the area.
 
   (`test_std_function.jl`, `test_std_function_calls.jl`, devtests
   `test_std_function_live.jl` on `test/std_function_test`.)
+- **A class's virtual functions are implemented in Julia through a subclass the
+  build compiles** (2026-12-23, `OverrideUnit`, `CxxOverrides`,
+  `Wrapper/Cpp/VirtualOverrides.jl`; design in
+  `docs/updates/JULIA_VIRTUAL_OVERRIDES.md`). `Managed<X>(args...; f = g)` makes
+  one, for every library class a unit can derive from. No recipe key.
+  - **The compiler lays out the object and its vtable, and says what may be
+    overridden.** Nothing in Julia reads or writes a vtable. One class member is
+    one line of the unit, compiled or dropped with its message; a function no C
+    call carries keeps the class's version, and a pure one refuses the class.
+  - **The call is the `std::function` unit's** (`FN_PREAMBLE`, included whole,
+    and `CxxFunctions.c_type`): no second copy of the text, error or code
+    rules. `OverrideUnit.VERSION` and `CxxOverrides.CONVENTION` are one number,
+    and a change of `FN_VERSION` moves it.
+  - **Such an object is deleted by `replibuild_over_end_<n>`, never by the
+    class's D0**, which the wrapper calls by symbol: it would skip the subclass
+    and leave the functions held. The owning type's `made` field says which.
+  - **What the unit makes clang emit is not the library's API**
+    (`brought!`, `own!`): deriving from a class emits its inline virtual
+    functions, destructors and vtable. Unfiltered they were new wrapper
+    functions, virtual ones called by symbol. The unit's functions are
+    `nodebug` (`RB_OVER_ND`) but for the ones that make an object, no cast
+    names a typedef of its own (a cast's type goes to the DWARF, filed under
+    its bare name: `entry`, `CR`), and its text is not scanned for `noexcept`.
+  - **A smart pointer that owns such an object is made by the unit, never from
+    its address in Julia** (`SMART_PREAMBLE`, `held_by!`, `RepliBuild.shared`): a
+    `std::shared_ptr` takes the subclass's delete, a `std::unique_ptr` only a class
+    with a virtual destructor. A `Managed` object at a by-value smart pointer is
+    given away (`Kind.takes`) or refused (`_refuse_owner`): read by its address,
+    it was taken for the smart pointer's bytes.
+  - `<Class>_<f>_base` (`base_calls`) is the class's own version of a function
+    that is not pure; it is a member to every reader (`virtual_base`) and is not
+    exported.
+  - A kept error is thrown by the running thunk call (`JITManager.KEPT`, asked
+    in `_check_pending_exception`), since no argument of that call names the
+    object. A new way of calling a thunk goes through both.
+  - The words the destructor counts are Julia memory of the `Object`
+    (`CxxFunctions._free_context`), so its owner may read them at any time.
+  - Metadata without `overrides` wraps as it did: a package gets this on a
+    rebuild, with its virtual classes' `Managed` types changed.
+
+  (`test_virtual_overrides.jl`, devtests `test_virtual_overrides_live.jl` on
+  `test/virtual_override_test`.)
 - **A `std::basic_string<char>` returned by value is a Julia `String`**
   (2026-11-13, `StdStrings`). It is read where C++ built it (the caller's buffer,
   above) and ended there, never from a copy: libstdc++'s short string points
@@ -3739,6 +3920,30 @@ the test named when you touch the area.
       call and the return's `born!` has the same hole: `CxxFunctions.checked`
       (a kept Julia error) is in that position, by reading, and is not
       changed here.
+  - **A return read through an address is read inside the call, before
+    anything built for an argument ends** (2026-12-24, `_within_call`).
+    `const std::string& pick(const std::string& a, …)` returns its argument,
+    which from Julia is a temporary: read after the `finally`, the text or
+    the elements were freed memory, with no error (5.0.0). One rule for every
+    such return: a string, an array or a fixed array by `const&`
+    (`_reference_body`), a `char*` (`_cstring_block`).
+    - The order is: the call, a kept Julia error thrown (`checked`), the
+      read, an array written back (`written!`), the temporaries ended. The
+      read is under the same `GC.@preserve` as the call, so characters inside
+      a view of a Julia string, or a tuple's own copy, are covered too.
+    - **A new return kind that reads C++ memory gives `_within_call` its
+      read as a block; nothing is read after `_with_strings`.** The block is
+      an expression and never leaves the function (`return`), or the
+      write-back is skipped. A new local a call is built from goes into
+      `held`, and into `ends` if it is ended.
+    - A call that builds nothing keeps its text.
+    - What the wrapper does not read stays an address or a view: `<name>_ptr`,
+      a `const int&`, a returned `std::string_view`. Into an argument made
+      from a Julia value it is not good after the call; the caller passes an
+      object that lasts (`std_string`).
+
+    (`test_ref_returns.jl`, devtests `test_ref_returns_live.jl` on
+    `test/ref_return_test`, whose types write over their memory when they end.)
   - **A function that reads a vector is not emitted beside its twin that
     writes it** (`_array_const_shadowed`: `f(const std::vector<T>&)` beside
     `f(std::vector<T>&)`, every other parameter equal). Both are one Julia
@@ -5160,10 +5365,9 @@ Where the time goes was measured on Jolt, the largest Hub package
   more; kept for the method. Read again 2026-12-19 on the 5.0.0 release
   pass's swept copy: 99.98% of 10,747 over 30 packages, the same two names
   left. Read again 2026-11-28 on a copy rebuilt with
-  `main`: the same numbers per package, and the thirteen recipes that turn
-  slicing on read the same with it off. A Hub deep test asserts that slices
-  exist where its recipe turns them on, so a plain-call run of those
-  packages needs that one testset to follow the recipe.
+  `main`: the same numbers per package, and the thirteen recipes that then
+  turned slicing on read the same with it off. No recipe turns it on since
+  2026-12-22.
 - **Identifier stress** is measured by `abi_fuzz.jl --ident` (a library
   whose records, enums, enumerators, members, functions and parameters are
   named with Julia's keywords, Base's names, the wrapper's own names and the
@@ -5280,6 +5484,15 @@ Where the time goes was measured on Jolt, the largest Hub package
   Dropping them in C++ means moving `_c_padding_fields_dropped` and its two
   helpers to `Wrapper/Utils/` and asking them in GeneratorCpp's field loop. It
   changes C++ struct field lists, so it is John's call.
+- **A `char*` that points into an argument that is not text is read with that
+  argument no longer rooted, on the plain-call path** (narrowed 2026-12-24 to
+  what `_text_arguments` leaves out). `const char *name(const struct rec *)`
+  given `Ref(r)`, or a byte vector at a `void*`: nothing holds it between the
+  call and `unsafe_string`. By reading: 3 million calls with a 64-byte record
+  gave no wrong answer, since Julia does not write over a small freed object at
+  once. Text arguments are held (the Generators invariant). Holding these too is
+  the same `held` list, and moves the text of every `char*` getter that takes a
+  pointer.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25, 2026-11-10 and 2026-12-10: storage and
   addresses at 16 and above are `AlignedRecords`', the Generators invariant). GeneratorCpp's own ccall
@@ -5552,7 +5765,7 @@ DWARF-resolved destructors — **is** built.)
 - The forced unit's reach (2026-11-15): a free
   inline function or operator, which no class DIE declares; an inline
   destructor nothing emitted (a destructor has no address to take); a
-  volatile or ref-qualified member; and a second pass for the records the
+  volatile member; and a second pass for the records the
   forced definitions themselves make visible.
 - Array-view Julia-side accessors for the rank-1 thunks, plus rank ≥ 2 members.
 - `is_struct_packed` over-classifies padding-free structs (wasted work, not wrong).
@@ -5595,6 +5808,14 @@ DWARF-resolved destructors — **is** built.)
   4b's relink is not done; the ownership plan reads the functions the
   forced unit defines, so the two units would have to be planned from one
   extraction.
+- Virtual functions implemented in Julia, what is left (2026-12-23). A
+  function that takes or returns a class by value is not implementable (for a
+  smart pointer returned, spdlog's formatter `clone()`, the design note says
+  what it takes), nor is a private pure one; no container of smart pointers is
+  made from Julia; a class the DWARF only
+  declares (an interface wholly in a header, under plain `-g`) is not seen; a
+  `noexcept` method of the object that calls its own throwing function ends the
+  process; an ingested library has none.
 - `std::function`, what is left (2026-12-02; text built 2026-12-04). A
   signature whose call takes or returns a class by value other than a
   `std::string`, or a `long double`, is not made from Julia nor called (the
@@ -5670,9 +5891,10 @@ DWARF-resolved destructors — **is** built.)
 - Graph mode (2026-10-30) runs end to end for a CMake project configured with
   Ninja, from a directory of the project or from a `[dependencies]` checkout
   (`[graph] dependency`, 2026-11-10). Not built: other
-  `[wrap]`/`[compile]`/`[types]` keys per library, a project-level fast path
-  (every build configures and runs every generator step), and parallel
-  metadata extraction.
+  `[wrap]`/`[compile]` keys per library (`[types]` is, 2026-12-23), a
+  project-level fast path (every build configures, runs every generator step
+  and compiles each `[graph.types.<target>]` table's checks again), and
+  parallel metadata extraction.
 - **The owner's ownership kind for an imported type** (2026-12-10, found by
   `test_graph_units_live.jl`; the coordinator made it a follow-up, to be
   designed against the scoped type keys). A later library of a graph that
