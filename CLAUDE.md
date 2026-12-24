@@ -3728,6 +3728,30 @@ the test named when you touch the area.
       call and the return's `born!` has the same hole: `CxxFunctions.checked`
       (a kept Julia error) is in that position, by reading, and is not
       changed here.
+  - **A return read through an address is read inside the call, before
+    anything built for an argument ends** (2026-12-24, `_within_call`).
+    `const std::string& pick(const std::string& a, …)` returns its argument,
+    which from Julia is a temporary: read after the `finally`, the text or
+    the elements were freed memory, with no error (5.0.0). One rule for every
+    such return: a string, an array or a fixed array by `const&`
+    (`_reference_body`), a `char*` (`_cstring_block`).
+    - The order is: the call, a kept Julia error thrown (`checked`), the
+      read, an array written back (`written!`), the temporaries ended. The
+      read is under the same `GC.@preserve` as the call, so characters inside
+      a view of a Julia string, or a tuple's own copy, are covered too.
+    - **A new return kind that reads C++ memory gives `_within_call` its
+      read as a block; nothing is read after `_with_strings`.** The block is
+      an expression and never leaves the function (`return`), or the
+      write-back is skipped. A new local a call is built from goes into
+      `held`, and into `ends` if it is ended.
+    - A call that builds nothing keeps its text.
+    - What the wrapper does not read stays an address or a view: `<name>_ptr`,
+      a `const int&`, a returned `std::string_view`. Into an argument made
+      from a Julia value it is not good after the call; the caller passes an
+      object that lasts (`std_string`).
+
+    (`test_ref_returns.jl`, devtests `test_ref_returns_live.jl` on
+    `test/ref_return_test`, whose types write over their memory when they end.)
   - **A function that reads a vector is not emitted beside its twin that
     writes it** (`_array_const_shadowed`: `f(const std::vector<T>&)` beside
     `f(std::vector<T>&)`, every other parameter equal). Both are one Julia
@@ -5269,6 +5293,16 @@ Where the time goes was measured on Jolt, the largest Hub package
   Dropping them in C++ means moving `_c_padding_fields_dropped` and its two
   helpers to `Wrapper/Utils/` and asking them in GeneratorCpp's field loop. It
   changes C++ struct field lists, so it is John's call.
+- **A `char*` that points into a string argument is read with that argument no
+  longer rooted, on the plain-call path of both generators** (found
+  2026-12-24, not fixed). `ptr = ccall(…, s_c)` and then `unsafe_string(ptr)`:
+  `unsafe_string` allocates before it copies, and a collection there may free
+  `s_c`: the copy `cstring_arg` made of a `SubString`, or a `String` nothing
+  else holds once the wrapper is inlined. The emitted lines over libc's
+  `strchr` with a 3 MB string segfault either way. The fix is a
+  `GC.@preserve` over the read, which must not give a wrapper called with a
+  `String` a GC frame (the `longjmp` rule), so it is its own change, measured
+  on lua.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25, 2026-11-10 and 2026-12-10: storage and
   addresses at 16 and above are `AlignedRecords`', the Generators invariant). GeneratorCpp's own ccall

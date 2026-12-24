@@ -67,6 +67,31 @@ function _cstring_policy_lines(free_sym::String; indent::String="    ")::String
 end
 
 """
+    _cstring_block(call, free_sym) -> String
+
+The policy of `_cstring_policy_lines` as one expression around `call`, for a
+body that copies the characters inside the call (`_within_call`): nothing in it
+may leave the function, since an array the call wrote is written back after it.
+"""
+function _cstring_block(call::AbstractString, free_sym::String)::String
+    isempty(free_sym) && return """
+    begin
+            ptr = $call
+            ptr == C_NULL ? nothing : Base.unsafe_string(ptr)
+        end"""
+    free = free_sym == "free" ? "libc_free(ptr)" : "ccall((:$(free_sym), LIBRARY_PATH), Cvoid, (Cstring,), ptr)"
+    return """
+    begin
+            ptr = $call
+            ptr == C_NULL ? nothing : begin
+                _rb_text = Base.unsafe_string(ptr)
+                $free
+                _rb_text
+            end
+        end"""
+end
+
+"""
     _points_to_plain_char(c_type) -> Bool
 
 Whether the C spelling `c_type` is a pointer to plain `char`, cv-qualifiers
@@ -164,6 +189,10 @@ nothing else. The NULL policy, the copy, the `[wrap.cstring_owned]` free, the
 `_ptr` sibling and its docstring are derived here, once, for every tier and both
 generators.
 
+`within` is given where the call builds its arguments (`_within_call`): the
+characters may be an argument's, so they are copied before it is ended, and the
+policy is one expression inside the call (`_cstring_block`), after `head`.
+
 **Why this is one function and not a branch in each caller.** It used to be
 inline in the ccall path of both generators, so the C++ MLIR-dispatch path —
 which `continue`s past that code — emitted a bare `Cstring` instead: 77
@@ -174,20 +203,22 @@ presented. [`_assert_cstring_policy`](@ref) enforces that on the way out.
 """
 function _cstring_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString,
                                raw_bind::AbstractString, raw_return::AbstractString,
-                               free_sym::AbstractString; doc_comment::AbstractString="")::String
+                               free_sym::AbstractString; doc_comment::AbstractString="",
+                               head::AbstractString="", within::Union{Nothing,Function}=nothing)::String
+    body = within === nothing ? "$raw_bind\n$(_cstring_policy_lines(String(free_sym)))" :
+                                "$(head)return " * within(c -> _cstring_block(c, String(free_sym)))
     owned_note = isempty(free_sym) ? "" : ", NOT freed — caller owns the buffer"
     return """
     $doc_comment
     function $julia_name($param_sig)::Union{String,Nothing}
-    $raw_bind
-    $(_cstring_policy_lines(String(free_sym)))
+    $body
     end
 
     \"\"\"
         $(julia_name)_ptr($param_sig) -> Cstring
 
     Raw-pointer variant of `$julia_name`: returns the C `char*` unchanged
-    (no copy, no NULL check$(owned_note)).
+    (no copy, no NULL check$(owned_note)).$(_temporary_address_doc(within))
     \"\"\"
     function $(julia_name)_ptr($param_sig)::Cstring
     $raw_return
