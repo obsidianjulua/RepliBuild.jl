@@ -102,7 +102,7 @@ const FIXTURES = Fixture[
                  # Both instantiations of `stl_test::scaled<T>` bound as one
                  # overload set `scaled` (verify.jl, test_function_name_derivation.jl).
                  "wrap" => Dict("rename" => Dict("stl_test_scaled_*" => "scaled")))),
-    Fixture("c_test", "C Fundamentals (structs, enums, LTO, packed, unions)", [:c, :build, :pipeline], Dict()),
+    Fixture("c_test", "C Fundamentals (structs, enums, packed, unions)", [:c, :build, :pipeline], Dict()),
     Fixture("c_abomination_test", "C Edge Cases (opaque structs, nested callbacks)", [:c, :pipeline], Dict()),
     Fixture("callback_test", "Callbacks (Julia ↔ C++)", [:cpp, :dialect, :pipeline], Dict()),
 ]
@@ -160,6 +160,7 @@ const TESTS = TestFile[
     T("test_dep_archive.jl", :unit, [:build]),
     T("test_wrapper_type_bindings.jl", :unit, [:c, :cpp]),
     T("test_struct_layout.jl", :unit, [:dialect, :cpp]),
+    T("test_metadata_int.jl", :unit, [:build, :dialect, :c, :cpp]),
     T("test_template_members.jl", :unit, [:dialect, :cpp]),
     T("test_toolchain_records.jl", :unit, [:dwarf, :cpp, :Symbols, :Demangle, :TypeMap, :DwarfRecords, :Metadata]),
     T("test_memberless_records.jl", :unit, [:dwarf, :cpp, PARSER...]),
@@ -169,7 +170,7 @@ const TESTS = TestFile[
     T("test_inline_methods.jl", :unit, [:build, :dwarf, :cpp, PARSER..., :UnitTools, :FirstPassUnits, :ForcedUnit]),
     T("test_abi_tagged_inline_methods.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
-    T("test_forced_unit_definitions.jl", :unit, [:build, :cpp, :UnitTools, :ForcedUnit]),
+    T("test_forced_unit_definitions.jl", :unit, [:build, :cpp, :Demangle, :UnitTools, :ForcedUnit]),
     T("test_default_args.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_default_arg_overloads.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
@@ -226,11 +227,10 @@ const TESTS = TestFile[
     T("test_stl_table_matching.jl", :unit, [:build, :cpp, :StlMethods]),
     T("test_jit_runtime_symbols.jl", :unit, [:build, :cpp, :StlMethods]),
     T("test_signal_guard.jl", :unit, [:cpp]),
-    T("test_libcxx_exports.jl", :unit, [:build, :cpp, :Library, :StlMethods]),
+    T("test_libcxx_exports.jl", :unit, [:build, :cpp, :Library, :FirstPassUnits, :StlMethods]),
     T("test_platform_overlay.jl", :unit, [:build]),
     T("test_portable_paths.jl", :unit, [:build]),
     T("test_codegen_flags.jl", :unit, [:build, :Cache, :CompileIR, :Library]),
-    T("test_ir_sanitize_globals.jl", :unit, [:build, :Tier1IR]),
     T("test_response_files.jl", :unit, [:build, :CompileIR, :LinkIR, :Library]),
     T("test_tools_resolver.jl", :unit, [:build, :DwarfDump]),
     T("test_hub_sweep_tool.jl", :unit, [:build]),
@@ -302,6 +302,7 @@ const TESTS = TestFile[
     T("test_graph_project_targets.jl", :unit, [:graph]),
     T("test_graph_mode.jl", :unit, [:graph, :cpp, :dwarf, :Cache, :DwarfDump, :Symbols]),
     T("test_graph_units.jl", :unit, [:graph, :build, :Cache, :Demangle, :GeneratedUnits, :ForcedUnitPlans]),
+    T("test_graph_types.jl", :unit, [:graph, :build, :cpp, :Cache, :FirstPassUnits]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :UnitTools, :ForcedUnit]),
     T("test_heap_objects.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
@@ -378,8 +379,6 @@ const TESTS = TestFile[
     T("test_visibility_probe.jl", :dev, [:build]),
     T("test_c_inprocess.jl", :dev, [:build, :c, :LinkIR, :Tier1IR],
       locks = ["c_test"], after = ["fixture:c_test"], toolchain = true),
-    T("test_tier1_alias_binding.jl", :dev, [:build, :CompileIR, :Tier1IR, :Library, :Symbols, :DwarfDump],
-      locks = ["tier1_alias_test"], toolchain = true),
     T("test_shim_defines_live.jl", :dev, [:build, :c, :MacroShims], locks = ["shim_defines_test"]),
     T("test_cache_invalidation.jl", :dev, [:build, :Cache, :CompileIR]),
     T("test_build_markers_live.jl", :dev, [:build, :Cache, :CompileIR, :Library, :Project]),
@@ -452,6 +451,12 @@ const TESTS = TestFile[
     # A header that defines functions (fmt's format-inl.h, clipper2's clipper.export.h) and the forced unit.
     T("test_defining_headers_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["defining_header_test"]),
+    # One that compiles only after another header (spdlog's thread_pool-inl.h), in both units.
+    T("test_inl_header_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
+      locks = ["inl_header_test"]),
+    # A `new`, default-argument or delete row whose error names no line of the unit (spdlog's circular_q<async_msg>).
+    T("test_heap_row_alone_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnit, :GeneratedUnits],
+      locks = ["heap_row_alone_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["fragment_header_test"]),
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
@@ -530,6 +535,11 @@ const TESTS = TestFile[
       [:graph, :build, :cpp, :dialect, :Cache, :Symbols, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :TlsUnit,
        :GeneratedUnits, :DwarfDump],
       locks = ["graph_units_test"]),
+    # Templates and header-only functions a graph recipe asks for, per library.
+    T("test_graph_types_live.jl", :dev,
+      [:graph, :build, :cpp, :Cache, :CompileIR, :Library, :Symbols, :UnitTools, :FirstPassUnits, :StlMethods,
+       :GeneratedUnits, :DwarfDump],
+      locks = ["graph_types_test"]),
     T("test_graph_run_tree_live.jl", :dev, [:graph], locks = ["runtree_test"]),
     # Libraries the project's build does not call lib<target>.so (OUTPUT_NAME,
     # VERSION), and one with nothing to call.
@@ -544,7 +554,8 @@ const TESTS = TestFile[
 
 # Quarantined: Tier 1's own suites (CLAUDE.md). Wired into no suite on purpose;
 # runtests.jl checks they exist and that nothing lists them.
-const EXPERIMENTAL = ["test_static_promotion.jl", "test_slicer.jl", "test_tier1_dispatch.jl"]
+const EXPERIMENTAL = ["test_static_promotion.jl", "test_slicer.jl", "test_tier1_dispatch.jl",
+                      "test_tier1_alias_binding.jl", "test_ir_sanitize_globals.jl"]
 
 # The whole repository is one change for these: a diff that touches them runs
 # every suite it asks for.

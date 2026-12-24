@@ -22,6 +22,7 @@ import ..Tools
 import ..LibDW
 import ..LLVMEnvironment
 import .._read_json
+import .._metadata_int
 import ..stl_container_size, .._scope_suffixes, .._outside_template_args, ..INTERNAL_TYPE_BLOCKLIST
 import ..host_record_abi
 import .._glob_matcher

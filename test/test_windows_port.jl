@@ -170,17 +170,6 @@ const LE = RepliBuild.LLVMEnvironment
         end
     end
 
-    @testset "generated _slice_symbols_resolve does not ccall(:dlsym)" begin
-        chunk = RepliBuild.Wrapper._tier1_registry_chunk(
-            ["crc32"], Dict("crc32" => ["crc32_z"]))
-        @test occursin("Libdl.dlsym", chunk)
-        @test occursin("LIB_HANDLE", chunk)
-        @test occursin("throw_error = false", chunk)
-        i = findfirst("function _slice_symbols_resolve", chunk)
-        @test i !== nothing
-        @test !occursin(r"ccall\(\s*:dlsym", chunk[first(i):end])
-    end
-
     @testset "environment doctor looks for libJLCS with host dlext" begin
         status = RepliBuild.check_environment(verbose=false)
         jlcs = only(t for t in status.tools if t.name == "libJLCS")
@@ -473,41 +462,6 @@ const LE = RepliBuild.LLVMEnvironment
                 @test isempty(snippet)
             end
         end
-    end
-
-    # NTFS (and default APFS) fold case. Slice files named by raw symbol let lua's
-    # LUA_YIELD and lua_yield share one file, and the later write won.
-    @testset "slice file names stay distinct under case folding" begin
-        stem = RepliBuild.Slicer.slice_file_stem
-        names = ["replibuild_shim_LUA_YIELD", "replibuild_shim_lua_yield",
-                 "replibuild_shim_Lua_Yield", "lua_resume", "luaL_checkversion_"]
-        stems = stem.(names)
-        @test length(unique(lowercase.(stems))) == length(names)
-        @test stem("lua_resume") == "lua_resume"            # lowercase names keep their file
-        @test stem("luaL_checkversion_") == stem("luaL_checkversion_")   # deterministic
-        @test startswith(stem("replibuild_shim_LUA_YIELD"), "replibuild_shim_LUA_YIELD-")
-        # The wrapper's path expression and the writer agree on the file.
-        @test occursin("\"$(stem("replibuild_shim_LUA_YIELD")).ll\"",
-                       RepliBuild.Wrapper._slice_path_expr("replibuild_shim_LUA_YIELD"))
-    end
-
-    # A longjmp back into a JIT'd setjmp slice ends the process on Windows
-    # (STATUS_BAD_STACK; see `_setjmp_slices_safe`), so the knob that would let
-    # one reach llvmcall is ignored there, with a warning. Both answers, on any host.
-    @testset "allow_setjmp is ignored on Windows" begin
-        W = RepliBuild.Wrapper
-        @test W._setjmp_slices_safe(windows = false)
-        @test !W._setjmp_slices_safe(windows = true)
-        @test W._setjmp_slices_safe() == !Sys.iswindows()
-
-        base = Set([:varargs_callee, :noinline])
-        for windows in (false, true)
-            @test (@test_logs W._tier1_allowed_hazards(false; windows)) == base
-        end
-        @test (@test_logs W._tier1_allowed_hazards(true; windows = false)) ==
-              base ∪ Set([:setjmp_family])
-        ignored = @test_logs (:warn, r"allow_setjmp. is ignored on Windows") W._tier1_allowed_hazards(true; windows = true)
-        @test ignored == base
     end
 
     # Julia links msvcrt.dll; a CLANG64-built DLL allocates from the UCRT. Freeing

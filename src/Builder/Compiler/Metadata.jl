@@ -338,7 +338,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # Extract STL method symbols if templates are configured
     stl_methods = Dict{String,Any}()
     if !isempty(config.types.templates)
-        stl_methods = extract_stl_method_symbols(binary_path, config.types.templates)
+        stl_methods = extract_stl_method_symbols(binary_path, config.types.templates;
+                                                 table = _types_table(config))
         if !isempty(stl_methods)
             stl_count = sum(length(v) for v in values(stl_methods))
             println("  metadata: $(length(stl_methods)) STL containers, $stl_count methods")

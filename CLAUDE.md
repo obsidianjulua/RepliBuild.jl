@@ -338,22 +338,36 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
 
 ### Tier 1 — quarantined side project
 
+**llvmcall is not used in the Hub, not tested in the wired suites, and not
+raised in sessions** (John, 2026-12-22: it is still in development, something
+he uses and tries). Leave its code out of audits and findings lists, add no
+test for it, and write no Hub recipe or Hub test that turns it on. The code
+and both keys stay and work for him. **The key `[link] enable_lto` is the
+llvmcall switch, not an optimization flag** (`src/` passes no `-flto`): when
+John says "LTO flags" he means `-O2`/`-O3` and `[link] optimization_level`,
+which this rule does not touch. Say "llvmcall" for the one and "optimization
+flags" for the other.
+
 `Base.llvmcall` dispatch is **John's side project**: it ships and works, but it is not
-a supported tier. `[wrap.tier1] enable` defaults false and every Hub config pins
-`[link] enable_lto = false` — but Hub recipes DO turn slicing on (lua, sqlite, zlib,
-cglm, … — `grep -l 'enable = true' packages/*/replibuild.toml` under `[wrap.tier1]`),
-so `use()` of those packages takes Tier 1. (This line said "no shipped package takes
-it" until 2026-09-26; it was wrong for as long as those recipes existed.) Its suites
-(`test_static_promotion`, `test_slicer`, `test_tier1_dispatch`) are **deliberately
-unwired** from devtests; `runtests.jl`'s wiring guard names them in an `experimental`
-list. They also need `test/slice_test/replibuild.toml`, which is gitignored and
-machine-local (John's call: document it, don't track it). The one Tier 1 test
-devtests runs is `test_tier1_alias_binding.jl` (§7e, John's call, 2026-10-24): it
-guards how a slice binds, which every Hub recipe with slicing on depends on. **Do
+a supported tier. Both switches default false (`[wrap.tier1] enable`, and
+`[link] enable_lto` for every language since 2026-12-22), and no Hub recipe sets
+either: the thirteen that turned slicing on, and quickjs's `enable_lto = true`,
+were turned off that day, so a Hub deep test asserts only that its wrapper has no
+`llvmcall` text and no `julia/slices` folder. Its test files
+(`test_static_promotion`, `test_slicer`, `test_tier1_dispatch`,
+`test_tier1_alias_binding`, `test_ir_sanitize_globals`) are **deliberately
+unwired**; `runtests.jl`'s wiring guard names them in the `EXPERIMENTAL` list of
+`test/suites.jl`, and no fixture of the dev suite turns either switch on. Some
+need `test/slice_test/replibuild.toml`, which is gitignored and machine-local
+(John's call: document it, don't track it). `test_tier1_alias_binding.jl` was
+wired from 2026-10-24 to 2026-12-22, while Hub recipes sliced; with it went the
+live check that a library binds its own exports to itself against a decoy
+loaded first, so `-Bsymbolic` is held by `test_codegen_flags.jl` alone. **Do
 not un-quarantine, re-wire or invest in it (M4/perf) unless John asks.**
 
 If you are asked to work on it:
-- Two independent payloads. `[link] enable_lto` (default true for C) embeds the whole
+- Two independent payloads. `[link] enable_lto` (default false for every language
+  since 2026-12-22; `true` for C before) embeds the whole
   linked module per call. It segfaults at library scale and duplicates file-local
   statics, so it is parked. `[wrap.tier1] enable` gives per-function
   declarations-only slices (`src/IRGen/Slicer.jl`) bound to the `.so` by symbol.
@@ -412,8 +426,8 @@ If you are asked to work on it:
 - **A slice is IR for the libLLVM that printed it**, and newer IR does not parse
   in an older LLVM (`icmp samesign` is LLVM 20; Julia 1.12 is 18). The slice cache
   is per libLLVM major (`_slice_cache_key`), and a kernel keeps its ccall body
-  when the running major is not the wrapper's `TIER1_LIBLLVM_MAJOR`
-  (`test_toolchain_switch.jl`). `slice_library` prunes every other key of the
+  when the running major is not the wrapper's `TIER1_LIBLLVM_MAJOR`.
+  `slice_library` prunes every other key of the
   running major and keeps other majors' (`_prune_slice_cache`): a prune across
   majors would make two Julias re-slice each other on every wrap.
 - **On Windows a longjmp cannot come back into a JIT'd slice frame.** Julia's JIT
@@ -1042,7 +1056,7 @@ the test named when you touch the area.
   where a DLL never imports its own symbols). A new link site must pass it too, and
   a Tier 1 slice, being code outside the library, needs the `__rb_` aliases on top
   (Tier 1 section). `LD_DEBUG=bindings` says which file a reference bound to.
-  (`test_codegen_flags.jl`, `test_tier1_alias_binding.jl`.)
+  (`test_codegen_flags.jl`; `test_tier1_alias_binding.jl`, unwired.)
 
 - **The build does not load the library it built** (2026-12-02). A load
   runs the library's static initializers, and a library may refuse a second
@@ -1284,6 +1298,12 @@ the test named when you touch the area.
     (`_alone_verdicts`), so only a row tried alone is ever given an error,
     under the file name it always had (the error line can name it). Keep a
     new row kind on one line.
+    **Every row kind has its turn alone before the unit is given up**
+    (2026-12-23, `alone`'s kinds): constructors, then members, then the
+    default-argument, `new` and `del<T>` rows. An implicit definition's error
+    (a defaulted copy over a `std::vector` of a move-only type, a protected
+    destructor under `del<T>`) names no row of any of them, and one spdlog
+    `new` row cost the library the whole unit. A new row kind is added there.
   - **The include block is compiled by itself before any row is judged**
     (2026-11-16). A header that is half of a pair (Jolt's
     `WrapShaderBegin.h` opens namespaces its partner closes; a class
@@ -1294,7 +1314,8 @@ the test named when you touch the area.
     alone, in parallel (`check_headers!`), dropped from every row's list,
     and a row left with none is skipped as "its header does not compile on
     its own", which the wrap report groups apart. Row tracing is only
-    sound once the includes are.
+    sound once the includes are. A block that compiles has no header at
+    fault, so none is asked alone then, whatever a row's error (2026-12-23).
   - **A row whose definition reaches, through the unit's own definitions, a
     symbol nothing the library loads with defines is skipped before the
     relink** (2026-12-10, `_unit_reach` over the probe's IR, against
@@ -1399,7 +1420,7 @@ the test named when you touch the area.
     deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
-  `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
+  `test_inline_methods_live.jl`, `test_heap_row_alone_live.jl`, `test_overload_template_live.jl`,
   `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
   the cast spellings in `test_inline_constructors.jl`.)
 - **The forced unit includes headers, and a header can define things**
@@ -1421,6 +1442,13 @@ the test named when you touch the area.
     the umbrella or every row's list (`drop_defining_headers!`), a row left
     with no header is skipped with that reason, and the rows are judged
     once more. A unit that still defines one is not linked at all.
+  - **A header that does not compile in that check is not judged by it,
+    never cleared** (2026-12-23, `_defining_headers_in_block`, the forced and
+    the ownership unit alike): spdlog's `thread_pool-inl.h` compiles only
+    after another class's header, was taken to define nothing, and refused
+    both units whole. Where the unit still defines something, the prefixes of
+    its own include block are compiled and bisected, and the header that
+    brings a definition leaves.
   - **A relink that fails with the forced unit falls back to the library
     without it** (`_forced_unit_refused`): the unit is RepliBuild's own
     addition, and the project's library builds without it. Every row is
@@ -1431,7 +1459,7 @@ the test named when you touch the area.
     `_is_forced_unit_own` has to learn it.
 
   (`test_forced_unit_definitions.jl`, devtests
-  `test_defining_headers_live.jl`.)
+  `test_defining_headers_live.jl`, `test_inl_header_live.jl`.)
 - **A header `[compile] header_sources` names is compiled once, by itself,
   and included by no other generated unit** (2026-12-02,
   `generate_header_sources`). Such a header defines functions with external
@@ -1625,7 +1653,8 @@ the test named when you touch the area.
   visibility no listed specialization's member reached the dynamic table.
   Everything wrong with an entry is a BUILD ERROR naming
   it (it is the recipe's own line, as for `records`), never a skipped row;
-  C, Rust and graph projects refuse the key at load (`_check_instantiate`).
+  C and Rust projects refuse the key at load, and a graph recipe the whole
+  section (`_check_instantiate`; its libraries have `[graph.types.<target>]`).
   An entry's symbols are API in ANY namespace (2026-12-12): every
   standard-library screen between the symbol table and the wrapper asks
   `_stdlib_screened` with the sidecar's set, by symbol, so
@@ -1692,8 +1721,28 @@ the test named when you touch the area.
     again from its own units first (`_forget_unfinished_links`): its
     library on disk may be a relink, and the steps start from the first
     link. A graph built before this relinks each library once.
-  - Not in a graph: the first pass's units (`[types]`, `[compile]
-    header_sources`), which a `[graph]` recipe cannot state.
+  - **The first pass's `[types]` units are per library too** (2026-12-23,
+    `[graph.types.<target>]`, `GraphConfig.types`). One function writes them
+    for both builds (`Compiler.generate_type_units`); `GraphBuild.type_units`
+    compiles them under the unit group before any link, so they are in the
+    library's FIRST link, its link key and its first extraction. The table
+    reaches everything else as the library config's own `config.types`
+    (`LibraryPlan.types`, `_library_config`): a reader of `config.types`
+    needs no graph case, and a message about an entry names its table
+    through `Compiler._types_table`, never a literal `[types]`.
+    - `GraphBuild.library_types` alone says which library a table is for
+      (`find_target`, as `[graph] targets`) and refuses the rest, before the
+      generators run. A top-level `[types]` with entries is refused at load.
+    - The link key takes the entries as written beside the units' IR
+      (extraction keys the STL table by an entry's text), and nothing at
+      all for a library with no table: its key must not move.
+    - A template instance is declared, by the DWARF, in
+      `replibuild_templates.cpp`: `TypeImports._tu_local` leaves that unit
+      out, or a dependent emits its own copy of the type.
+
+    (`test_graph_types.jl`, devtests `test_graph_types_live.jl` on
+    `test/graph_types_test`.)
+  - Not in a graph: `[compile] header_sources`.
 
   (`test_graph_units.jl`, devtests `test_graph_units_live.jl` on
   `test/graph_units_test`.)
@@ -2500,7 +2549,16 @@ the test named when you touch the area.
   - The methods are written per argument family (`Ptr`, `Ref`, `Array`,
     `GenericMemory`, a value): Base has `cconvert(::Type{Ptr{T}}, x::C{T})`
     for several containers, and one for any `x` is ambiguous with each. A
-    view of an array of `T` converts as Base converts it, unchecked.
+    view of an array of `T` converts as Base converts it, through its
+    parent, whose address is what is checked, for the view's bytes too:
+    above 16, `write(io, view(v, 2:3))` can be refused.
+  - **Only a position that takes the record is checked** (2026-12-23). Base's
+    own code asks for the same conversions: `reinterpret(UInt8, v)` converts
+    `v` at `Ptr{T}` and then asks for a `Ptr{UInt8}`, and `write`, `read!`
+    and `unsafe_copyto!` go through `pointer(v)`. So `Checked` converts to a
+    pointer of another element type unchecked, and `pointer` of an array or
+    a `Memory` of `T` is unchecked; the `Ptr{T}` it gives is checked at the
+    call that takes it.
   - A `mutable struct` record keeps Base's `RefValue` (a function that fills
     `Ref(u)` fills `u`); its address is still checked.
   - Code that takes the address of a `Ref` reads it with `unsafe_convert`,
@@ -5198,10 +5256,9 @@ Where the time goes was measured on Jolt, the largest Hub package
   more; kept for the method. Read again 2026-12-19 on the 5.0.0 release
   pass's swept copy: 99.98% of 10,747 over 30 packages, the same two names
   left. Read again 2026-11-28 on a copy rebuilt with
-  `main`: the same numbers per package, and the thirteen recipes that turn
-  slicing on read the same with it off. A Hub deep test asserts that slices
-  exist where its recipe turns them on, so a plain-call run of those
-  packages needs that one testset to follow the recipe.
+  `main`: the same numbers per package, and the thirteen recipes that then
+  turned slicing on read the same with it off. No recipe turns it on since
+  2026-12-22.
 - **Identifier stress** is measured by `abi_fuzz.jl --ident` (a library
   whose records, enums, enumerators, members, functions and parameters are
   named with Julia's keywords, Base's names, the wrapper's own names and the
@@ -5717,9 +5774,10 @@ DWARF-resolved destructors — **is** built.)
 - Graph mode (2026-10-30) runs end to end for a CMake project configured with
   Ninja, from a directory of the project or from a `[dependencies]` checkout
   (`[graph] dependency`, 2026-11-10). Not built: other
-  `[wrap]`/`[compile]`/`[types]` keys per library, a project-level fast path
-  (every build configures and runs every generator step), and parallel
-  metadata extraction.
+  `[wrap]`/`[compile]` keys per library (`[types]` is, 2026-12-23), a
+  project-level fast path (every build configures, runs every generator step
+  and compiles each `[graph.types.<target>]` table's checks again), and
+  parallel metadata extraction.
 - **The owner's ownership kind for an imported type** (2026-12-10, found by
   `test_graph_units_live.jl`; the coordinator made it a follow-up, to be
   designed against the scoped type keys). A later library of a graph that
