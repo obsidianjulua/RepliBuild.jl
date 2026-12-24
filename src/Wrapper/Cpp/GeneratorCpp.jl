@@ -9467,6 +9467,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # filtered after it, they shifted the position (ROOT's Hist, 1,037 of
     # them: an index past the end; elsewhere enums exported out of place).
     all_exports = String[n for n in exports if !startswith(n, "_rb_")]
+    # ...nor the class's own version of a virtual function (`<f>_base`).
+    let own = _override_base_names(override_classes)
+        isempty(own) || filter!(n -> !(replace(n, r"_(?:ptr|held|struct)$" => "") in own || n in own), all_exports)
+    end
 
     # Enum types and enumerators go here, in `sort!(collect(enum_types))`
     # order, but are spliced in below once `_render_enum_chunks` has settled
@@ -9737,7 +9741,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`),
     # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
     array_section = _array_shape_chunk(_funcs, array_plans)
-    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    # An object Julia implements can be given to a smart pointer: those kinds too.
+    override_smart = _override_smart_section(override_classes, own_types, ownership_kinds)
+    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section * override_smart, ownership_kinds) * array_section
     # ...and what each smart pointer kind points at (`_pointee_chunk`), after
     # the structs: this module's struct for the class the build's compiler
     # named (`sp::Box`: a record of the debug information's, in that scope),
@@ -9765,10 +9771,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
         return nothing
     end
-    function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
+    function_section *= _pointee_chunk(_funcs * override_smart, ownership_kinds, _pointee_struct)
     # ...and the classes whose virtual functions Julia can implement.
     function_section *= join(override_late) *
-                        _override_section(override_classes, n -> (s = _pointee_struct(n); s === nothing ? nothing : s[1]))
+                        _override_section(override_classes, n -> (s = _pointee_struct(n); s === nothing ? nothing : s[1])) * override_smart
     _report_overrides(override_classes, override_skipped, _sanitize_cpp_type_name)
     # ...and where each class's part is in the objects of the classes derived
     # from it, for the references and upcast helpers the text has

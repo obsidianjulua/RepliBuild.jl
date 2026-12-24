@@ -25,7 +25,11 @@ function _override_classes(metadata::AbstractDict, struct_types, imported)
     end
     version = Int(get(o, "version", 0))
     makers = Dict{String,String}()
+    based = Dict{Tuple{String,String},String}()       # (class, virtual function) => the function running the class's own version
     for f in get(metadata, "functions", Any[])
+        b = get(f, "virtual_base", nothing)
+        b isa AbstractDict && (based[(String(b["class"]), String(b["of"]))] =
+            _julia_function_name("$(f["class"])_$(f["name"])", String(f["mangled"])))
         v = get(f, "virtual_override", nothing)
         v isa AbstractDict || continue
         makers[String(v["class"])] = _julia_function_name(String(f["name"]), String(f["mangled"]))
@@ -39,7 +43,8 @@ function _override_classes(metadata::AbstractDict, struct_types, imported)
         elseif !haskey(makers, key)
             push!(skipped, key => "the debug information does not describe the function that makes one")
         else
-            classes[key] = merge(Dict{String,Any}(c), Dict{String,Any}("maker" => makers[key]))
+            classes[key] = merge(Dict{String,Any}(c), Dict{String,Any}("maker" => makers[key],
+                "based" => Dict{String,String}(sym => n for ((k, sym), n) in based if k == key)))
         end
     end
     return (classes, skipped)
@@ -53,6 +58,35 @@ function _override_keyword(name::AbstractString, mangled::AbstractString)::Strin
         n = haskey(_OPERATOR_WORDS, token) ? "operator" * _OPERATOR_WORDS[token] : _curated_function_name(n, mangled)
     end
     return n in _JULIA_RESERVED_WORDS ? n * "_" : n
+end
+
+"""
+    _override_base_names(classes) -> Set{String}
+
+The functions that run a class's own version of a virtual function, which the
+module does not export.
+"""
+_override_base_names(classes::AbstractDict) = Set{String}(n for c in values(classes) for n in values(c["based"]))
+
+"""
+    _override_smart_section(classes, own_types, kinds) -> String
+
+One line per smart pointer type an object of a class can be given to, where the
+build described that type (`own_types`); its kind joins `kinds`, the ones the
+wrapper defines.
+"""
+function _override_smart_section(classes::AbstractDict, own_types, kinds::AbstractDict)::String
+    io = IOBuffer()
+    for key in sort!(collect(keys(classes))), s in get(classes[key], "smart", ())
+        facts = get(own_types, String(s["key"]), nothing)
+        kind = facts isa AbstractDict ? _kind_from_facts(String(s["key"]), facts) : nothing
+        (kind === nothing || kind.pointee === nothing || kind.align > 16 || kind.size <= 0) && continue
+        kinds[kind.id] = kind
+        println(io, "RepliBuild.CxxOverrides.held_by!($(_override_const(classes[key])), $(_ownership_const(kind)), ",
+                "$(repr(String(s["symbol"]))), $(startswith(String(s["key"]), "shared_ptr<")))")
+    end
+    lines = String(take!(io))
+    return isempty(lines) ? "" : "# The smart pointers such an object can be given to\n" * lines * "\n"
 end
 
 # The class one pointer or reference in a C++ spelling leads to (`ns::Data
@@ -88,12 +122,16 @@ function _override_managed_chunk(c::AbstractDict, name::AbstractString, deleter:
     lines = String[]
     for m in c["methods"]
         push!(lines, "  * `$(_override_keyword(m["name"], m["symbol"]))`: `$(_in_doc(m["demangled"]))`" *
-                     (m["pure"] ? ", pure virtual" : ""))
+                     (m["pure"] ? ", pure virtual" : "") *
+                     (haskey(c["based"], m["symbol"]) ? "; the class's own version is `$(c["based"][m["symbol"]])(x, ...)`" : ""))
     end
     left = isempty(c["left"]) ? "" : "\nNot from Julia (the class's own version runs):\n" *
         join(("  * `$(_in_doc(l["function"]))`: $(_in_doc(l["reason"]))" for l in c["left"]), "\n") * "\n"
     pure = unique(_override_keyword(m["name"], m["symbol"]) for m in c["methods"] if m["pure"])
     solo = length(pure) == 1 ? "\n    $M(f, args...; functions...)      # f is `$(pure[1])`; also with `do`" : ""
+    smart = isempty(get(c, "smart", ())) ? "" : "\nWhere the library takes a smart pointer by value (" *
+        join(("`$(_in_doc(s["type"]))`" for s in c["smart"]), ", ") * "), pass this object: the\nlibrary then owns it. " *
+        "`RepliBuild.shared(x)` makes a `std::shared_ptr` to keep and pass more than once.\n"
     without = plain === nothing ? "" : "    isempty(functions) && return $M($plain(args...))\n"
     refuse = adopts ? "" : """
             made === nothing && Base.error("C++ cannot delete a `$type` through a pointer to it, so $M owns only the objects it makes")
@@ -147,7 +185,7 @@ function _override_managed_chunk(c::AbstractDict, name::AbstractString, deleter:
     Keep this object for as long as the library may use it: it is deleted when
     Julia collects it, or at `RepliBuild.release!(x)`. `RepliBuild.disown!(x)`
     hands it to a library that deletes it itself.
-    \"\"\"
+    $smart\"\"\"
     function $M(args...; functions...)
     $(without)    return RepliBuild.CxxOverrides.make($M, $(_override_const(c)), $(c["maker"]), args, functions)
     end

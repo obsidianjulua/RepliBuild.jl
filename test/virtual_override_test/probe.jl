@@ -243,6 +243,97 @@ probe("deleted by the library all the same: Julia sees it and does nothing") do
     RepliBuild.release!(t)
     same((dead, unsafe_load(V.vo_alive_ptr()) - before), ((false, true), -1))
 end
+
+# ── given to a smart pointer ─────────────────────────────────────────────────
+
+counts() = (collected(); (CO.RELEASED[], unsafe_load(V.vo_listeners_ptr())))
+counted(f) = V.ManagedCounted(onValue = f, onData = (d, m) -> 0)
+probe("an object by value where a shared_ptr is taken: the library alone holds it") do
+    before = counts()
+    hits = Ref(0)
+    x = counted(v -> (hits[] += v))
+    V.vo_keep_shared(x)
+    spent = (x.handle == C_NULL, thrown(() -> V.vo_fire(x, 1)) isa ArgumentError, thrown(() -> V.vo_keep_shared(x)) isa ArgumentError)
+    x = nothing
+    held = counts() .- before
+    n = V.vo_fire_held(5)
+    owners = V.vo_held_count()
+    V.vo_drop_held()
+    same((spent, held, n, hits[], owners, counts() .- before), ((true, true, true), (0, 1), 1, 5, 1, (1, 0)))
+end
+probe("the last owner goes on a library thread") do
+    before = counts()
+    hits = Ref(0)
+    V.vo_keep_shared(counted(v -> (hits[] += v)))
+    for _ in 1:5; GC.gc(); end
+    V.vo_fire_held(3)
+    V.vo_drop_held_on_thread()
+    same((hits[], counts() .- before), (3, (1, 0)))
+end
+probe("a unique_ptr by value") do
+    before = counts()
+    hits = Ref(0)
+    V.vo_keep_unique(counted(v -> (hits[] += v)))
+    held = counts() .- before
+    n = V.vo_fire_held(4)
+    V.vo_drop_held_on_thread()
+    same((held, n, hits[], counts() .- before), ((0, 1), 1, 4, (1, 0)))
+end
+probe("a shared_ptr Julia keeps, passed by reference and by value") do
+    before = counts()
+    hits = Ref(0)
+    s = RepliBuild.shared(counted(v -> (hits[] += v)))
+    V.vo_keep_shared_ref(s)
+    two = V.vo_held_count()
+    V.vo_fire(RepliBuild.pointee(s), 2)
+    V.vo_drop_held()
+    alive = counts() .- before
+    V.vo_keep_shared(s)
+    RepliBuild.release!(s)
+    V.vo_fire_held(3)
+    one = (V.vo_held_count(), counts() .- before)
+    V.vo_drop_held()
+    same((two, alive, one, hits[], counts() .- before), (2, (0, 1), (1, (0, 1)), 5, (1, 0)))
+end
+probe("no virtual destructor: a shared_ptr yes, a unique_ptr no") do
+    before = counts()
+    V.vo_keep_plain(V.ManagedPlain(value = () -> 8))
+    v = V.vo_plain_held()
+    V.vo_drop_held()
+    after = counts() .- before
+    p = V.ManagedPlain(value = () -> 9)
+    e = thrown(() -> V.vo_take_plain(p))
+    kept = V.vo_plain_value(p)
+    q = thrown(() -> V.vo_keep_plain(V.ManagedPlain(Ptr{V.Plain}(16))))
+    same((v, after, e isa ArgumentError && occursin("cannot be given", e.msg), kept, q isa ErrorException), (8, (1, 0), true, 9, true))
+end
+probe("an ordinary object is not given away") do
+    e = thrown(() -> RepliBuild.shared(V.ManagedTracked()))
+    f = thrown(() -> RepliBuild.shared(V.ManagedTracked(weight = () -> 1)))
+    same((occursin("not one with Julia functions", e.msg), occursin("takes no `std::shared_ptr`", f.msg)), (true, true))
+end
+
+# ── the class's own version ──────────────────────────────────────────────────
+
+probe("an override calls the class's own version") do
+    l = nothing
+    l = listener(onText = s -> V.vo_Listener_onText_base(l, s) * "!")
+    same(V.vo_text(l, "x"), "base:x!")
+end
+probe("own versions: const, overloaded, protected, inherited, by an argument count") do
+    t = nothing
+    t = V.ManagedTracked(weight = () -> V.vo_Tracked_weight_base(t) + 1, scale = v -> V.vo_Tracked_scale_base(t, v) * 10)
+    j = nothing
+    j = V.ManagedJob("n", 4; doStep = i -> 1, finish = s -> V.vo_Job_finish_base(j, s) * 100)
+    p = V.ManagedPartlyFixed(open = () -> 40)
+    same((V.vo_weigh(t), V.vo_scale_int(t, 2), V.vo_scale_double(t, 2.0), V.vo_run_job(j, 3), V.vo_PartlyFixed_open_base(p)),
+         (1100, 40, 10.0, 700, 1))
+end
+probe("a pure virtual function has none, and none is exported") do
+    same((isdefined(V, :vo_Listener_onValue_base), isdefined(V, :vo_Listener_onQuiet_base),
+          Base.isexported(V, :vo_Listener_onQuiet_base), V.vo_Listener_onQuiet_base(listener(onQuiet = v -> 0), 6)),
+         (false, true, false, 6))
+end
 probe("nothing waits, nothing is released twice") do
     same((RepliBuild.JITManager.KEPT[], RepliBuild.JITManager.IN_FLIGHT[], CO.CxxFunctions.RELEASED_TWICE[]), (0, 0, 0))
 end

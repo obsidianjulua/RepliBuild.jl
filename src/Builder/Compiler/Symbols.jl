@@ -673,7 +673,8 @@ function extract_symbols_from_binary(binary_path::String; api::AbstractSet{Strin
         # the object it holds, and never offers them as functions.
         startswith(mangled_name, "replibuild_own_") && continue
         # ...nor the ones that end an object whose virtual functions are Julia's.
-        startswith(mangled_name, "replibuild_over_end_") && continue
+        # or that give one to a smart pointer.
+        (startswith(mangled_name, "replibuild_over_end_") || startswith(mangled_name, "replibuild_over_smart_")) && continue
 
         push!(symbols, Dict(
             "mangled" => mangled_name,

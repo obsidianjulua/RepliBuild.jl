@@ -493,11 +493,11 @@ names is written `std::` and its DWARF name.
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
-function returns or takes it by value): a smart pointer nothing hands out is
-never held.
+function returns or takes it by value, or `pointers` names it: `OverrideUnit`
+gives one an object Julia implements): any other is never held.
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[],
-              template_headers = String[])
+              template_headers = String[], pointers = Tuple{String,String,Vector{String}}[])
     # A declared member's symbol => the record that declares it.
     owner = Dict{String,String}()
     for name in sort!(collect(String, keys(record_abi)))
@@ -671,6 +671,12 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 get!(unnamed, pkey, "its spelling in $dm cannot be written in a unit")
             end
         end
+    end
+
+    # The smart pointers something else needs a row for (`pointers`: key,
+    # spelling, headers): one the functions above cross only by reference.
+    for (key, spelled, headers) in pointers
+        haskey(found, key) || add!(key, key, false, 2, spelled, unique(vcat(headers, std_headers(spelled))), "an object Julia implements")
     end
 
     # The type's own name, for every key: the headers are its own where the

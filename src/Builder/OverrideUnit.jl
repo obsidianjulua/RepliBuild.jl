@@ -13,7 +13,12 @@
 #   * `replibuild_over::m<id>(slots, context, args...)` per constructor of the
 #     base, and per call its default arguments allow: `new dir_<n>(args...)`,
 #     answered as a pointer to the base;
-#   * `replibuild_over_end_<n>(p)`, C++ `delete` for such an object.
+#   * `replibuild_over_end_<n>(p)`, C++ `delete` for such an object;
+#   * `replibuild_over::b<id>(object, args...)` per function that is not pure:
+#     the class's own version, whatever Julia gave;
+#   * `replibuild_over_smart_<n>_<q>(dst, p)` per `std::shared_ptr` or
+#     `std::unique_ptr` the library takes to the class or one of its bases: the
+#     smart pointer, owning the object at `p` from then on.
 #
 # Which classes, which functions and what each call carries is the compiler's
 # answer. The library's own compiler lays out the object and its vtable, so
@@ -57,6 +62,35 @@ unit_path(config) = joinpath(Compiler.get_cache_path(config), "replibuild_over.c
 
 "The name a function that makes an object implemented in Julia is known by (RepliBuild's own, `_rb_`)."
 function_name(class::AbstractString) = "_rb_over_" * replace(String(class), r"[^A-Za-z0-9_]" => "_")
+
+"""
+The C++ a unit with a smart pointer row adds after the preamble, and only such
+a unit. A `std::shared_ptr` is given the object as the class it was made as and
+a deleter that ends it as `replibuild_over_end_<n>` does, so it may point to a
+base with no virtual destructor. A `std::unique_ptr` deletes through its own
+pointer, which is right only where that class's destructor is virtual.
+`make` answers 0 when `d` holds the smart pointer; on 1 building it threw, and
+C++ has deleted the object.
+"""
+const SMART_PREAMBLE = raw"""
+#include <memory>
+namespace replibuild_force {
+template <class X, class D, bool Any> struct over_delete {
+    RB_OVER_ND void operator()(X* p) const { over_end<X, D, Any>::go(p); }
+};
+template <class S, class X, class D, bool Any> struct over_smart;
+template <class B, class X, class D, bool Any> struct over_smart<std::shared_ptr<B>, X, D, Any> {
+    RB_OVER_ND static int make(void* d, X* p) {
+        RB_FN_TRY { ::new (d) std::shared_ptr<B>(p, over_delete<X, D, Any>()); return 0; } RB_FN_CATCH_ALL
+    }
+};
+template <class B, class X, class D, bool Any> struct over_smart<std::unique_ptr<B>, X, D, Any> {
+    static_assert(std::has_virtual_destructor<B>::value,
+                  "a std::unique_ptr would delete the object through a class whose destructor is not virtual");
+    RB_OVER_ND static int make(void* d, X* p) { ::new (d) std::unique_ptr<B>(p); return 0; }
+};
+}  // namespace replibuild_force
+"""
 
 const PREAMBLE = raw"""
 // ── Virtual functions implemented in Julia (see Builder/OverrideUnit.jl; convention 1) ──
@@ -147,13 +181,54 @@ _base_keys(def) = String[replace(String(get(b, "type", "")), r"^(?:class|struct)
                          for b in get(def, "base_classes", Any[]) if b isa AbstractDict]
 
 """
-    virtuals(name, structs, record_abi; demangle) -> (methods, unnamed)
+    pointer_types(functions, record_abi; demangle) -> Dict{String,NamedTuple}
+
+The smart pointers the library's functions take, by the name the DWARF gives
+each (its C++ spelling without `std::`): `type`, that spelling, and `pointee`,
+the class's. Read off the demangled parameters of its functions and of every
+member function and constructor its classes declare, by value or by reference;
+a `std::unique_ptr` with a deleter of its own is none.
+"""
+function pointer_types(functions, record_abi::AbstractDict; demangle = Compiler._demangle)
+    out = Dict{String,NamedTuple{(:type, :pointee),Tuple{String,String}}}()
+    symbols = String[String(get(f, "mangled", "")) for f in functions if f isa AbstractDict]
+    for e in values(record_abi), k in ("methods", "constructors")
+        e isa AbstractDict && append!(symbols, String[String(get(m, "symbol", "")) for m in get(e, k, Any[]) if m isa AbstractDict])
+    end
+    for sym in unique(symbols)
+        occursin(r"shared_ptr|unique_ptr|St10unique", sym) || continue
+        dm = demangle(sym)
+        dm === nothing && continue
+        for p in _parameter_spellings(dm)
+            t = replace(OwnershipUnit._value_spelling(p), r"\s*&&?$" => "")
+            m = match(r"^std::(?:__\w+::)?(shared_ptr|unique_ptr)<(.*)>$", t)
+            m === nothing && continue
+            args = Compiler._split_depth0_commas(m.captures[2])
+            (m.captures[1] == "shared_ptr" ? length(args) == 1 :
+             length(args) == 2 && occursin(r"^std::(?:__\w+::)?default_delete<", args[2])) || continue
+            out[replace(t, r"^std::(?:__\w+::)?" => "")] = (type = t, pointee = args[1])
+        end
+    end
+    return out
+end
+
+function _parameter_spellings(dm::AbstractString)
+    s = Compiler._without_abi_tags(dm)
+    (open, _) = Compiler._param_list_paren(s)
+    close = open == 0 ? 0 : Compiler._matching_paren(s, open)
+    close == 0 && return String[]
+    inner = strip(s[nextind(s, open):prevind(s, close)])
+    return isempty(inner) ? String[] : Compiler._split_depth0_commas(inner)
+end
+
+"""
+    virtuals(name, structs, record_abi; demangle) -> (methods, unnamed, bases)
 
 The virtual member functions a class derived from `name` could override: those
 `name` declares and those it inherits, one per signature (name, parameters,
 qualifiers), destructors aside. Each is the declaration no other class between
 it and `name` overrides, which decides whether it is pure and whose version a
-qualified call runs. `unnamed` are the ones no unit can spell, `(demangled,
+qualified call runs. `bases` are the classes `name` derives from, `unnamed` are the ones no unit can spell, `(demangled,
 pure)`. Sorted by signature.
 """
 function virtuals(name::AbstractString, structs::AbstractDict, record_abi::AbstractDict; demangle = Compiler._demangle)
@@ -205,7 +280,7 @@ function virtuals(name::AbstractString, structs::AbstractDict, record_abi::Abstr
             "name" => s.sp.name, "symbol" => d.symbol, "demangled" => d.demangled, "decl" => s.sp.type,
             "parameters" => s.sp.parameters, "const" => s.sp.isconst, "lvalue" => s.lvalue, "pure" => d.pure))
     end
-    return (methods, unnamed)
+    return (methods, unnamed, above[String(name)])
 end
 
 # How C++ spells the class, off the demangled name of a member it declares.
@@ -221,19 +296,21 @@ function _class_spelling(name, def, entry; demangle)
 end
 
 """
-    plan(structs, record_abi; exclude, template_headers, linked, first_id) -> Dict
+    plan(structs, record_abi; functions, exclude, template_headers, linked, first_id) -> Dict
 
 `candidates`: every class of the library a unit could derive from (it has a
 virtual member function besides its destructor, a header declares it, and its
 name means one class), with its `methods` (`virtuals`) and `ctors` (each
 constructor and each prefix of its parameters, and always the call with none,
-which an undeclared default constructor answers). `skipped`: classes refused
+which an undeclared default constructor answers), and `smart`: the smart
+pointers `functions` and its classes' members take (`pointer_types`) to the
+class or a base of it. `skipped`: classes refused
 already, with the reason. A class a linked library of the graph describes
 (`linked`, its `struct_definitions`) is left to that library. Rows are numbered
 from `first_id`, a graph library's own range.
 """
 function plan(structs::AbstractDict, record_abi::AbstractDict; exclude::Vector{String} = String[],
-              template_headers = String[], linked::AbstractDict = Dict{String,Any}(), first_id::Integer = 0,
+              template_headers = String[], functions = Any[], linked::AbstractDict = Dict{String,Any}(), first_id::Integer = 0,
               demangle = Compiler._demangle)
     out = Dict{String,Any}[]
     skipped = Dict{String,Any}[]
@@ -241,6 +318,8 @@ function plan(structs::AbstractDict, record_abi::AbstractDict; exclude::Vector{S
     dropped(sym, dm) = !isempty(exclude) && isempty(Compiler._without_excluded_symbols(
         Set{String}([sym]), [Dict{String,Any}("mangled" => sym, "demangled" => dm)], exclude))
     ctor_id = Int(first_id)
+    base_id = Int(first_id)
+    pointers = pointer_types(functions, record_abi; demangle)
     for name in sort!(collect(String, keys(structs)))
         startswith(name, "__enum__") && continue
         def = structs[name]
@@ -249,7 +328,7 @@ function plan(structs::AbstractDict, record_abi::AbstractDict; exclude::Vector{S
         Compiler._is_stdlib_scope(get(def, "scope", "")) && continue
         entry = get(record_abi, name, nothing)
         entry isa AbstractDict || continue
-        (methods, unnamed) = virtuals(name, structs, record_abi; demangle)
+        (methods, unnamed, bases) = virtuals(name, structs, record_abi; demangle)
         isempty(methods) && continue
         # A class of one source file is the library's own business, and so is
         # one no name reaches; neither is worth a line in the report.
@@ -304,8 +383,18 @@ function plan(structs::AbstractDict, record_abi::AbstractDict; exclude::Vector{S
             add!(sym, params[1:k], length(params) - k)
         end
         any(c -> isempty(c["parameters"]), ctors) || add!("", String[], 0)
+        for m in kept
+            (m["pure"] || !occursin(r"^\w+$", m["name"])) && continue
+            m["base"] = Dict{String,Any}("id" => base_id)
+            base_id += 1
+        end
+        types = isempty(pointers) ? Set{String}() :
+            Set{String}(vcat([type], [_class_spelling(b, structs[b], something(get(record_abi, b, nothing), Dict{String,Any}()); demangle)
+                                      for b in bases]))
+        smart = Dict{String,Any}[Dict{String,Any}("id" => q - 1, "key" => k, "type" => pointers[k].type, "pointee" => pointers[k].pointee)
+                                 for (q, k) in enumerate(sort!([k for (k, p) in pointers if p.pointee in types]))]
         push!(out, Dict{String,Any}("class" => name, "type" => type, "headers" => headers,
-                                    "methods" => kept, "ctors" => ctors, "left" => left))
+                                    "methods" => kept, "ctors" => ctors, "left" => left, "smart" => smart))
     end
     for (i, c) in enumerate(out)
         c["id"] = Int(first_id) + i - 1
@@ -330,7 +419,8 @@ that names the call's types (`rb_sig_<k>`, never defined; a template, so the
 subclass's debug information does not bring its types), and the override.
 The return type and whether the function is `noexcept` are the compiler's
 reading of a qualified call to the base's version, made where a protected
-member may be named; a mangled name carries neither.
+member may be named; a mangled name carries neither. A function that is not
+pure also has `rb_base_<k>`, that call alone.
 """
 function method_line(n::Integer, k::Integer, m::AbstractDict)::String
     T = _ids(m["parameters"])
@@ -343,11 +433,24 @@ function method_line(n::Integer, k::Integer, m::AbstractDict)::String
     otherwise = m["pure"] ?
         "replibuild_force::over_unset(\"$(_shown(m)) is pure virtual, and no Julia function was given for it\");" :
         "return $(_base_call(m, args));"
+    base = m["pure"] ? "" : " RB_OVER_ND auto rb_base_$k($decl)$quals -> $R { return $(_base_call(m, args)); }"
     return "    template <class = void> auto rb_sig_$k()$quals -> $sig*; " *
            "RB_OVER_ND auto $(m["name"])($decl)$quals noexcept(noexcept($probe)) -> $R override { " *
            "typedef replibuild_force::over_of<decltype(this->rb_sig_$k())>::type S; " *
-           "if (rb_slots[$k].call) return S::call($(join(vcat(["rb_slots[$k]"], args), ", "))); $otherwise }" *
+           "if (rb_slots[$k].call) return S::call($(join(vcat(["rb_slots[$k]"], args), ", "))); $otherwise }" * base *
            "   // rb_method $n $k"
+end
+
+# The function that runs the class's own version of method `k` on an object of row `n`.
+function _base_line(n::Integer, k::Integer, B::AbstractString, m::AbstractDict)::String
+    T = _ids(m["parameters"])
+    self = "static_cast<$(m["const"] ? "const " : "")dir_$n*>"
+    of(p) = "$self($p)->rb_base_$k"
+    decl = join(vcat([(m["const"] ? "const " : "") * "$B* self"], ["$t a$(i - 1)" for (i, t) in enumerate(T)]), ", ")
+    vals = join(["replibuild_force::over_val<$t>()" for t in T], ", ")
+    args = join(["static_cast<$t&&>(a$(i - 1))" for (i, t) in enumerate(T)], ", ")
+    return "namespace $NAMESPACE { RB_OWN_EXPORT auto b$(m["base"]["id"])($decl) -> decltype($(of("nullptr"))($vals)) " *
+           "{ return $(of("self"))($args); } }   // rb_base $n $k"
 end
 
 _shown(m) = string(m["decl"], "::", m["name"])
@@ -356,7 +459,7 @@ _shown(m) = string(m["decl"], "::", m["name"])
     unit_text(headers, classes; probe = false) -> String
 
 The unit. A line that belongs to a row ends with a comment naming it
-(`rb_class n`, `rb_method n k`, `rb_ctor id`), which is how a diagnostic is
+(`rb_class n`, `rb_method n k`, `rb_ctor id`, `rb_base n k`, `rb_smart n q`), which is how a diagnostic is
 traced back (`row_of_line`). With `probe`, the instantiations whose names
 state what the compiler says are there too (`facts`).
 """
@@ -368,7 +471,8 @@ function unit_text(headers::AbstractVector, classes::AbstractVector; probe::Bool
         println(io, startswith(hs, "<") ? "#include $hs" : "#include \"$hs\"")
     end
     println(io)
-    for text in (OwnershipUnit.PREAMBLE, OwnershipUnit.FN_PREAMBLE, PREAMBLE)
+    for text in (OwnershipUnit.PREAMBLE, OwnershipUnit.FN_PREAMBLE, PREAMBLE,
+                 (any(c -> !isempty(get(c, "smart", ())), classes) ? (SMART_PREAMBLE,) : ())...)
         print(io, text)
         println(io)
     end
@@ -400,6 +504,13 @@ function unit_text(headers::AbstractVector, classes::AbstractVector; probe::Bool
         any = "replibuild_force::over_any<$B>::value"
         println(io, "extern \"C\" { RB_OWN_EXPORT RB_OVER_ND void $END_PREFIX$n($B* p) { " *
                     "if (p) replibuild_force::over_end<$B, $NAMESPACE::dir_$n, $any>::go(p); } }   // rb_class $n")
+        for (k, m) in enumerate(c["methods"])
+            haskey(m, "base") && println(io, _base_line(n, k - 1, B, m))
+        end
+        for s in get(c, "smart", ())
+            println(io, "extern \"C\" { RB_OWN_EXPORT RB_OVER_ND int $(smart_symbol(n, s["id"]))(void* d, $B* p) { " *
+                        "return replibuild_force::over_smart<$(s["type"]), $B, $NAMESPACE::dir_$n, $any>::make(d, p); } }   // rb_smart $n $(s["id"])")
+        end
         if probe
             println(io, "template void replibuild_force::over_class<$n, $any ? 1 : 0>();   // rb_class $n")
             for k in 0:nslots-1
@@ -411,11 +522,13 @@ function unit_text(headers::AbstractVector, classes::AbstractVector; probe::Bool
     return String(take!(io))
 end
 
-"The row each line of the unit states: `(:class, n, 0)`, `(:method, n, k)` or `(:ctor, id, 0)`."
+smart_symbol(n::Integer, q::Integer) = "replibuild_over_smart_$(n)_$q"
+
+"The row each line of the unit states: `(:class, n, 0)`, `(:method, n, k)`, `(:ctor, id, 0)`, `(:base, n, k)` or `(:smart, n, q)`."
 function row_of_line(text::AbstractString)
     rows = Dict{Int,Tuple{Symbol,Int,Int}}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"   // rb_(class|method|ctor) (\d+)(?: (\d+))?$", line)
+        m = match(r"   // rb_(class|method|ctor|base|smart) (\d+)(?: (\d+))?$", line)
         m === nothing && continue
         rows[i] = (Symbol(m.captures[1]), parse(Int, m.captures[2]), m.captures[3] === nothing ? 0 : parse(Int, m.captures[3]))
     end
@@ -450,7 +563,7 @@ function facts(ir_path::AbstractString)
 end
 
 # The unit's own strong definitions; anything else a header defined.
-_foreign(ir_path) = filter!(s -> !startswith(s, END_PREFIX) && !startswith(s, "_ZN$(length(NAMESPACE))$NAMESPACE"),
+_foreign(ir_path) = filter!(s -> !startswith(s, END_PREFIX) && !startswith(s, "replibuild_over_smart_") && !startswith(s, "_ZN$(length(NAMESPACE))$NAMESPACE"),
                             Compiler._strong_definitions(ir_path))
 
 """
@@ -616,6 +729,14 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         end
         keep!() do c
             n = Int(c["id"])
+            # A smart pointer or a call of the class's own version that does
+            # not compile costs itself alone.
+            for s in c["smart"]
+                w = get(named, (:smart, n, Int(s["id"])), nothing)
+                w === nothing || push!(get!(c, "smart_left", Any[]), Dict{String,Any}("type" => s["type"], "reason" => w))
+            end
+            filter!(s -> !haskey(named, (:smart, n, Int(s["id"]))), c["smart"])
+            foreach(k -> haskey(named, (:base, n, k - 1)) && delete!(c["methods"][k], "base"), eachindex(c["methods"]))
             haskey(named, (:class, n, 0)) && return "no class can be derived from it: $(named[(:class, n, 0)])"
             bad = [k for k in eachindex(c["methods"]) if haskey(named, (:method, n, k - 1))]
             if !isempty(bad)
@@ -667,9 +788,11 @@ function settle!(classes, keep!, ir_path, provides)
     (stated, ends) = facts(ir_path)
     graph = Compiler._ir_symbol_graph(ir_path)
     shims = Dict{Int,String}()
+    bases = Dict{Int,String}()
     for d in keys(graph[1])
         r = Compiler._forced_row_function(d)
-        (r !== nothing && r[1] == NAMESPACE && r[2] == 'm') && (shims[r[3]] = d)
+        (r !== nothing && r[1] == NAMESPACE) || continue
+        r[2] == 'm' ? (shims[r[3]] = d) : r[2] == 'b' && (bases[r[3]] = d)
     end
     reach = provides === nothing ? nothing : Compiler._unit_reach(graph, provides)
     keep!() do c
@@ -688,9 +811,16 @@ function settle!(classes, keep!, ir_path, provides)
         isempty(ctors) && return "no constructor of it can be called by a subclass"
         c["ctors"] = ctors
         c["end_symbol"] = END_PREFIX * string(n)
+        for m in c["methods"]
+            haskey(m, "base") || continue
+            sym = get(bases, Int(m["base"]["id"]), nothing)
+            sym === nothing ? delete!(m, "base") : (m["base"]["shim"] = sym)
+        end
+        foreach(s -> s["symbol"] = smart_symbol(n, s["id"]), c["smart"])
         c["ends_any"] = get(ends, n, 0) & ENDS_ANY != 0
         if reach !== nothing
-            x = reach(vcat(String[f["shim"] for f in ctors], [c["end_symbol"]]))
+            x = reach(vcat(String[f["shim"] for f in ctors], [c["end_symbol"]], String[s["symbol"] for s in c["smart"]],
+                             String[m["base"]["shim"] for m in c["methods"] if haskey(m, "base")]))
             x === nothing || return "a subclass of it needs `$(something(Compiler._demangle(x), x))`, which nothing the library loads with defines"
         end
         return nothing
@@ -724,6 +854,15 @@ function brought!(plan::AbstractDict, sources, ir_files, config)
     return plan
 end
 
+"The smart pointers the plan's classes are given to, for the ownership unit's plan: `(key, C++ spelling, headers)`."
+function smart_types(plan)
+    out = Dict{String,Tuple{String,String,Vector{String}}}()
+    for c in (plan === nothing ? () : get(plan, "classes", Any[])), s in get(c, "smart", Any[])
+        get!(out, String(s["key"]), (String(s["key"]), String(s["type"]), String[String(h) for h in c["headers"]]))
+    end
+    return [out[k] for k in sort!(collect(keys(out)))]
+end
+
 # ── The metadata ─────────────────────────────────────────────────────────────
 
 "The functions that make an object, by symbol: `(class row, constructor row)`."
@@ -739,22 +878,39 @@ maker's symbol under the name it is known by.
 """
 function own!(symbols::AbstractVector, globals::AbstractDict, plan)
     made = makers(plan)
+    based = base_calls(plan)
     isempty(made) && return symbols
     brought = Set{String}(String(s) for s in get(plan, "brought", Any[]))
-    filter!(s -> haskey(made, String(s["mangled"])) || !(String(s["mangled"]) in brought), symbols)
+    # A library function that has the name already keeps it to itself.
+    names = Set{String}(Compiler._name_prefix(String(s["demangled"])) for s in symbols)
+    filter!(s -> !(haskey(based, String(s["mangled"])) &&
+                   Compiler._name_prefix(base_demangled(based[String(s["mangled"])]...)) in names), symbols)
+    filter!(s -> haskey(made, String(s["mangled"])) || haskey(based, String(s["mangled"])) || !(String(s["mangled"]) in brought), symbols)
     filter!(((k, _),) -> !(String(k) in brought), globals)
     for s in symbols
         row = get(made, String(s["mangled"]), nothing)
         row === nothing || (s["demangled"] = maker_demangled(row...))
+        row = get(based, String(s["mangled"]), nothing)
+        row === nothing || (s["demangled"] = base_demangled(row...))
     end
     return symbols
 end
+
+"The functions that run a class's own version, by symbol: `(class row, method row)`."
+base_calls(plan) = plan === nothing ? Dict{String,Any}() :
+    Dict{String,Any}(String(m["base"]["shim"]) => (c, m) for c in get(plan, "classes", Any[]) for m in c["methods"] if haskey(m, "base"))
+
+# Named as a member of the class: `ns::Listener::onText_base(...)`.
+base_demangled(c, m) = string(c["type"], "::", m["name"], "_base(", join(m["parameters"], ", "), ")", m["const"] ? " const" : "")
 
 "The name a maker is known by, as a demangler would write it: a free function of RepliBuild's own."
 maker_demangled(c, f) = string(function_name(c["class"]), "(", join(vcat(["void*", "void*"], f["parameters"]), ", "), ")")
 
 """
     identify!(functions, plan) -> functions
+
+A function that runs a class's own version is a member of the class
+(`virtual_base`: the class, and the virtual function it stands for).
 
 Mark each maker's row `virtual_override` (its class, the constructor it calls),
 name its two leading parameters, and give the others the constructor's own
@@ -764,9 +920,24 @@ that list is dropped.
 function identify!(functions::AbstractVector, plan)
     made = makers(plan)
     isempty(made) && return functions
+    based = base_calls(plan)
     by_symbol = Dict{String,Any}(String(get(f, "mangled", "")) => f for f in functions)
     drop = Set{String}()
     for f in functions
+        row = get(based, String(get(f, "mangled", "")), nothing)
+        if row !== nothing
+            (c, m) = row
+            params = Any[Dict{String,Any}(p) for p in get(f, "parameters", Any[])]
+            if length(params) != length(m["parameters"]) + 1 || get(f, "parameters_source", "") != "dwarf"
+                push!(drop, String(f["mangled"]))
+                continue
+            end
+            params[1]["name"] = "this"
+            f["parameters"] = params
+            f["has_object_pointer"] = true
+            f["virtual_base"] = Dict{String,Any}("class" => c["class"], "of" => m["symbol"])
+            continue
+        end
         row = get(made, String(get(f, "mangled", "")), nothing)
         row === nothing && continue
         (c, r) = row

@@ -1,11 +1,13 @@
 // Classes a library calls back through, one per shape the build's subclass has
 // to answer (test_virtual_overrides_live.jl).
 #pragma once
+#include <memory>
 #include <string>
 
 namespace vo {
 
 enum class Mode : unsigned char { off, on, automatic };
+class Plain;
 struct Data { int id; double weight; };
 
 extern int alive;          // Tracked objects now
@@ -31,6 +33,26 @@ int fire_kept(int v);
 void start_worker(int rounds);                    // a thread that calls the stored one, not waited for
 int stop_worker();                                // calls made
 int swallow(Listener& l, int v);                  // catches whatever comes out: 1 when something did
+
+// The library holds one through a smart pointer, and lets go of it here or on
+// a thread of its own.
+void keep_shared(std::shared_ptr<Listener> l);
+void keep_shared_ref(const std::shared_ptr<Listener>& l);
+void keep_unique(std::unique_ptr<Listener> l);
+int fire_held(int v);                             // onValue(v) on each one held; how many
+long held_count();                                // owners of the shared one
+void drop_held();
+void drop_held_on_thread();
+extern int listeners;                             // Counted objects now
+class Counted : public Listener {                 // counts its objects
+public:
+    Counted() { ++listeners; }
+    ~Counted() override { --listeners; }
+    void onValue(int) override {}
+};
+void keep_plain(std::shared_ptr<Plain> p);        // no virtual destructor: a shared_ptr's deleter knows
+int plain_held();
+void take_plain(std::unique_ptr<Plain> p);        // ...and a unique_ptr would not
 
 // Every function has an implementation; const and overloaded ones.
 class Tracked {
@@ -112,6 +134,6 @@ public:
     virtual int open() { return 1; }
 };
 class PartlyFixed : public Partly { public: int fixed() { return 5; } virtual int sealed() final { return 6; } };
-int touch(Sealed*, Maker*, Hidden*, Locked*, Partly*, PartlyFixed*, Leaf*, Data*);
+int touch(Sealed*, Maker*, Hidden*, Locked*, Partly*, PartlyFixed*, Leaf*, Data*, Counted*);
 
 }  // namespace vo

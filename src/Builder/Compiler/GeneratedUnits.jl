@@ -379,7 +379,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                       u.linked_records)
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
         oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
-                         template_headers = String[String(h) for h in config.types.template_headers])
+                         template_headers = String[String(h) for h in config.types.template_headers],
+                         # A smart pointer an object Julia implements is given to is held
+                         # even where the library takes it only by reference.
+                         pointers = _override_unit().smart_types(forced_plans === nothing ? nothing : forced_plans.overrides))
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             # What a row's functions may call (`_library_provides`, as for the
             # forced unit): a type whose row reaches anything else is refused
@@ -507,6 +510,7 @@ function _override_plan(u::GeneratedUnits, meta::AbstractDict)
         return Dict{String,Any}("candidates" => Any[], "skipped" => Any[])
     return _override_unit().plan(get(meta, "struct_definitions", Dict{String,Any}()),
                                  get(meta, "record_abi", Dict{String,Any}());
+                                 functions = get(meta, "functions", Any[]),
                                  exclude = config.wrap.exclude_symbols, template_headers = config.types.template_headers,
                                  linked = get(u.linked_records, "struct_definitions", Dict{String,Any}()),
                                  first_id = u.row_base)

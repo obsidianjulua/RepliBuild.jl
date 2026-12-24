@@ -32,7 +32,7 @@ import ..CxxObjects
 import ..CxxFunctions
 import ..CxxFunctions: Holder, Text, TextView, TextSink, _zero, _result, _julia_arg, _put_text, _foreign_thread
 
-export disown!
+export disown!, shared
 
 "The convention of the unit's functions and slots (`OverrideUnit.VERSION`)."
 const CONVENTION = 1
@@ -70,6 +70,8 @@ mutable struct Class
     const end_symbol::String
     const library::String
     const members::Vector{Member}
+    # The smart pointers an object of the class can be given to (`held_by!`).
+    const smart::Vector{Any}
     entries::Vector{Ptr{Cvoid}}
     ender::Ptr{Cvoid}
     process::UInt
@@ -77,7 +79,7 @@ mutable struct Class
         version == CONVENTION ||
             error("RepliBuild: this wrapper's subclass of C++ `$name` follows convention $version and this RepliBuild " *
                   "follows $CONVENTION. Run RepliBuild.build and RepliBuild.wrap again.")
-        new(String(name), String(end_symbol), String(library), Member[m for m in members], Ptr{Cvoid}[], C_NULL, UInt(0))
+        new(String(name), String(end_symbol), String(library), Member[m for m in members], Any[], Ptr{Cvoid}[], C_NULL, UInt(0))
     end
 end
 
@@ -334,6 +336,84 @@ function disown!(x)
     h = handle(x)
     x.handle = typeof(h)(C_NULL)
     return h
+end
+
+# ── Given to a smart pointer ─────────────────────────────────────────────────
+
+# One smart pointer type an object of a class can be given to: its kind, and the
+# function the build compiled that makes one owning the object.
+struct Smart
+    kind::CxxObjects.Kind
+    symbol::String
+    shared::Bool
+end
+
+"""
+    held_by!(class, kind, symbol, shared) -> class
+
+An object of `class` can be given to a C++ smart pointer of `kind`, made by the
+library's function `symbol`; `shared` says it is a `std::shared_ptr`. A wrapper
+writes one line per pair, after both.
+"""
+function held_by!(c::Class, kind::CxxObjects.Kind, symbol::AbstractString, shared::Bool)
+    push!(c.smart, Smart(kind, String(symbol), shared))
+    kind.takes = _given_to
+    return c
+end
+
+# The object goes into the smart pointer, and `x` no longer owns it. From here
+# on it is deleted when its last owner goes, whoever that is.
+function _give(::Type{T}, c::Class, s::Smart, x) where {T}
+    h = handle(x)
+    CxxObjects.resolve!(s.kind, c.library)
+    maker = Libdl.dlsym(Libdl.dlopen(c.library), Symbol(s.symbol))
+    o = CxxObjects.slot(T, s.kind, c.library)
+    x.handle = typeof(h)(C_NULL)
+    rc = GC.@preserve o ccall(maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}), pointer_from_objref(o), h)
+    rc == 0 || error("making a C++ `$(s.kind.name)` threw a C++ exception, and C++ has deleted the object")
+    return CxxObjects.born!(o)
+end
+
+@noinline _refuse_unmade(x, what) = throw(ArgumentError(
+    "this `$(typeof(x))` is an object the library's own class made, not one with Julia functions: only such a one can be " *
+    "given to $what."))
+
+# A by-value parameter's (`CxxObjects.byvalue`): what an owning type passed
+# where a smart pointer is taken becomes, or `nothing` for anything else.
+function _given_to(::Type{T}, k::CxxObjects.Kind, x) where {T}
+    hasfield(typeof(x), :made) || return nothing
+    x.made === nothing && _refuse_unmade(x, "a C++ `$(k.name)`")
+    c = x.made.class
+    i = findfirst(s -> s.kind.name == k.name, c.smart)
+    i === nothing && throw(ArgumentError("a C++ `$(c.name)` cannot be given to a `$(k.name)`: the build made no function for it."))
+    o = _give(T, c, c.smart[i], x)
+    return CxxObjects.Passed{T}(pointer_from_objref(o), o, o, nothing)
+end
+
+"""
+    shared(x) -> Owned
+    shared(x, B) -> Owned
+
+A C++ `std::shared_ptr` owning the object `x`, whose virtual functions are Julia
+functions: pass it wherever the library takes one, as often as needed. The object
+is deleted, and its Julia functions let go of, when the last owner goes, this one
+or any copy the library kept, on whichever thread. `x` is spent, as after
+`disown!`; `RepliBuild.pointee(s)` is the object's address.
+
+`B` is the wrapper's struct for the class pointed to, needed only where the
+library takes a `std::shared_ptr` to more than one of the object's classes.
+"""
+function shared(x, B::Union{Nothing,Type} = nothing)
+    hasfield(typeof(x), :made) || throw(ArgumentError("a `$(typeof(x))` is not an object whose virtual functions Julia can implement."))
+    x.made === nothing && _refuse_unmade(x, "a `std::shared_ptr`")
+    c = x.made.class
+    all = Smart[s for s in c.smart if s.shared]
+    fit = B === nothing ? all : filter(s -> s.kind.pointee === B, all)
+    length(fit) == 1 ||
+        throw(ArgumentError(isempty(all) ? "the library takes no `std::shared_ptr` a C++ `$(c.name)` can be given to." :
+                            "a C++ `$(c.name)` can be given to " * join(("`$(s.kind.name)`" for s in all), ", ") *
+                            ": name the class with `RepliBuild.shared(x, Class)`."))
+    return _give(NTuple{fit[1].kind.size,UInt8}, c, fit[1], x)
 end
 
 end # module CxxOverrides

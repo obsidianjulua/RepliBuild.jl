@@ -26,6 +26,21 @@ void start_worker(int rounds) {
 int stop_worker() { worker.join(); return calls; }
 int swallow(Listener& l, int v) { try { l.onValue(v); } catch (...) { return 1; } return 0; }
 
+int listeners = 0;
+static std::shared_ptr<Listener> held;
+static std::unique_ptr<Listener> sole;
+static std::shared_ptr<Plain> plain;
+void keep_shared(std::shared_ptr<Listener> l) { held = std::move(l); }
+void keep_shared_ref(const std::shared_ptr<Listener>& l) { held = l; }
+void keep_unique(std::unique_ptr<Listener> l) { sole = std::move(l); }
+int fire_held(int v) { int n = 0; if (held) { held->onValue(v); ++n; } if (sole) { sole->onValue(v); ++n; } return n; }
+long held_count() { return held.use_count(); }
+void drop_held() { held.reset(); sole.reset(); plain.reset(); }
+void drop_held_on_thread() { std::thread t([] { held.reset(); sole.reset(); }); t.join(); }
+void keep_plain(std::shared_ptr<Plain> p) { plain = std::move(p); }
+int plain_held() { return plain ? plain->value() : -1; }
+void take_plain(std::unique_ptr<Plain> p) { p.reset(); }
+
 Tracked::Tracked() { ++alive; }
 Tracked::~Tracked() { --alive; }
 int Tracked::weight() const { return 10; }
@@ -53,6 +68,6 @@ int copy_one(Stream& s) { Reader& r = s; Writer& w = s; return w.write(r.read())
 int Leaf::depth() const { return 2; }
 int root_depth(Root& r) { return r.self()->depth(); }
 
-int touch(Sealed*, Maker*, Hidden*, Locked*, Partly* p, PartlyFixed*, Leaf*, Data*) { return p ? p->open() : 0; }
+int touch(Sealed*, Maker*, Hidden*, Locked*, Partly* p, PartlyFixed*, Leaf*, Data*, Counted*) { return p ? p->open() : 0; }
 
 }  // namespace vo
