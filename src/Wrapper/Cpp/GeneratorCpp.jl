@@ -4592,6 +4592,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         (got("containers", AbstractDict, Dict{String,Any}()), got("parts", AbstractDict, Dict{String,Any}()),
          got("not_containers", AbstractVector, Any[]))
     end
+    # ...and what the members of the library's records are (`_members_section`).
+    own_member_types = let o = get(metadata, "ownership", nothing)
+        v = o isa AbstractDict ? get(o, "members", nothing) : nothing
+        v isa AbstractDict ? v : Dict{String,Any}()
+    end
     own_not_lists = let o = get(metadata, "ownership", nothing)
         v = o isa AbstractDict ? get(o, "not_lists", nothing) : nothing
         v isa AbstractVector ? v : Any[]
@@ -5336,6 +5341,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # The structs with a `std::string` member Julia reads in place, each with
     # those fields (`_text_members_chunk`): for the wrap's report.
     text_member_structs = Dict{String,Vector{String}}()
+    # ...and the members of every type emitted here, by its Julia name
+    # (`_member_record`), for `_members_section`.
+    member_records = Dict{String,Any}()
     union_accessor_defs = ""  # Deferred union accessors (emitted after all struct defs)
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     # Per byte blob, each member's C name => the name its accessors answer
@@ -5787,6 +5795,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
             # Skip DWARF struct generation if we are generating a high-level idiomatic wrapper
             if haskey(idiomatic_classes, julia_struct_name)
+                let ms = [m for m in flatten_struct_members(struct_name) if get(m, "offset", nothing) !== nothing]
+                    member_records[julia_struct_name] =
+                        _member_record(:factory, ms, _blob_member_names(ms, make_cpp_identifier))
+                end
                 continue
             end
 
@@ -5966,6 +5978,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                         """)
                         jl_byte_records[julia_struct_name] = byte_size
+                        member_records[julia_struct_name] =
+                            _member_record(:bits, members, _blob_member_names(members, make_cpp_identifier))
 
                         # Generate accessor functions for each member
                         for member in members
@@ -6432,6 +6446,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         # or the field namer's where that is not a symbol
                         # (`_vptr$Base` is `_vptr_Base`: `_blob_member_name`).
                         _blob_names = _blob_member_names(members, make_cpp_identifier)
+                        member_records[julia_struct_name] = _member_record(:blob, members, _blob_names)
                         for (mi, m) in enumerate(members)
                             m_name = _blob_names[mi]
                             isnothing(m_name) && continue
@@ -6630,6 +6645,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # The `std::string` members among the fields, with how each is
                     # read (`_string_member_reader`): they are fields of bytes.
                     text_fields = Tuple{String,Any}[]
+                    record_fields = Any[]
                     for member in layout_members
                         member_name = get(member, "name", "unknown")
                         julia_type = get(member, "julia_type", "Any")
@@ -6657,6 +6673,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         end
 
                         push!(struct_chunks, "    $sanitized_name::$sanitized_type\n")
+                        push!(record_fields, (String(sanitized_name), sanitized_type, member))
                         if occursin(r"^NTuple\{\d+, UInt8\}$", sanitized_type)
                             text_reader = _string_member_reader(String(get(member, "c_type", "")),
                                                                 Int(get(member, "size", 0)), record_abi)
@@ -6676,6 +6693,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
                     end
                     layout_proof isa Tuple && (jl_layouts[julia_struct_name] = layout_proof)
+                    member_records[julia_struct_name] = _member_record(:fields, record_fields)
 
                     push!(struct_chunks, """
                     end
@@ -7573,7 +7591,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # immutable struct. A record emitted `mutable` (a named union, a bitfield
     # record) keeps what it had.
     ownership_kinds = Dict{Int,Any}()
-    mutable_struct_names = (isempty(own_types) && isempty(own_arrays) && isempty(own_fixed) && isempty(own_lists) && isempty(own_containers)) ? Set{String}() :
+    mutable_struct_names = (isempty(own_types) && isempty(own_arrays) && isempty(own_fixed) && isempty(own_lists) && isempty(own_containers) && isempty(own_member_types)) ? Set{String}() :
         Set{String}(String(m.captures[1]) for m in
                     eachmatch(r"^[ \t]*mutable struct ([A-Za-z_][A-Za-z0-9_]*)"m, join(struct_chunks)))
     _own_kind(c; ret::Bool = false) = _ownership_kind(c, own_types, dwarf_structs, record_abi; ret)
@@ -10378,22 +10396,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "it is (`o.<member>`, `RepliBuild.member(p, :<member>)`): ",
                 join(first(names, 8), ", "), length(names) > 8 ? ", …" : "")
     end
-    # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`),
-    # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
-    # So do those of the lists of initial values (`_list_chunk`).
-    # And those of every other container, which name both (`_container_chunk`).
-    list_section = _list_chunk(_funcs, list_plans)
-    container_section = _container_chunk(_funcs * list_section, containers.nodes)
-    array_section = _array_shape_chunk(_funcs * container_section, array_plans)
-    if occursin("_RB_CTR_", list_section)
-        array_section *= container_section * list_section      # a list of pairs names a container
-    else
-        array_section *= list_section * container_section
-    end
-    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
-    thunk_slots *= _stream_kind_chunk(_funcs, stream_plans)
-    # ...and what each smart pointer kind points at (`_pointee_chunk`), after
-    # the structs: this module's struct for the class the build's compiler
+    # What a smart pointer points at in this module: its struct for the class the build's compiler
     # named (`sp::Box`: a record of the debug information's, in that scope),
     # and the structs of the bases it begins with.
     _pointee_struct(name) = begin
@@ -10419,6 +10422,35 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
         return nothing
     end
+    # The members of the records emitted here that are read and written where the
+    # object is (`_members_section`): their constants name shapes of their own
+    # (`member_context`), which take no part in what is said of the calls.
+    member_context = _ContainerContext(own_containers, own_parts, own_types, own_skipped, dwarf_structs, _value_struct, _enum_name,
+                                       Dict{Int,Any}(), Dict{Int,Any}())
+    _byte_records = @isdefined(jl_byte_records) ? jl_byte_records : Dict{String,Int}()
+    _member_type_name(t) = (jn = String(_sanitize_cpp_type_name(String(t)));
+                            haskey(emitted_enum_base, jn) || _value_struct(jn) || haskey(_byte_records, jn) ? jn : nothing)
+    (member_section, member_kinds, members_not_read) =
+        _members_section(member_records, own_member_types, member_context, record_abi;
+                         pointee_struct = _pointee_struct, resolve = _member_type_name)
+    foreach(k -> ownership_kinds[k.id] = k, member_kinds)
+    _report_members(member_section, members_not_read)
+    # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`),
+    # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
+    # So do those of the lists of initial values (`_list_chunk`).
+    # And those of every other container, which name both (`_container_chunk`).
+    list_section = _list_chunk(_funcs, list_plans)
+    container_section = _container_chunk(_funcs * list_section * member_section, merge(member_context.nodes, containers.nodes))
+    array_section = _array_shape_chunk(_funcs * container_section * member_section, merge(member_context.arrays, array_plans))
+    if occursin("_RB_CTR_", list_section)
+        array_section *= container_section * list_section      # a list of pairs names a container
+    else
+        array_section *= list_section * container_section
+    end
+    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    thunk_slots *= _stream_kind_chunk(_funcs, stream_plans)
+    # ...and what each smart pointer kind points at (`_pointee_chunk`), after the structs.
+    function_section *= member_section
     function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
     # ...and where each class's part is in the objects of the classes derived
     # from it, for the references and upcast helpers the text has

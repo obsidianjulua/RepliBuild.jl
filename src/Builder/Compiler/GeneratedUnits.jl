@@ -363,7 +363,8 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                       u.linked_records)
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
         oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
-                         template_headers = String[String(h) for h in config.types.template_headers])
+                         template_headers = String[String(h) for h in config.types.template_headers],
+                         elsewhere = get(u.linked_records, "struct_definitions", Dict{String,Any}()))
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             # What a row's functions may call (`_library_provides`, as for the
             # forced unit): a type whose row reaches anything else is refused
@@ -373,7 +374,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
                                               late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
-                println("  ownership: $(count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream")), oplan["rows"])) type(s) " *
+                println("  ownership: $(count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only")), oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
                 nstr = count(r -> get(r, "string", false) == true && String(r["key"]) in strings, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
@@ -403,6 +404,10 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 nctr > 0 && println("  ownership: $(nctr) type(s) that may be a container (a map, a set, a list, an optional, a ",
                                     "library's own), $(count(r -> haskey(r, "part_name"), oplan["rows"])) type(s) inside one: asking the ",
                                     "compiler, and compiling functions that read, build and assign one")
+                nmem = count(r -> get(r, "member", false) == true, oplan["rows"])
+                nmem > 0 && println("  ownership: $(nmem) type(s) the members of the library's records have (containers, strings, ",
+                                    "smart pointers, atomics), $(count(r -> get(r, "member_only", false) == true, oplan["rows"])) of them no ",
+                                    "function names: compiling functions that read and write one")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")

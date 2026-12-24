@@ -28,6 +28,7 @@ import ..CxxFunctions # what a std::function's call crosses as (GeneratorCpp)
 import ..CxxArrays    # the conventions an array's two functions are served under (GeneratorCpp)
 import ..CxxStreams   # the conventions a stream's five functions are served under (StreamsCpp)
 import ..CxxContainers # ...and the ones a container's three are (ContainersCpp)
+import ..CxxMembers # ...and the one the functions of a member are (MembersCpp)
 import ..OwnershipUnit # the convention a fixed array's description follows (GeneratorCpp)
 import ..AlignedRecords # the storage Julia cannot align a record to (`_record_storage_align`)
 
@@ -59,6 +60,7 @@ include("Wrapper/C/GeneratorC.jl")
 include("Wrapper/Cpp/StreamsCpp.jl")
 include("Wrapper/Cpp/GeneratorCpp.jl")
 include("Wrapper/Cpp/ContainersCpp.jl")
+include("Wrapper/Cpp/MembersCpp.jl")
 include("Wrapper/Generator.jl")
 
 end # module Wrapper

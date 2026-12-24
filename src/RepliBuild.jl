@@ -478,6 +478,9 @@ include("Runtime/CxxStreams.jl")
 # container, read and built by the functions the build compiled for the type;
 # wrappers name it.
 include("Runtime/CxxContainers.jl")
+# How a member of a live C++ object is read and written, by those functions;
+# wrappers name it.
+include("Runtime/CxxMembers.jl")
 
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
 include("Runtime/RustRuntime.jl")
@@ -519,7 +522,7 @@ using .JLCSIRGenerator
 using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
-using .CxxObjects: Owned, move, release!, isalive, member, pointee
+using .CxxObjects: Owned, move, release!, isalive, member, setmember!, pointee
 using .Wrapper
 using .STLWrappers
 using .ThunkBuilder

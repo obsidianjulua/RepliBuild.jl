@@ -32,7 +32,7 @@ import Libdl
 import ..JITManager
 import ..StdStrings
 
-export Owned, Kind, Moved, move, release!, isalive, member, pointee
+export Owned, Kind, Moved, move, release!, isalive, member, setmember!, pointee
 
 # An object's states. UNBORN is storage C++ has not built into yet.
 const UNBORN = 0x00
@@ -136,8 +136,9 @@ have (`NTuple{24, UInt8}` for a `std::vector`, the wrapper's struct for a
 class with fields). The C++ object is the Julia object's first field, so its
 address is fixed for as long as Julia holds it.
 
-  * `x[]` is a copy of the bytes as a `T`, and `x.field` reads a field of a
-    `T` that has fields. Both read the object where it is.
+  * `x[]` is a copy of the bytes as a `T`, and `x.field` reads a member of a
+    `T` that has fields ([`member`](@ref)). Both read the object where it is, and
+    [`setmember!`](@ref) writes a member there.
   * It passes wherever C++ takes a pointer or a reference to the type, and
     where C++ takes the type by value (a copy, or a move for a type that
     cannot be copied; see [`move`](@ref)).
@@ -236,6 +237,11 @@ address(o::Owned) = (_alive(o); pointer_from_objref(o))
 
 Base.getindex(o::Owned) = getfield(_alive(o), :bytes)
 function Base.getproperty(o::Owned{T}, name::Symbol) where {T}
+    d = _described(T, name)
+    if d !== nothing
+        _alive(o)
+        return GC.@preserve o read_member(d[2], Ptr{Cvoid}(pointer_from_objref(o)) + d[1])
+    end
     hasfield(T, name) || error("a C++ `$(_kind(o).name)` held as `$T` has no field `$name`")
     r = _text_reader(T, name)
     r === nothing && return getfield(getfield(_alive(o), :bytes), name)
@@ -243,9 +249,43 @@ function Base.getproperty(o::Owned{T}, name::Symbol) where {T}
     _alive(o)
     return GC.@preserve o StdStrings.read_string(pointer_from_objref(o) + fieldoffset(T, Base.fieldindex(T, name)), r)
 end
-Base.propertynames(::Owned{T}) where {T} = fieldnames(T)
+Base.propertynames(::Owned{T}) where {T} = _laid_out(T) ? (union(fieldnames(T), keys(members(T)))...,) : fieldnames(T)
 
-# ── A std::string that is a member ───────────────────────────────────────────
+# ── A member of an object ────────────────────────────────────────────────────
+#
+# A member is read and written where the object is, and never through a copy of
+# its struct. What the wrapper knows of one beyond its field is `members`: how a
+# container, a string, a smart pointer or an atomic is read and written by the
+# functions the build compiled, which members C++ does not let anyone write, and
+# where a member of a class the wrapper holds as bytes is (`CxxMembers` has the
+# forms; its `read_member` and `write_member!` do both).
+
+"""
+    members(T) -> NamedTuple
+
+What a wrapper knows of the members of its struct (or factory class) `T` beyond their
+fields: `(offset, access)` per member, by name. A wrapper defines a method per type
+that has one a field does not say everything about; a member with no entry is the
+field's plain data. Any other type has none.
+"""
+members(::Type) = NamedTuple()
+
+"`read_member(access, p)`: the Julia value of the member at `p`, a copy (`CxxMembers`)."
+function read_member end
+"`write_member!(access, p, x, T, name)`: write the Julia value `x` over the member at `p`, `name` of a `T` (`CxxMembers`)."
+function write_member! end
+"The record a member is held as, for a path to go on through, or `nothing` (`CxxMembers`)."
+record_type(access) = nothing
+"Refuse a write to a member of the record at a member no one may write (`CxxMembers.ReadOnly`)."
+check_writable(access, T, name::Symbol) = nothing
+
+# The member's `(offset, access)`, or `nothing`.
+@inline function _described(::Type{T}, name::Symbol) where {T}
+    ms = members(T)
+    return haskey(ms, name) ? ms[name] : nothing
+end
+
+# A `std::string` that is a member:
 #
 # A record's `std::string` member is a field of bytes in the wrapper's struct,
 # and those bytes mean something only where the C++ object is: libstdc++'s
@@ -262,6 +302,8 @@ The `std::string` members of the wrapper struct `T` that can be read: one
 `(field, reader)` per member, the field's name in `T` and the
 `StdStrings.Reader` for the string's layout as the build recorded it. A
 wrapper defines a method per struct that has one; any other type has none.
+Where `members(T)` has the member too, that is what is asked (it also says how
+one is written).
 """
 text_members(::Type) = ()
 
@@ -279,16 +321,24 @@ end
     member(x, path::Symbol...) -> value
 
 Read a member of the C++ object `x` from where the object is: `x` is an object
-Julia holds, or a pointer the library returned (`Ptr{T}`). `member(x, :a, :b)`
-is C++'s `x.a.b`, through records held by value.
+Julia holds (one a call returned, a `Managed` object, a factory class's object), or a
+pointer the library returned (`Ptr{T}`). `member(x, :a, :b)` is C++'s `x.a.b`,
+through records held by value.
 
-A `std::string` member comes back as a `String`, a copy of its characters as
-they are now. Any other member comes back as its field's value.
+The value is a copy, as the member is now, and no later change reaches it:
 
-A struct VALUE copied out of C++ (`unsafe_load(p)`, a field of one) has the
-string's bytes and nothing to read them with: a `std::string` points at its
-own characters, and the copy does not follow when the string changes. Read the
-string from the object.
+  * a container is a `Vector`, a `Set`, a `Dict`, a value or `nothing`, as a function
+    returning one gives it; a `std::string` a `String`;
+  * an atomic is its value, loaded;
+  * a smart pointer is the address of what it points at, typed where the wrapper has
+    the class (`Ptr{X}`), and `nothing` when it is empty. It is still the member's:
+    the address is good while the object holds it;
+  * any other member is its field's value.
+
+A struct VALUE copied out of C++ (`unsafe_load(p)`, a field of one) has the member's
+bytes and nothing to read them with: a `std::string` or a container points at what it
+owns, and the copy does not follow when the member changes or is ended. Read the
+member from the object. [`setmember!`](@ref) writes one.
 """
 function member(o::Owned{T}, path::Symbol...) where {T}
     _alive(o)
@@ -299,16 +349,79 @@ function member(p::Ptr{T}, path::Symbol...) where {T}
     return _member(T, Ptr{Cvoid}(p), path...)
 end
 member(r::Base.RefValue{<:Owned}, path::Symbol...) = member(r[], path...)
+function member(x, path::Symbol...)
+    (T, p) = _object_of(x)
+    return GC.@preserve x _member(T, p, path...)
+end
+
+"""
+    setmember!(x, path::Symbol..., value) -> x
+
+Write a member of the C++ object `x` from the Julia value `value`, where the object is:
+`setmember!(x, :a, :b, v)` is C++'s `x.a.b = v`. `x` and the path are what
+[`member`](@ref) takes, and the value what a function taking the member's type takes: a
+vector, a set, a dictionary, a value or `nothing` for a container, a string for a
+`std::string`, a number for an atomic, a value of the field's type for plain data.
+
+The new value is made first and then assigned by C++, which ends what the member held,
+so a value that does not fit is an error that leaves the member as it was. Refused, as
+an `ArgumentError`: a `const` member, a reference, a smart pointer, and an object of a
+class C++ does not copy as bytes (write its members, by a longer path).
+
+The object is the library's: whether it may be changed now, and whether another thread
+reads it, is for the caller to know.
+"""
+function setmember!(o::Owned{T}, args...) where {T}
+    _alive(o)
+    (path, v) = _path_and_value(args)
+    GC.@preserve o _set_member!(T, Ptr{Cvoid}(pointer_from_objref(o)), v, path...)
+    return o
+end
+function setmember!(p::Ptr{T}, args...) where {T}
+    p == C_NULL && throw(ArgumentError("a null `Ptr{$T}` has no members to write."))
+    (path, v) = _path_and_value(args)
+    _set_member!(T, Ptr{Cvoid}(p), v, path...)
+    return p
+end
+setmember!(r::Base.RefValue{<:Owned}, args...) = (setmember!(r[], args...); r)
+function setmember!(x, args...)
+    (path, v) = _path_and_value(args)
+    (T, p) = _object_of(x)
+    GC.@preserve x _set_member!(T, p, v, path...)
+    return x
+end
+
+function _path_and_value(args::Tuple)
+    (length(args) >= 2 && all(a -> a isa Symbol, Base.front(args))) ||
+        throw(ArgumentError("name the member to write and give its value: `setmember!(x, :name, value)`."))
+    return (Base.front(args)::Tuple{Vararg{Symbol}}, last(args))
+end
+
+# The class and the address of the object an owning Julia object holds by a
+# `handle` (`Managed<X>`, a factory class's struct). A struct value holds no object.
+function _object_of(x)
+    X = typeof(x)
+    if isstructtype(X) && hasfield(X, :handle) && fieldtype(X, :handle) <: Ptr && ismutabletype(X)
+        p = Ptr{Cvoid}(applicable(Base.unsafe_convert, Ptr{Cvoid}, x) ? Base.unsafe_convert(Ptr{Cvoid}, x) : getfield(x, :handle))
+        p == C_NULL && throw(ArgumentError("this `$X` holds no object (its handle is null)."))
+        return (JITManager.held_class(X), p)
+    end
+    _refuse_copied(X)
+end
+@noinline _refuse_copied(@nospecialize(X)) =
+    throw(ArgumentError("a `$X` is a copy of a C++ object's bytes, not the object: what a member owns (a string's characters, a " *
+                        "container's elements) is not in the copy, which does not follow when the member changes or is ended. Read " *
+                        "or write the member through the object itself: one a call returned, a `Managed` object, or a `Ptr` to it."))
 
 _member(::Type{T}, ::Ptr{Cvoid}) where {T} =
     throw(ArgumentError("name the member to read: `member(x, :name)`."))
 function _member(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where {T}
-    (isstructtype(T) && hasfield(T, name)) ||
-        _refuse_member(T, name, "the wrapper's `$T` has no field of that name" *
-                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" : ""))
-    i = Base.fieldindex(T, name)
-    q = p + fieldoffset(T, i)
-    F = fieldtype(T, i)
+    d = _described(T, name)
+    if d !== nothing
+        isempty(rest) && return read_member(d[2], p + d[1])
+        return _member(_through(T, name, d[2]), p + d[1], rest...)
+    end
+    (F, q) = _field_at(T, p, name)
     if isempty(rest)
         r = _text_reader(T, name)
         r === nothing || return StdStrings.read_string(q, r)
@@ -317,6 +430,43 @@ function _member(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where 
     end
     return _member(F, q, rest...)
 end
+function _set_member!(::Type{T}, p::Ptr{Cvoid}, v, name::Symbol, rest::Symbol...) where {T}
+    d = _described(T, name)
+    if d !== nothing
+        if !isempty(rest)
+            check_writable(d[2], T, name)
+            return _set_member!(_through(T, name, d[2]), p + d[1], v, rest...)
+        end
+        write_member!(d[2], p + d[1], v, T, name)
+        return
+    end
+    (F, q) = _field_at(T, p, name)
+    isempty(rest) || return _set_member!(F, q, v, rest...)
+    _text_reader(T, name) === nothing ||
+        _refuse_write(T, name, "the build compiled no function that writes it. A library built by an earlier RepliBuild gets one from " *
+                                "RepliBuild.build and RepliBuild.wrap")
+    write_field!(Ptr{F}(q), v, T, name)
+    return
+end
+# `write_field!(p, x, T, name)`: write `x` as the plain data a field with nothing
+# said of it is (`CxxMembers`).
+function write_field! end
+
+# The field's type and address, where the wrapper has only the field to go by.
+function _field_at(::Type{T}, p::Ptr{Cvoid}, name::Symbol) where {T}
+    (isstructtype(T) && hasfield(T, name)) ||
+        _refuse_member(T, name, "the wrapper's `$T` has no field of that name" *
+                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" : ""))
+    i = Base.fieldindex(T, name)
+    return (fieldtype(T, i), p + fieldoffset(T, i))
+end
+function _through(::Type{T}, name::Symbol, access) where {T}
+    F = record_type(access)
+    F === nothing && _refuse_member(T, name, "a path goes on only through a record held by value, and it is none")
+    return F
+end
+@noinline _refuse_write(@nospecialize(T), name::Symbol, why::AbstractString) =
+    throw(ArgumentError("`$name` of a C++ `$T` cannot be written: $why."))
 
 # Where C++ takes a pointer or reference to the type, the object's own address
 # passes: at a `ccall` position typed `Ptr{Cvoid}`, `Ptr{T}` or `Ref{T}`, and at

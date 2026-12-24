@@ -782,6 +782,12 @@ holds. A row written for its three functions alone is dropped like any other.
 function demote_containers!(rows::Vector{Dict{String,Any}}, named::AbstractDict)::Bool
     any_demoted = false
     for r in rows
+        # What a member adds goes first: the row is then what the calls asked for.
+        if haskey(named, Int(r["id"])) && row_sets(r) !== nothing && get(r, "member_only", false) != true
+            delete!(r, "member")
+            any_demoted = true
+            continue
+        end
         (haskey(named, Int(r["id"])) && row_kind(r) === :container) || continue
         (get(r, "container_only", false) == true && !haskey(r, "part_name")) && continue
         delete!(r, "container")
@@ -819,7 +825,13 @@ function file_containers!(out::AbstractDict, containers::AbstractDict, parts::Ab
         t = get(containers[key], "type", nothing)
         t isa AbstractString && get!(by_type, String(t), containers[key])
     end
-    for e in vcat(collect(values(containers)), collect(values(parts))), p in get(e, "parts", Any[])
+    of_members = get(get(out, "members", Dict{String,Any}()), "types", Dict{String,Any}())
+    for key in sort!(collect(keys(of_members)))
+        e = of_members[key]
+        t = haskey(e, "form") ? get(e, "type", nothing) : nothing
+        t isa AbstractString && get!(by_type, String(t), e)
+    end
+    for e in vcat(collect(values(containers)), collect(values(parts)), collect(values(of_members))), p in get(e, "parts", Any[])
         t = get(p, "type", nothing)
         (t isa AbstractString && !haskey(parts, t) && haskey(by_type, t)) && (parts[String(t)] = deepcopy(by_type[t]))
     end

@@ -162,6 +162,58 @@ function _vector_size(type_ref, type_refs; base_sizes::AbstractDict = Dict{Strin
 end
 
 """
+What `_member_type_facts` adds to a member's row. They say what may be done with the
+member through its object, never what the record is, so they take no part in which
+of several definitions is kept (`_canonical_text`).
+"""
+const MEMBER_FACT_KEYS = ("readonly", "nontrivial", "type_scope")
+
+"""
+    _member_type_facts(type_ref, type_refs) -> Dict{String,Any}
+
+What a data member's type says about writing the member from outside, read off its
+DIE chain through typedefs, qualifiers and arrays (a spelling cannot say it: `T *const`
+and `const T *` are both written `const T*`):
+
+  * `readonly`: `"const"` for a `const` member, `"reference"` for a reference;
+  * `nontrivial`: `true` where it is, or holds an array of, a class C++ does not copy
+    as its bytes (`DW_CC_pass_by_reference`), or one this unit only declares;
+  * `type_scope`: the scope of a class template's specialization (`std`,
+    `std::__cxx11`), where the tree settled it: its name alone is not one type
+    (`vector<int, …>` in a library's own namespace).
+
+Each only where there is something to say, so a member of plain data has none.
+"""
+function _member_type_facts(type_ref, type_refs)
+    out = Dict{String,Any}()
+    ref = type_ref
+    for _ in 1:32                                  # chains are short; no cycles
+        t = get(type_refs, ref, nothing)
+        t isa Dict || return out
+        kind = get(t, "kind", nothing)
+        if kind in ("reference", "rvalue_reference")
+            out["readonly"] = "reference"
+            return out
+        elseif kind == "const"
+            out["readonly"] = "const"
+        elseif kind in ("struct", "class", "union")
+            (_record_pass_convention(get(t, "calling_convention", nothing)) == "reference" ||
+             !haskey(t, "byte_size")) && (out["nontrivial"] = true)
+            if occursin('<', String(something(get(t, "name", nothing), "")))
+                sc = _stated_scope(t, type_refs)
+                sc === nothing || (out["type_scope"] = sc)
+            end
+            return out
+        elseif !(kind in ("typedef", "volatile", "restrict", "atomic", "array"))
+            return out
+        end
+        ref = get(t, kind == "array" ? "element_type" : "target", nothing)
+        ref === nothing && return out
+    end
+    return out
+end
+
+"""
     _merge_record_facts!(facts, name, entry)
 
 Records are keyed by name, like `struct_defs`, and one name can have several
@@ -220,7 +272,7 @@ every Julia release, whatever order the keys were inserted in. The content that
 """
 _canonical_text(x::AbstractDict) =
     string("{", join((string(repr(string(k)), "=>", _canonical_text(x[k]))
-                      for k in sort!(collect(keys(x)); by = string)), ","), "}")
+                      for k in sort!(collect(keys(x)); by = string) if !(k in MEMBER_FACT_KEYS)), ","), "}")
 _canonical_text(x::AbstractVector) = string("[", join((_canonical_text(v) for v in x), ","), "]")
 _canonical_text(x) = repr(x)
 

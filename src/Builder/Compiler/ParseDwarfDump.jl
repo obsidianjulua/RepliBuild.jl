@@ -2696,6 +2696,9 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             member_resolved["vector_size"] = nothing
                         end
                         m_align === nothing || (member_resolved["alignment"] = m_align)
+                        # Whether a wrapper may write it, and as what
+                        # (`_member_type_facts`).
+                        merge!(member_resolved, _member_type_facts(member_type_ref, type_refs))
                         push!(resolved_members, member_resolved)
                     end
                 end
