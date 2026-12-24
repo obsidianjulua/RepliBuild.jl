@@ -1,7 +1,22 @@
 # Before the next registration
 
-**Registered as 5.0.0 on 2026-12-20.** Every box below is checked. This file
-is the record of that release; the next one starts a new list.
+## For the release after 5.0.0
+
+- [ ] Publish libJLCS 4.0.0: release `jlcs-v4.0.0` and its entries in
+      `Artifacts.toml` (the steps are in `deps/jlcs_jll/README.md`). The
+      dialect's ABI is 4 since the change that keeps a caught C++ exception
+      (2026-12-23): four C API functions, and no change to an op, an attribute
+      or a thunk's convention. Until it is published an install with no local
+      build of the dialect refuses the 3.0.2 it would download.
+- [ ] Say in the release notes that every package with compiled thunks
+      (`aot_thunks = true`) is wrapped again: the library's soname is
+      `libJLCS.so.4`, and a thunks library linked against `libJLCS.so.3` is
+      refused at load with that message.
+
+## 5.0.0
+
+**Registered as 5.0.0 on 2026-12-20.** Every box from
+here down is checked: the rest of this file is the record of that release.
 
 Written 2026-11-27. `main` is 4.6.0 plus the pull requests merged since (#140
 to #167), and none of that is in a registered version. This is what has to be

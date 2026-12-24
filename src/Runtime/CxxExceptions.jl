@@ -66,13 +66,14 @@ end
 # The address of the `row` part of the exception `c` holds, null when the
 # object is no such class. Not cached: this runs when something was thrown.
 function _seen_as(row::ClassRow, c::CaughtException, what)
+    kept = MLIRNative.exception_pointer(_handle(c, what))
     lib = Libdl.dlopen(row.library)
     try
         f = Libdl.dlsym(lib, Symbol(row.symbol); throw_error = false)
         f === nothing && error("RepliBuild: `$(row.library)` has no `$(row.symbol)`, the function its wrapper sees a C++ " *
                                "exception as a `$(row.name)` with. The wrapper and the library are not from the same " *
                                "build: run RepliBuild.build and RepliBuild.wrap again.")
-        return GC.@preserve c ccall(f, Ptr{Cvoid}, (Ptr{Cvoid},), MLIRNative.exception_pointer(_handle(c, what)))
+        return GC.@preserve c ccall(f, Ptr{Cvoid}, (Ptr{Cvoid},), kept)
     finally
         Libdl.dlclose(lib)          # the wrapper's own open keeps it loaded
     end

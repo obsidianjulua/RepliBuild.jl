@@ -364,6 +364,11 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
         oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
                          template_headers = String[String(h) for h in config.types.template_headers])
+        # ...and one line per class of this library that may be thrown, for
+        # the function that sees a caught exception as it (ExceptionRows.jl).
+        Own.add_exceptions!(oplan, keys(get(meta_now, "struct_definitions", Dict{String,Any}())), own_structs, own_abi;
+                            thrown = Own.thrown_classes(_ir_list(u.linked_ir)),
+                            template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             # What a row's functions may call (`_library_provides`, as for the
             # forced unit): a type whose row reaches anything else is refused
@@ -373,8 +378,13 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
                                               late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
-                println("  ownership: $(count(r -> get(r, "fixed_only", false) != true, oplan["rows"])) type(s) " *
-                        "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
+                nexc = count(r -> Own.row_kind(r) === :exception, oplan["rows"])
+                nown = count(r -> get(r, "fixed_only", false) != true, oplan["rows"]) - nexc
+                (nown > 0 || nexc == 0) &&
+                    println("  ownership: $nown type(s) " *
+                            "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
+                nexc > 0 && println("  ownership: $nexc class(es) that may be thrown: compiling a function that sees a ",
+                                    "caught exception as each")
                 nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
                                     "no image exports or takes an allocator of its own: compiling a function that builds one")

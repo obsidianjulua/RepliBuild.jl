@@ -54,6 +54,7 @@ include("Wrapper/FunctionPointers.jl")
 # which calls into it.
 include("Wrapper/C/Tier1C.jl")
 include("Wrapper/C/GeneratorC.jl")
+include("Wrapper/Cpp/ExceptionClasses.jl")
 include("Wrapper/Cpp/GeneratorCpp.jl")
 include("Wrapper/Generator.jl")
 

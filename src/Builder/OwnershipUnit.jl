@@ -132,10 +132,12 @@ row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "stri
                  get(r, "view", false) == true ? ("end", "copy", "move", "view") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
                  row_kind(r) === :pointer ? ("end", "copy", "move", "ptr") :
+                 row_kind(r) === :exception ? ("excas",) :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed`, `pointer` it is marked, else plain."
-row_kind(r) = get(r, "string", false) == true ? :string :
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `string`, `function`, `view`, `array`, `fixed`, `pointer` it is marked, else plain."
+row_kind(r) = get(r, "exception", false) == true ? :exception :
+              get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
               get(r, "array", false) == true ? :array :
@@ -1850,12 +1852,17 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, PTR_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :exception, rows)
+        print(io, EXC_PREAMBLE)
+        println(io)
+    end
     for r in rows
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
+              kind === :exception ? "RB_OWN_EXC_ROW" :
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
     end
@@ -1866,7 +1873,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|PTR_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|PTR_|EXC_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -2484,6 +2491,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     fix_leaf = isempty(fix_stated) ? Dict{Int,String}() : fixed_leaves(ir_path; demangle)
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     ptr_stated = ptr_facts(ir_path)
+    exc_stated = exc_facts(ir_path)
     ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
@@ -2551,6 +2559,12 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
             ((pf & PTR_IS) != 0 && t !== nothing) &&
                 (r["ptr"] = Dict{String,Any}("type" => t, "via" => (pf & PTR_GET) != 0 ? "get" : "operator->",
                                              "const" => (pf & PTR_CONST) != 0))
+        end
+        # An exception row: whether the compiler says the class is a
+        # `std::exception`, and whether the unit can catch one at all.
+        if row_kind(r) === :exception
+            why = _exception_refusal!(r, get(exc_stated, id, 0))
+            why === nothing || return why
         end
         want = get(r, "bytes", nothing)
         (want !== nothing && Int(want) != f.size) &&
@@ -2626,6 +2640,10 @@ that alone (`fixed_only`) has no entry in `types`. `not_fixed_arrays`, only
 where there is one: the types the build asked about and the compiler said are
 no fixed array, each with the reason.
 
+`exceptions` and `not_exceptions`, each only where there is one: the classes a
+kept exception can be seen as, and the ones the build could not serve, by the
+key of their record (`exception_metadata`, ExceptionRows.jl).
+
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
 with. The unit's own debug info can give a type a layout it had none of
@@ -2639,7 +2657,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     fixed_arrays = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
-        haskey(r, "flags") || continue
+        (haskey(r, "flags") && row_kind(r) !== :exception) || continue
         id = Int(r["id"])
         flags = Int(r["flags"])
         if get(r, "view_is", false) == true
@@ -2719,7 +2737,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
-                                     if !haskey(types, String(s["key"]))];
+                                     if !haskey(types, String(s["key"])) && !startswith(String(s["key"]), EXC_KEY)];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
     isempty(views) || (out["views"] = views)
@@ -2737,7 +2755,12 @@ function metadata(plan::AbstractDict, structs, record_abi)
         push!(not_fixed, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
     end
     isempty(not_fixed) || (out["not_fixed_arrays"] = not_fixed)
+    (exceptions, not_exceptions) = exception_metadata(plan, structs)
+    isempty(exceptions) || (out["exceptions"] = exceptions)
+    isempty(not_exceptions) || (out["not_exceptions"] = not_exceptions)
     return out
 end
+
+include("ExceptionRows.jl")
 
 end # module OwnershipUnit
