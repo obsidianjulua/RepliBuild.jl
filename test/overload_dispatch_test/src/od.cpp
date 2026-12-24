@@ -18,6 +18,8 @@ int size_of(const Node::Array& a) { return 100 + (int)a.size(); }
 int size_of(const Node::Object& o) { return 200 + (int)o.size(); }
 int count_of(const Node::Array& a) { return 300 + (int)a.size(); }
 int count_of(const Node::Object& o) { return 400 + (int)o.size(); }
+int tally(const Node::Array& a) { return 500 + (int)a.size(); }
+int tally(const Queue& q) { return 600 + (int)q.size(); }
 Node::Object make_object() { Node::Object o; o["a"] = Node(); o["b"] = Node(); return o; }
 Node::Array make_array() { return Node::Array(3); }
 

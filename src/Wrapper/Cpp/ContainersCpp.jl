@@ -374,6 +374,68 @@ function _container_overload_positions(functions, struct_types, plan_at, beside)
     return out
 end
 
+"""
+    _container_overlap_stubs(chunks, describe) -> Vector{String}
+
+A refusal for each argument two overloads would both take where a container is told
+from another by the Julia value alone (`_container_overload_positions`, `:exact`). A
+position there also takes an untyped pointer and the bytes the wrapper holds an
+object as, and those say nothing of which container they are: `size_of(::Dict)` and
+`size_of(::Vector)` are two methods, and `size_of(C_NULL)` is a value of both. Julia
+does not always call that an ambiguity. Of two `Union`s that share a member it may take
+one for the more specific, and the pointer went to the vector's function with no
+error.
+
+Read off the final text, after the dedup: two definitions of one name and as many
+arguments, of two C++ functions, one of which takes a container (its body names
+`CxxContainers`), whose types are equal at every position but some, and at each of
+those are `Union`s with members in common. The stub (`_overload_refusal_stub`) takes
+exactly those members, so it is more specific than both and takes no other call from
+either. None where the members in common are all that one of the two takes (it is
+the more specific one), nor where a definition has that signature already.
+"""
+function _container_overlap_stubs(chunks::Vector{String}, describe)
+    members(t) = (m = match(r"^Union\{(.*)\}$"s, t);
+                  m === nothing ? nothing : String[strip(x) for x in _split_toplevel_commas(m.captures[1])])
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Bool,Vector{String}}}}()
+    taken = Set{String}()
+    for chunk in chunks
+        sym = _chunk_mangled_symbol(chunk)
+        for key in _method_sig_keys(chunk)
+            push!(taken, key)
+            m = match(r"^([^(]+)\((.*)\)$"s, key)
+            (m === nothing || sym == "<unknown symbol>" || isempty(m.captures[2])) && continue
+            types = String[strip(t) for t in _split_toplevel_commas(m.captures[2])]
+            push!(get!(() -> Tuple{String,Bool,Vector{String}}[], groups, (String(m.captures[1]), length(types))),
+                  (sym, occursin("$(_CTR).", chunk), types))
+        end
+    end
+    stubs = Dict{String,Set{String}}()           # signature => the symbols that share it
+    for (name, n) in sort!(collect(keys(groups)))
+        defs = groups[(name, n)]
+        for i in eachindex(defs), j in i+1:length(defs)
+            ((sa, ca, ta), (sb, cb, tb)) = (defs[i], defs[j])
+            ((ca || cb) && sa != sb) || continue
+            types = String[]
+            (within_a, within_b) = (true, true)      # whether all one takes is taken by the other
+            for k in 1:n
+                ta[k] == tb[k] && (push!(types, ta[k]); continue)
+                (ma, mb) = (members(ta[k]), members(tb[k]))
+                shared = (ma === nothing || mb === nothing) ? String[] : filter(in(mb), ma)
+                isempty(shared) && break
+                within_a &= length(shared) == length(ma)
+                within_b &= length(shared) == length(mb)
+                push!(types, length(shared) == 1 ? shared[1] : "Union{" * join(sort!(shared), ", ") * "}")
+            end
+            (length(types) == n && !within_a && !within_b) || continue
+            key = "$name($(join(types, ",")))"
+            key in taken || union!(get!(() -> Set{String}(), stubs, key), (sa, sb))
+        end
+    end
+    return String[_overload_refusal_stub(key, sort!([String(describe(s)) for s in stubs[key]]), sort!(collect(stubs[key])))
+                  for key in sort!(collect(keys(stubs)))]
+end
+
 # Whether some Julia value is taken by both of two container positions: one type
 # in both, or two that a value of one is also a value of (text, an integer that is
 # an enum's). `nothing` alone in both is no value of one more than of the other,

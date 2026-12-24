@@ -9,9 +9,12 @@
 #     the string's spelling also took an untyped pointer, more specifically
 #     than the member's `::Any` receiver, so an object made with
 #     `Libc.malloc` went to the static and was read as a `std::string`;
-#   * two overloads whose containers both relax to `::Any` (tinygltf's
-#     `Value(const Array&)` beside `Value(const Object&)`): one was kept, and
-#     a `std::map` was read as a `std::vector`.
+#   * two overloads taking different containers (tinygltf's `Value(const
+#     Array&)` beside `Value(const Object&)`): both were `::Any`, one was kept,
+#     and a `std::map` was read as a `std::vector`. Since containers are Julia
+#     values (2026-12-23) a dictionary and a vector each reach their own; what
+#     is a value of both (an untyped pointer), and two containers that are one
+#     Julia type (`std::vector<Node>` beside `std::deque<Node>`), call neither.
 #
 # And one call that was an error (2026-12-19): a `const char*` overload and a
 # `std::string` overload at one position, beside an enum overload that types
@@ -25,9 +28,10 @@
 # Negative checks: in `Wrapper._receiver_overload_positions` return an empty
 # Dict and wrap again: "untyped_handle_reaches_the_member" fails (101 comes
 # back 200, the static's answer). Make `Wrapper._crossings_differ` return
-# `false`: "containers_julia_cannot_tell_apart_call_neither" fails (the
-# vector's overload takes the map, and the null pointer kills the child in
-# `std::vector::size`). Make `Wrapper._string_beside_char_pointer` return an
+# `false`: "containers_julia_cannot_tell_apart_call_neither" fails (one of the
+# two `tally` takes the other's container). Make
+# `Wrapper._container_overlap_stubs` return no stub: the same case fails (the
+# null pointer kills the child in `std::vector::size`). Make `Wrapper._string_beside_char_pointer` return an
 # empty list without changing its argument and wrap again:
 # "string_beside_char_pointer" and "a_kept_string_is_refused_not_ambiguous"
 # fail (a `MethodError`, ambiguous).
@@ -95,9 +99,18 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
         @test all(s -> occursin("Ptr{Cvoid}", s), h)
     end
 
-    @testset "two containers Julia cannot tell apart: neither is bound" begin
-        @test length(heads("od_size_of")) == 1
+    @testset "containers told apart by their Julia values, and what is a value of both" begin
+        h = heads("od_size_of")
+        @test length(h) == 3
+        @test count(s -> occursin("AbstractDict{", s), h) == 1 && count(s -> occursin("AbstractVector{", s), h) == 1
+        # What both take, and nothing else, is the refusal.
+        @test count(==("arg1::Ptr{Cvoid}"), h) == 1
         @test occursin("FFI Safety Trap: cannot call 'od_size_of'", code)
+    end
+
+    @testset "two containers Julia cannot tell apart: neither is bound" begin
+        @test heads("od_tally") == ["arg1::Any"]
+        @test occursin("FFI Safety Trap: cannot call 'od_tally'", code)
         @test length(heads("od_count_of")) == 1 && length(heads("od_count_of_object")) == 1
         @test !occursin("cannot call 'od_count_of'", code)
         @test allunique(RepliBuild.Wrapper._method_sig_keys(code))
@@ -127,7 +140,7 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
         (r.ok && haskey(v, "PROBE_DONE")) || println(stderr, r.output)
         cases = ["untyped_handle_reaches_the_member", "typed_pointer_reaches_the_member",
                  "held_object_reaches_the_member", "julia_string_reaches_the_static",
-                 "containers_julia_cannot_tell_apart_call_neither", "a_name_of_its_own_calls_it",
+                 "each_container_reaches_its_own", "containers_julia_cannot_tell_apart_call_neither", "a_name_of_its_own_calls_it",
                  "string_beside_char_pointer", "without_an_enum_nothing_changes",
                  "a_kept_string_is_refused_not_ambiguous", "told_apart_by_another_position"]
         for c in cases
