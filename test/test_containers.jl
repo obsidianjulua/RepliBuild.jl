@@ -19,7 +19,7 @@
 #
 # Negative checks (2026-12-23), each undone:
 #   * `_container_overload_positions` made to answer nothing (every position
-#     `:free`): "Julia's dispatch, before and after" fails;
+#     `:free`): "Julia's dispatch, before and after" fails in 15 places;
 #   * `_construct!` made not to end its blocks: "objects are ended once" fails.
 
 using Test
@@ -407,6 +407,7 @@ end
     body(code, sym) = String(match(Regex("- Mangled symbol: `$sym`\n\"\"\"\n(function .*?\nend\n)", "s"), code).captures[1])
     b = body(new, "_Z5alone_1_mapi")
     @test startswith(b, "function alone(a1::Any)")
+    @test !occursin("given(", b)                                              # it took anything before
     @test occursin("_rb_c1 = RepliBuild.CxxContainers.container_arg(Dict{String, Int32}, NTuple{48, UInt8}, _RB_CTR_1, ", b)
     @test occursin("GC.@preserve _rb_c1 ", b) && occursin(" finally RepliBuild.CxxObjects.settle!(_rb_c1) end)", b)
     # A position that takes no Julia value is what it was, to the byte.
@@ -617,6 +618,16 @@ end
     e = try inout(["a" => 1]); nothing catch err; err end
     @test e isa ArgumentError && occursin("has to be a `Dict`", e.msg)
     @test inout(Ptr{Cvoid}(16)).target === nothing
+    # A position that named its type refuses what it had no method for, now that it is
+    # `::Any`: an address of something else would be read as the container.
+    o = _ct_shape(:optional, _CT_CC.Plain(4); texts = [false], sizes = [4])
+    given(x) = _CT_CC.given(Ref{Tuple{Int32,Bool}}, _CT_CC.Opt{Int32}, _CT_B, o, x)
+    for x in (5, nothing, Some(5), Ref(Cint(5)), Ref{Union{Nothing,Int32}}(nothing), Ref((Int32(1), true)), Ptr{Tuple{Int32,Bool}}(8))
+        @test given(x) === x
+    end
+    for x in (Ref(2.5), Ptr{Cvoid}(8), Ptr{Cdouble}(8), Ref("x"))
+        @test_throws ArgumentError given(x)
+    end
     # Beside other functions of its name a map takes a dictionary, and nothing else
     # that could be made into one.
     @test _CT_CC.formed(s, d) === d && _CT_CC.formed(s, Ptr{Cvoid}(16)) == Ptr{Cvoid}(16)

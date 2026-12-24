@@ -8372,6 +8372,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         array_params = Any[]                      # per parameter: nothing, or the plan of an array a Julia vector is taken for (`_array_plan`)
         array_outs = Any[]                        # per parameter: nothing, or the plan of an array the function writes, read back into the Julia vector
         fixed_params = Any[]                      # per parameter: nothing, or the plan of a fixed array a Julia tuple is taken for (`_fixed_type_plan`)
+        container_took = String[]                 # per parameter: the type it is spelled by without `_container_plan`
         list_params = Any[]                       # per parameter: nothing, or the plan of a list of initial values a Julia vector or tuple is taken for (`_list_plan`)
         stream_params = Any[]                     # per parameter: nothing, or the standard stream a Julia `IO` is taken for (`_stream_positions`)
         class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
@@ -8510,6 +8511,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                           _object_param_spelling(sig_c_type, strict, is_receiver, cref; bound = _sig_type_bound,
                                                  owners = _sig_owners, is_enum = _sig_is_enum,
                                                  derived = _sig_derived, ref_derived = _sig_ref_derived)
+                push!(container_took, spelled)
                 final = vplan !== nothing ? _view_param_spelling(spelled) :
                         (aplan !== nothing && !strict) ? (_is_container(aplan) ?
                             _container_param_spelling(spelled, aplan, _container_how(mangled, raw_i)) : _array_param_spelling(spelled)) :
@@ -8952,7 +8954,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 sym = "_rb_c$(ci)"
                 (line, arg, is_address) = _container_setup(sym, cplan, passing, position,
                     something(pointer_types[ci], "Ptr{RepliBuild.JITManager.Opaque}"), param_names[ci],
-                    _container_how(mangled, ci - (this_injected ? 1 : 0)) === :free)
+                    _container_how(mangled, ci - (this_injected ? 1 : 0)) === :free, container_took[ci])
                 string_setup *= line * "\n    "
                 invoke_names[ci] = arg
                 is_address && (invoke_pointer_types[ci] = nothing)

@@ -413,12 +413,20 @@ function _container_beside(plan, spelled::AbstractString, vectors)::Bool
     return false
 end
 
-"The line of a body that makes what the call is given of parameter `name` (`sym`), and the argument it is."
-function _container_setup(sym, plan, passing, position::Symbol, was::AbstractString, name::AbstractString, alone::Bool)
+"""
+The line of a body that makes what the call is given of parameter `name` (`sym`), the
+argument it is, and whether that is an address. `alone`: no other function has the name
+and as many arguments. `took`: the type the position took before it took Julia values.
+"""
+function _container_setup(sym, plan, passing, position::Symbol, was::AbstractString, name::AbstractString, alone::Bool,
+                          took::AbstractString)
     (how, S) = passing
     shape = _container_const(plan.kind)
     # Beside other functions of the name, a value of its own form alone.
     alone || (name = "$(_CTR).formed($shape, $name)")
+    # ...and where it is `::Any` and was not, nothing it had no method for.
+    alone && took != "Any" &&
+        (name = "$(_CTR).given($took, $(plan.jtype), $(isempty(S) ? "NTuple{$(plan.kind.size), UInt8}" : S), $shape, $name)")
     how === :lend && return ("$sym = $(_CTR).container_lent($(plan.jtype), $S, $shape, $name)", "$sym.arg", false)
     how === :bytes && return ("$sym = $(_CTR).container_value($(plan.jtype), $S, $shape, $name)", sym, false)
     bytes = "NTuple{$(plan.kind.size), UInt8}"

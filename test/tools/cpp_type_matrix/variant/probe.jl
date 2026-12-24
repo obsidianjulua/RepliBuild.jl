@@ -14,25 +14,14 @@ case(V, "pass by value") do
     "ERROR the call was made with an empty struct and answered $(repr(r))"
 end
 case(V, "pass by reference") do
-    try
-        M.var_make(0)
-    catch
-        return noway("`var_value` is bound and takes a `Ref{variant_int_double}`, an empty struct; nothing makes or returns one")
-    end
-    "ERROR var_make returned, and this probe does not pass its result on"
+    works((M.var_value(3), M.var_value(2.5)), (3.0, 2.5), "an Int and a Float64")
 end
 
 const S = "std::variant<int, std::string>"
 case(S, "return by value") do
-    r = fn(:vars_make)(1)
-    "ERROR the call was made and answered a $(describe(r))"
+    works((fn(:vars_make)(0), fn(:vars_make)(1)), (Cint(7), "text"), "the value it holds")
 end
 case(S, "pass by reference") do
-    try
-        fn(:vars_make)(1)
-    catch
-        return noway("`vars_index` is bound and takes a Ref to an empty struct; nothing makes or returns one")
-    end
-    "ERROR vars_make returned, and this probe does not pass its result on"
+    works((M.vars_index(7), M.vars_index("text")), (0, 1), "an Int and a String")
 end
 done()

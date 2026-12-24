@@ -20,11 +20,10 @@
 # Needs clang++ and libJLCS.
 #
 # Negative checks (2026-12-23), each undone:
-#   * `CONTAINER_PREAMBLE`'s count after a build not asked: "sets" does not see it (a
-#     Julia set has no two equal elements); test_containers.jl's fake library and
-#     "equal_to_the_library" here do;
-#   * `CxxContainers._end!` made to end nothing: "objects" and "every_object_ended_once"
-#     fail;
+#   * `CONTAINER_PREAMBLE`'s count after a build not asked: "equal_to_the_library"
+#     fails (a set of two elements the library holds equal is passed with one);
+#   * `CxxContainers._end!` made to end nothing: "objects", "every_object_ended_once"
+#     and "optionals" fail;
 #   * `written!` made to run in the `finally`: "maps_written" fails (a call that threw
 #     changed the caller's Dict).
 # =============================================================================

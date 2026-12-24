@@ -686,7 +686,7 @@ What a wrapper passes where C++ takes a container by value (through an address),
 `T` is the Julia type the object's bytes have.
 """
 function container_arg(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, by_value::Bool, x) where {J,T,P}
-    v = _inside(s, T, x)
+    v = _inside(J, s, T, x)
     if v !== nothing
         o = _built(J, T, s, something(v))
         return Passed{T}(pointer_from_objref(o), o, o, nothing)
@@ -696,9 +696,26 @@ function container_arg(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, by_value::Bool
     return Passed{T}(a.ptr, a.keep, nothing, nothing)
 end
 # The Julia value to build from, as `Some`, or `nothing` where `x` is an object.
-_inside(s::Shape, ::Type{T}, x) where {T} =
-    _is_value(s, T, x) ? Some(x) :
-    (x isa Base.RefValue && isassigned(x) && !(s.form in (:optional, :variant)) && _is_value(s, T, x[])) ? Some(x[]) : nothing
+# A `Ref` of a value is that value, as it is what a returned object is passed on in;
+# a `Ref` of anything else (the object's own bytes) is an address.
+function _inside(::Type{J}, s::Shape, ::Type{T}, x) where {J,T}
+    _is_value(s, T, x) && return Some(x)
+    (x isa Base.RefValue && isassigned(x) && _is_value(s, T, x[])) || return nothing
+    return s.form in (:optional, :variant) && _fit(J, s, x[]) == 0 ? nothing : Some(x[])
+end
+
+"""
+    given(W, J, T, shape, x) -> x
+
+`x`, where a position that took only `W` before it took Julia values may take it: a
+`W`, a Julia value of `shape`'s container, or an object of the type. Anything else is
+an `ArgumentError`, as it had no method: a pointer or a `Ref` to another type would be
+read as the container. (A wrapper writes this where the parameter is `::Any` now.)
+"""
+function given(::Type{W}, ::Type{J}, ::Type{T}, s::Shape, x) where {W,J,T}
+    (x isa W || _inside(J, s, T, x) !== nothing || (x isa Union{Owned,Moved} && _same_kind(s, x))) && return x
+    throw(ArgumentError("a `$(typeof(x))` was given where C++ takes a `$(s.kind.name)`: a Julia value of it goes there, or a `$W`."))
+end
 
 """
     container_lent(J, S, shape, x) -> CxxObjects.Lent
@@ -708,7 +725,7 @@ own copy constructor, from a value of the wrapper's struct `S` or an object held
 as one: the object built for the call is lent and ended after it.
 """
 function container_lent(::Type{J}, ::Type{S}, s::Shape, x) where {J,S}
-    v = _inside(s, S, x)
+    v = _inside(J, s, S, x)
     v === nothing && return CxxObjects.lend(S, s.kind, s.library, x)
     o = _built(J, S, s, something(v))
     return Lent{Owned{S},S}(o, o)
@@ -722,7 +739,7 @@ end
 end). Anything that is no Julia value of the container goes as it came.
 """
 function container_value(::Type{J}, ::Type{S}, s::Shape, x) where {J,S}
-    v = _inside(s, S, x)
+    v = _inside(J, s, S, x)
     v === nothing && return x
     o = _built(J, S, s, something(v))
     return o[]
@@ -781,7 +798,7 @@ function container_inout(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, x) where {J,
         o = _built(J, T, s, t)
         return InOut{T,J}(pointer_from_objref(o), o, o, t, s)
     end
-    _inside(s, T, x) === nothing || _refuse_out(s, x)
+    _inside(J, s, T, x) === nothing || _refuse_out(s, x)
     a = JITManager.pointer_arg(P, x)
     return InOut{T,J}(a.ptr, a.keep, nothing, nothing, s)
 end

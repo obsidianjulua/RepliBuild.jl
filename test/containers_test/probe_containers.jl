@@ -259,6 +259,13 @@ probe("optionals") do p
     check(p, "nothing given", seen("take_maybe_int", nothing), (0, "maybe int nothing"))
     check(p, "by const&", seen("take_maybe_int_ref", 6), (1, "maybe int ref 6"))
     check(p, "nothing by const&", seen("take_maybe_int_ref", nothing), (0, "maybe int ref nothing"))
+    check(p, "a Ref of what was returned", seen("take_maybe_int_ref", Ref(lib("maybe_int")(3))), (1, "maybe int ref 3"))
+    check(p, "a Ref of nothing", seen("take_maybe_int_ref", Ref(lib("maybe_int")(0))), (0, "maybe int ref nothing"))
+    check(p, "a Ref of the struct", seen("take_maybe_int_ref", Ref(lib("maybe_int_held")(3))), (1, "maybe int ref 3"))
+    # What has an address and is no optional was refused, and is.
+    for x in (Ref(2.5), Ptr{Cvoid}(8), Ptr{Float64}(8), Ref(UInt8(1) => 2), 2.5)
+        raised(() -> lib("take_maybe_int_ref")(x)) isa Union{ArgumentError,InexactError} || push!(p, "$(typeof(x)) passed as an optional")
+    end
     check(p, "the struct it was", seen("take_maybe_int", lib("maybe_int_held")(8)), (1, "maybe int 8"))
     check(p, "a string", lib("maybe_text")(40), "x"^40)
     check(p, "no string", lib("maybe_text")(0), nothing)
