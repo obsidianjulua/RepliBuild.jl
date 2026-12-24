@@ -761,8 +761,11 @@ function parse_link_config(data::Dict, wrap_language::Symbol=:cpp)::LinkConfig
         opt_level = opt_level[2:end]
     end
 
-    # Default LTO to true for C projects to ensure Julia's llvmcall inlines natively
-    default_lto = wrap_language == :c ? true : false
+    # Off unless the recipe asks, for every language: `enable_lto` is the
+    # llvmcall calling mode (the linked module embedded in the wrapper), not an
+    # optimization flag, and a recipe written without the line is a plain
+    # `ccall` wrapper. Through 5.0.0 a C recipe with no line got it.
+    default_lto = false
 
     return LinkConfig(
         opt_level,

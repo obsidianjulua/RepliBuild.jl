@@ -338,22 +338,36 @@ C/C++ source → DependencyResolver → Discovery → Compiler (clang → per-fi
 
 ### Tier 1 — quarantined side project
 
+**llvmcall is not used in the Hub, not tested in the wired suites, and not
+raised in sessions** (John, 2026-12-22: it is still in development, something
+he uses and tries). Leave its code out of audits and findings lists, add no
+test for it, and write no Hub recipe or Hub test that turns it on. The code
+and both keys stay and work for him. **The key `[link] enable_lto` is the
+llvmcall switch, not an optimization flag** (`src/` passes no `-flto`): when
+John says "LTO flags" he means `-O2`/`-O3` and `[link] optimization_level`,
+which this rule does not touch. Say "llvmcall" for the one and "optimization
+flags" for the other.
+
 `Base.llvmcall` dispatch is **John's side project**: it ships and works, but it is not
-a supported tier. `[wrap.tier1] enable` defaults false and every Hub config pins
-`[link] enable_lto = false` — but Hub recipes DO turn slicing on (lua, sqlite, zlib,
-cglm, … — `grep -l 'enable = true' packages/*/replibuild.toml` under `[wrap.tier1]`),
-so `use()` of those packages takes Tier 1. (This line said "no shipped package takes
-it" until 2026-09-26; it was wrong for as long as those recipes existed.) Its suites
-(`test_static_promotion`, `test_slicer`, `test_tier1_dispatch`) are **deliberately
-unwired** from devtests; `runtests.jl`'s wiring guard names them in an `experimental`
-list. They also need `test/slice_test/replibuild.toml`, which is gitignored and
-machine-local (John's call: document it, don't track it). The one Tier 1 test
-devtests runs is `test_tier1_alias_binding.jl` (§7e, John's call, 2026-10-24): it
-guards how a slice binds, which every Hub recipe with slicing on depends on. **Do
+a supported tier. Both switches default false (`[wrap.tier1] enable`, and
+`[link] enable_lto` for every language since 2026-12-22), and no Hub recipe sets
+either: the thirteen that turned slicing on, and quickjs's `enable_lto = true`,
+were turned off that day, so a Hub deep test asserts only that its wrapper has no
+`llvmcall` text and no `julia/slices` folder. Its test files
+(`test_static_promotion`, `test_slicer`, `test_tier1_dispatch`,
+`test_tier1_alias_binding`, `test_ir_sanitize_globals`) are **deliberately
+unwired**; `runtests.jl`'s wiring guard names them in the `EXPERIMENTAL` list of
+`test/suites.jl`, and no fixture of the dev suite turns either switch on. Some
+need `test/slice_test/replibuild.toml`, which is gitignored and machine-local
+(John's call: document it, don't track it). `test_tier1_alias_binding.jl` was
+wired from 2026-10-24 to 2026-12-22, while Hub recipes sliced; with it went the
+live check that a library binds its own exports to itself against a decoy
+loaded first, so `-Bsymbolic` is held by `test_codegen_flags.jl` alone. **Do
 not un-quarantine, re-wire or invest in it (M4/perf) unless John asks.**
 
 If you are asked to work on it:
-- Two independent payloads. `[link] enable_lto` (default true for C) embeds the whole
+- Two independent payloads. `[link] enable_lto` (default false for every language
+  since 2026-12-22; `true` for C before) embeds the whole
   linked module per call. It segfaults at library scale and duplicates file-local
   statics, so it is parked. `[wrap.tier1] enable` gives per-function
   declarations-only slices (`src/IRGen/Slicer.jl`) bound to the `.so` by symbol.
@@ -412,8 +426,8 @@ If you are asked to work on it:
 - **A slice is IR for the libLLVM that printed it**, and newer IR does not parse
   in an older LLVM (`icmp samesign` is LLVM 20; Julia 1.12 is 18). The slice cache
   is per libLLVM major (`_slice_cache_key`), and a kernel keeps its ccall body
-  when the running major is not the wrapper's `TIER1_LIBLLVM_MAJOR`
-  (`test_toolchain_switch.jl`). `slice_library` prunes every other key of the
+  when the running major is not the wrapper's `TIER1_LIBLLVM_MAJOR`.
+  `slice_library` prunes every other key of the
   running major and keeps other majors' (`_prune_slice_cache`): a prune across
   majors would make two Julias re-slice each other on every wrap.
 - **On Windows a longjmp cannot come back into a JIT'd slice frame.** Julia's JIT
@@ -1042,7 +1056,7 @@ the test named when you touch the area.
   where a DLL never imports its own symbols). A new link site must pass it too, and
   a Tier 1 slice, being code outside the library, needs the `__rb_` aliases on top
   (Tier 1 section). `LD_DEBUG=bindings` says which file a reference bound to.
-  (`test_codegen_flags.jl`, `test_tier1_alias_binding.jl`.)
+  (`test_codegen_flags.jl`; `test_tier1_alias_binding.jl`, unwired.)
 
 - **The build does not load the library it built** (2026-12-02). A load
   runs the library's static initializers, and a library may refuse a second
@@ -5149,10 +5163,9 @@ Where the time goes was measured on Jolt, the largest Hub package
   more; kept for the method. Read again 2026-12-19 on the 5.0.0 release
   pass's swept copy: 99.98% of 10,747 over 30 packages, the same two names
   left. Read again 2026-11-28 on a copy rebuilt with
-  `main`: the same numbers per package, and the thirteen recipes that turn
-  slicing on read the same with it off. A Hub deep test asserts that slices
-  exist where its recipe turns them on, so a plain-call run of those
-  packages needs that one testset to follow the recipe.
+  `main`: the same numbers per package, and the thirteen recipes that then
+  turned slicing on read the same with it off. No recipe turns it on since
+  2026-12-22.
 - **Identifier stress** is measured by `abi_fuzz.jl --ident` (a library
   whose records, enums, enumerators, members, functions and parameters are
   named with Julia's keywords, Base's names, the wrapper's own names and the

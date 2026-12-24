@@ -102,7 +102,7 @@ const FIXTURES = Fixture[
                  # Both instantiations of `stl_test::scaled<T>` bound as one
                  # overload set `scaled` (verify.jl, test_function_name_derivation.jl).
                  "wrap" => Dict("rename" => Dict("stl_test_scaled_*" => "scaled")))),
-    Fixture("c_test", "C Fundamentals (structs, enums, LTO, packed, unions)", [:c, :build, :pipeline], Dict()),
+    Fixture("c_test", "C Fundamentals (structs, enums, packed, unions)", [:c, :build, :pipeline], Dict()),
     Fixture("c_abomination_test", "C Edge Cases (opaque structs, nested callbacks)", [:c, :pipeline], Dict()),
     Fixture("callback_test", "Callbacks (Julia ↔ C++)", [:cpp, :dialect, :pipeline], Dict()),
 ]
@@ -160,6 +160,7 @@ const TESTS = TestFile[
     T("test_dep_archive.jl", :unit, [:build]),
     T("test_wrapper_type_bindings.jl", :unit, [:c, :cpp]),
     T("test_struct_layout.jl", :unit, [:dialect, :cpp]),
+    T("test_metadata_int.jl", :unit, [:build, :dialect, :c, :cpp]),
     T("test_template_members.jl", :unit, [:dialect, :cpp]),
     T("test_toolchain_records.jl", :unit, [:dwarf, :cpp, :Symbols, :Demangle, :TypeMap, :DwarfRecords, :Metadata]),
     T("test_memberless_records.jl", :unit, [:dwarf, :cpp, PARSER...]),
@@ -229,7 +230,6 @@ const TESTS = TestFile[
     T("test_platform_overlay.jl", :unit, [:build]),
     T("test_portable_paths.jl", :unit, [:build]),
     T("test_codegen_flags.jl", :unit, [:build, :Cache, :CompileIR, :Library]),
-    T("test_ir_sanitize_globals.jl", :unit, [:build, :Tier1IR]),
     T("test_response_files.jl", :unit, [:build, :CompileIR, :LinkIR, :Library]),
     T("test_tools_resolver.jl", :unit, [:build, :DwarfDump]),
     T("test_hub_sweep_tool.jl", :unit, [:build]),
@@ -377,8 +377,6 @@ const TESTS = TestFile[
     T("test_visibility_probe.jl", :dev, [:build]),
     T("test_c_inprocess.jl", :dev, [:build, :c, :LinkIR, :Tier1IR],
       locks = ["c_test"], after = ["fixture:c_test"], toolchain = true),
-    T("test_tier1_alias_binding.jl", :dev, [:build, :CompileIR, :Tier1IR, :Library, :Symbols, :DwarfDump],
-      locks = ["tier1_alias_test"], toolchain = true),
     T("test_shim_defines_live.jl", :dev, [:build, :c, :MacroShims], locks = ["shim_defines_test"]),
     T("test_cache_invalidation.jl", :dev, [:build, :Cache, :CompileIR]),
     T("test_build_markers_live.jl", :dev, [:build, :Cache, :CompileIR, :Library, :Project]),
@@ -539,7 +537,8 @@ const TESTS = TestFile[
 
 # Quarantined: Tier 1's own suites (CLAUDE.md). Wired into no suite on purpose;
 # runtests.jl checks they exist and that nothing lists them.
-const EXPERIMENTAL = ["test_static_promotion.jl", "test_slicer.jl", "test_tier1_dispatch.jl"]
+const EXPERIMENTAL = ["test_static_promotion.jl", "test_slicer.jl", "test_tier1_dispatch.jl",
+                      "test_tier1_alias_binding.jl", "test_ir_sanitize_globals.jl"]
 
 # The whole repository is one change for these: a diff that touches them runs
 # every suite it asks for.

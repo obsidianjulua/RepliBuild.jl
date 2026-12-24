@@ -6270,12 +6270,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # `STRUCT_SIZES` and `sizeof` agree and a holder measures it
                     # right; the 8-byte placeholder stays only for a record whose
                     # size the metadata does not know.
-                    byte_size = try
-                        s = string(get(struct_info, "byte_size", "0"))
-                        startswith(s, "0x") ? parse(Int, s[3:end], base = 16) : parse(Int, s)
-                    catch
-                        0
-                    end
+                    byte_size = _metadata_int(get(struct_info, "byte_size", "0"), 0)
                     if byte_size > 0
                         push!(blob_struct_names, julia_struct_name)
                         jl_layouts[julia_struct_name] = (byte_size, 1)

@@ -133,9 +133,9 @@ language = "c"
   include `-fPIC`. `discover` writes no `-O` flag, which is an unoptimized
   build: add `-O2`, and set **`[link] optimization_level = "2"`** to match.
   For C++, add the standard the library needs (`-std=c++17`).
-- **`[link] enable_lto = false`**. Keep this line in every recipe. `discover`
-  writes it; a C recipe written by hand without it switches on an experimental
-  calling mode.
+- **`[link] enable_lto`** is not an optimization flag, whatever its name says:
+  `true` switches on an experimental calling mode. It is off unless a recipe
+  sets it, so the `enable_lto = false` line `discover` writes can stay or go.
 
 ## Where the source is
 
