@@ -44,9 +44,12 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cxxabi.h>
 #include <exception>
+#include <new>
 #include <stdexcept>
 #include <string>
+#include <typeinfo>
 
 using namespace mlir;
 
@@ -56,6 +59,36 @@ using namespace mlir;
 
 static thread_local char jlcs_exception_buffer[1024] = {0};
 static thread_local bool jlcs_has_exception = false;
+
+// The caught exception itself, beside its message: kept alive by the
+// exception_ptr, with its class's name. Whoever takes it
+// (jlcs_take_pending_exception) owns it and releases it; one nobody took is
+// released when the next exception on the thread is recorded or the slot is
+// cleared. A plain pointer, so the thread-local has no destructor of its own.
+struct JlcsCaughtException {
+    std::exception_ptr object;
+    std::string type;
+};
+static thread_local JlcsCaughtException *jlcs_exception_object = nullptr;
+
+static void dropPendingObject() {
+    JlcsCaughtException *old = jlcs_exception_object;
+    jlcs_exception_object = nullptr;
+    delete old;
+}
+
+// The class of the exception being handled, as C++ writes it; empty when the
+// runtime does not say (an exception that is not C++'s).
+static std::string currentExceptionType() {
+    const std::type_info *info = abi::__cxa_current_exception_type();
+    if (!info)
+        return {};
+    int status = 0;
+    char *text = abi::__cxa_demangle(info->name(), nullptr, nullptr, &status);
+    std::string name = (status == 0 && text) ? text : info->name();
+    std::free(text);
+    return name;
+}
 
 // =============================================================================
 // Diagnostic capture
@@ -225,6 +258,7 @@ static bool moduleTypesAreLLVMCompatible(mlir::ModuleOp modOp) {
 extern "C" {
 
     void jlcs_set_pending_exception(const char *msg);
+    const char *jlcs_catch_current_exception();
 
     // --- Dialect & Context Management ---
 
@@ -621,11 +655,8 @@ extern "C" {
                 return false;
             }
             return true;
-        } catch (const std::exception &e) {
-            jlcs_set_pending_exception(e.what());
-            return true;
         } catch (...) {
-            jlcs_set_pending_exception("unknown C++ exception");
+            jlcs_catch_current_exception();
             return true;
         }
     }
@@ -711,15 +742,7 @@ extern "C" {
     // a valid handler (Windows jumps into .xdata and AVs). The throw still
     // walks JIT frames via RtlAddFunctionTable'd .pdata unwind codes, then
     // lands here — a real DLL frame with linked unwind info.
-    static void jlcs_guard_catch() {
-        try {
-            throw;
-        } catch (const std::exception& e) {
-            jlcs_set_pending_exception(e.what());
-        } catch (...) {
-            jlcs_set_pending_exception("unknown C++ exception");
-        }
-    }
+    static void jlcs_guard_catch() { jlcs_catch_current_exception(); }
 
     int32_t jlcs_guard_i32(int32_t (*fn)(void **), void **args) {
         try { return fn(args); } catch (...) { jlcs_guard_catch(); return 0; }
@@ -744,6 +767,7 @@ extern "C" {
     }
 
     void jlcs_set_pending_exception(const char* msg) {
+        dropPendingObject();
         if (msg) {
             std::strncpy(jlcs_exception_buffer, msg, sizeof(jlcs_exception_buffer) - 1);
             jlcs_exception_buffer[sizeof(jlcs_exception_buffer) - 1] = '\0';
@@ -764,22 +788,68 @@ extern "C" {
     }
 
     void jlcs_clear_pending_exception() {
+        dropPendingObject();
         jlcs_has_exception = false;
         jlcs_exception_buffer[0] = '\0';
     }
 
-    /// Called from JIT'd landing pad code to extract the exception message
-    /// from the caught C++ exception and store it in the thread-local buffer.
+    /// Record the exception being handled: its message in the thread-local
+    /// buffer, and the exception itself with its class's name beside it. Every
+    /// frame that catches calls this one function: a thunk's landing pad, the
+    /// guards above, jlcs_jit_invoke.
     const char* jlcs_catch_current_exception() {
-        try {
-            std::rethrow_exception(std::current_exception());
-        } catch (const std::exception& e) {
-            jlcs_set_pending_exception(e.what());
-            return jlcs_exception_buffer;
-        } catch (...) {
+        std::exception_ptr current = std::current_exception();
+        if (!current) {
             jlcs_set_pending_exception("unknown C++ exception");
             return jlcs_exception_buffer;
         }
+        try {
+            std::rethrow_exception(current);
+        } catch (const std::exception& e) {
+            jlcs_set_pending_exception(e.what());
+        } catch (...) {
+            jlcs_set_pending_exception(
+                "unknown C++ exception (it is no std::exception, so it has no what())");
+        }
+        // The message stands without the object: no memory for it is no
+        // second exception here.
+        try {
+            jlcs_exception_object =
+                new JlcsCaughtException{std::move(current), currentExceptionType()};
+        } catch (...) {
+            jlcs_exception_object = nullptr;
+        }
+        return jlcs_exception_buffer;
+    }
+
+    // --- The caught exception itself ---
+
+    /// The pending exception of this thread, now the caller's to release, or
+    /// null when none is kept. The message stays until it is cleared.
+    void *jlcs_take_pending_exception() {
+        JlcsCaughtException *taken = jlcs_exception_object;
+        jlcs_exception_object = nullptr;
+        return taken;
+    }
+
+    /// The class of a taken exception as C++ writes it (demangled; "int" for a
+    /// thrown int), or "" when the C++ runtime did not say. Valid until the
+    /// exception is released.
+    const char *jlcs_exception_type(const void *exception) {
+        return exception ? static_cast<const JlcsCaughtException *>(exception)->type.c_str() : "";
+    }
+
+    /// The address of a taken exception's std::exception_ptr, for a function
+    /// compiled on the library's side to rethrow. Valid until the exception is
+    /// released.
+    const void *jlcs_exception_ptr(const void *exception) {
+        return exception ? &static_cast<const JlcsCaughtException *>(exception)->object : nullptr;
+    }
+
+    /// Let go of a taken exception: C++ destroys the object when nothing else
+    /// holds it.
+    void jlcs_release_exception(void *exception) {
+        delete static_cast<JlcsCaughtException *>(exception);
     }
 
 }

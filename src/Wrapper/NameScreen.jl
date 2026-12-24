@@ -416,6 +416,12 @@ function _rename_record!(metadata::AbstractDict, from::String, to::String)
     for key in ("struct_definitions", "record_abi", "header_enums", "stl_methods", "type_registry")
         rekey!(get(metadata, key, nothing))
     end
+    # The exception classes the build has a function for, keyed as the records.
+    own = get(metadata, "ownership", nothing)
+    if own isa AbstractDict
+        rekey!(get(own, "exceptions", nothing))
+        rekey!(get(own, "not_exceptions", nothing))
+    end
     # A registry entry is keyed by its C spelling and may carry no `c_type`.
     reg = get(metadata, "type_registry", nothing)
     reg isa AbstractDict && for (k, v) in reg

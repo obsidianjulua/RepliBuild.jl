@@ -16,6 +16,7 @@ export jit_invoke, invoke_safe
 export emit_llvmir, emit_object
 export check_library, test_dialect
 export has_pending_exception, get_pending_exception, clear_pending_exception
+export take_pending_exception, exception_type, exception_pointer, release_exception
 export take_diagnostics
 
 # =============================================================================
@@ -402,6 +403,26 @@ Clear the pending C++ exception state.
 function clear_pending_exception()
     ccall((:jlcs_clear_pending_exception, libJLCS), Cvoid, ())
 end
+
+"""
+    take_pending_exception() -> Ptr{Cvoid}
+
+The exception the last thunk caught on this thread, kept alive: an opaque
+handle that is the caller's to release (`release_exception`), or `C_NULL` when
+none is kept. The message stays pending until it is cleared.
+"""
+take_pending_exception()::Ptr{Cvoid} = ccall((:jlcs_take_pending_exception, libJLCS), Ptr{Cvoid}, ())
+
+"The class of a taken exception as C++ writes it (`\"int\"` for a thrown `int`), or `\"\"` when the C++ runtime did not say."
+exception_type(handle::Ptr{Cvoid})::String =
+    unsafe_string(ccall((:jlcs_exception_type, libJLCS), Cstring, (Ptr{Cvoid},), handle))
+
+"The address of a taken exception's `std::exception_ptr`, valid until `release_exception`."
+exception_pointer(handle::Ptr{Cvoid})::Ptr{Cvoid} =
+    ccall((:jlcs_exception_ptr, libJLCS), Ptr{Cvoid}, (Ptr{Cvoid},), handle)
+
+"Let go of a taken exception: C++ destroys the object when nothing else holds it."
+release_exception(handle::Ptr{Cvoid}) = ccall((:jlcs_release_exception, libJLCS), Cvoid, (Ptr{Cvoid},), handle)
 
 # =============================================================================
 # JIT Execution Engine
