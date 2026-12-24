@@ -347,7 +347,7 @@ const TESTS = TestFile[
     T("test_std_function_live.jl", :dev,
       [:build, :cpp, :dialect, :Symbols, :Demangle, :ForcedUnitPlans, :GeneratedUnits, :DwarfDump],
       locks = ["std_function_test"], toolchain = true),
-    T("test_exception_objects_live.jl", :dev, [:build, :cpp, :dialect, :GeneratedUnits], toolchain = true),
+    T("test_exception_objects_live.jl", :dev, [:build, :cpp, :dialect, :Symbols, :GeneratedUnits, :DwarfDump], toolchain = true),
     T("test_string_members_live.jl", :dev, [:build, :cpp, PARSER...], locks = ["string_members_test"]),
     T("test_text_views_live.jl", :dev, [:build, :cpp, :GeneratedUnits], locks = ["text_views_test"]),
     T("test_vectors_live.jl", :dev, [:build, :cpp, :Demangle, :GeneratedUnits], locks = ["vectors_test"]),
