@@ -562,6 +562,13 @@ function facts(ir_path::AbstractString)
     return (methods, classes)
 end
 
+# The first line of a compiler's output that says `error`.
+function _first_error(out::AbstractString)::String
+    lines = split(out, '\n')
+    k = findfirst(l -> occursin("error", l), lines)
+    return String(strip(k === nothing ? first(out, 200) : lines[k]))
+end
+
 # The unit's own strong definitions; anything else a header defined.
 _foreign(ir_path) = filter!(s -> !startswith(s, END_PREFIX) && !startswith(s, "replibuild_over_smart_") && !startswith(s, "_ZN$(length(NAMESPACE))$NAMESPACE"),
                             Compiler._strong_definitions(ir_path))
@@ -667,7 +674,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         local h = compiled(hs, Any[], tag; ir = hir)
         local defines = h.ok ? _foreign(hir) : String[]
         rm(hir; force = true)
-        h.ok || return "its header does not compile on its own: $(OwnershipUnit._first_error(h.out))"
+        h.ok || return "its header does not compile on its own: $(_first_error(h.out))"
         isempty(defines) || return "its header defines `$(something(Compiler._demangle(defines[1]), defines[1]))`, which the " *
                                 "library's own unit defines, and a second inclusion would define it twice"
         return nothing
@@ -715,13 +722,13 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
                                   for m in eachmatch(r"unimplemented pure virtual method '([^']+)' in 'dir_(\d+)'", r.out))
         if isempty(named)
             check_headers!() && continue
-            alone && (keep!(_ -> "the unit did not compile: $(OwnershipUnit._first_error(r.out))"); break)
+            alone && (keep!(_ -> "the unit did not compile: $(_first_error(r.out))"); break)
             alone = true
             cs = classes
             hs = headers()
             v = Compiler._alone_verdicts(length(cs)) do g, round, k
                 one = compiled(hs, cs[g], "_a$(round)_$k")
-                one.ok ? nothing : OwnershipUnit._first_error(one.out)
+                one.ok ? nothing : _first_error(one.out)
             end
             at = Dict{Int,Int}(Int(c["id"]) => i for (i, c) in enumerate(cs))
             keep!(c -> v[at[Int(c["id"])]] === nothing ? nothing : "does not compile: $(v[at[Int(c["id"])]])")

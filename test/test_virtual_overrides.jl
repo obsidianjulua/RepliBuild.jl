@@ -74,8 +74,20 @@ end
     structs = Dict{String,Any}("V" => _vo_def(), "A" => _vo_def("V"), "B" => _vo_def("V"), "D" => _vo_def("A", "B"))
     abi = Dict{String,Any}("V" => _vo_abi(_vo_v("n::V::f()"; pure = true)), "A" => _vo_abi(_vo_v("n::A::a()")),
                            "B" => _vo_abi(_vo_v("n::B::f()")), "D" => _vo_abi(_vo_row("n::D::d()")))
-    (ms, _) = OU.virtuals("D", structs, abi; demangle = identity)
+    (ms, _, bases) = OU.virtuals("D", structs, abi; demangle = identity)
     @test [(m["demangled"], m["pure"]) for m in ms] == [("n::A::a()", false), ("n::B::f()", false)]
+    @test bases == Set(["A", "B", "V"])
+
+    # The smart pointers the library takes to the class or a base of it, by any
+    # reference, from a function or a declared member; another deleter is none.
+    abi["D"]["constructors"] = Any[_vo_row("n::D::D(std::unique_ptr<n::B, std::default_delete<n::B> >&&)")]
+    fns = Any[Dict{String,Any}("mangled" => m) for m in
+              ("n::keep(std::shared_ptr<n::V> const&, int)", "n::own(std::unique_ptr<n::V, n::Del>)", "n::far(std::shared_ptr<o::V>)")]
+    p = _vo_plan(structs, abi; functions = fns)
+    smart(c) = [(s["key"], s["type"], s["pointee"]) for s in only(x for x in p["candidates"] if x["class"] == c)["smart"]]
+    sh = ("shared_ptr<n::V>", "std::shared_ptr<n::V>", "n::V")
+    un = ("unique_ptr<n::B, std::default_delete<n::B> >", "std::unique_ptr<n::B, std::default_delete<n::B> >", "n::B")
+    @test (smart("D"), smart("A"), smart("V")) == ([sh, un], [sh], [sh])
 end
 
 const _VO_CLASS() = Dict{String,Any}("id" => 3, "class" => "L", "type" => "n::L", "headers" => ["/l/n.h"], "left" => Any[],
@@ -108,6 +120,18 @@ const _VO_CLASS() = Dict{String,Any}("id" => 3, "class" => "L", "type" => "n::L"
     @test count("replibuild_over_end_3(", text) == 1
     # Nothing but the function that makes an object is described to the DWARF.
     @test all(r -> occursin("RB_OVER_ND", line(r)), [(:method, 3, 0), (:method, 3, 1)]) && !occursin("RB_OVER_ND", line((:ctor, 7, 0)))
+    # The class's own version, for a function that has one; a smart pointer's
+    # maker, with its header, only where a class has one.
+    @test !occursin("rb_base_0", text) && occursin("RB_OVER_ND auto rb_base_1() const -> decltype(this->n::B::g()) { return this->n::B::g(); }", g)
+    c["methods"][2]["base"] = Dict{String,Any}("id" => 4)
+    @test !occursin("<memory>", text)
+    c["smart"] = Any[Dict{String,Any}("id" => 0, "key" => "shared_ptr<n::B>", "type" => "std::shared_ptr<n::B>")]
+    more = OU.unit_text(["/l/n.h"], Any[c])
+    @test occursin("#include <memory>", more)
+    l = Dict(v => String(split(more, '\n')[k]) for (k, v) in OU.row_of_line(more))
+    @test occursin("auto b4(const n::L* self) -> decltype(static_cast<const dir_3*>(nullptr)->rb_base_1()) { return static_cast<const dir_3*>(self)->rb_base_1(); }", l[(:base, 3, 1)])
+    @test occursin("int replibuild_over_smart_3_0(void* d, n::L* p) { return replibuild_force::over_smart<std::shared_ptr<n::B>, n::L, ", l[(:smart, 3, 0)])
+    delete!(c, "smart"); delete!(c["methods"][2], "base")
     # What the compiler is asked is in the probe's text alone.
     asks = r"^template void replibuild_force::over_"m
     @test !occursin(asks, text)
@@ -148,11 +172,12 @@ end
 @testset "The metadata's rows" begin
     c = _VO_CLASS()
     c["ctors"][1]["shim"] = "_ZN15replibuild_over2m7EPvS0_i"
+    c["methods"][2]["base"] = Dict{String,Any}("id" => 0, "shim" => "_ZN15replibuild_over2b0EPKN1n1LE")
     plan = Dict{String,Any}("classes" => Any[c], "brought" => ["_ZN1n1BD2Ev", "_ZTVN1n1BE"])
-    symbols = Any[Dict{String,Any}("mangled" => s, "demangled" => s) for s in ("_ZN15replibuild_over2m7EPvS0_i", "_ZN1n1BD2Ev", "f")]
+    symbols = Any[Dict{String,Any}("mangled" => s, "demangled" => s) for s in ("_ZN15replibuild_over2m7EPvS0_i", "_ZN1n1BD2Ev", "_ZN15replibuild_over2b0EPKN1n1LE", "f")]
     globals = Dict{String,Any}("_ZTVN1n1BE" => 1, "x" => 2)
     OU.own!(symbols, globals, plan)
-    @test [s["demangled"] for s in symbols] == ["_rb_over_L(void*, void*, int)", "f"]
+    @test [s["demangled"] for s in symbols] == ["_rb_over_L(void*, void*, int)", "n::L::g_base() const", "f"]
     @test collect(keys(globals)) == ["x"]
     param(n) = Dict{String,Any}("name" => n)
     fns = Any[Dict{String,Any}("mangled" => "_ZN15replibuild_over2m7EPvS0_i", "parameters_source" => "dwarf",
@@ -161,6 +186,13 @@ end
     OU.identify!(fns, plan)
     @test [p["name"] for p in fns[1]["parameters"]] == ["slots", "context", "size"]
     @test fns[1]["virtual_override"]["class"] == "L"
+    # The class's own version is its member; a library function of that name keeps it.
+    fns = Any[Dict{String,Any}("mangled" => "_ZN15replibuild_over2b0EPKN1n1LE", "parameters_source" => "dwarf", "parameters" => Any[param("self")])]
+    OU.identify!(fns, plan)
+    @test (fns[1]["parameters"][1]["name"], fns[1]["has_object_pointer"], fns[1]["virtual_base"]["of"]) == ("this", true, "s2")
+    taken = Any[Dict{String,Any}("mangled" => s, "demangled" => d) for (s, d) in (("_ZN15replibuild_over2b0EPKN1n1LE", "x"), ("_Z1", "n::L::g_base()"))]
+    @test [s["mangled"] for s in OU.own!(taken, globals, plan)] == ["_Z1"]
+    fns = Any[1, 2]
     @test OU.own!(symbols, globals, nothing) === symbols && length(OU.identify!(fns, nothing)) == 2
 end
 
@@ -356,7 +388,7 @@ _vo_ptr_p() = @cfunction(_vo_ptr, Ptr{Int}, (Ptr{Cvoid}, Ptr{Culonglong}))
     # Refused before anything is made.
     RepliBuild.CxxFunctions.sweep()
     live = RepliBuild.CxxFunctions.alive()
-    says(f) = try f(); "" catch e; e isa ArgumentError ? e.msg : string(e) end
+    says(f) = try f(); "" catch e; e isa ArgumentError ? e.msg : sprint(showerror, e) end
     @test occursin("no virtual function `h`", says(() -> make(h = identity)))
     @test occursin("called with (Int32), and the function given for it has no method", says(() -> make(f = () -> 1)))
     @test occursin("is not a function", says(() -> make(f = 3)))
@@ -365,6 +397,22 @@ _vo_ptr_p() = @cfunction(_vo_ptr, Ptr{Int}, (Ptr{Cvoid}, Ptr{Culonglong}))
     @test occursin("no such constructor", says(() -> make(1; f = identity)))
     RepliBuild.CxxFunctions.sweep()
     @test RepliBuild.CxxFunctions.alive() == live
+
+    # Given to a smart pointer: `x` is spent, and the pointer is C++'s to end.
+    # `jl_breakpoint` makes and ends it, answering nothing of its own.
+    x = make(f = identity)
+    @test occursin("takes no `std::shared_ptr`", says(() -> OR.shared(x)))
+    CX = RepliBuild.CxxObjects
+    kind(name) = CX.points_at!(CX.Kind(name, 16, 8, true, true, true, "jl_breakpoint", "jl_breakpoint", "jl_breakpoint"), "n::L", "jl_breakpoint", Int)
+    (ks, ku, kn) = kind.(("shared_ptr<n::L>", "unique_ptr<n::L>", "shared_ptr<n::M>"))
+    # `jl_is_initialized` ignores its arguments; 1 is "building it threw".
+    OR.held_by!(class, ks, "jl_is_initialized", true); OR.held_by!(class, ku, "jl_is_initialized", false)
+    @test occursin("cannot be given to a C++ `shared_ptr<n::M>`", says(() -> CX.byvalue(NTuple{16,UInt8}, kn, lib, x)))
+    @test occursin("not one with Julia functions", says(() -> CX.byvalue(NTuple{16,UInt8}, ks, lib, _VOManaged(Ptr{Int}(64), nothing))))
+    @test x.handle != C_NULL
+    @test occursin("C++ has deleted the object", says(() -> CX.byvalue(NTuple{16,UInt8}, ku, lib, x))) && x.handle == C_NULL
+    @test occursin("handed over", says(() -> OR.shared(x)))
+    destroy()
 
     # Handed over: the address, and the owning type is done with it.
     x = make(f = identity)

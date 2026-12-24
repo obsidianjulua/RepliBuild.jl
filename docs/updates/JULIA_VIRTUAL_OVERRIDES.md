@@ -17,6 +17,10 @@ j = ManagedJob("nightly", 3; doStep = i -> i * i)             # constructor argu
 
 RepliBuild.release!(l)                                        # delete it now
 own(sink_list, RepliBuild.disown!(s))                         # the library deletes it from here on
+
+logger = Managedlogger("jl", Managedsink(sink_it_ = f))       # taken as a std::shared_ptr<sink>: given to it
+p = RepliBuild.shared(Managedsink(sink_it_ = f))              # a std::shared_ptr Julia holds, for more than one use
+l = ManagedListener(onText = s -> Listener_onText_base(l, s) * "!")   # the class's own version, and more
 ```
 
 Nothing is written in the recipe. A name several C++ overloads share is one
@@ -53,6 +57,42 @@ has deleted is not deleted again, and using it is an `ArgumentError`.
 An object is deleted through its subclass, never through the class's own
 deleting destructor, which is called by symbol and would skip the subclass. So
 a class whose destructor is not virtual, or is protected, works.
+
+## Smart pointers
+
+For every `std::shared_ptr<B>` and `std::unique_ptr<B>` a function, member or
+constructor of the library takes, and every class `X` that is `B` or derives
+from it, the unit compiles `replibuild_over_smart_<n>_<q>(dst, X*)`. It builds the
+smart pointer from the object as the `X` it is, so a `std::shared_ptr` gets the
+subclass's own delete as its deleter (and `enable_shared_from_this` works). A
+`std::unique_ptr` deletes through `B*`: the row is refused where `B`'s destructor
+is not virtual, and one with a deleter of its own is not made. The smart pointer
+is held as any other is (`CxxObjects.Owned`, of the ownership unit's kind for
+the type, which the build now also describes where the library takes one by
+reference only). Giving the object spends its `Managed` value; the last owner's
+destructor releases the Julia functions, by the same word as any deletion.
+
+Not made: a container of smart pointers (`std::vector<std::shared_ptr<B>>`, a list
+of initial values) from Julia.
+
+**A virtual function that returns a smart pointer** (spdlog's
+`custom_flag_formatter::clone()`, which returns a `std::unique_ptr` to a new
+formatter) is still refused, and a pure one refuses its class. It would take: the
+function's return type from its declaration (the symbol does not carry it), so
+that the maker for that type is compiled before the class is judged; a third
+way for a result to come back, beside a value and text, in which the C function
+is given the address of an empty smart pointer and Julia has the maker build one
+there from the `Managed` object the function returned; and the class kept when
+that is its only obstacle. About forty lines across the unit, the runtime and the
+generator, none of them in the dialect.
+
+## The class's own version
+
+`<Class>_<f>_base` calls `Class::f` on the object, not through its vtable. The
+subclass has that call as `rb_base_<k>`, public there also for a protected
+function, and the wrapper's function is compiled and described like any other of
+the library's, so its arguments are converted the same way. It is not exported.
+A library function of that name keeps the name, and there is then no such call.
 
 ## Errors
 
@@ -96,7 +136,6 @@ emitted, so an interface written wholly in a header needs `-fstandalone-debug`.
   `noexcept` method of the object that calls its own virtual functions.
 - When several Julia tasks are inside library calls, an error kept on a library
   thread is thrown by the first of them to return.
-- An override cannot call the class's own version of the function.
 - A pointer or reference returned to C++ is not kept alive by Julia.
 
 ## Cost

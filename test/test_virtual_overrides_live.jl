@@ -17,6 +17,9 @@
 #     an error that says so;
 #   * a Julia error comes back as itself, through C++ or, where C++ cannot
 #     throw (a noexcept function, a library thread), from the running call;
+#   * an object given to a `std::shared_ptr` or a `std::unique_ptr` lives as long
+#     as its last owner, wherever that one goes; an override calls the class's
+#     own version of the function;
 #   * the Julia functions are let go of once, when the C++ object is destroyed,
 #     by Julia's collector, by release!, or by the library.
 #
@@ -75,7 +78,7 @@ if requires("virtual functions implemented in Julia, live", :libJLCS, :clangxx)
     c_of(x) = RepliBuild.CxxFunctions.c_type(Int(x[1]), Int(x[2]))
 
     @testset "what the compiler said" begin
-        @test sort!(collect(keys(classes))) == ["Gadget", "Job", "Leaf", "Listener", "Partly", "PartlyFixed", "Plain",
+        @test sort!(collect(keys(classes))) == ["Counted", "Gadget", "Job", "Leaf", "Listener", "Partly", "PartlyFixed", "Plain",
                                                 "Reader", "Root", "Stream", "Tracked", "Writer"]
         T = RepliBuild.CxxFunctions.TEXT
         shape(m) = (m["name"], m["pure"], m["throws"], c_of(m["ret"]), String[c_of(a) for a in m["args"]])
@@ -98,6 +101,13 @@ if requires("virtual functions implemented in Julia, live", :libJLCS, :clangxx)
         left(c) = Dict(l["function"] => l["reason"] for l in classes[c]["left"])
         @test left("Partly") == Dict("vo::Partly::big()" => "it returns a class or union by value")
         @test occursin("'final' function", left("PartlyFixed")["vo::PartlyFixed::sealed()"])
+        # The smart pointers the library takes, to the class or a base of it.
+        sh, un = "std::shared_ptr<vo::Listener>", "std::unique_ptr<vo::Listener, std::default_delete<vo::Listener> >"
+        smart(c) = [s["type"] for s in classes[c]["smart"]]
+        @test (smart("Listener"), smart("Counted"), smart("Tracked"), smart("Plain")) == ([sh, un], [sh, un], [], ["std::shared_ptr<vo::Plain>"])
+        @test occursin("destructor is not virtual", only(classes["Plain"]["smart_left"])["reason"])
+        # The class's own version, for every function that is not pure.
+        @test all(m -> haskey(m, "base") != m["pure"], [m for c in values(classes) for m in c["methods"]])
     end
 
     @testset "the library's surface is its own" begin
@@ -112,12 +122,13 @@ if requires("virtual functions implemented in Julia, live", :libJLCS, :clangxx)
         @test !any(k -> k in ("CR", "entry", "how", "codes", "ret"), keys(meta["typedef_table"]))
         @test isempty(f["mangled"] for f in meta["functions"] if get(f, "is_noexcept", false) == true && f["name"] in ("peek", "weight", "scale"))
         ours = filter(s -> occursin("replibuild_over", s), symbols)
-        @test length(ours) == sum(length(c["ctors"]) for c in values(classes))
+        @test length(ours) == sum(length(c["ctors"]) + count(m -> haskey(m, "base"), c["methods"]) for c in values(classes))
         exported = Set{String}()
         for m in eachmatch(r"^export (.+)$"m, code)
             union!(exported, strip.(split(m.captures[1], ",")))
         end
         @test "ManagedListener" in exported && !any(startswith("_rb_"), exported)
+        @test !any(n -> endswith(n, "_base") || endswith(n, "_base_ptr"), exported) && occursin("\nfunction vo_Listener_onText_base(", code)
         @test !haskey(over, "brought")
     end
 

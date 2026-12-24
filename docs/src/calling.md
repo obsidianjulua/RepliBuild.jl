@@ -1434,6 +1434,43 @@ scale(v::Int32) = v + 100             # implements scale(int); scale(double) sta
 t = M.ManagedTracked(scale = scale)
 ```
 
+A function can use the class's own version of itself. It has the name of the
+class's function with `_base` at the end (not exported, and there is none for a
+pure virtual function):
+
+```julia
+l = M.ManagedListener(onValue = v -> nothing,
+                      onText = s -> M.vo_Listener_onText_base(l, s) * "!")
+M.text(l, "x")                        # "base:x!"
+```
+
+### Give it to a smart pointer
+
+Many libraries take the object as a `std::shared_ptr` or a `std::unique_ptr`.
+Pass the object itself where one is taken by value. The library owns it from
+then on, and Julia's object can no longer be used:
+
+```julia
+M.keep_shared(M.ManagedListener(onValue = record))     # void keep_shared(std::shared_ptr<Listener>)
+M.keep_unique(M.ManagedListener(onValue = record))     # void keep_unique(std::unique_ptr<Listener>)
+```
+
+To give one object to several functions, or to one that takes a
+`const std::shared_ptr<Listener>&`, make the `std::shared_ptr` yourself with
+`RepliBuild.shared`, and pass that:
+
+```julia
+s = RepliBuild.shared(M.ManagedListener(onValue = record))
+M.keep_shared(s)
+M.keep_shared_ref(s)
+M.fire(RepliBuild.pointee(s), 2)      # the object it points at
+```
+
+The object is deleted when its last owner lets go, on whatever thread that
+happens, and your functions stay alive until then. When the library takes
+smart pointers to more than one of the object's classes, name the one you want:
+`RepliBuild.shared(x, M.Listener)`.
+
 ### How long it lives
 
 Keep the object for as long as the library may use it. Julia deletes it when it

@@ -3413,6 +3413,15 @@ the test named when you touch the area.
     `nodebug` (`RB_OVER_ND`) but for the ones that make an object, no cast
     names a typedef of its own (a cast's type goes to the DWARF, filed under
     its bare name: `entry`, `CR`), and its text is not scanned for `noexcept`.
+  - **A smart pointer that owns such an object is made by the unit, never from
+    its address in Julia** (`SMART_PREAMBLE`, `held_by!`, `RepliBuild.shared`): a
+    `std::shared_ptr` takes the subclass's delete, a `std::unique_ptr` only a class
+    with a virtual destructor. A `Managed` object at a by-value smart pointer is
+    given away (`Kind.takes`) or refused (`_refuse_owner`): read by its address,
+    it was taken for the smart pointer's bytes.
+  - `<Class>_<f>_base` (`base_calls`) is the class's own version of a function
+    that is not pure; it is a member to every reader (`virtual_base`) and is not
+    exported.
   - A kept error is thrown by the running thunk call (`JITManager.KEPT`, asked
     in `_check_pending_exception`), since no argument of that call names the
     object. A new way of calling a thunk goes through both.
@@ -5617,11 +5626,11 @@ DWARF-resolved destructors — **is** built.)
   4b's relink is not done; the ownership plan reads the functions the
   forced unit defines, so the two units would have to be planned from one
   extraction.
-- Virtual functions implemented in Julia, what is left (2026-12-23). An
-  override cannot call the class's own version; a function that takes or
-  returns a class by value is not implementable (spdlog's formatter `clone()`,
-  which returns a `std::unique_ptr`), nor is a private pure one; no
-  `std::shared_ptr` is made of an object made here; a class the DWARF only
+- Virtual functions implemented in Julia, what is left (2026-12-23). A
+  function that takes or returns a class by value is not implementable (for a
+  smart pointer returned, spdlog's formatter `clone()`, the design note says
+  what it takes), nor is a private pure one; no container of smart pointers is
+  made from Julia; a class the DWARF only
   declares (an interface wholly in a header, under plain `-g`) is not seen; a
   `noexcept` method of the object that calls its own throwing function ends the
   process; an ingested library has none.
