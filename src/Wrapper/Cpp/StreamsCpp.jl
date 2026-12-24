@@ -78,7 +78,7 @@ function _takes_text_or_bytes(c_type::AbstractString, ctype::AbstractString, str
     occursin("basic_string", FG._outside_template_args(c)) && return true
     occursin(r"\bstd::(?:__\w+::)?string\b", c) && return true
     return FG.text_view_key(c, structs, record_abi) !== nothing || FG.array_key(c) !== nothing ||
-           FG.list_key(c) !== nothing
+           FG.list_key(c) !== nothing || FG.element_view_key(c, structs, record_abi) !== nothing
 end
 
 """

@@ -113,6 +113,11 @@
 #
 # (OwnershipContainers.jl; `RepliBuild.CxxContainers` is the Julia side.)
 #
+# A type a function takes by value, by `const&` or by `&&`, or returns by value, that
+# may be a VIEW OF ELEMENTS (`FunctionGen.element_view_key`: a `std::span`, a library's
+# own) gets an array's row, whose two functions make one over the caller's memory
+# and say where its elements are (OwnershipViews.jl; `RepliBuild.CxxViews`).
+#
 # A type a data member of a library's record has by value that is one of these, a
 # string or an atomic gets the row too, once per type, and the function that writes
 # one over another where the row has none (OwnershipMembers.jl;
@@ -246,6 +251,7 @@ const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend
 
 include("OwnershipContainers.jl")
 include("OwnershipMembers.jl")
+include("OwnershipViews.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -655,6 +661,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     fixed_keys = Dict{String,String}()   # a key that may be a fixed array => the name its answers are filed under
     list_keys = Dict{String,String}()    # a key that may be a list of initial values => the name its answers are filed under
     ctr_keys = Dict{String,String}()     # a key that may be any other container => the name its answers are filed under
+    elem_views = Set{String}()           # the keys that may be a view of elements
     list_strings = Set{String}()         # the keys of strings such a list holds
     list_elems_of = Set{String}()        # the keys of classes such a list holds
     list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
@@ -750,6 +757,12 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 get!(fixed_keys, rkey, xkey)
             end
         end
+        # A view of elements returned by value, the same way.
+        if rkey === nothing && FG.array_position(ret_c) === :value
+            let ekey = _elem_view_nominee(ret_c, structs, record_abi)
+                ekey === nothing || ((rkey, ret_c) = (ekey, ekey); push!(elem_views, ekey))
+            end
+        end
         # Any other container returned by value or by `const&`, the same way.
         let ckey = FG.container_key(ret_c, record_abi)
             if ckey !== nothing && FG.array_position(ret_c) in (:value, :const_ref) && !may_point(ckey, record_abi; demangle)
@@ -812,6 +825,12 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 if xkey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref)
                     pkey === nothing && ((pkey, pc) = (xkey, xkey))
                     get!(fixed_keys, pkey, xkey)
+                end
+            end
+            # A view of elements, by value, by `const&` or by `&&`, the same way.
+            if pkey === nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref)
+                let ekey = _elem_view_nominee(pc, structs, record_abi)
+                    ekey === nothing || ((pkey, pc) = (ekey, ekey); push!(elem_views, ekey))
                 end
             end
             # Any other container, by value or by any reference, the same way.
@@ -889,6 +908,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
         # `array<…>` nothing laid out has none.
         if named === nothing && haskey(arr_keys, key)
             spelled = startswith(key, "vector<") ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
+        if named === nothing && key in elem_views
+            spelled = startswith(key, "span<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
         if named === nothing && haskey(fixed_keys, key)
@@ -984,7 +1007,9 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # exists for its function alone (`checked!`).
                 key in by_value || (w["list_only"] = true)
             end
-            if haskey(ctr_keys, key)
+            # (A class C++ passes by reference owns something: no view.)
+            (key in elem_views && !(key in by_value)) && _mark_elem_view!(w, key)
+            if haskey(ctr_keys, key) && get(w, "elem_view", false) != true
                 w["container"] = true
                 w["container_key"] = ctr_keys[key]
                 # Named only as a container: with no by-value crossing the row
@@ -3295,6 +3320,11 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                length(af.codes) >= 4 && af.codes[1] >= 1 && length(af.codes) == af.codes[1] + 3
                 r["arr"] = Dict{String,Any}("version" => af.version, "flags" => af.flags, "codes" => af.codes,
                                             "leaf" => get(arr_leaf, id, nothing))
+                let why = _elem_view_refusal!(plan, r, af.flags)
+                    why === nothing || return why
+                end
+            elseif get(r, "elem_view", false) == true
+                return _elem_view_refusal!(plan, r, 0)
             else
                 get(r, "member_only", false) == true || push!(not_arrays, Dict{String,Any}("key" => String(get(r, "array_key", r["key"])), "reason" => NOT_AN_ARRAY))
                 _only(r, "array_only") && return NOT_AN_ARRAY
@@ -3470,6 +3500,11 @@ is a class of its own: an entry as in `arrays`, as in `containers`, or as in
 `types`. `not_containers`: the types asked about that are none, each with the
 reason.
 
+`element_views` and `not_element_views`, only where there is one: per key
+(`FunctionGen.element_view_key`) a type the compiler says is a view of elements, an
+entry as in `arrays`; and the ones asked about that are none, each with the reason
+(`elem_view_metadata!`).
+
 `members`, only where a member was asked about: the convention's `version`, `types`, the
 answers for the types data members have (`file_member!`), and `skipped`, the rest with
 why. A type only a member has is in no table above.
@@ -3485,6 +3520,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     views = Dict{String,Any}()
     arrays = Dict{String,Any}()
     fixed_arrays = Dict{String,Any}()
+    elem_views = Dict{String,Any}()
     lists = Dict{String,Any}()
     elements = Dict{String,Any}()
     containers = Dict{String,Any}()
@@ -3541,6 +3577,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
                                            "ends" => has(LIST_ENDS), "text" => has(LIST_TEXT), "list" => has(LIST_NESTED)),
                 "from" => String(r["from"]))
         end
+        file_elem_view!(elem_views, r, arrays)
         file_member!(members, r, id, flags, arrays) && continue
         haskey(r, "ctr_desc") && !haskey(r, "part_name") &&
             (containers[String(get(r, "container_key", r["key"]))] = container_entry(r, id, flags))
@@ -3622,6 +3659,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     (streams, not_streams) = stream_metadata(plan)
     isempty(streams) || (out["streams"] = streams)
     isempty(not_streams) || (out["not_streams"] = not_streams)
+    elem_view_metadata!(out, elem_views, plan)
     let m = members_metadata(members, plan)
         m === nothing || (out["members"] = m)
     end
