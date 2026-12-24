@@ -122,7 +122,7 @@ _mb_structs() = Dict{String,Any}(
     @test Dict(k => _MB_OU.row_kind(r) for (k, r) in rows) ==
           Dict(_MB_VEC => :array, "map<int, int>" => :container, _MB_STR => :seen, "atomic<int>" => :cell, "shared_ptr<lib::X>" => :pointer)
     @test _MB_OU.row_helpers(v) == ("end", "copy", "move", "arrmake", "arrdata", "setobj")
-    @test _MB_OU.row_helpers(rows["map<int, int>"]) == ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign")
+    @test _MB_OU.row_helpers(rows["map<int, int>"]) == ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind")
     @test _MB_OU.row_helpers(rows[_MB_STR]) == ("settext",)
     @test _MB_OU.row_helpers(rows["atomic<int>"]) == ("cellload", "cellstore")
     @test _MB_OU.row_helpers(rows["shared_ptr<lib::X>"]) == ("ptr",)

@@ -38,13 +38,14 @@ import ..CxxArrays
 import ..JITManager
 
 """
-The convention of the three functions a `Shape` names
-(`OwnershipUnit.CONTAINER_VERSION`, which is this number).
+The convention of the functions a `Shape` names
+(`OwnershipUnit.CONTAINER_VERSION`, which is this number). 2 is 1 and two more
+functions, which read one object in place (`CxxElements`).
 """
-const CONVENTION = 1
+const CONVENTION = 2
 
 "The conventions this runtime serves. A wrapper is generated only for metadata of one of them (`GeneratorCpp._container_plan`)."
-const SERVED = 1:1
+const SERVED = 1:2
 
 "A part that is plain data of `size` bytes: its bytes are the value."
 struct Plain
@@ -58,7 +59,8 @@ struct Held
 end
 
 """
-    Shape(kind, version, form, parts, where_symbol, make_symbol, assign_symbol, library)
+    Shape(kind, version, form, parts, where_symbol, make_symbol, assign_symbol, library,
+          [data_symbol, find_symbol, block, writes])
 
 One container type of a wrapped library, as the build's compiler described it
 (the metadata's `ownership`, `containers` and `parts`): its ownership `kind`, its
@@ -66,7 +68,10 @@ One container type of a wrapped library, as the build's compiler described it
 `:variant`, `:tuple`, `:pair`), what each part of an element is (a `Plain`, a
 `Text`, a `Held`, a `CxxArrays.Shape` or a `Shape`; a variant has one per
 alternative, a tuple one per member), and the three functions the build compiled
-for it. Their addresses are found in `library` at first use (`resolve!`), never
+for it; and, from convention 2 on, the one that says how many elements one holds and
+where they are when they lie one after another (`block`; `writes`: C++ lets them be
+written there), and the one that finds an element by its key (empty where the type has
+no `find`). Their addresses are found in `library` at first use (`resolve!`), never
 when the wrapper is written or precompiled.
 """
 mutable struct Shape
@@ -80,18 +85,26 @@ mutable struct Shape
     const make_symbol::String
     const assign_symbol::String
     const library::String
+    const data_symbol::String
+    const find_symbol::String
+    const block::Bool
+    const writes::Bool
     finder::Ptr{Cvoid}
     maker::Ptr{Cvoid}
     assigner::Ptr{Cvoid}
+    counter::Ptr{Cvoid}
+    lookup::Ptr{Cvoid}
     process::UInt
     checked::Any                     # the Julia type last found to be this shape's
-    function Shape(kind::Kind, version, form::Symbol, parts, where_symbol, make_symbol, assign_symbol, library)
+    function Shape(kind::Kind, version, form::Symbol, parts, where_symbol, make_symbol, assign_symbol, library,
+                   data_symbol = "", find_symbol = "", block = false, writes = false)
         ps = Any[parts...]
         width = Int[p isa Text ? 2 : 1 for p in ps]
         at = form === :variant ? zeros(Int, length(ps)) : Int[sum(width[1:i-1]; init = 0) for i in eachindex(ps)]
         words = form === :variant ? maximum(width; init = 1) : sum(width; init = 0)
         new(kind, Int(version), form, ps, at, words, String(where_symbol), String(make_symbol), String(assign_symbol),
-            String(library), C_NULL, C_NULL, C_NULL, UInt(0), nothing)
+            String(library), String(data_symbol), String(find_symbol), Bool(block), Bool(writes),
+            C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, UInt(0), nothing)
     end
 end
 
@@ -125,6 +138,8 @@ function resolve!(s::Shape)
         s.finder = find(s.where_symbol)
         s.maker = find(s.make_symbol)
         s.assigner = find(s.assign_symbol)
+        s.counter = isempty(s.data_symbol) ? C_NULL : find(s.data_symbol)
+        s.lookup = isempty(s.find_symbol) ? C_NULL : find(s.find_symbol)
         s.process = CxxObjects._PROCESS[]
     end
     return s

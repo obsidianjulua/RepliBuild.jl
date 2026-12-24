@@ -3743,10 +3743,11 @@ function _array_ref_wrapper_pair(julia_name::AbstractString, param_sig::Abstract
     with_ptr || return read
     return read * """
     \"\"\"
-        $(julia_name)_ptr($param_sig) -> Ptr{Cvoid}
+        $(julia_name)_ptr($param_sig) -> Ptr
 
     The address of the C++ `$shown` `$julia_name` reads: the library's own
     object, not a copy. It is good for as long as the library keeps the object.
+    `RepliBuild.elements(p)` reads its elements where they are.
     \"\"\"
     function $(julia_name)_ptr($param_sig)
     $(head)return $call
@@ -8011,7 +8012,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # The pointer an array position is checked against at a strict position:
     # the placeholder's typed pointer where the module has one.
     _array_pointer_type(ap) = (jn = _sanitize_cpp_type_name(ap.key);
-        jn in placeholder_struct_names ? "Ptr{$jn}" : "Ptr{Cvoid}")
+        jn in placeholder_struct_names ? "Ptr{$jn}" :
+        ap.kind.id in container_pointer_ids ? "Ptr{Cvoid}, Ptr{<:$(_container_at(ap.kind))}" : "Ptr{Cvoid}")
+    # The pointers to such a container that functions return, typed so that
+    # `RepliBuild.elements` knows what they point at (`MakersCpp.jl`).
+    container_pointers = isempty(own_arrays) && isempty(own_containers) ? Dict{String,Tuple{Int,String}}() :
+        _returned_container_pointers(functions, _typed_return_names(join(struct_chunks)), _sanitize_cpp_type_name, _array_of)
+    container_pointer_ids = Set{Int}(first.(values(container_pointers)))
     # An array returned by value or by `const&` that is read into a Julia vector.
     _array_returned(c) = begin
         ap = _array_of(c)
@@ -8292,6 +8299,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             if occursin(r"^(Ptr\{)*(Cvoid|Any)\}*$", jt)
                 typed = _typed_pointer_return(String(get(return_type, "c_type", "")),
                                               typed_return_names, _sanitize_cpp_type_name)
+                typed === nothing && (typed = get(container_pointers, String(get(return_type, "c_type", "")), (0, nothing))[2])
                 if typed !== nothing
                     return_type["julia_type"] = typed
                     newly_typed_return = true
@@ -10435,13 +10443,25 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                          pointee_struct = _pointee_struct, resolve = _member_type_name)
     foreach(k -> ownership_kinds[k.id] = k, member_kinds)
     _report_members(member_section, members_not_read)
+    # What `RepliBuild.elements` reads in place, and the makers of a container that
+    # lasts (`_held_containers_section`), for the calls' containers and the members'.
+    held_plans = _held_container_plans(array_plan_of, own_member_types, member_section, member_context)
+    foreach(p -> foreach(k -> ownership_kinds[k.id] = k, _is_container(p) ? p.node.kinds : (p.kind,)), held_plans)
+    (makers, shared_makers) = _container_makers(held_plans;
+        scope_of = k -> get(get(record_abi, k, Dict{String,Any}()), "scope", nothing),
+        taken = union(library_function_names, keys(_toplevel_names(_structs * introspection * _funcs))),
+        struct_of = p -> (jn = String(_sanitize_cpp_type_name(p.key)); _value_struct(jn) &&
+                          JLCSIRGenerator.FunctionGen._parse_num(get(get(dwarf_structs, p.key, Dict()), "byte_size", nothing)) == p.kind.size ? jn : nothing))
+    held_section = _held_containers_section(held_plans, container_pointers, makers, shared_makers,
+        p -> (jn = String(_sanitize_cpp_type_name(p.key)); jn in defined_struct_names || jn in placeholder_struct_names ? (jn,) : ()))
+    _report_makers(makers, shared_makers)
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`),
     # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
     # So do those of the lists of initial values (`_list_chunk`).
     # And those of every other container, which name both (`_container_chunk`).
     list_section = _list_chunk(_funcs, list_plans)
-    container_section = _container_chunk(_funcs * list_section * member_section, merge(member_context.nodes, containers.nodes))
-    array_section = _array_shape_chunk(_funcs * container_section * member_section, merge(member_context.arrays, array_plans))
+    container_section = _container_chunk(_funcs * list_section * member_section * held_section, merge(member_context.nodes, containers.nodes))
+    array_section = _array_shape_chunk(_funcs * container_section * member_section * held_section, merge(member_context.arrays, array_plans))
     if occursin("_RB_CTR_", list_section)
         array_section *= container_section * list_section      # a list of pairs names a container
     else
@@ -10450,8 +10470,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
     thunk_slots *= _stream_kind_chunk(_funcs, stream_plans)
     # ...and what each smart pointer kind points at (`_pointee_chunk`), after the structs.
-    function_section *= member_section
-    function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
+    function_section *= member_section * held_section
+    function_section *= _pointee_chunk(_funcs * container_section, ownership_kinds, _pointee_struct)
     # ...and where each class's part is in the objects of the classes derived
     # from it, for the references and upcast helpers the text has
     # (`_base_offset_chunk`), after every type it names.

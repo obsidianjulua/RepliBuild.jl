@@ -61,6 +61,7 @@ include("Wrapper/Cpp/StreamsCpp.jl")
 include("Wrapper/Cpp/GeneratorCpp.jl")
 include("Wrapper/Cpp/ContainersCpp.jl")
 include("Wrapper/Cpp/MembersCpp.jl")
+include("Wrapper/Cpp/MakersCpp.jl")
 include("Wrapper/Generator.jl")
 
 end # module Wrapper

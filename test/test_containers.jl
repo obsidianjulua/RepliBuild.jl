@@ -85,7 +85,7 @@ end
     @test !any(r -> occursin("deque", r["key"]), c)                # a pointer to one is an address
     pairs = [r for r in c if r["key"] == "pair<int, int>"]
     @test !isempty(pairs) && all(r -> r["container"] && r["container_only"], pairs)
-    @test _CT_OU.row_helpers(maps[1]) == ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign")
+    @test _CT_OU.row_helpers(maps[1]) == ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind")
 end
 
 _ct_row(id, expr; kw...) = merge(Dict{String,Any}("id" => id, "key" => expr, "expr" => "std::" * expr, "headers" => String[],
@@ -116,8 +116,8 @@ function _ct_ir(rows; arrays = [])
         foreach(h -> println(io, "define dso_local i32 @replibuild_own_$(h)_$(id)(ptr %0) {"), helpers)
     end
     for (id, kind, flags, parts, types) in rows
-        head(id, ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign"))
-        println(io, "define weak_odr dso_local void @_ZN16replibuild_force9ctr_factsI$(l(id))$(l(1))NS_9ctr_codesIJ",
+        head(id, _CT_OU.row_helpers(Dict{String,Any}("container" => true)))
+        println(io, "define weak_odr dso_local void @_ZN16replibuild_force9ctr_factsI$(l(id))$(l(_CT_OU.CONTAINER_VERSION))NS_9ctr_codesIJ",
                 l(kind), l(flags), (l(x) for p in parts for x in p)..., "EEEEEvv() {")
         println(io, "define weak_odr dso_local void @_ZN16replibuild_force9ctr_typesI$(l(id))NS_8ctr_listIJ$(join(types))EEEEEvv() {")
     end
@@ -138,7 +138,7 @@ end
                  (3, 0, 0, [], [])];
                 arrays = [(4, 0x03, [1, 16, 8, 12], "N3lib3TagE"), (5, 0x13, [1, 4, 4, 2], "i")])
     f = _CT_OU.ctr_facts(ir)
-    @test (f[1].version, f[1].kind, f[1].flags) == (1, 3, 3) && f[3].kind == 0
+    @test (f[1].version, f[1].kind, f[1].flags) == (_CT_OU.CONTAINER_VERSION, 3, 3) && f[3].kind == 0
     @test f[1].parts == [(class = 1, size = 4, align = 4, kind = 2), (class = 5, size = 16, align = 8, kind = 12)]
     @test _CT_OU.ctr_types(ir) == Dict(1 => ["lib::M", "int", "lib::Tag"], 2 => ["lib::Q", "lib::V"])
     vec(id, name) = Dict{String,Any}("id" => id, "key" => name, "expr" => "std::$name", "headers" => String[], "from" => "x", "c_type" => name,

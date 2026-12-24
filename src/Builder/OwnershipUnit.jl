@@ -110,6 +110,8 @@
 #     replibuild_own_ctrwhere_<n>(o, out, cap)       where its elements are
 #     replibuild_own_ctrmake_<n>(d, cols, n, which)  one built from elements
 #     replibuild_own_ctrassign_<n>(to, from)         one assigned over another
+#     replibuild_own_ctrdata_<n>(o, out)             how many, and where a contiguous one's are
+#     replibuild_own_ctrfind_<n>(o, key, out, cap)   the element with a key
 #
 # (OwnershipContainers.jl; `RepliBuild.CxxContainers` is the Julia side.)
 #
@@ -177,7 +179,7 @@ _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  get(r, "view", false) == true ? ("end", "copy", "move", "view") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
                  row_kind(r) === :list ? ("end", "copy", "move", "listmake") :
-                 row_kind(r) === :container ? ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign") :
+                 row_kind(r) === :container ? ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind") :
                  row_kind(r) === :pointer ? ("end", "copy", "move", "ptr") :
                  ("end", "copy", "move")
 
@@ -735,10 +737,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 push!(fn_set, rkey)
             end
         end
-        # An array returned by value or by `const&`: the row is named by the
-        # same function, and filed under the type itself.
+        # An array returned by value or by a reference (one that is not `const` is
+        # the library's own, read where it is: `CxxElements`): the row is named by
+        # the same function, and filed under the type itself.
         let akey = FG.array_key(ret_c)
-            if akey !== nothing && FG.array_position(ret_c) in (:value, :const_ref)
+            if akey !== nothing && FG.array_position(ret_c) in (:value, :const_ref, :ref)
                 rkey === nothing && ((rkey, ret_c) = (akey, akey))
                 get!(arr_keys, rkey, akey)
             end
@@ -750,9 +753,9 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 get!(fixed_keys, rkey, xkey)
             end
         end
-        # Any other container returned by value or by `const&`, the same way.
+        # Any other container returned by value or by a reference, the same way.
         let ckey = FG.container_key(ret_c, record_abi)
-            if ckey !== nothing && FG.array_position(ret_c) in (:value, :const_ref) && !may_point(ckey, record_abi; demangle)
+            if ckey !== nothing && FG.array_position(ret_c) in (:value, :const_ref, :ref) && !may_point(ckey, record_abi; demangle)
                 rkey === nothing && ((rkey, ret_c) = (ckey, ckey))
                 get!(ctr_keys, rkey, ckey)
             end

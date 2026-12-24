@@ -188,7 +188,9 @@ function _container_node(name::AbstractString, entry::AbstractDict, ctx::_Contai
             takes = form == "optional" ? X[1:1] : form == "variant" ? unique(X) : String[exact],
             builds = builds && all(p -> p.builds, parts), parts = parts, kinds = kinds, version = version,
             where_symbol = String(get(entry, "where_symbol", "")), make_symbol = String(get(entry, "make_symbol", "")),
-            assign_symbol = String(get(entry, "assign_symbol", "")))
+            assign_symbol = String(get(entry, "assign_symbol", "")), data_symbol = String(get(entry, "data_symbol", "")),
+            find_symbol = get(entry, "finds", false) == true ? String(get(entry, "find_symbol", "")) : "",
+            block = get(entry, "block", false) == true, writes = get(entry, "writes", false) == true)
     ctx.nodes[kind.id] = node
     return node
 end
@@ -210,9 +212,11 @@ function _container_plan(key::AbstractString, ctx::_ContainerContext)
     entry isa AbstractDict || return nothing
     node = _container_node(key, entry, ctx)
     node isa String && return "C++ `$(replace(String(key), r"[\r\n]" => " "))` takes no Julia value and is not read into one: $node"
-    return (container = true, key = String(key), kind = node.kind, jtype = node.jtype, rtype = node.rtype, vector = node.exact,
-            takes = node.takes, form = node.form, builds = node.builds, node = node)
+    return _container_plan_of(key, node)
 end
+_container_plan_of(key, node) = node isa NamedTuple ?
+    (container = true, key = String(key), kind = node.kind, jtype = node.jtype, rtype = node.rtype, vector = node.exact,
+     takes = node.takes, form = node.form, builds = node.builds, node = node) : nothing
 
 "The wrapper's constant for a container type (`_container_chunk` defines the ones its text names)."
 _container_const(kind) = "_RB_CTR_$(kind.id)"
@@ -239,7 +243,8 @@ function _container_chunk(text::AbstractString, nodes::AbstractDict)
         push!(done, n.kind.id)
         parts = join((p.expr for p in n.parts), ", ") * (length(n.parts) == 1 ? "," : "")
         println(io, "const $(_container_const(n.kind)) = $(_CTR).Shape($(_ownership_const(n.kind)), $(n.version), :$(n.form), ",
-                "($parts), $(repr(n.where_symbol)), $(repr(n.make_symbol)), $(repr(n.assign_symbol)), LIBRARY_PATH)")
+                "($parts), $(repr(n.where_symbol)), $(repr(n.make_symbol)), $(repr(n.assign_symbol)), LIBRARY_PATH",
+                isempty(n.data_symbol) ? "" : ", $(repr(n.data_symbol)), $(repr(n.find_symbol)), $(n.block), $(n.writes)", ")")
     end
     for id in ids
         haskey(nodes, id) || Base.error("internal error: the wrapper names _RB_CTR_$id and no container was recorded for it")
@@ -515,10 +520,11 @@ function _container_ref_wrapper_pair(julia_name::AbstractString, param_sig::Abst
     with_ptr || return read
     return read * """
     \"\"\"
-        $(julia_name)_ptr($param_sig) -> Ptr{Cvoid}
+        $(julia_name)_ptr($param_sig) -> Ptr
 
     The address of the C++ `$shown` `$julia_name` reads: the library's own
     object, not a copy. It is good for as long as the library keeps the object.
+    `RepliBuild.elements(p)` reads its elements where they are.
     \"\"\"
     function $(julia_name)_ptr($param_sig)
     $(head)return $call

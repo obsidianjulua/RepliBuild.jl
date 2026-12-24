@@ -9,13 +9,13 @@
 
 """
 The convention a `container` row's functions and facts follow
-(`CONTAINER_PREAMBLE`): what `ctrwhere`, `ctrmake` and `ctrassign` take and
-answer, what a column of elements is (`ctr_col`), and what the facts' numbers
-mean. The unit states it in each row's facts and `RepliBuild.CxxContainers`
+(`CONTAINER_PREAMBLE`): what `ctrwhere`, `ctrmake`, `ctrassign`, `ctrdata` and
+`ctrfind` take and answer, what a column of elements is (`ctr_col`), and what the
+facts' numbers mean. 2 is 1 with the last two functions and flags. The unit states it in each row's facts and `RepliBuild.CxxContainers`
 serves the numbers it knows (`CxxContainers.SERVED`). Change any of those and
 this number changes with it.
 """
-const CONTAINER_VERSION = 1
+const CONTAINER_VERSION = 2
 
 "The kinds a `container` row states, by number (`ctr<T>::kind` in `CONTAINER_PREAMBLE`)."
 const CONTAINER_FORMS = ("range", "set", "map", "multiset", "multimap", "optional", "variant", "tuple", "pair")
@@ -23,6 +23,9 @@ const CONTAINER_FORMS = ("range", "set", "map", "multiset", "multimap", "optiona
 # What a `container` row's flags say.
 const CTR_BUILDS  = 0x01   # one can be built from its elements
 const CTR_ASSIGNS = 0x02   # one can be move-assigned over another
+const CTR_BLOCK   = 0x04   # its elements lie one after another, and `ctrdata` says where
+const CTR_WRITES  = 0x08   # ...and one that is not `const` hands them out to be written
+const CTR_FINDS   = 0x10   # one is found by its key, by the type's own `find`
 
 # What a part of a container is (`ctr_class<E>::value`).
 const PART_PLAIN     = 1   # trivially copyable: its bytes are the value
@@ -69,6 +72,21 @@ gone. Unless 0, nothing is left at `d`.
 move-assigns the object at `from` over the one at `to`; `from` is still the
 caller's to end. 0, 1 as above, 2 where the type has no such assignment.
 
+    int replibuild_own_ctrdata_<n>(o, out)
+
+says how many elements the range at `o` holds and, where they lie one after
+another, the address of the first (`out`, an address and a count, the address null
+where they do not). 0: they do; 1: asking threw; 2: they do not; 3: no range. They
+do where a const one has `data()` and `size()` and an iterator that can be moved by a
+number, and the first and the last element are where `data()` puts them, asked of the
+object each time.
+
+    long long replibuild_own_ctrfind_<n>(o, key, out, cap)
+
+finds the element of the set or map at `o` equal to the key `key` (a column of one)
+names, by the type's own `find`. 1: found, its parts written to `out` as `ctrwhere`
+writes them; 0: there is none; -1: asking threw; -2: the type has no `find`.
+
 A type is a container by what it has, never by its name (`ctr_kind_of`):
 
   * a tuple: `std::tuple_size` counts it and `get<I>` gives each member's
@@ -95,12 +113,12 @@ E…>>` names the row's own type and then each part's.
 """
 const CONTAINER_PREAMBLE = raw"""
 // ── A container: where its elements are, one built from elements ───────────
-// (see OwnershipUnit.CONTAINER_PREAMBLE and RepliBuild.CxxContainers; convention 1)
+// (see OwnershipUnit.CONTAINER_PREAMBLE and RepliBuild.CxxContainers; convention 2)
 //
 // A type is one by what it has, never by its name. `ctr_facts<n, version, codes>`
 // and `ctr_types<n, types>` are instantiated so that their NAMES state what the
-// compiler found; the three functions say where the elements are, build one and
-// assign one. No layout of any container is known here or anywhere else.
+// compiler found; the functions say where the elements are, build one, assign
+// one and find an element by its key. No layout of any container is known here or anywhere else.
 #include <cstddef>
 #include <iterator>
 
@@ -594,19 +612,116 @@ template <class T> struct ctr_assign<T, true> {
     static int at(void* to, void* from) { *static_cast<T*>(to) = static_cast<T&&>(*static_cast<T*>(from)); return 0; }
 };
 
+// ── One object read in place ────────────────────────────────────────────────
+
+// How many elements a range holds: its `size()`, else a walk.
+template <class T, class = void> struct ctr_size {
+    static std::size_t at(const T& t) {
+        std::size_t n = 0;
+        for (typename ctr_range<T>::I i = t.begin(); i != t.end(); ++i) ++n;
+        return n;
+    }
+};
+template <class T> struct ctr_size<T, typename ctr_void<decltype(static_cast<std::size_t>(ctr_val<const T&>().size()))>::type> {
+    static std::size_t at(const T& t) { return static_cast<std::size_t>(t.size()); }
+};
+// Elements one after another: `data()` points at them, and so does an iterator moved
+// by a number. The object is asked, each time, whether its first and last are there.
+template <class P, class E> struct ctr_points {
+    typedef typename std::remove_cv<typename std::remove_reference<P>::type>::type ptr;
+    typedef typename std::remove_pointer<ptr>::type to;
+    enum : bool { value = std::is_pointer<ptr>::value && std::is_same<typename std::remove_cv<to>::type, E>::value,
+                  writes = value && !std::is_const<to>::value };
+};
+template <class T, class E, class = void> struct ctr_block {
+    enum : bool { value = false, writes = false };
+    static int at(const T& t, ctr_chars* out) { out->p = 0; out->n = ctr_size<T>::at(t); return 2; }
+};
+template <class T, class E> struct ctr_block<T, E, typename ctr_void<typename std::enable_if<
+        ctr_points<decltype(ctr_val<const T&>().data()), E>::value &&
+        ctr_lref<decltype(*(ctr_val<const T&>().begin() + std::ptrdiff_t(1)))>::value>::type,
+        decltype(static_cast<std::size_t>(ctr_val<const T&>().size()))>::type> {
+    enum : bool { value = true, writes = ctr_points<decltype(ctr_val<T&>().data()), E>::writes };
+    static int at(const T& t, ctr_chars* out) {
+        std::size_t n = static_cast<std::size_t>(t.size());
+        const E* p = t.data();
+        out->p = 0;
+        out->n = n;
+        if (n && (ctr_addr(*t.begin()) != static_cast<const void*>(p) ||
+                  ctr_addr(*(t.begin() + static_cast<std::ptrdiff_t>(n - 1))) != static_cast<const void*>(p + (n - 1)))) return 2;
+        out->p = static_cast<const void*>(p);
+        return 0;
+    }
+};
+// An element by its key: the type's own `find`, answering with an iterator.
+template <class K, bool = ctr_text<K>::value> struct ctr_asked {
+    enum : bool { can = ctr_class<K>::value != 0 };
+    static const K& at(const ctr_col& c) { return *static_cast<const K*>(c.p); }
+};
+template <class K> struct ctr_asked<K, true> {
+    enum : bool { can = ctr_text<K>::builds };
+    static K at(const ctr_col& c) { return ctr_take<K>::at(c, 0); }
+};
+template <class T, class K, class = void> struct ctr_finds { enum : bool { value = false }; };
+template <class T, class K> struct ctr_finds<T, K, typename ctr_void<decltype(ctr_val<const T&>().find(ctr_val<const K&>()))>::type> {
+    enum : bool { value = ctr_asked<K>::can && ctr_takes<ctr_list<K> >::value &&
+                          std::is_convertible<decltype(ctr_val<const T&>().find(ctr_val<const K&>())), typename ctr_range<T>::I>::value };
+};
+template <class T, class L, bool = false> struct ctr_find {
+    static long long at(const T&, const ctr_col*, ctr_out&) { return -2; }
+};
+template <class T, class K, class... V> struct ctr_find<T, ctr_list<K, V...>, true> {
+    static void put(std::true_type, const typename ctr_range<T>::I& i, ctr_out& o) { o.part((*i).first); o.part((*i).second); }
+    static void put(std::false_type, const typename ctr_range<T>::I& i, ctr_out& o) { o.part(*i); }
+    static long long at(const T& t, const ctr_col* k, ctr_out& o) {
+        typename ctr_range<T>::I i = t.find(ctr_asked<K>::at(*k));
+        if (!(i != t.end())) return 0;
+        put(std::integral_constant<bool, sizeof...(V) != 0>(), i, o);
+        return 1;
+    }
+};
+template <class T, unsigned long long K, class L> struct ctr_place {             // no range
+    enum : bool { block = false, writes = false, finds = false };
+    static int data(const T&, ctr_chars*) { return 3; }
+    static long long find(const T&, const ctr_col*, ctr_out&) { return -2; }
+};
+template <class T, class E> struct ctr_place<T, 1, ctr_list<E> > {
+    typedef ctr_block<T, E> B;
+    enum : bool { block = B::value, writes = B::writes, finds = false };
+    static int data(const T& t, ctr_chars* out) { return B::at(t, out); }
+    static long long find(const T&, const ctr_col*, ctr_out&) { return -2; }
+};
+template <class T, class Key, class L> struct ctr_place_keyed {
+    typedef ctr_find<T, L, ctr_finds<T, Key>::value> F;
+    enum : bool { block = false, writes = false, finds = ctr_finds<T, Key>::value };
+    static int data(const T& t, ctr_chars* out) { out->p = 0; out->n = ctr_size<T>::at(t); return 2; }
+    static long long find(const T& t, const ctr_col* k, ctr_out& o) { return F::at(t, k, o); }
+};
+template <class T, class E> struct ctr_place<T, 2, ctr_list<E> > : ctr_place_keyed<T, E, ctr_list<E> > {};
+template <class T, class E> struct ctr_place<T, 4, ctr_list<E> > : ctr_place_keyed<T, E, ctr_list<E> > {};
+template <class T, class Kt, class V> struct ctr_place<T, 3, ctr_list<Kt, V> > : ctr_place_keyed<T, Kt, ctr_list<Kt, V> > {};
+template <class T, class Kt, class V> struct ctr_place<T, 5, ctr_list<Kt, V> > : ctr_place_keyed<T, Kt, ctr_list<Kt, V> > {};
+
 // The type a row's line named, with a reference and cv cut.
 template <class T> struct ctr_of { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
 template <class T, unsigned long long K = ctr_kind_of<T>::value> struct ctr {
     typedef typename ctr_kind_of<T>::parts parts;
     typedef typename ctr_named<T, parts>::types types;
     typedef ctr_make<T, K, parts> builder;
-    typedef typename ctr_describe<K, (builder::can ? 1ull : 0ull) | (std::is_move_assignable<T>::value ? 2ull : 0ull), parts>::codes codes;
+    typedef ctr_place<T, K, parts> place;
+    typedef typename ctr_describe<K, (builder::can ? 1ull : 0ull) | (std::is_move_assignable<T>::value ? 2ull : 0ull) |
+        (place::block ? 4ull : 0ull) | (place::writes ? 8ull : 0ull) | (place::finds ? 16ull : 0ull), parts>::codes codes;
     static long long where(const void* o, const void** out, std::size_t cap) {
         ctr_out w = { out, cap, 0 };
         return ctr_walk<T, K>::at(*static_cast<const T*>(o), w);
     }
     static int make(void* d, const ctr_col* c, std::size_t n, std::size_t which) { return builder::at(d, c, n, which); }
     static int assign(void* to, void* from) { return ctr_assign<T>::at(to, from); }
+    static int data(const void* o, ctr_chars* out) { return place::data(*static_cast<const T*>(o), out); }
+    static long long find(const void* o, const ctr_col* k, const void** out, std::size_t cap) {
+        ctr_out w = { out, cap, 0 };
+        return place::find(*static_cast<const T*>(o), k, w);
+    }
 };
 template <class T> struct ctr<T, 0> {
     typedef ctr_codes<0, 0> codes;
@@ -614,6 +729,8 @@ template <class T> struct ctr<T, 0> {
     static long long where(const void*, const void**, std::size_t) { return -1; }
     static int make(void*, const ctr_col*, std::size_t, std::size_t) { return 2; }
     static int assign(void*, void*) { return 2; }
+    static int data(const void*, ctr_chars*) { return 3; }
+    static long long find(const void*, const ctr_col*, const void**, std::size_t) { return -2; }
 };
 // Part `k` (from 1) of the type a line named: how a part's own row names it.
 template <std::size_t K, class L> struct ctr_nth { typedef void type; };
@@ -634,7 +751,7 @@ template <unsigned long long N, class Types> void ctr_types() {}
 #define RB_OWN_CTR(...) replibuild_force::ctr<replibuild_force::ctr_of<__VA_ARGS__>::type>
 #define RB_OWN_CTR_ROW(n, ...) \
     RB_OWN_ROW(n, replibuild_force::ctr_of<__VA_ARGS__>::type) \
-    template void replibuild_force::ctr_facts<n, 1, RB_OWN_CTR(__VA_ARGS__)::codes>(); \
+    template void replibuild_force::ctr_facts<n, 2, RB_OWN_CTR(__VA_ARGS__)::codes>(); \
     template void replibuild_force::ctr_types<n, RB_OWN_CTR(__VA_ARGS__)::types>(); \
     extern "C" { \
     RB_OWN_EXPORT long long replibuild_own_ctrwhere_##n(const void* o, const void** out, std::size_t cap) { \
@@ -642,7 +759,11 @@ template <unsigned long long N, class Types> void ctr_types() {}
     RB_OWN_EXPORT int replibuild_own_ctrmake_##n(void* d, const replibuild_force::ctr_col* c, std::size_t len, std::size_t which) { \
         RB_OWN_TRY { return RB_OWN_CTR(__VA_ARGS__)::make(d, c, len, which); } RB_OWN_CATCH } \
     RB_OWN_EXPORT int replibuild_own_ctrassign_##n(void* to, void* from) { \
-        RB_OWN_TRY { return RB_OWN_CTR(__VA_ARGS__)::assign(to, from); } RB_OWN_CATCH } }
+        RB_OWN_TRY { return RB_OWN_CTR(__VA_ARGS__)::assign(to, from); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT int replibuild_own_ctrdata_##n(const void* o, replibuild_force::ctr_chars* out) { \
+        RB_OWN_TRY { return RB_OWN_CTR(__VA_ARGS__)::data(o, out); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT long long replibuild_own_ctrfind_##n(const void* o, const replibuild_force::ctr_col* k, const void** out, std::size_t cap) { \
+        RB_OWN_TRY { return RB_OWN_CTR(__VA_ARGS__)::find(o, k, out, cap); } RB_CTR_CATCH } }
 """
 
 """
@@ -802,15 +923,17 @@ function container_described(f, types)
     named(i) = types !== nothing && length(types) == length(f.parts) + 1 ? types[i] : nothing
     return Dict{String,Any}(
         "version" => f.version, "form" => CONTAINER_FORMS[f.kind], "builds" => (f.flags & CTR_BUILDS) != 0,
-        "assigns" => (f.flags & CTR_ASSIGNS) != 0, "type" => named(1),
+        "assigns" => (f.flags & CTR_ASSIGNS) != 0, "block" => (f.flags & CTR_BLOCK) != 0,
+        "writes" => (f.flags & CTR_WRITES) != 0, "finds" => (f.flags & CTR_FINDS) != 0, "type" => named(1),
         "parts" => Any[Dict{String,Any}("class" => p.class, "size" => p.size, "align" => p.align, "kind" => p.kind,
                                         "type" => named(i + 1)) for (i, p) in enumerate(f.parts)])
 end
 
-"A `container` row's entry in the metadata's `ownership`: what the compiler said, and the names of its six functions."
+"A `container` row's entry in the metadata's `ownership`: what the compiler said, and the names of its functions."
 container_entry(r, id::Int, flags::Int) = merge!(_type_entry(r, id, flags), deepcopy(r["ctr_desc"]), Dict{String,Any}(
     "where_symbol" => helper("ctrwhere", id), "make_symbol" => helper("ctrmake", id),
-    "assign_symbol" => helper("ctrassign", id)))
+    "assign_symbol" => helper("ctrassign", id), "data_symbol" => helper("ctrdata", id),
+    "find_symbol" => helper("ctrfind", id)))
 
 """
     file_containers!(out, containers, parts, plan) -> out

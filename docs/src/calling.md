@@ -1001,6 +1001,9 @@ M.vec_append(h, 40)                      # void append(std::vector<int>&, int): 
 M.vec_sum(h)                             # 50
 ```
 
+[`RepliBuild.elements(h)`](@ref "Reading a container where it is") reads its elements
+without copying them.
+
 A function that returns `const std::vector<T>&` hands out a vector the library
 still owns. The wrapper copies its elements into a Julia `Vector` when you
 call; the same name with `_ptr` returns the address of the library's own
@@ -1386,6 +1389,95 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 A library built by an earlier RepliBuild gets this on a rebuild. Until then a string
 member reads, and nothing says which plain members are `const`: do not use
 `setmember!` with such a wrapper.
+
+## Reading a container where it is
+
+A function that returns a container gives you a copy of it, and so does
+`RepliBuild.member`. `RepliBuild.elements` copies nothing: it reads the C++
+container itself, one element at a time.
+
+```julia
+h = M.held_iota_held(5)                     # the std::vector<int> itself
+v = RepliBuild.elements(h)
+length(v)                                   # 5
+v[3]                                        # 3
+sum(v)                                      # 15
+v[3] = 700                                  # written into the C++ vector
+collect(v)                                  # an ordinary Vector{Int32}, a copy
+
+m = M.held_the_model()                      # Model& the_model(), the library's own
+RepliBuild.elements(m, :parts)[2]           # a Ptr{Part}: the second of std::vector<Part> parts
+RepliBuild.elements(m, :attrs)["NORMAL"]    # 1, from std::map<std::string, int> attrs
+RepliBuild.elements(M.held_Model_numbers_ref(m))    # std::vector<int>& numbers_ref()
+```
+
+It takes a container you hold (what a `_held` function returns), a pointer to one that a
+function of the library returned (`T&`, `T*`, and the `_ptr` form of `const T&`), or an
+object and the name of its member, by the path `RepliBuild.member` takes.
+
+| The C++ container | You get | You can |
+|:------------------|:--------|:--------|
+| `std::vector`, a library's own array | an `AbstractVector` | index, loop, write plain data with `v[i] = x` |
+| `std::map`, `std::unordered_map` | an `AbstractDict` | loop, `m[key]`, `haskey`, `get` |
+| `std::set`, `std::unordered_set` | an `AbstractSet` | loop, `x in s` |
+| `std::list`, `std::deque`, a multimap or multiset | a sequence | `length`, loop, `collect` |
+
+- **An element** that is a number, an enum or a struct of plain data is its value, and a
+  string is a `String`. An object of a class is a `Ptr` to it, not a copy: pass it to the
+  library's functions, or read it with `RepliBuild.member(p, :name)`. A container inside
+  the container is a view of its own, so `RepliBuild.elements(m, :rows)[2][1]` works, and a
+  smart pointer is the address it holds, or `nothing`.
+- **The view follows the container.** Each read asks the C++ object, so if the library
+  makes it longer you see the new elements, and an index that is gone is a `BoundsError`.
+  A view of an element the library has removed is an error too.
+- **How long it is good for.** A view of something you hold keeps it alive; after
+  `RepliBuild.release!` it is an error to use. A view through a pointer is good for as long
+  as the pointer is: when the library destroys the container, nothing can tell you. A
+  `Ptr` to an element is good until the library moves that element, and a `std::vector`
+  that grows moves all of them.
+- **A loop over a map, a set or a list** reads the elements once, when it starts. A loop over
+  an array reads each one when it gets there.
+- `m[key]` and `x in s` are the C++ container's own lookup, with its own idea of
+  equal keys. A type that has none gives an `ArgumentError`; loop over it instead.
+- Writing is refused with an `ArgumentError` where C++ would not allow it (a `const`
+  member, a `const T&` the library returned) and for an element that is not plain data.
+- Passing a view to a function that takes the container passes a copy of the elements.
+  Pass the held object or the pointer to pass the container itself.
+
+An optional, a variant and a tuple are values and have no elements: `RepliBuild.member`
+reads them.
+
+### A container the library keeps
+
+A Julia vector you pass becomes a C++ one for the length of the call. A function that
+keeps the address of what it is given needs one that lasts. The module has a function
+that makes one for every container type its functions and structs use:
+
+```julia
+x = M.std_vector_int([1, 2, 3])             # a std::vector<int> holding a copy
+M.held_keep(x)                              # void keep(const std::vector<int>& v) { kept = &v; }
+M.held_kept_sum()                           # 6
+M.held_append(x, 4)                         # void append(std::vector<int>&, int): writes into x
+collect(RepliBuild.elements(x))             # Int32[1, 2, 3, 4]
+
+ages = M.std_map_std_string_int(Dict("ann" => 31))      # std::map<std::string, int>
+bag = M.make_Bag(1:3)                       # a container class of the library's own
+```
+
+- It lasts until Julia collects it, or `RepliBuild.release!(x)` ends it. Keep `x` for as
+  long as the library uses it.
+- It passes as itself by reference and by pointer, and what the library writes is in
+  it. By value C++ makes its own copy.
+- The name is the C++ type's, without the allocator, the comparator and the hash the
+  standard library fills in: `std_vector_std_string`, `std_unordered_map_int_double`. For a
+  class of the library's it is `make_` and the class. With no argument the container is empty.
+- None is exported. Where two C++ types would have the same name, neither has a maker, and
+  `wrap` says so.
+- Where two functions of one name differ only in what their vector holds, a held object
+  does not say which one you mean, and the call is an ambiguity error. Pass
+  `RepliBuild.elements(x)` (its elements are copied), or a Julia vector.
+
+A library built by an earlier RepliBuild gets this on a rebuild.
 
 ## Containers
 

@@ -92,10 +92,13 @@ mutable struct Kind
     pointee_bases::Tuple
     pointee_symbol::String
     getter::Ptr{Cvoid}
+    # For a container, what it holds (`CxxElements.Contents`, which `CxxElements.holds!`
+    # sets); `nothing` for every other type.
+    contents::Any
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
             String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
-            nothing, nothing, "", (), "", C_NULL)
+            nothing, nothing, "", (), "", C_NULL, nothing)
 end
 
 """
@@ -769,8 +772,14 @@ function _byvalue(::Type{T}, k::Kind, m::Moved{T}) where {T}
     (_kind(o) === k || _kind(o).name == k.name) || _refuse_kind(k, o)
     return Passed{T}(pointer_from_objref(o), o, nothing, o)
 end
-_byvalue(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T} =
-    _refuse_kind(k, x isa Moved ? x.object : x)
+# An object held as another Julia type of its bytes (a container a module's maker made,
+# held as the wrapper's struct of it): one of the very type is copied all the same.
+function _byvalue(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T}
+    o = _alive(x isa Moved ? x.object : x)
+    (_kind(o).name == k.name && k.copies && x isa Owned) || _refuse_kind(k, o)
+    c = _copy_from(T, k, pointer_from_objref(o), o)
+    return Passed{T}(pointer_from_objref(c), c, c, nothing)
+end
 function _byvalue(::Type{T}, k::Kind, x) where {T}
     a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
     (k.copies && a.ptr != C_NULL) || return Passed{T}(a.ptr, a.keep, nothing, nothing)

@@ -591,7 +591,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxFunctions`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -3568,6 +3568,38 @@ the test named when you touch the area.
   - Needs a rebuild.
 
   (`test_members.jl`, devtests `test_members_live.jl` on `test/members_test`.)
+- **A container is read in place by a view that keeps no address** (2026-12-23,
+  `Runtime/CxxElements.jl`, `Wrapper/Cpp/MakersCpp.jl`: `RepliBuild.elements`).
+  - **A view holds a place (`Root`, `Inner`, `Entry`) and asks the object at every
+    read**: the library may have resized it, and an address kept from before is freed
+    memory. An inner view asks its outer one first (bounds included); a part of an
+    entry is found again by its key (`ctrfind`), else by looking for its address
+    among the elements there now. New code here never stores what `_where`,
+    `_element_address` or `_words` answered past the statement that uses it. A loop
+    over a container that is no block takes its values in one go at the start,
+    because a step runs the caller's code.
+  - **An object element is a `Ptr`, never its bytes.** An element is written only
+    where it is plain data and `why` is empty; `why` comes from the member's
+    `ReadOnly`, `At{false}`, or a class whose `data()` gives out `const`.
+  - **What a type is a container of is said by the wrapper**: `holds!` on the kind
+    for an `Owned`, `contents(::Type{T})` for a pointer. A `T&`/`T*` return of a
+    described container with no struct here is `Ptr{_RB_AT_<id>{W}}`
+    (`_returned_container_pointers`), and a strict position lists that type beside
+    `Ptr{Cvoid}` (`_array_pointer_type`), or the pointer would stop passing there.
+  - **Contiguous is asked of the object, each time** (`ctr_block`): `data()` alone
+    can be the first of several blocks. No lookup by a linear scan: a type with no
+    `find` is refused.
+  - **A maker (`std_vector_int(x)`, `make_Bag(x)`) returns an ordinary `Owned`**,
+    named from the C++ type without the arguments the standard library fills in
+    (`_maker_type`); two types of one name have none (`_container_makers`), one type
+    under two spellings has one. A class of the library's is held as the wrapper's
+    struct of it, which `CxxObjects._byvalue` takes at a position of its bytes.
+  - `CONTAINER_VERSION` is 2: 1 and the two functions `ctrdata` and `ctrfind`. A
+    library built at 1 is served, without lookup and with no index into a
+    `std::vector` of objects.
+
+  (`test_held_elements.jl`, devtests `test_held_elements_live.jl` on
+  `test/held_elements_test`.)
 - **A view of characters is known by what it has, and the build's compiler
   builds it** (2026-12-05). A parameter by value or by `const&` whose type
   is one takes a Julia string: `std::string_view`, fmt's
@@ -5784,11 +5816,8 @@ DWARF-resolved destructors — **is** built.)
   record the wrapper emits `mutable` (a class with bitfields and a
   destructor: its storage is already the Julia object, and only a finalizer
   is missing), a factory class returned by value, and a type aligned above
-  16. (An `Owned` record's members are written with `RepliBuild.setmember!` since
-  2026-12-23.) Nothing reads the
-  elements of a HELD container from Julia (the `create_std_*` wrappers are a
-  separate type; a `std::vector` of plain data returned by value is a Julia
-  vector since 2026-12-07, and held only under `<name>_held`). A finalizer runs on the collector's thread, which a
+  16. (An `Owned` record's members are written with `RepliBuild.setmember!`, and a
+  held container's elements read with `RepliBuild.elements`, since 2026-12-23.) A finalizer runs on the collector's thread, which a
   thread-affine destructor would not accept. The helpers' PE path
   (`dllexport`, the export gate) has not run on a Windows host: the full
   Windows run of 2026-11-28 predates the ownership tests. The build
@@ -5951,8 +5980,8 @@ DWARF-resolved destructors — **is** built.)
   what the first pull request did not build).
   - **Of out-parameters** (built 2026-12-07 as copy in, call, copy back): a
     function that KEEPS the address of the vector it was given holds a
-    temporary that is gone when the call returns (true of a `const&` too; a
-    held object is what such a function needs). The elements are copied
+    temporary that is gone when the call returns (true of a `const&` too;
+    nothing says so, and such a function needs a module's maker, `std_vector_int(…)`). The elements are copied
     twice a call. A `std::vector<bool>&` takes no Julia vector. No Hub
     package has a reader beside its writing twin, or a pointer overload
     beside an out vector: both rules are measured on the fixture alone.
@@ -5988,13 +6017,17 @@ DWARF-resolved destructors — **is** built.)
     that reason; so is an element aligned above 16, a `long double` and a
     128-bit integer. An integer literal's suffix (`2ul`, `2UL`) is matched
     since 2026-12-08.
-  - Not read from Julia: the elements of a held vector or of a `CppVector` made
-    elsewhere, a `std::vector<T>*`. (A vector that is a member of a struct is read and
+  - Not read from Julia: a `std::vector<T>*` whose type no parameter, member or other
+    return names. (A vector that is a member of a struct is read and
     written since 2026-12-23. A `std::array` element is a tuple since 2026-12-08.)
   - **Members, what is left** (2026-12-23): a `std::function` member; a smart pointer
     to a string, which is a `Ptr{Cvoid}`; a bitfield, which keeps its accessors; a member of
     a union; an object member of a class C++ does not copy as bytes, assigned whole; a
     member type `[wrap] surface_types_only` drops still has its row in the library.
+  - **Read in place, what is left** (2026-12-23): writing or inserting a map's
+    entry; a maker of an optional, a variant or a tuple; whether a `Ptr` to a
+    library's own container class was `const` (`At{W}` types only the pointers the
+    module has no struct for).
   - **Containers, what is left** (2026-12-23): a view (`std::span`); `stack`, `queue` and
     `priority_queue`; a `std::variant` of plain data by value
     (`variant<int, double>`: the DWARF gives the toolchain record no layout here, so

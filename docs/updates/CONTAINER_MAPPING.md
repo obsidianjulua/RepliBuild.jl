@@ -4,7 +4,8 @@
 values, streams, members and the containers themselves** (all 2026-12-23; what
 differs from the text is said in [Lists of initial values](#lists-of-initial-values),
 [Streams](#streams), [Members](#members) and [Containers, as built](#containers-as-built)).
-Step 7 is not built.
+Of step 7, reading a held container without a copy and a container that lasts are
+built ([Containers read in place](#containers-read-in-place)).
 
 ## The aim
 
@@ -275,14 +276,40 @@ above leaves open, or says otherwise:
 - A shared pointer to a string (`shared_ptr<const std::string>`) is a `Ptr{Cvoid}`: a string
   has no struct in a wrapper.
 
+## Containers read in place
+
+**Built 2026-12-23** (`Runtime/CxxElements.jl`, `Wrapper/Cpp/MakersCpp.jl`, two functions more on
+each container's row; `test_held_elements.jl`, `test_held_elements_live.jl`).
+
+- `RepliBuild.elements(x)` and `elements(x, :member, …)` are a view that copies nothing: an
+  `AbstractVector`, `AbstractDict`, `AbstractSet`, or a sequence that is counted and visited.
+- **A view keeps no address.** It asks the object where its elements are at every read, so a
+  container the library resized is read as it is, or is a `BoundsError`. A view of an inner
+  array asks the outer one first. A part of a map's entry is found again by its key, of a
+  list's by looking for its address among the elements there now, which walks the list.
+- A loop over a container that is no block reads its values in one go at the start: a step runs
+  the caller's code, which may take an element away.
+- `ctrdata` says how many elements there are and, for a class whose elements lie one after
+  another, where: asked of the object each time, by where its first and last elements are.
+  `ctrfind` is the type's own `find`. A type with none has no lookup here either.
+- A `T&` or `T*` a function returns is typed (`Ptr{_RB_AT_<id>{true}}`; `{false}` for `const`)
+  where it was a `Ptr{Cvoid}`, so that `elements` knows what it points at. A container returned by
+  a reference that is not `const` is described now too; one returned only by pointer is not.
+- **A container that lasts**: `std_vector_int([1, 2, 3])`, `make_Bag(1:3)`, for every container
+  a call or a member names and C++ can build. It is an object like one a function returned,
+  so every position takes it already.
+- Not built: writing a map's value, or inserting, in place; an optional, a variant or a tuple
+  that lasts. An overload set told apart by the element type alone is ambiguous for a held
+  object, as before. Through a pointer to a class of the library's (`Bag*`) nothing says
+  whether it was `const`, as for `setmember!`.
+
 ## What it does not do
 
 - It copies. A Julia `Dict` made from a C++ map is a copy, and changing it changes
-  nothing in C++ until it is passed back or assigned. Reading a held container without
-  copying (`length`, indexing, iteration over the object) is a later step.
-- A function that keeps the address of a container it was given keeps a temporary.
-  That is true of vectors today. A lasting object is what such a function needs, and
-  only streams and strings get a maker in this draft.
+  nothing in C++ until it is passed back or assigned. `RepliBuild.elements` is the view
+  that does not.
+- A function that keeps the address of a Julia value it was given keeps a temporary, and
+  nothing says so: it needs a container that lasts, from the module's maker.
 - `std::stack`, `queue`, `priority_queue` have no way to walk them and stay bytes.
 - `std::function` stored into a member, `std::any`, `std::expected`: not covered.
 - `std::map` order is lost in a `Dict`. Where the order is the point, the held form
@@ -303,7 +330,7 @@ is useful without the ones after it.
 | 4 (built) | Ranges that are not contiguous, sets, class elements | 68, plus `vector` of classes | yaml-cpp's `vector<Node>`, reactphysics3d's `Array` if it has `begin`/`end` |
 | 5 (built) | Maps | 216 | re2's named groups, tinygltf's attributes and `ExtensionMap` |
 | 6 (built) | `optional`, `variant`, tuples inside containers | 25 + 2 | tomlplusplus's optional value |
-| 7 | Views (`span`, a library's own array class) and reading held containers without a copy | 19 | abseil's `Span<char>` |
+| 7 | Views (`span`, a library's own array class); reading held containers without a copy, and makers (built) | 19 | abseil's `Span<char>` |
 
 Steps 1 and 2 are first because they are the largest counts and the smallest
 mechanisms, and neither depends on the tree. Step 3 comes before maps because it needs

@@ -175,9 +175,10 @@ const _VC_FNS = Any[
                                  [("v", "const $_VC_INT*", "Ptr{Cvoid}")]; name = "h")],
                       Dict{String,Any}(), Dict{String,Any}())
     @test isempty(p3b["candidates"]) && isempty(p3b["skipped"])
-    # A reference that is not const is no return a wrapper reads.
+    # A reference that is not const is the library's own, which `RepliBuild.elements`
+    # reads where it is: the type is asked about, once for its member too.
     p4 = _VC_OU.plan(Any[_VC_FNS[8]], _VC_STRUCTS, _VC_ABI)
-    @test [c["key"] for c in p4["candidates"]] == ["member $_VC_PT"]      # `Poly`'s member, no return
+    @test unique(c["key"] for c in p4["candidates"]) == [_VC_PT]
     # With no vector anywhere the plan is what it was: no row is marked.
     p5 = _VC_OU.plan(Any[_vc_fn("_ZN3vec1kEi", "vec::k(int)", "int", [("n", "int", "Cint")]; name = "k")],
                      Dict{String,Any}(), Dict{String,Any}())
@@ -1067,6 +1068,7 @@ end
                          Set(n for n in union(keys(da), keys(db)) if n != "dispatch_tier" && get(da, n, nothing) != get(db, n, nothing)))
         @test changed(code, asked) == Set(["sum", "sum_value", "sum_moved", "mean", "count_points", "kind_of", "quiet",
                                            "iota", "iota_held", "more", "vec_Poly_points", "vec_Poly_points_ptr", "names",
+                                           "vec_Poly_points_writable",      # its pointer says what it points at
                                            "append", "refill", "exchange", "split", "tally",
                                            "take_evens", "take_evens_held"])
         # ...and with no answer an out-parameter is the pointer position it was.
