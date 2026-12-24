@@ -7,7 +7,8 @@
 # and ends, and the wrapper read the result after ending them: other text, or
 # other elements, with no error. The read is inside the call now
 # (`Wrapper._within_call`), for every return read through an address: a
-# string, an array, a fixed array, a `char*`.
+# string, an array, a fixed array, a `char*`, any other container, and a view
+# of elements or of characters.
 #
 # Here the emitted bodies run on stand-ins that write down what happens, in
 # order. The library is test_ref_returns_live.jl's.
@@ -19,6 +20,8 @@ using RepliBuild
 const _RR_W = RepliBuild.Wrapper
 const _RR_READER = RepliBuild.StdStrings.Reader(:pointer_length, 0, 8, -1, -1, -1, 0)
 const _RR_ARRAY = (key = "vector<int, std::allocator<int> >", jtype = "Vector{Int32}", kind = (id = 3, size = 24))
+const _RR_MAP = (key = "map<int, int>", jtype = "Dict{Int32, Int32}", rtype = "Dict{Int32, Int32}", kind = (id = 5, size = 48))
+const _RR_VIEW = (key = "std::string_view", size = 16, symbol = "view_read", byref = false)
 const _RR_FIXED = (key = "array<int, 3>", jtype = "NTuple{3, Int32}")
 
 # A module holding `text`, whose `RepliBuild` is a stand-in: `LOG` is what ran.
@@ -28,6 +31,7 @@ function _rr_module(text::AbstractString)
     const LOG = Symbol[]
     const LIBRARY_PATH = "none"
     const _RB_ARR_3 = nothing
+    const _RB_CTR_5 = nothing
     const DATA = collect(codeunits("text\\0"))
     # What the call gives back: an address, null, or an error.
     const HOW = Ref(:address)
@@ -41,11 +45,22 @@ function _rr_module(text::AbstractString)
             import ..LOG
             Reader(args...) = nothing
             read_string(p, r) = (push!(LOG, :read); "text")
+            read_view(p, lib, sym, f) = (push!(LOG, :read); "text")
+            read_view_value(x, n, lib, sym, f) = (push!(LOG, :read); "text")
         end
         module CxxArrays
             import ..LOG
             read(T, s, p) = (push!(LOG, :read); T([1, 2]))
             written!(o, x) = (push!(LOG, :written); x)
+        end
+        module CxxContainers
+            import ..LOG
+            read(T, s, p) = (push!(LOG, :read); T(1 => 2))
+            read_value(T, s, x) = (push!(LOG, :read); T(1 => 2))
+        end
+        module CxxViews
+            import ..LOG
+            read_value(T, s, x) = (push!(LOG, :read); T([1, 2]))
         end
         module CxxFunctions
             import ..LOG
@@ -80,6 +95,11 @@ _rr_within(raw; held = ["_rb_s1", "_rb_f2", "_rb_o3"], ends = ["finish(_rb_s1)",
         "string, no address" =>
             (w -> _RR_W._string_ref_wrapper_pair("f", "x::Any", _RR_HEAD, outside, _RR_READER; with_ptr = false, within = w), "text"),
         "array" => (w -> _RR_W._array_ref_wrapper_pair("f", "x::Any", _RR_HEAD, outside, _RR_ARRAY; within = w), Int32[1, 2]),
+        "container" =>
+            (w -> _RR_W._container_ref_wrapper_pair("f", "x::Any", _RR_HEAD, outside, _RR_MAP; within = w), Dict{Int32,Int32}(1 => 2)),
+        "container, no address" =>
+            (w -> _RR_W._container_ref_wrapper_pair("f", "x::Any", _RR_HEAD, outside, _RR_MAP; with_ptr = false, within = w),
+             Dict{Int32,Int32}(1 => 2)),
     ]
     checked = 0
     for (what, (emit, want)) in emitted
@@ -96,7 +116,30 @@ _rr_within(raw; held = ["_rb_s1", "_rb_f2", "_rb_o3"], ends = ["finish(_rb_s1)",
               (what, true, [:call, :checked, :end, :end])
         checked += 1
     end
-    @test checked == length(emitted) == 3
+    @test checked == length(emitted) == 5
+
+    # Read from the bytes the call returned, which may point into an argument.
+    @testset "a view, and a container returned by its bytes" begin
+        by_value = [
+            "elements" => (w -> _RR_W._elem_view_return_pair("f", "x::Any", _RR_HEAD, outside, _RR_ARRAY, "Span"; within = w), Int32[1, 2]),
+            "characters" =>
+                (w -> _RR_W._text_view_return_pair("f", "x::Any", _RR_HEAD, outside, ["x"], _RR_VIEW, "View"; within = w), "text"),
+            "characters by const&" =>
+                (w -> _RR_W._text_view_return_pair("f", "x::Any", _RR_HEAD, outside, ["x"], merge(_RR_VIEW, (byref = true,)),
+                                                   "Ptr{View}"; within = w), "text"),
+            "container" =>
+                (w -> "function f(x::Any)\n" * _RR_HEAD *
+                      _RR_W._value_return(outside, c -> "RepliBuild.CxxContainers.read_value(Dict{Int32, Int32}, _RB_CTR_5, $c)", w) *
+                      "\nend\n", Dict{Int32,Int32}(1 => 2)),
+        ]
+        for (what, (emit, want)) in by_value
+            m = _rr_module(emit(within))
+            @test (what, _rr_run(m, :address)) == (what, (want, [:call, :checked, :read, :written, :end, :end]))
+            (e, log) = _rr_run(m, :throw)
+            @test (what, e isa ErrorException && e.msg == "thrown", log) == (what, true, [:call, :end, :end])
+        end
+        @test length(by_value) == 4
+    end
 
     @testset "a fixed array" begin
         text = _RR_W._fixed_return_wrapper_pair("f", "x::Any", _RR_HEAD, outside, _RR_FIXED, true, "Ptr{Cvoid}"; within)
@@ -156,5 +199,20 @@ _rr_within(raw; held = ["_rb_s1", "_rb_f2", "_rb_o3"], ends = ["finish(_rb_s1)",
         text = _RR_W._cstring_wrapper_pair("f", "x::Any", "    ptr = g(x)", "    return g(x)", "")
         @test occursin("    ptr = g(x)\n    ptr == C_NULL && return nothing\n    s = unsafe_string(ptr)\n    return s\nend\n", text)
         @test !occursin("ends with the call", text)
+        text = _RR_W._container_ref_wrapper_pair("f", "x::Any", "    ", "g(x)", _RR_MAP)
+        @test occursin("""
+        function f(x::Any)::Dict{Int32, Int32}
+            ptr = Base.convert(Ptr{Cvoid}, g(x))
+            ptr == C_NULL && Base.error("f: the library returned a null reference where a C++ container was expected.")
+            return RepliBuild.CxxContainers.read(Dict{Int32, Int32}, _RB_CTR_5, ptr)
+        end
+        """, text)
+        @test occursin("reads its elements where they are.\n\"\"\"", text)
+        text = _RR_W._elem_view_return_pair("f", "x::Any", "    ", "g(x)", _RR_ARRAY, "Span")
+        @test occursin("\n    return RepliBuild.CxxViews.read_value(Vector{Int32}, _RB_ARR_3, g(x))\nend\n", text)
+        @test occursin("as long as the library keeps them.\n\"\"\"", text)
+        text = _RR_W._text_view_return_pair("f", "x::Any", "    ", "g(x)", ["x"], _RR_VIEW, "View")
+        @test occursin("\n    return GC.@preserve x RepliBuild.StdStrings.read_view_value(g(x), 16, LIBRARY_PATH, \"view_read\", \"f\")\nend\n", text)
+        @test occursin("keeps the characters.\n\"\"\"", text)
     end
 end

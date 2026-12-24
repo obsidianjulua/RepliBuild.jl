@@ -133,8 +133,8 @@ A `map<string, int>` of 1,000 entries is one call and 2,000 loads.
   over unchanged (a range cannot be written back; one object at two such positions is
   refused before anything is built).
 - **Returned by value:** built in the caller's buffer, read, ended.
-- **Returned by `const&`:** read where the library keeps it. The address stays under
-  `<name>_ptr`.
+- **Returned by `const&`:** read where the library keeps it, before anything the call built for
+  its arguments ends (it may be one of them). The address stays under `<name>_ptr`.
 - **A pointer to one:** unchanged, an address. It may be null or an array.
 - **Overloads:** the rules written for vectors and text apply as they are. A position
   is `::Any` unless an overload set disagrees on it; then it is spelled by the Julia

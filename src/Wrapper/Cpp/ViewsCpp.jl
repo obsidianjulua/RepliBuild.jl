@@ -58,17 +58,19 @@ function _elem_view_setup(sym, plan, by_value::Bool, ctype::AbstractString, name
 end
 
 """
-    _elem_view_return_pair(julia_name, param_sig, head, call, plan, was; doc_comment, with_struct) -> String
+    _elem_view_return_pair(julia_name, param_sig, head, call, plan, was; doc_comment, with_struct, within) -> String
 
 The functions for a view of elements returned by value: `<name>`, a Julia vector holding a copy
 of the elements it is over; and `<name>_struct`, the wrapper's struct of the view, which is what
 `<name>` returned before. `head` is what a body opens with and `call` the expression that makes
-the call. With `with_struct = false` only `<name>` is written: the library has a function of
-the other name.
+the call. The view may be over an argument, so where the call builds its arguments the
+elements are copied inside it (`within`, `_within_call`). With `with_struct = false` only
+`<name>` is written: the library has a function of the other name.
 """
 function _elem_view_return_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
                                 call::AbstractString, plan, was::AbstractString;
-                                doc_comment::AbstractString = "", with_struct::Bool = true)::String
+                                doc_comment::AbstractString = "", with_struct::Bool = true,
+                                within::Union{Nothing,Function} = nothing)::String
     shown = replace(plan.key, r"[\r\n`]" => " ")
     note = with_struct ? "" :
         "    # The view itself is not offered as `$(julia_name)_struct`: the library has a function of that name.\n"
@@ -76,7 +78,7 @@ function _elem_view_return_pair(julia_name::AbstractString, param_sig::AbstractS
     $doc_comment
     function $julia_name($param_sig)::$(plan.jtype)
     $(note)    # The elements the view is over are copied: the library owns them
-    $(head)return $(_VIEWS).read_value($(plan.jtype), $(_array_const(plan.kind)), $call)
+    $(head)$(_value_return(call, c -> "$(_VIEWS).read_value($(plan.jtype), $(_array_const(plan.kind)), $c)", within))
     end
 
     """
@@ -86,7 +88,7 @@ function _elem_view_return_pair(julia_name::AbstractString, param_sig::AbstractS
         $(julia_name)_struct($param_sig) -> $was
 
     `$julia_name`, with what it returns left as the C++ `$shown` it is: where the library's
-    elements are and how many, good for as long as the library keeps them.
+    elements are and how many, good for as long as the library keeps them.$(_temporary_address_doc(within))
     \"\"\"
     function $(julia_name)_struct($param_sig)
     $(head)return $call
@@ -152,10 +154,9 @@ function _text_view_return_plan(c_ret::AbstractString, ctype::AbstractString, st
     return (key = String(key), size = size, symbol = String(sym), byref = byref)
 end
 
-# The expression that reads what `call` (the call alone, no temporary ended yet) returned.
-# A view may be over what the function was given, a string made for the call among them, so
-# it is read while every argument (`names`) is held and before any temporary is ended: the
-# caller puts what is returned here where the call itself would be.
+# The expression that reads what `call` (its text) returned. A view may be over what the
+# function was given, so it is read while every argument (`names`) is held; a temporary made
+# for the call is `_within_call`'s to end after it.
 function _text_view_read(plan, call::AbstractString, names, julia_name::AbstractString)
     read = plan.byref ? "RepliBuild.StdStrings.read_view(Base.convert(Ptr{Cvoid}, $call), " :
                         "RepliBuild.StdStrings.read_view_value($call, $(plan.size), "
@@ -166,17 +167,19 @@ end
 _text_view_sibling(julia_name, plan) = plan.byref ? "$(julia_name)_ptr" : "$(julia_name)_struct"
 
 """
-    _text_view_return_pair(julia_name, param_sig, head, read, call, plan, was; doc_comment, with_sibling) -> String
+    _text_view_return_pair(julia_name, param_sig, head, call, names, plan, was; doc_comment, with_sibling, within) -> String
 
 The functions for a view of characters a function returns: `<name>`, a `String` holding a copy
-of them (`read`, `_text_view_read`); and what `<name>` returned before, `<name>_struct`, the
+of them (`_text_view_read`, given the parameters' `names`; inside the call where it builds
+its arguments, `within`); and what `<name>` returned before, `<name>_struct`, the
 wrapper's struct of the view, or for a `const&` `<name>_ptr`, its address. `head` is what a body
 opens with and `call` the expression that makes the call. With `with_sibling = false` only
 `<name>` is written: the library has a function of the other name.
 """
 function _text_view_return_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
-                                read::AbstractString, call::AbstractString, plan, was::AbstractString;
-                                doc_comment::AbstractString = "", with_sibling::Bool = true)::String
+                                call::AbstractString, names, plan, was::AbstractString;
+                                doc_comment::AbstractString = "", with_sibling::Bool = true,
+                                within::Union{Nothing,Function} = nothing)::String
     shown = replace(plan.key, r"[\r\n`]" => " ")
     sib = _text_view_sibling(julia_name, plan)
     note = with_sibling ? "" :
@@ -187,7 +190,7 @@ function _text_view_return_pair(julia_name::AbstractString, param_sig::AbstractS
     $doc
     function $julia_name($param_sig)::String
     $(note)    # The characters are copied: the library owns them
-    $(head)return $read
+    $(head)$(_value_return(call, c -> _text_view_read(plan, c, names, julia_name), within))
     end
 
     """
@@ -199,7 +202,7 @@ function _text_view_return_pair(julia_name::AbstractString, param_sig::AbstractS
         $sib($param_sig) -> $was
 
     $what
-    Good for as long as the library keeps the characters.
+    Good for as long as the library keeps the characters.$(_temporary_address_doc(within))
     \"\"\"
     function $sib($param_sig)
     $(head)return $call

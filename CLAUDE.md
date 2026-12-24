@@ -3653,10 +3653,9 @@ the test named when you touch the area.
     (`member_kind`'s `:view`, `CxxMembers.Characters`). The unit's own function
     (`replibuild_own_viewread_<n>`) asks the type's `data()` and `size()`; never read the
     struct's fields, whose names and order are each library's.
-    - **It is read before anything the call was given ends** (`_text_view_read`, inside
-      `_with_strings`, with every argument preserved): `trimmed(s)` is a view of the string
-      the wrapper made for `s`. Read after the `finally`, it is freed memory. A new return
-      that is read through a pointer goes there too.
+    - **It is read before anything the call was given ends** (`_text_view_read`, through
+      `_within_call`, with every argument preserved): `trimmed(s)` is a view of the string
+      the wrapper made for `s`. Read after the `finally`, it is freed memory.
     - What the function returned before is `<name>_struct`, or `<name>_ptr` for a `const&`,
       left out where the library has a function of that name. It takes its thunk even when
       `noexcept`.
@@ -3817,8 +3816,10 @@ the test named when you touch the area.
     `const std::string& pick(const std::string& a, …)` returns its argument,
     which from Julia is a temporary: read after the `finally`, the text or
     the elements were freed memory, with no error (5.0.0). One rule for every
-    such return: a string, an array or a fixed array by `const&`
-    (`_reference_body`), a `char*` (`_cstring_block`).
+    such return: a string, an array, a fixed array or any other container by
+    `const&` (`_reference_body`), a `char*` (`_cstring_block`), and what is read
+    from the bytes a call returns, a view of elements or of characters and a
+    container of plain data (`_value_return`).
     - The order is: the call, a kept Julia error thrown (`checked`), the
       read, an array written back (`written!`), the temporaries ended. The
       read is under the same `GC.@preserve` as the call, so characters inside
@@ -3830,9 +3831,9 @@ the test named when you touch the area.
       `held`, and into `ends` if it is ended.
     - A call that builds nothing keeps its text.
     - What the wrapper does not read stays an address or a view: `<name>_ptr`,
-      a `const int&`, a returned `std::string_view`. Into an argument made
-      from a Julia value it is not good after the call; the caller passes an
-      object that lasts (`std_string`).
+      `<name>_struct`, a `const int&`, a `T&` or `T*` to a container. Into an
+      argument made from a Julia value it is not good after the call; the caller
+      passes an object that lasts (`std_string`).
 
     (`test_ref_returns.jl`, devtests `test_ref_returns_live.jl` on
     `test/ref_return_test`, whose types write over their memory when they end.)

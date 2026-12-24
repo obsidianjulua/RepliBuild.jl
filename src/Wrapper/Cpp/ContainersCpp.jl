@@ -560,22 +560,23 @@ function _container_value_wrapper_pair(julia_name::AbstractString, param_sig::Ab
 end
 
 """
-    _container_ref_wrapper_pair(julia_name, param_sig, head, call, plan; doc_comment, with_ptr) -> String
+    _container_ref_wrapper_pair(julia_name, param_sig, head, call, plan; doc_comment, with_ptr, within) -> String
 
 The two functions for a container returned by `const&`: `<name>`, which reads the one
 the reference names, and `<name>_ptr`, which returns the address as the function
-always did (`_array_ref_wrapper_pair`'s shape).
+always did (`_array_ref_wrapper_pair`'s shape). `within` is where it is read when the
+call builds its arguments (`_within_call`).
 """
 function _container_ref_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
                                      call::AbstractString, plan; doc_comment::AbstractString = "",
-                                     with_ptr::Bool = true)::String
+                                     with_ptr::Bool = true, within::Union{Nothing,Function} = nothing)::String
     shown = replace(plan.key, r"[\r\n`]" => " ")
+    body = _reference_body(head, call, "$julia_name: the library returned a null reference where a C++ container was expected.",
+                           "$(_CTR).read($(plan.jtype), $(_container_const(plan.kind)), ptr)", within)
     read = """
     $doc_comment
     function $julia_name($param_sig)::$(plan.rtype)
-    $(with_ptr ? "" : "    # The address of this container is not offered as `$(julia_name)_ptr`: the library has a function of that name.\n")$(head)ptr = Base.convert(Ptr{Cvoid}, $call)
-        ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a C++ container was expected.")))
-        return $(_CTR).read($(plan.jtype), $(_container_const(plan.kind)), ptr)
+    $(with_ptr ? "" : "    # The address of this container is not offered as `$(julia_name)_ptr`: the library has a function of that name.\n")$body
     end
 
     """
@@ -586,7 +587,7 @@ function _container_ref_wrapper_pair(julia_name::AbstractString, param_sig::Abst
 
     The address of the C++ `$shown` `$julia_name` reads: the library's own
     object, not a copy. It is good for as long as the library keeps the object.
-    `RepliBuild.elements(p)` reads its elements where they are.
+    `RepliBuild.elements(p)` reads its elements where they are.$(_temporary_address_doc(within))
     \"\"\"
     function $(julia_name)_ptr($param_sig)
     $(head)return $call

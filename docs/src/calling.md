@@ -666,12 +666,13 @@ A Julia `String` passed to a `std::string` parameter becomes a C++ string for
 the length of the call, and is freed when the call returns. That is right for
 a function that reads the string during the call, which is most of them. It is
 also right for one that returns its argument, or characters of it, as a
-`const std::string&` or a `const char*`: the wrapper copies the result into a
-Julia `String` before anything is freed.
+`const std::string&`, a `std::string_view` or a `const char*`: the wrapper copies
+the result into a Julia `String` before anything is freed. The same holds for a
+container a function returns by `const&` and for a `std::span` over one.
 
 What a wrapper hands back as an address or a view is not copied: the
-`<name>_ptr` form of such a function, a returned `std::string_view`, a
-`const int&` into a vector. If it may point into an argument, pass a C++
+`<name>_ptr` and `<name>_struct` forms of such a function, a `const int&` into a
+vector, a `std::map<K, V>&` or a pointer to one. If it may point into an argument, pass a C++
 object that lasts (for a string, `std_string`, below) and keep it while you
 use the result.
 
@@ -1109,7 +1110,8 @@ M.ev_table()                             # Int32[2, 3, 5, 7, 11]   (std::span<co
   memory Julia may have freed.
 - **A view a function returns by value is a `Vector{T}`**, a copy of the elements
   it is over. `<name>_struct` returns the view itself, as `<name>` did before; pass it
-  on where a view is taken, for as long as the library keeps the elements.
+  on where a view is taken, for as long as the library keeps the elements: a view over a
+  C++ vector made from a Julia one you passed to that same call is over memory that is gone.
 - Where C++ also has an overload that takes a `std::vector`, a pointer to the same
   elements or a `std::initializer_list` there, a Julia vector goes to that one, as it
   did, and the view takes only its own struct. Beside a view of another element

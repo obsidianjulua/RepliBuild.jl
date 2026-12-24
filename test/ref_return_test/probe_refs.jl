@@ -112,10 +112,74 @@ probe("an_argument_that_lasts") do p
     end
 end
 
+# ── The same with every other container, and with views over the argument ───
+const COUNTS = Dict(LONG => 1, SHORT => 2)
+
+probe("a_map_by_const_reference") do p
+    check(p, "poisoned", M.rr_same_counts(COUNTS), COUNTS)
+    check(p, "std", M.rr_same_std_counts(COUNTS), COUNTS)
+    check(p, "empty", M.rr_same_counts(Dict{String,Int32}()), Dict{String,Int32}())
+end
+
+probe("other_containers_by_const_reference") do p
+    check(p, "set", M.rr_same_ids(Set(Int32.(1:40))), Set(Int32.(1:40)))
+    check(p, "list", M.rr_same_names([LONG, SHORT]), [LONG, SHORT])
+    check(p, "an element of a list", M.rr_name_at([SHORT, LONG], 1), LONG)
+    check(p, "tuples", M.rr_same_entries([(1, LONG), (2, SHORT)]), [(Int32(1), LONG), (Int32(2), SHORT)])
+    check(p, "optional", M.rr_same_maybe(LONG), LONG)
+    check(p, "no value", M.rr_same_maybe(nothing), nothing)
+end
+
+probe("a_view_over_an_argument") do p
+    v = Int32.(1:40)
+    check(p, "of a vector", M.rr_head(v, 30), v[1:30])
+    check(p, "of a view", M.rr_tail(v), v[2:end])
+    check(p, "of a converted view", M.rr_tail(1:40), v[2:end])
+    check(p, "of a list", M.rr_listed(v), v)
+    check(p, "of strings", M.rr_texts([LONG, SHORT]), [LONG, SHORT])
+    check(p, "of characters", M.rr_view_of(LONG), LONG)
+end
+
+probe("read_from_the_bytes_returned") do p
+    check(p, "found", M.rr_find(Int32[5, 6, 7], 7), Int32(2))
+    check(p, "not found", M.rr_find(Int32[5, 6, 7], 8), nothing)
+end
+
+probe("containers_and_views_beside_an_out_parameter") do p
+    n = M.rr_live_blocks()
+    d = Dict{String,Int32}(SHORT => 2)
+    check(p, "a map", M.rr_put(d, LONG, 1), COUNTS)
+    check(p, "written back", d, COUNTS)
+    d = Dict{String,Int32}()
+    check(p, "a view of the key", M.rr_put_view(d, LONG, 1), LONG)
+    check(p, "written back beside it", d, Dict(LONG => 1))
+    v = Int32[1, 2]
+    check(p, "a view of the vector", M.rr_grow_view(v, 3), Int32[1, 2, 3])
+    check(p, "written back under it", v, Int32[1, 2, 3])
+    check(p, "blocks left", M.rr_live_blocks(), n)
+end
+
+# Where the Julia function threw, what C++ returned cannot be read: the error
+# has to come before the read.
+probe("a_kept_julia_error_before_the_read") do p
+    n = M.rr_live_blocks()
+    for (what, f, x) in (("a map", M.rr_quiet_counts, COUNTS), ("elements", M.rr_quiet_head, Int32[1, 2, 3]),
+                         ("characters", M.rr_quiet_view, LONG))
+        check(p, what, f(x, i -> i), x)
+        e = raised(() -> f(x, i -> error("from Julia")))
+        e isa ErrorException && e.msg == "from Julia" || push!(p, "$what: raised $(repr(e))")
+    end
+    check(p, "blocks left", M.rr_live_blocks(), n)
+end
+
 probe("nothing_temporary") do p
     check(p, "greeting", M.rr_greeting_abi_cxx11(), "hello from a string the library keeps")
     check(p, "motto", (M.rr_motto(1), M.rr_motto(0)), ("read it before it ends", nothing))
     check(p, "primes", M.rr_primes(), Int32[2, 3, 5, 7])
+    check(p, "table", M.rr_table_abi_cxx11(), Dict("one" => 1, "two" => 2))
+    check(p, "digits", M.rr_digits(), Int32[3, 1, 4, 1, 5])
+    check(p, "slogan", M.rr_slogan(), "kept by the library")
+    check(p, "lucky", (M.rr_lucky(1), M.rr_lucky(0)), (Int32(7), nothing))
 end
 
 println("PROBE_DONE")

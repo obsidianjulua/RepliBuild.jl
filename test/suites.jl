@@ -490,7 +490,7 @@ const TESTS = TestFile[
       locks = ["header_sources_test"]),
     T("test_sret_in_caller_buffer.jl", :dev, [:dialect, :cpp, PARSER...], locks = ["sret_inplace_test"], toolchain = true),
     T("test_string_keep_live.jl", :dev, [:build, :dialect, :cpp, :StringLayout], locks = ["string_keep_test"]),
-    T("test_ref_returns_live.jl", :dev, [:build, :dialect, :cpp, :StringLayout], locks = ["ref_return_test"]),
+    T("test_ref_returns_live.jl", :dev, [:build, :dialect, :cpp, :GeneratedUnits, :StringLayout], locks = ["ref_return_test"]),
     T("test_single_load_live.jl", :dev, [:build, :cpp, :Library, :Symbols], locks = ["single_load_test"]),
     T("test_template_arg_records_live.jl", :dev, [:build, :dialect, :cpp, :DwarfRecords], locks = ["tmplarg_records_test"]),
     T("test_const_tmplarg_records_live.jl", :dev, [:build, :dialect, :cpp], locks = ["const_tmplarg_test"]),

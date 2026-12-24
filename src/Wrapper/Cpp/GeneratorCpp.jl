@@ -3902,6 +3902,16 @@ function _reference_body(head::AbstractString, call::AbstractString, null_error:
         end""")
 end
 
+"""
+    _value_return(call, read, within) -> String
+
+The `return` of a body that reads what the call returned by its bytes, a view or a
+container of plain data: `read` writes the expression around the call's text. The bytes
+may point into an argument, so with `within` (`_within_call`) the read is inside the call.
+"""
+_value_return(call::AbstractString, read, within::Union{Nothing,Function})::String =
+    "return " * (within === nothing ? read(call) : within(read))
+
 # What the docstring of an address (`<name>_ptr`) says where the call builds
 # its arguments: the address may be of one of them.
 _temporary_address_doc(within) = within === nothing ? "" :
@@ -9375,11 +9385,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 container_returns[julia_name] = container_ret.rtype
                 array_held = !array_by_ref && !("$(julia_name)_held" in library_function_names)
             end
-            container_def(comment, head, call, raw) =
+            container_def(comment, head, call, raw, within) =
                 array_by_ref ? _container_ref_wrapper_pair(julia_name, param_sig, "    " * comment * "\n    " * head, call, container_ret;
-                    doc_comment = _container_return_doc(doc_comment, container_ret), with_ptr = array_ref_ptr) :
+                    doc_comment = _container_return_doc(doc_comment, container_ret), with_ptr = array_ref_ptr, within) :
                 container_bytes ? _container_value_wrapper_pair(julia_name, param_sig, comment,
-                    "    " * head * "return $(_CTR).read_value($(container_ret.jtype), $(_container_const(container_ret.kind)), $call)",
+                    "    " * head * _value_return(call, c -> "$(_CTR).read_value($(container_ret.jtype), $(_container_const(container_ret.kind)), $c)", within),
                     array_held ? "    " * head * "return $call" : nothing, container_ret;
                     doc_comment = _container_return_doc(doc_comment, container_ret), held = String(jit_ret_type)) :
                 _container_value_wrapper_pair(julia_name, param_sig, comment,
@@ -9426,18 +9436,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             elem_view_ret = (is_void_ret || is_cstring_ret || in_place || empty_ret || array_ret !== nothing || fixed_ret !== nothing) ?
                             nothing : _elem_view_returned(String(jit_c_ret), String(jit_ret_type))
             elem_view_ret === nothing || (ownership_kinds[elem_view_ret.kind.id] = elem_view_ret.kind)
-            elem_view_def(head, call) = _elem_view_return_pair(julia_name, param_sig, head, call, elem_view_ret, String(jit_ret_type);
+            elem_view_def(head, call, within) = _elem_view_return_pair(julia_name, param_sig, head, call, elem_view_ret, String(jit_ret_type);
                 doc_comment = _array_return_doc(doc_comment, elem_view_ret.jtype),
-                with_struct = !("$(julia_name)_struct" in library_function_names))
+                with_struct = !("$(julia_name)_struct" in library_function_names), within)
             # A view of characters comes back as a `String`, a copy of what it is over; the
             # view itself stays reachable as `<name>_struct`, or `<name>_ptr` for a `const&`.
             text_view_ret = (isempty(own_views) || is_void_ret || is_cstring_ret || in_place || empty_ret) ? nothing :
                             _text_view_returned(String(jit_c_ret), String(jit_ret_type))
             text_view_sibling = text_view_ret isa NamedTuple &&
                                 !(_text_view_sibling(julia_name, text_view_ret) in library_function_names)
-            text_view_def(head, call, raw) = _text_view_return_pair(julia_name, param_sig, head,
-                _with_strings(_text_view_read(text_view_ret, raw, param_names, julia_name)), call, text_view_ret, String(jit_ret_type);
-                doc_comment, with_sibling = text_view_sibling)
+            text_view_def(head, call, within) = _text_view_return_pair(julia_name, param_sig, head,
+                call, param_names, text_view_ret, String(jit_ret_type); doc_comment, with_sibling = text_view_sibling, within)
 
             if config.compile.aot_thunks
                 # AOT dispatch is the JIT dispatch with a different way of
@@ -9493,7 +9502,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
                 # A return read through an address is read inside the call.
-                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = _written)
+                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = c -> _streamed(_written(c)))
                 if is_cstring_ret
                     _aot_head = "    # [Tier 2] Dispatch to MLIR AOT Thunk (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
@@ -9507,7 +9516,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         with_ptr=string_ref_ptr, within=within)
                 elseif container_ret !== nothing
                     func_def = container_def("# [Tier 2] Dispatch to MLIR AOT Thunk; the container is read into a Julia value",
-                                             string_setup, invoke_call, raw_call)
+                                             string_setup, invoke_call, raw_call, within)
                 elseif array_by_ref
                     func_def = _array_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR AOT Thunk; the array is read where the library keeps it\n    " *
@@ -9519,9 +9528,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     func_def = fixed_def("    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::array comes back as its tuple\n    " *
                                          string_setup, invoke_call, within)
                 elseif elem_view_ret !== nothing
-                    func_def = elem_view_def("    # [Tier 2] Dispatch to MLIR AOT Thunk\n    " * string_setup, invoke_call)
+                    func_def = elem_view_def("    # [Tier 2] Dispatch to MLIR AOT Thunk\n    " * string_setup, invoke_call, within)
                 elseif text_view_ret isa NamedTuple
-                    func_def = text_view_def("    # [Tier 2] Dispatch to MLIR AOT Thunk\n    " * string_setup, invoke_call, raw_call)
+                    func_def = text_view_def("    # [Tier 2] Dispatch to MLIR AOT Thunk\n    " * string_setup, invoke_call, within)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -9559,7 +9568,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
                 # A return read through an address is read inside the call.
-                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = _written)
+                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = c -> _streamed(_written(c)))
                 if is_cstring_ret
                     _jit_head = "    # [Tier 2] Dispatch to MLIR JIT (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
@@ -9573,7 +9582,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         with_ptr=string_ref_ptr, within=within)
                 elseif container_ret !== nothing
                     func_def = container_def("# [Tier 2] Dispatch to MLIR JIT; the container is read into a Julia value",
-                                             string_setup, invoke_call, raw_call)
+                                             string_setup, invoke_call, raw_call, within)
                 elseif array_by_ref
                     func_def = _array_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR JIT; the array is read where the library keeps it\n    " *
@@ -9585,9 +9594,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     func_def = fixed_def("    # [Tier 2] Dispatch to MLIR JIT; the std::array comes back as its tuple\n    " *
                                          string_setup, invoke_call, within)
                 elseif elem_view_ret !== nothing
-                    func_def = elem_view_def("    # [Tier 2] Dispatch to MLIR JIT\n    " * string_setup, invoke_call)
+                    func_def = elem_view_def("    # [Tier 2] Dispatch to MLIR JIT\n    " * string_setup, invoke_call, within)
                 elseif text_view_ret isa NamedTuple
-                    func_def = text_view_def("    # [Tier 2] Dispatch to MLIR JIT\n    " * string_setup, invoke_call, raw_call)
+                    func_def = text_view_def("    # [Tier 2] Dispatch to MLIR JIT\n    " * string_setup, invoke_call, within)
                 elseif in_place
                     func_def = """
                     $in_place_doc
