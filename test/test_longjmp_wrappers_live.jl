@@ -94,6 +94,8 @@ end
     @testset "the wrappers on the path bind the text through cstring_arg" begin
         @test occursin("RepliBuild.JITManager.cstring_arg(message)", lj_body(wsrc, "lj_fail"))
         @test occursin("RepliBuild.JITManager.cstring_arg(fmt)", lj_body(wsrc, "lj_failf_Cint"))
+        # One that returns text keeps the argument until it is copied.
+        @test occursin("GC.@preserve message_c begin", lj_body(wsrc, "lj_text_or_fail"))
     end
 
     @testset "what returns: text, and bytes passed with their length" begin
@@ -125,7 +127,7 @@ end
             v = probe_verdicts(r.output)
             @test r.ok
             @test haskey(v, "PROBE_DONE")
-            for name in ("plain", "variadic", "returns", "still_calls")
+            for name in ("plain", "variadic", "returns_text", "returns", "still_calls")
                 @test (name, startswith(get(v, name, "no PROBE line"), "PASS")) == (name, true)
             end
         end

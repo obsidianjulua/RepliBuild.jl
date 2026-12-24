@@ -11,6 +11,7 @@ probe(name, ok, detail = "") = (println("PROBE ", name, ": ", ok ? "PASS" : "FAI
 
 cb_plain(::Ptr{Cvoid})::Cint = (M.lj_fail("left by longjmp"); Cint(0))
 cb_format(::Ptr{Cvoid})::Cint = (M.lj_failf_Cint("left with a code", 42); Cint(0))
+cb_text(::Ptr{Cvoid})::Cint = (M.lj_text_or_fail("left a function that returns text", 7); Cint(0))
 cb_returns(::Ptr{Cvoid})::Cint = Cint(7)
 
 # Fills stack below the caller with a pattern, where the abandoned frames were.
@@ -41,6 +42,14 @@ function main()
     ff = @cfunction(cb_format, Cint, (Ptr{Cvoid},))
     n = rounds(ff, ROUNDS)
     probe("variadic", n == ROUNDS && M.lj_last_message() == "left with a code" && M.lj_last_code() == 42,
+          (n, M.lj_last_message(), M.lj_last_code()))
+
+    # Its wrapper keeps the argument until the text is copied, which must not
+    # be a root the jump leaves behind.
+    tf = @cfunction(cb_text, Cint, (Ptr{Cvoid},))
+    n = rounds(tf, ROUNDS)
+    probe("returns_text", n == ROUNDS && M.lj_last_message() == "left a function that returns text" &&
+                          M.lj_last_code() == 7 && M.lj_text_or_fail("came back", 0) == "came back",
           (n, M.lj_last_message(), M.lj_last_code()))
 
     rf = @cfunction(cb_returns, Cint, (Ptr{Cvoid},))

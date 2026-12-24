@@ -2379,11 +2379,15 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
     # `(; type, size, align)`, the buffer aligned by the wrapper when `align > 0`),
     # and the plain call. The sret buffer goes first, before the fixed arguments
     # and the `;`, exactly as the plain path's ccall places it.
-    function call_lines(va::String)
+    # Text among the arguments, the tail's (`va_text`) included, is held until
+    # the characters are copied (`_text_arguments`).
+    function call_lines(va::String, va_text::Vector{String}=String[])
         tail = isempty(va) ? ";" : "; $va"
         if is_cstring_ret
-            return "    ptr = @ccall LIBRARY_PATH.var\"$mangled\"($fixed_atccall$tail)::Cstring\n" *
-                   _cstring_policy_lines(cstring_free)
+            call = "@ccall LIBRARY_PATH.var\"$mangled\"($fixed_atccall$tail)::Cstring"
+            within = _within_call(call, vcat(_text_arguments(fixed_ccall_names, fixed_param_types), va_text), String[])
+            within === nothing || return "    return " * within(c -> _cstring_block(c, cstring_free))
+            return "    ptr = $call\n" * _cstring_policy_lines(cstring_free)
         elseif sret === nothing
             return "    return @ccall LIBRARY_PATH.var\"$mangled\"($fixed_atccall$tail)::$julia_return_type"
         end
@@ -2447,7 +2451,16 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
 
         # @ccall varargs: everything after `;` is variadic, each with its own
         # declared type. Lowers to a variadic foreigncall, so AL is set correctly.
-        va_atccall = join(["$(n)::$(t)" for (n, t) in zip(va_param_names, va_types)], ", ")
+        # Where the result is text that may be one of them, a string is
+        # converted first: the copy `@ccall` would make of a `SubString` has no
+        # name to hold it by.
+        va_conversion = ""
+        va_ccall_names = map(zip(va_param_names, va_types)) do (n, t)
+            is_cstring_ret && t == "Cstring" || return n
+            va_conversion *= "    $(n)_c = Base.cconvert(Cstring, $n)\n"
+            return "$(n)_c"
+        end
+        va_atccall = join(["$(n)::$(t)" for (n, t) in zip(va_ccall_names, va_types)], ", ")
 
         overload_doc = ""
         if generate_docs
@@ -2465,7 +2478,7 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
         code *= """
         $overload_doc
         function $overload_name($all_sig)::$sig_return_type
-        $fixed_conversion$(call_lines(va_atccall))
+        $fixed_conversion$va_conversion$(call_lines(va_atccall, _text_arguments(va_ccall_names, va_types)))
         end
 
         """

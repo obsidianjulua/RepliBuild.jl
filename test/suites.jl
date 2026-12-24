@@ -512,6 +512,9 @@ const TESTS = TestFile[
     T("test_c_linkage_unwind_live.jl", :dev, [:build, :cpp, :dialect, :IRFacts, :Metadata], locks = ["c_linkage_unwind_test"]),
     T("test_cstring_params_live.jl", :dev, [:build, :c, :cpp, :dialect, :TypeMap],
       locks = ["cstring_param_c_test", "cstring_param_cpp_test"]),
+    # A `char*` that points into a string argument (strchr, strcpy), on both plain ccall paths and the varargs one.
+    T("test_cstring_return_live.jl", :dev, [:build, :c, :cpp],
+      locks = ["cstring_return_c_test", "cstring_return_cpp_test"]),
     # A callback that leaves through a wrapper by longjmp (Lua's error path).
     T("test_longjmp_wrappers_live.jl", :dev, [:build, :c], locks = ["longjmp_wrapper_test"]),
     T("test_alias_signatures_live.jl", :dev, [:build, :c, :cpp, :Symbols, :DwarfDump, :Metadata],

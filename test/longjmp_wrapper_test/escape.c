@@ -38,6 +38,14 @@ int lj_failf(const char *fmt, ...) {
     return 0;
 }
 
+/* A function that returns text, of its argument, when it returns: `code` 0. */
+const char *lj_text_or_fail(const char *message, int code) {
+    if (code == 0) return message;
+    lj_note(message);
+    lj_code = code;
+    longjmp(lj_env, 1);
+}
+
 /* Calls f. 1 when f left through lj_fail or lj_failf, 0 when it returned. */
 int lj_protected(lj_callback f, void *data) {
     if (setjmp(lj_env) != 0) return 1;
