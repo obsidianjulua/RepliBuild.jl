@@ -165,6 +165,11 @@ Base.unsafe_convert(::Type{Ptr{T}}, c::Checked{T}) where {T} =
     checked(T, Base.unsafe_convert(Ptr{T}, c.x))
 Base.unsafe_convert(::Type{Ref{T}}, c::Checked{T}) where {T} =
     checked(T, Base.unsafe_convert(Ref{T}, c.x))
+# A pointer to anything else is not the record's position: Base asked for the
+# record's array on its way to another element type (`cconvert(Ptr{UInt8}, a)`
+# of a `reinterpret(UInt8, v)` is `cconvert(Ptr{T}, v)`) and reads bytes there,
+# which need no alignment. It passes as Base passes it, unchecked.
+Base.unsafe_convert(::Type{Ptr{P}}, c::Checked) where {P} = Base.unsafe_convert(Ptr{P}, c.x)
 
 """
     checked(T, p) -> p
@@ -206,8 +211,17 @@ places at 16 already.
 The methods are written per argument family, never for any `x`: Base has
 `cconvert(::Type{Ptr{T}}, x::C{T}) where T` for several containers
 (`CodeUnits`, reshaped and reinterpreted arrays), and a method for all `x`
-would be ambiguous with each. Anything else (a view of an array of `T`)
-converts as Base converts it, unchecked.
+would be ambiguous with each. Anything else converts as Base converts it. For
+a view or a reshaped array of `T` that is through its parent, so the parent's
+address is what is checked.
+
+What is Base's own stays Base's: a conversion to a pointer of another element
+type (`reinterpret(UInt8, v)`, `Ptr{Cvoid}`) is not checked, and neither is
+`pointer(v)` of an array or a `Memory` of `T`. `pointer` only computes an
+address, and Base reads, writes and copies arrays through it (`write`,
+`read!`, `unsafe_copyto!`); above 16 bytes most arrays are not at `A`, and
+those are right all the same. The `Ptr{T}` it gives is checked like any other
+where a call takes it.
 """
 macro over_aligned(T, A)
     (A isa Integer && A >= STORAGE_ALIGN && ispow2(A)) ||
@@ -226,6 +240,8 @@ macro over_aligned(T, A)
         Base.cconvert(::Type{Base.Ptr{$T}}, x::Base.Array) =
             $Checked{$T}(Base.cconvert(Base.Ptr{Base.Cvoid}, x))
         Base.cconvert(::Type{Base.Ptr{$T}}, x::Base.GenericMemory) = $Checked{$T}(x)
+        Base.pointer(x::Union{Base.Array{$T}, Base.GenericMemory{<:Any, $T}}) =
+            Base.unsafe_convert(Base.Ptr{$T}, Base.cconvert(Base.Ptr{Base.Cvoid}, x))
         Base.cconvert(::Type{Base.Ref{$T}}, x::$T) = $Checked{$T}($ref($T, x))
         Base.cconvert(::Type{Base.Ref{$T}}, x::Base.Ptr) = $Checked{$T}(x)
         Base.cconvert(::Type{Base.Ref{$T}}, x::Base.Ref{$T}) = $Checked{$T}(x)

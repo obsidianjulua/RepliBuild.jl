@@ -2514,7 +2514,16 @@ the test named when you touch the area.
   - The methods are written per argument family (`Ptr`, `Ref`, `Array`,
     `GenericMemory`, a value): Base has `cconvert(::Type{Ptr{T}}, x::C{T})`
     for several containers, and one for any `x` is ambiguous with each. A
-    view of an array of `T` converts as Base converts it, unchecked.
+    view of an array of `T` converts as Base converts it, through its
+    parent, whose address is what is checked, for the view's bytes too:
+    above 16, `write(io, view(v, 2:3))` can be refused.
+  - **Only a position that takes the record is checked** (2026-12-23). Base's
+    own code asks for the same conversions: `reinterpret(UInt8, v)` converts
+    `v` at `Ptr{T}` and then asks for a `Ptr{UInt8}`, and `write`, `read!`
+    and `unsafe_copyto!` go through `pointer(v)`. So `Checked` converts to a
+    pointer of another element type unchecked, and `pointer` of an array or
+    a `Memory` of `T` is unchecked; the `Ptr{T}` it gives is checked at the
+    call that takes it.
   - A `mutable struct` record keeps Base's `RefValue` (a function that fills
     `Ref(u)` fills `u`); its address is still checked.
   - Code that takes the address of a `Ref` reads it with `unsafe_convert`,
