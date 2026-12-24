@@ -928,9 +928,11 @@ what a signature here writes: a mark that `_name_imported_owners` replaces
 once the names this module binds are known, or, for a factory struct, the
 class's name here, which is that struct. A class whose owner's manifest does
 not say `managed_ref` (wrapped before it was recorded) has no entry.
+A class can have both types (`factory` with a `Managed` name: a factory's
+struct, and the type of an object whose virtual functions are Julia's).
 """
 function _imported_owners(dwarf_structs, sanitize)
-    out = Dict{String,NamedTuple{(:mod, :name, :by_ref, :spelled),Tuple{String,String,Bool,String}}}()
+    out = Dict{String,NamedTuple{(:mod, :name, :by_ref, :spelled, :factory),Tuple{String,String,Bool,String,Bool}}}()
     for (k, v) in dwarf_structs
         imp = _import_of(v)
         imp === nothing && continue
@@ -939,10 +941,11 @@ function _imported_owners(dwarf_structs, sanitize)
         here = _type_julia_spelling(k, sanitize)
         mod = String(imp["module"])
         managed = get(imp, "managed", nothing)
+        factory = get(imp, "kind", "") == "idiomatic"
         if managed isa AbstractString
-            out[here] = (mod = mod, name = String(managed), by_ref = by_ref, spelled = "_rb_owner_$(mod)_$(managed)_")
-        elseif get(imp, "kind", "") == "idiomatic"
-            out[here] = (mod = mod, name = String(imp["name"]), by_ref = by_ref, spelled = here)
+            out[here] = (mod = mod, name = String(managed), by_ref = by_ref, spelled = "_rb_owner_$(mod)_$(managed)_", factory = factory)
+        elseif factory
+            out[here] = (mod = mod, name = String(imp["name"]), by_ref = by_ref, spelled = here, factory = true)
         end
     end
     return out

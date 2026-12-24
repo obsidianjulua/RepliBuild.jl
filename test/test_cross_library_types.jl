@@ -494,8 +494,8 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
             @test (what, _XT_W._assert_wrapper_loadable(own, "XUser"; imported = ["Tank", "Urn", "Vat"])) == (what, nothing)
         end
         # The type matters: XTank's own signatures and XUser's name one type.
-        @test _XT_W._managed_aliases(Dict("A" => (mod = "X", name = "ManagedA", by_ref = true, spelled = "m1"),
-                                          "B" => (mod = "Y", name = "ManagedA", by_ref = true, spelled = "m2")), Set{String}()) ==
+        @test _XT_W._managed_aliases(Dict("A" => (mod = "X", name = "ManagedA", by_ref = true, spelled = "m1", factory = false),
+                                          "B" => (mod = "Y", name = "ManagedA", by_ref = true, spelled = "m2", factory = false)), Set{String}()) ==
               (Dict(("X", "ManagedA") => "ManagedA"), [("Y", "ManagedA")])
     end
 

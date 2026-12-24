@@ -19,6 +19,7 @@ int tank_twice(const Tank &t) { return 2 * t.level(); }
 int tank_peek(const Tank &t) noexcept { return t.level(); }
 int pour(const Tank *t) { return t->level() + 100; }
 int pour(const Holder *h) { return h->p.x + 200; }
+int shape_twice(const Shape &s) { return 2 * s.get(); }
 int name_of(const Shape *s) { return s->id() + 300; }
 int name_of(const Holder *h) { return h->p.x + 400; }
 int keg_size(const Keg &k) { return k.size(); }

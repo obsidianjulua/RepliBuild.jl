@@ -90,7 +90,7 @@ xl_probe_code(load::String, prelude::String) = """
     # factory struct (it keeps its layout and a Managed type); Shape has the
     # library's deleter function and keeps its factory struct.
     check("leaf_layout_not_handle", fieldnames(M.Xa.Leaf) != (:handle,) && isdefined(M.Xa, :ManagedLeaf), fieldnames(M.Xa.Leaf))
-    check("shape_factory_struct", fieldnames(M.Xa.Shape) == (:handle,) && !isdefined(M.Xb, :ManagedShape), fieldnames(M.Xa.Shape))
+    check("shape_factory_struct", fieldnames(M.Xa.Shape) == (:handle,) && M.Xb.ManagedShape === M.Xa.ManagedShape, fieldnames(M.Xa.Shape))
     # A name xa split by scope and xb did not: one type.
     check("identity_ctx", M.Xb.Ctx === M.Xa.Dir_Ctx && M.Xb.Dir_Ctx === M.Xa.Dir_Ctx && M.Xa.Pad_Ctx !== M.Xa.Dir_Ctx,
           (isdefined(M.Xb, :Ctx) ? M.Xb.Ctx : nothing,))
@@ -117,6 +117,9 @@ xl_probe_code(load::String, prelude::String) = """
     j = M.Xa.ManagedShape(1; get = () -> 77)
     check("override_in_overloads", M.Xa.kind_of(j) == 577 && M.Xa.kind_of(s) == 570 && M.Xa.kind_of(M.Xa.ManagedLeaf(3)) == 603,
           (M.Xa.kind_of(j), M.Xa.kind_of(s)))
+    # ...and in the later library's: by an untyped pointer, and in its overload set.
+    check("override_in_later_library", M.Xb.use(j, p, M.Xa.GREEN) == 77 + 3 + 4 + 2 && M.Xb.name_of(j) == 301 &&
+                                       M.Xb.shape_twice(j) == 154, M.Xb.use(j, p, M.Xa.GREEN))
     println("PROBE_DONE")
     """
 
@@ -126,7 +129,7 @@ const XL_PROBES = ["identity_plain", "identity_color", "identity_shape", "identi
                    "leaf_layout_not_handle", "shape_factory_struct", "identity_ctx", "ctx_value", "imports_listed",
                    "managed_alias", "managed_by_ref", "managed_in_overloads", "factory_in_overloads",
                    "overloads_refuse_others", "managed_name_taken", "managed_released",
-                   "override_in_overloads"]
+                   "override_in_overloads", "override_in_later_library"]
 
 function xl_run(load::String; prelude::String = "")
     r = run_isolated(`-e $(xl_probe_code(load, prelude))`; timeout = 600)
@@ -221,7 +224,7 @@ else
             @test (name, occursin(Regex("^(?:mutable )?struct Managed$name\\b", "m"), xb)) == (name, false)
         end
         # xa's owning types are xb's by alias; the name xb binds itself is not taken.
-        @test all(n -> occursin("\nconst Managed$n = Base.parentmodule(@__MODULE__).Xa.Managed$n\n", xb), ("Leaf", "Tank"))
+        @test all(n -> occursin("\nconst Managed$n = Base.parentmodule(@__MODULE__).Xa.Managed$n\n", xb), ("Leaf", "Tank", "Shape"))
         @test !occursin("const ManagedKeg", xb) && occursin(r"^function ManagedKeg\("m, xb)
         @test occursin("function tank_twice(t::Union{Ref{Tank}, ManagedTank})", xb)
         @test occursin("function keg_size(k::Union{Ref{Keg}, Base.parentmodule(@__MODULE__).Xa.ManagedKeg})", xb)

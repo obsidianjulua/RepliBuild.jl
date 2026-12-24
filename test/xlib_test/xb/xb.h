@@ -41,6 +41,7 @@ int tank_twice(const Tank &t);
 int tank_peek(const Tank &t) noexcept;
 int pour(const Tank *t);
 int pour(const Holder *h);
+int shape_twice(const Shape &s);
 int name_of(const Shape *s);
 int name_of(const Holder *h);
 // xb binds the name xa gives Keg's owning type.

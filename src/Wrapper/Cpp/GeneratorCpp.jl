@@ -7289,7 +7289,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # struct or where the library has nothing that deletes one.
         jn in heap_owned_set && !("Managed" * jn in out) && push!(out, "Managed" * jn)
         # A class another library of the graph owns: its owning type there.
-        haskey(imported_owners, jn) && push!(out, imported_owners[jn].spelled)
+        if haskey(imported_owners, jn)
+            o = imported_owners[jn]
+            o.factory && push!(out, jn)
+            o.spelled == jn || push!(out, o.spelled)
+        end
         # A class a by-value return hands back as the object itself passes
         # where its pointer or reference is taken.
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
