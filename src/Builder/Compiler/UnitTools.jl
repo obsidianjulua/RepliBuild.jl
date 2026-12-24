@@ -14,10 +14,20 @@ end
 function _unit_compiles(config::RepliBuildConfig, path::String, text::String)
     write(path, text)
     (ok, out) = _template_tu_compiles(config, path)
-    lines = split(out, '\n')
-    k = findfirst(l -> occursin("error", l), lines)
-    msg = k === nothing ? strip(first(out, 200)) : strip(lines[k])
-    return (ok, String(msg))
+    return (ok, _first_error_line(out))
+end
+
+"""
+    _first_error_line(output) -> String
+
+The first line of a compiler's output that is an error (`…: error: …`,
+`…: fatal error: …`), else the start of the output. Not any line with the word
+in it: `In file included from /src/error_codes/x.cpp:2:` names a path.
+"""
+function _first_error_line(output::AbstractString)::String
+    lines = split(output, '\n')
+    k = findfirst(l -> occursin("error: ", l), lines)
+    return String(strip(k === nothing ? first(output, 200) : lines[k]))
 end
 
 """
@@ -391,4 +401,77 @@ function _strong_definitions(ir_path::AbstractString)::Vector{String}
         end
     end
     return sort!(unique!(out))
+end
+
+"A symbol's demangled name, or the symbol itself where it has none (a C function, a variable)."
+_demangled_or_self(symbol::AbstractString)::String = something(_demangle(String(symbol)), String(symbol))
+
+"""
+    _defining_headers_in_block(defined, block) -> Dict{String,String}
+
+The headers of a unit's include block that make it define something of the
+library's own, each with one symbol it brings, judged where the unit includes
+them. `defined(headers, tag)` compiles the headers in that order and answers
+the foreign definitions (`_foreign_strong_definitions`), or `nothing` where
+they do not compile; `tag` names the compile's files.
+
+The header at `i` is blamed for what `block[1:i]` defines and `block[1:i-1]`
+does not. That judges a header the unit compiles only after another one
+(spdlog's `details/thread_pool-inl.h`, whose class header uses an enum
+declared in `async_logger.h`), which compiled by itself could not be judged
+at all. What a prefix defines only grows, so the prefixes are bisected, the
+halves of a round in parallel: a header at fault costs about log2 of the
+block's length in compiles, not one per header. The blamed headers are taken
+out and the rest asked again, since one of them may include a header that was
+blamed. A prefix that does not compile (it ends inside a scope a later header
+closes) is passed over for its neighbour, and headers no compiling prefix
+tells apart are not blamed.
+"""
+function _defining_headers_in_block(defined, block::AbstractVector)::Dict{String,String}
+    bad = Dict{String,String}()
+    left = String[String(h) for h in block]
+    sweep = 0
+    while !isempty(left)
+        sweep += 1
+        whole = defined(left, "b$(sweep)_$(length(left))")
+        (whole === nothing || isempty(whole)) && break
+        named = _block_definers(defined, left, Set{String}(whole), sweep)
+        isempty(named) && break
+        merge!(bad, named)
+        filter!(h -> !haskey(named, h), left)
+    end
+    return bad
+end
+
+# One sweep of `_defining_headers_in_block` over a block that defines `whole`.
+function _block_definers(defined, block::Vector{String}, whole::Set{String}, sweep::Int)::Dict{String,String}
+    named = Dict{String,String}()
+    # Prefix lengths and what each defines: something between `lo` and `hi` brings the difference.
+    Span = Tuple{Int,Set{String},Int,Set{String}}
+    spans = Span[(0, Set{String}(), length(block), whole)]
+    while !isempty(spans)
+        halves = Vector{Vector{Span}}(undef, length(spans))
+        let spans = spans
+            Threads.@threads for s in eachindex(spans)
+                (lo, dlo, hi, dhi) = spans[s]
+                halves[s] = Span[]
+                # The middle first, then its neighbours, nearest first.
+                for m in sort!(collect(lo+1:hi-1); by = m -> abs(m - (lo + hi) ÷ 2))
+                    d = defined(block[1:m], "b$(sweep)_$(m)")
+                    d === nothing && continue
+                    dm = Set{String}(d)
+                    halves[s] = Span[(lo, dlo, m, dm), (m, dm, hi, dhi)]
+                    break
+                end
+            end
+        end
+        spans = Span[]
+        for h in Iterators.flatten(halves)
+            (lo, dlo, hi, dhi) = h
+            brings = setdiff(dhi, dlo)
+            isempty(brings) && continue
+            hi - lo == 1 ? (named[block[hi]] = minimum(brings)) : push!(spans, h)
+        end
+    end
+    return named
 end

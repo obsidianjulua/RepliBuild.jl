@@ -1298,6 +1298,12 @@ the test named when you touch the area.
     (`_alone_verdicts`), so only a row tried alone is ever given an error,
     under the file name it always had (the error line can name it). Keep a
     new row kind on one line.
+    **Every row kind has its turn alone before the unit is given up**
+    (2026-12-23, `alone`'s kinds): constructors, then members, then the
+    default-argument, `new` and `del<T>` rows. An implicit definition's error
+    (a defaulted copy over a `std::vector` of a move-only type, a protected
+    destructor under `del<T>`) names no row of any of them, and one spdlog
+    `new` row cost the library the whole unit. A new row kind is added there.
   - **The include block is compiled by itself before any row is judged**
     (2026-11-16). A header that is half of a pair (Jolt's
     `WrapShaderBegin.h` opens namespaces its partner closes; a class
@@ -1308,7 +1314,8 @@ the test named when you touch the area.
     alone, in parallel (`check_headers!`), dropped from every row's list,
     and a row left with none is skipped as "its header does not compile on
     its own", which the wrap report groups apart. Row tracing is only
-    sound once the includes are.
+    sound once the includes are. A block that compiles has no header at
+    fault, so none is asked alone then, whatever a row's error (2026-12-23).
   - **A row whose definition reaches, through the unit's own definitions, a
     symbol nothing the library loads with defines is skipped before the
     relink** (2026-12-10, `_unit_reach` over the probe's IR, against
@@ -1413,7 +1420,7 @@ the test named when you touch the area.
     deleter, so none had a `Managed` type. Needs a rebuild.
 
   (`test_inline_methods.jl`, `test_abi_tagged_inline_methods.jl`, devtests
-  `test_inline_methods_live.jl`, `test_overload_template_live.jl`,
+  `test_inline_methods_live.jl`, `test_heap_row_alone_live.jl`, `test_overload_template_live.jl`,
   `test_abi_tagged_inline_methods_live.jl`, `test_enum_template_args_live.jl`;
   the cast spellings in `test_inline_constructors.jl`.)
 - **The forced unit includes headers, and a header can define things**
@@ -1435,6 +1442,13 @@ the test named when you touch the area.
     the umbrella or every row's list (`drop_defining_headers!`), a row left
     with no header is skipped with that reason, and the rows are judged
     once more. A unit that still defines one is not linked at all.
+  - **A header that does not compile in that check is not judged by it,
+    never cleared** (2026-12-23, `_defining_headers_in_block`, the forced and
+    the ownership unit alike): spdlog's `thread_pool-inl.h` compiles only
+    after another class's header, was taken to define nothing, and refused
+    both units whole. Where the unit still defines something, the prefixes of
+    its own include block are compiled and bisected, and the header that
+    brings a definition leaves.
   - **A relink that fails with the forced unit falls back to the library
     without it** (`_forced_unit_refused`): the unit is RepliBuild's own
     addition, and the project's library builds without it. Every row is
@@ -1445,7 +1459,7 @@ the test named when you touch the area.
     `_is_forced_unit_own` has to learn it.
 
   (`test_forced_unit_definitions.jl`, devtests
-  `test_defining_headers_live.jl`.)
+  `test_defining_headers_live.jl`, `test_inl_header_live.jl`.)
 - **A header `[compile] header_sources` names is compiled once, by itself,
   and included by no other generated unit** (2026-12-02,
   `generate_header_sources`). Such a header defines functions with external
