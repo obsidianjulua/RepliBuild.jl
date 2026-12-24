@@ -562,7 +562,7 @@ using .JLCSIRGenerator
 using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
-using .CxxObjects: Owned, move, release!, isalive, member, setmember!, pointee
+using .CxxObjects: Owned, move, release!, isalive, member, memberptr, setmember!, pointee
 using .CxxElements: elements
 # `RepliBuild.disown!(x)`: C++ deletes the object from here on, not Julia;
 # `RepliBuild.shared(x)`: a `std::shared_ptr` owns it.

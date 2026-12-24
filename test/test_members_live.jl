@@ -37,7 +37,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 
 const MEL_DIR = joinpath(@__DIR__, "members_test")
 const MEL_PROBES = ["read_a_held_object", "read_through_a_pointer", "paths", "in_place", "write_each_kind", "a_wrong_value_changes_nothing",
-                    "atomics_and_pointers", "what_nobody_may_write", "types_held_as_bytes", "plain_data_alone", "ended_once", "no_growth"]
+                    "atomics_and_pointers", "what_nobody_may_write", "types_held_as_bytes", "plain_data_alone", "the_address_of_a_member", "ended_once", "no_growth"]
 
 if requires("members, live", :libJLCS, :clangxx)
 @testset "The members of a live C++ object, live" begin

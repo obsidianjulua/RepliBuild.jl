@@ -404,6 +404,77 @@ function _path_and_value(args::Tuple)
     return (Base.front(args)::Tuple{Vararg{Symbol}}, last(args))
 end
 
+"""
+    member_classes(T) -> NamedTuple
+
+The class of each member of a wrapper's `T` whose field does not say it: the
+wrapper's struct for a member held as bytes, or [`Refers`](@ref) for a C++
+reference. A wrapper defines a method per type that has one.
+"""
+member_classes(::Type) = NamedTuple()
+
+"A member that is a C++ reference to a `P` (`Cvoid` where the wrapper has no type for it): what it holds is the address."
+struct Refers{P} end
+
+"The type a member's form says its field has, or `Cvoid` (`CxxMembers`)."
+held_type(access) = Cvoid
+
+"""
+    memberptr(x, path::Symbol...) -> Ptr
+
+The address of a member of the C++ object `x`: C++'s `&x.a.b` for
+`memberptr(x, :a, :b)`. `x` and the path are what [`member`](@ref) takes. The pointer
+is typed as the wrapper's struct for the member's class (`Ptr{Part}`) or as the plain
+data it is (`Ptr{Cint}`; an array's is its first element's), and is a `Ptr{Cvoid}`
+where the wrapper has no type for it, as for a `std::string`. A C++ reference gives
+the address of what it refers to.
+
+It is how an object held by value inside another is passed on: it goes where C++
+takes a pointer or a reference to the member's class, and as the object of its methods.
+
+    RepliBuild.memberptr(mesh, :extras)        # Ptr{Value}, the mesh's own
+
+The address is good while the object that holds the member lives where it is. Nothing
+about the pointer keeps it: hold `x` (`GC.@preserve x`) for as long as you use it.
+A bitfield has no address, and a struct value copied out of C++ holds no object.
+"""
+function memberptr(o::Owned{T}, path::Symbol...) where {T}
+    _alive(o)
+    return GC.@preserve o _member_address(T, Ptr{Cvoid}(pointer_from_objref(o)), path...)
+end
+function memberptr(p::Ptr{T}, path::Symbol...) where {T}
+    p == C_NULL && throw(ArgumentError("a null `Ptr{$T}` has no members to point at."))
+    return _member_address(T, Ptr{Cvoid}(p), path...)
+end
+memberptr(r::Base.RefValue{<:Owned}, path::Symbol...) = memberptr(r[], path...)
+function memberptr(x, path::Symbol...)
+    (T, p) = _object_of(x)
+    return GC.@preserve x _member_address(T, p, path...)
+end
+
+_member_address(::Type{T}, ::Ptr{Cvoid}) where {T} =
+    throw(ArgumentError("name the member to point at: `memberptr(x, :name)`."))
+function _member_address(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where {T}
+    d = _described(T, name)
+    (F, q) = d === nothing ? _field_at(T, p, name) : (held_type(d[2]), p + d[1])
+    classes = member_classes(T)
+    C = haskey(classes, name) ? classes[name] : nothing
+    if isempty(rest)
+        C === nothing && return Ptr{_pointed(F)}(q)
+        C <: Refers && return _referred(C, q)
+        return Ptr{C}(q)
+    end
+    H = C === nothing ? F : C
+    (H <: Refers || H === Cvoid || !isstructtype(H) || H <: Tuple) &&
+        _refuse_member(T, name, "a path goes on only through a record held by value, and it is none")
+    return _member_address(H, q, rest...)
+end
+_referred(::Type{Refers{P}}, q::Ptr{Cvoid}) where {P} = Ptr{P}(unsafe_load(Ptr{Ptr{Cvoid}}(q)))
+# What the address of a field held as `F` points at: an array's is its first
+# element's, and bytes say nothing of what they are.
+_pointed(::Type{F}) where {F} =
+    !(F <: Tuple) ? F : (fieldcount(F) == 0 || fieldtype(F, 1) === UInt8) ? Cvoid : fieldtype(F, 1)
+
 # The class and the address of the object an owning Julia object holds by a
 # `handle` (`Managed<X>`, a factory class's struct). A struct value holds no object.
 function _object_of(x)
@@ -463,7 +534,8 @@ function write_field! end
 function _field_at(::Type{T}, p::Ptr{Cvoid}, name::Symbol) where {T}
     (isstructtype(T) && hasfield(T, name)) ||
         _refuse_member(T, name, "the wrapper's `$T` has no field of that name" *
-                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" : ""))
+                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" :
+                                 "; a bitfield is read by its own accessor and has no address"))
     i = Base.fieldindex(T, name)
     return (fieldtype(T, i), p + fieldoffset(T, i))
 end

@@ -1490,6 +1490,24 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 - **A struct you copied out of C++ has no members to read this way**
   (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
   That is an `ArgumentError` too. Use the object or the pointer.
+- **The address of a member**, C++'s `&x.a.b`, is `RepliBuild.memberptr(x, :a, :b)`.
+  It is how an object held by value inside another goes to a function or a method:
+
+  ```julia
+  a = M.lib_the_assembly()                            # struct Assembly { Part main; Part& chosen; std::string title; … }
+  p = RepliBuild.memberptr(a, :main)                  # Ptr{Part}, the assembly's own
+  M.lib_part_id(p)                                    # int part_id(const Part&)
+  M.lib_Part_id(p)                                    # Part::id()
+  M.lib_append_to(RepliBuild.memberptr(a, :title), "!")   # void append_to(std::string&, const char*)
+  ```
+
+  It is typed as the member's class or number, an array's points at its first element,
+  and it is a `Ptr{Cvoid}` where the wrapper has no type for it, as for a
+  `std::string`. A reference member gives the address of what it refers to. The pointer
+  is good while the object that holds the member lives, so keep that object
+  (`GC.@preserve`) while you use it. A bitfield has no address, and a struct you copied
+  out of C++ holds no object: both are an `ArgumentError`. A wrapper from an earlier
+  RepliBuild gets the types on a re-wrap.
 - An object C++ passes to your own function as `const T&` arrives as its address, and its
   members read the same way:
   `M.tvb_each(msg -> length(RepliBuild.member(Ptr{M.Msg}(msg), :payload)), 3)`.

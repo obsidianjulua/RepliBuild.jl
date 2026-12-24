@@ -1,4 +1,5 @@
 #include "members.hpp"
+#include <new>
 #include <sstream>
 #include <stdexcept>
 
@@ -20,6 +21,19 @@ int Part::id() const { return number; }
 std::string Part::name() const { return label; }
 Part make_part(int id, const std::string& name) { return Part(id, name); }
 int part_id(const Part& p) { return p.number; }
+int part_number(const Part* p) { return p->number; }
+void append_to(std::string& s, const char* more) { s += more; }
+int text_length(const std::string& s) { return static_cast<int>(s.size()); }
+int tick(std::atomic<int>& t) { return ++t; }
+Assembly* the_assembly() {
+    static Assembly* a = nullptr;
+    if (!a) {
+        a = static_cast<Assembly*>(::operator new(sizeof(Assembly)));
+        new (a) Assembly{1, Part(31, "main"), {Part(32, "left"), Part(33, "right")}, a->spares[1], a->main, a->k,
+                         "a title", {1, 2}, {0}, {{1, 2, 3}, {4, 5, 6}}, {'t', 'a', 'g', 0}, make_record()};
+    }
+    return a;
+}
 
 static int g_int = 11;
 Record make_record() {

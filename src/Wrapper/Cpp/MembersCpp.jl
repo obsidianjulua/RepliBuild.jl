@@ -143,7 +143,7 @@ function _member_form(key::AbstractString, entry::AbstractDict, ctx::_ContainerC
 end
 
 """
-    _members_section(records, own_members, ctx, record_abi; pointee_struct, resolve)
+    _members_section(records, own_members, ctx, record_abi; pointee_struct, resolve, class_name)
         -> (text, kinds, not_read)
 
 One `RepliBuild.CxxObjects.members(::Type{T})` method per emitted type that has a member
@@ -160,9 +160,13 @@ reference, a record holding one); when C++ does not copy it as bytes, with why t
 has no better answer. In a type with one of those, so do the members that are bytes to
 Julia, and in a type that has no fields every member: the runtime has nothing else to go
 by there.
+
+A type also gets a `RepliBuild.CxxObjects.member_classes(::Type{T})` method, for
+`RepliBuild.memberptr`, naming the members whose field does not say their class: one
+held as bytes of a class the module has a name for (`class_name(key)`), and a reference.
 """
 function _members_section(records::AbstractDict, own_members::AbstractDict, ctx::_ContainerContext, record_abi;
-                          pointee_struct, resolve)
+                          pointee_struct, resolve, class_name = _ -> nothing)
     types = get(own_members, "types", Dict{String,Any}())
     version = Int(get(own_members, "version", CxxMembers.CONVENTION))
     served = version in CxxMembers.SERVED
@@ -212,6 +216,7 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
         rec = records[T]
         said = false
         entries = Tuple{String,Int,String}[]
+        classes = Tuple{String,String}[]
         for (name, ft, m) in rec.members
             (haskey(m, "bit_size") || get(m, "offset", nothing) === nothing || isempty(name)) && continue
             size = Int(get(m, "size", 0))
@@ -219,6 +224,9 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
             named = F !== nothing
             named || (size > 0 ? (F = "NTuple{$size, UInt8}") : continue)
             readonly = get(m, "readonly", nothing)
+            let c = _member_class(m, F, readonly == "reference", ctx.structs, class_name, resolve)
+                (c === nothing || T in toolchain) || push!(classes, (name, c))
+            end
             form = readonly == "reference" ? nothing : form_of(m)
             form isa Symbol || !(T in toolchain) || continue
             reader = form isa String ? _string_member_reader(String(get(m, "c_type", "")), size, record_abi) : nothing
@@ -252,7 +260,13 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
             end
             text === nothing || push!(entries, (name, _parse_offset(m["offset"]), text))
         end
-        (said && allunique(first.(entries))) || continue
+        allunique(first.(entries)) || continue
+        # (A type held as bytes has only what `members` says to go by.)
+        if !isempty(classes) && (said || rec.form === :fields)
+            println(io, "RepliBuild.CxxObjects.member_classes(::Core.Type{$T}) = Core.NamedTuple{(",
+                    join((repr(Symbol(c[1])) for c in classes), ", "), ",)}((", join(last.(classes), ", "), ",))")
+        end
+        said || continue
         println(io, "RepliBuild.CxxObjects.members(::Core.Type{$T}) = Core.NamedTuple{(", join((repr(Symbol(e[1])) for e in entries), ", "),
                 ",)}((")
         for (name, off, text) in entries
@@ -270,6 +284,37 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
     end
     println(io, body)
     return (String(take!(io)), kinds, not_read)
+end
+
+# What `member_classes` says of a member held as `F`, or `nothing` where its field says it.
+function _member_class(m::AbstractDict, F::AbstractString, reference::Bool, structs, class_name, resolve)
+    c = replace(String(get(m, "c_type", "")), r"(?:\[\d*\])+$" => "")
+    if reference
+        c = String(strip(rstrip(c, '&')))
+        r = match(r"^Ref\{(.+)\}$", String(get(m, "julia_type", "")))
+        P = something(_member_class_name(m, c, structs, class_name),
+                      r === nothing ? nothing : _member_plain_type(String(r.captures[1]), resolve), "Core.Cvoid")
+        return "RepliBuild.CxxObjects.Refers{$P}"
+    end
+    n = _member_class_name(m, c, structs, class_name)
+    return (n === nothing || n == F || startswith(F, "NTuple{") && endswith(F, ", $n}")) ? nothing : n
+end
+# The module's name for the class `c`, and only for that class: a type of the same bare
+# name in another scope is not it.
+function _member_class_name(m::AbstractDict, c::AbstractString, structs, class_name)
+    FG = JLCSIRGenerator.FunctionGen
+    t = FG._strip_top_cv(String(c))
+    (isempty(t) || occursin(r"[*&(\[]", FG._outside_template_args(t))) && return nothing
+    # A string's address is untyped: that is what a `std::string` parameter takes.
+    CxxClasses.same_name(Symbol(t), :basic_string) && return nothing
+    key = _member_record_key(t, structs)
+    if key !== nothing
+        def = structs[key]
+        get(def, "conflict", false) == true && return nothing
+        (a, b) = (get(m, "type_scope", nothing), get(def, "scope", nothing))
+        (a isa AbstractString && b isa AbstractString && a != b) && return nothing
+    end
+    return class_name(something(key, t))
 end
 
 _parse_offset(o) = o isa Integer ? Int(o) : (s = string(o); startswith(s, "0x") ? parse(Int, s[3:end]; base = 16) : parse(Int, s))

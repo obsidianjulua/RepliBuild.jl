@@ -3790,6 +3790,11 @@ the test named when you touch the area.
     string's own `assign`, `store`); a temporary is ended either way. A smart pointer is
     never written. One is not guessed from `operator->` alone: an iterator has it, and
     asked at the end of a range it can end the process.
+  - `RepliBuild.memberptr` is a member's address, typed by its field, or by
+    `CxxObjects.member_classes(::Type{T})` where the field is bytes or the member a
+    reference (whose address is what it refers to, never its own bytes). A
+    `std::string`'s stays `Ptr{Cvoid}`: a string parameter takes no other pointer.
+    That method reaches a package on a re-wrap.
   - `MEMBER_VERSION` and `CxxMembers.CONVENTION` are one number, refused by name at wrap.
   - Needs a rebuild.
 

@@ -10880,7 +10880,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             haskey(emitted_enum_base, jn) || _value_struct(jn) || haskey(_byte_records, jn) ? jn : nothing)
     (member_section, member_kinds, members_not_read) =
         _members_section(member_records, own_member_types, member_context, record_abi;
-                         pointee_struct = _pointee_struct, resolve = _member_type_name)
+                         pointee_struct = _pointee_struct, resolve = _member_type_name,
+                         class_name = t -> (jn = String(_sanitize_cpp_type_name(String(t)));
+                                            (jn in defined_struct_names || jn in placeholder_struct_names) &&
+                                                !haskey(emitted_enum_base, jn) ? jn : nothing))
     foreach(k -> ownership_kinds[k.id] = k, member_kinds)
     _report_members(member_section, members_not_read)
     # What `RepliBuild.elements` reads in place, and the makers of a container that

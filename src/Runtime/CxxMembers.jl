@@ -21,7 +21,7 @@ module CxxMembers
 
 import Libdl
 import ..CxxObjects
-import ..CxxObjects: read_member, write_member!, write_field!, record_type, _refuse_write, _refuse_member
+import ..CxxObjects: read_member, write_member!, write_field!, record_type, held_type, _refuse_write, _refuse_member
 import ..CxxArrays
 import ..CxxContainers
 import ..StdStrings
@@ -107,6 +107,11 @@ record_type(::Field{F}) where {F} = F <: Union{Tuple,Number,Ptr,Base.Enum} ? not
 record_type(::Object{F}) where {F} = F <: Tuple ? nothing : F
 record_type(::Characters{F}) where {F} = F === Cvoid ? nothing : F
 record_type(a::ReadOnly) = record_type(a.access)
+held_type(::Field{F}) where {F} = F
+held_type(::Object{F}) where {F} = F
+held_type(::Characters{F}) where {F} = F
+held_type(::Cell{E}) where {E} = Cvoid
+held_type(a::ReadOnly) = held_type(a.access)
 CxxObjects.check_writable(a::ReadOnly, T, name::Symbol) = _refuse_write(T, name, a.why)
 
 # ── Reading ──────────────────────────────────────────────────────────────────
