@@ -763,8 +763,31 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
   `String` goes to the `const char*`, as it always did. The same holds
   beside `f(const std::string&)`. The view then takes only its own struct.
 - The view's own struct still goes there, as before.
-- A wide view (`std::wstring_view`) is not converted, and a `std::string_view`
-  a function **returns** is still its pointer and length.
+
+A `std::string_view` a function **returns**, by value or by `const&`, comes back as
+a `String`:
+
+```julia
+M.tvb_word(7)                            # "word"          (std::string_view word(int))
+M.tvb_kept()                             # "kept"          (const std::string_view& kept())
+M.tvb_trimmed("  padded ")               # "padded"        (std::string_view trimmed(std::string_view))
+M.tvb_word_struct(7)                     # the view itself: a pointer and a length
+```
+
+- The `String` is a copy, so what the library does with its characters later does
+  not reach it. Every byte is kept, a NUL among them, and a view of nothing is `""`.
+- `<name>_struct` returns the view itself, as `<name>` did before, and `<name>_ptr` the
+  address of one returned by `const&`. Pass it on where a view is taken, for as long as the
+  library keeps the characters: a view of a Julia string you passed to that same call is
+  over memory that is gone. Neither is there where the library has a function of that name.
+- An object that holds a view reads it as a `String` too: `RepliBuild.member(x, :payload)`
+  ([Members of an object](@ref)).
+- Still a pointer and a length: a view inside a container
+  (`std::vector<std::string_view>`), a view in a struct you copied out of C++, and one C++
+  passes to your own function. Read such a one by hand while the call that gave it to you
+  runs.
+- Not text: a wide view (`std::wstring_view`), and `std::span<const char>`, which is a
+  vector of bytes.
 
 A library built by an earlier RepliBuild gets this on a rebuild, not on a
 re-wrap.
@@ -1405,6 +1428,7 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 |:-----------|:---------|:----------|
 | a container, an optional, a variant | what a function returning one gives | what a function taking one takes |
 | `std::string` | a `String` | any string |
+| `std::string_view`, a library's own view of characters | a `String` | no |
 | `std::atomic<T>`, or a class with `load()` and `store(v)` | the value, loaded | a value, stored |
 | `std::shared_ptr<X>`, `std::unique_ptr<X>`, a library's own | a `Ptr{X}`, or `nothing` when empty | no |
 | a number, an enum, a pointer, an array, a struct of plain data | its value | a value of its type |
@@ -1419,12 +1443,16 @@ or a pointer the library gave you. A name after a name goes into a struct held b
   that moment, and whether another thread is reading it, RepliBuild cannot know.
   `private` is not checked.
 - Refused with an `ArgumentError` that gives the reason: writing a `const` member, a
-  reference, a smart pointer (which side would own the object?), a struct that has one of the
+  reference, a smart pointer (which side would own the object?), a view of characters (it
+  would point at a Julia string's memory after the call is over), a struct that has one of the
   first two, or a member of a class C++ does not copy as plain bytes. For the last,
   write that object's own members, by a longer path.
 - **A struct you copied out of C++ has no members to read this way**
   (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
   That is an `ArgumentError` too. Use the object or the pointer.
+- An object C++ passes to your own function as `const T&` arrives as its address, and its
+  members read the same way:
+  `M.tvb_each(msg -> length(RepliBuild.member(Ptr{M.Msg}(msg), :payload)), 3)`.
 - A `std::function` member, a wide string, a mutex and a container RepliBuild does not
   convert ([What is not converted](@ref "Maps, sets, lists and optionals")) read as bytes, and are not
   written. `wrap` names the container types.
@@ -1839,7 +1867,7 @@ struct for it:
 | `std::array<double, 2>` | `array_double_2UL` |
 | `std::tuple<…>` | A struct of its contents |
 | `std::complex<double>` | `complex_double`, holding one `ComplexF64` |
-| `std::string_view` | As a result, its pointer and length. As a parameter, a `String` too ([std::string_view](@ref "std::string_view")) |
+| `std::string_view` | A `String`, both ways ([std::string_view](@ref "std::string_view")) |
 
 ```julia
 r = M.minmax_pair(3.0, 1.5)           # std::pair<double, double>

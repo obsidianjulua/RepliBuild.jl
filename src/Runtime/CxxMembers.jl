@@ -88,6 +88,15 @@ struct Pointer{P}
     name::String
     get::Routine
 end
+"""
+A view of characters (`std::string_view`, a library's own): read as a `String` by the
+build's function for its type, and not written. `F` is the wrapper's struct of the C++
+type `name`, for a path to go on through, or `Cvoid` where it has none.
+"""
+struct Characters{F}
+    name::String
+    get::Routine
+end
 "A member no one may write: read as `access` reads it."
 struct ReadOnly{A}
     access::A
@@ -96,6 +105,7 @@ end
 
 record_type(::Field{F}) where {F} = F <: Union{Tuple,Number,Ptr,Base.Enum} ? nothing : F
 record_type(::Object{F}) where {F} = F <: Tuple ? nothing : F
+record_type(::Characters{F}) where {F} = F === Cvoid ? nothing : F
 record_type(a::ReadOnly) = record_type(a.access)
 CxxObjects.check_writable(a::ReadOnly, T, name::Symbol) = _refuse_write(T, name, a.why)
 
@@ -126,6 +136,7 @@ function read_member(a::Pointer{P}, p::Ptr{Cvoid}) where {P}
     q = ccall(address(a.get), Ptr{Cvoid}, (Ptr{Cvoid},), p)
     return q == C_NULL ? nothing : Ptr{P}(q)
 end
+read_member(a::Characters, p::Ptr{Cvoid}) = StdStrings.read_view(p, address(a.get), a.name)
 read_member(a::ReadOnly, p::Ptr{Cvoid}) = read_member(a.access, p)
 
 const _Held = Union{CxxObjects.Owned,CxxObjects.Moved}
@@ -140,6 +151,10 @@ const _Held = Union{CxxObjects.Owned,CxxObjects.Moved}
 
 write_member!(a::ReadOnly, ::Ptr{Cvoid}, x, T, name::Symbol) = _refuse_write(T, name, a.why)
 write_member!(a::Object, ::Ptr{Cvoid}, x, T, name::Symbol) = _refuse_write(T, name, a.why)
+write_member!(a::Characters, ::Ptr{Cvoid}, x, T, name::Symbol) =
+    _refuse_write(T, name, "it is a view of characters (a C++ `$(a.name)`), which holds no text of its own: it would go on pointing at " *
+                           "the Julia string's characters, which Julia may free once this call is over. Call a function of the " *
+                           "library that sets it")
 write_member!(a::Pointer, ::Ptr{Cvoid}, x, T, name::Symbol) =
     _refuse_write(T, name, "it is a smart pointer to a C++ `$(a.name)`, and which side then owns the object is not something an " *
                            "assignment from Julia can say. Call a function of the library that sets it")

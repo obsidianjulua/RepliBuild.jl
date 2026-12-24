@@ -3648,12 +3648,31 @@ the test named when you touch the area.
   - `VIEW_PREAMBLE` is its own block, written only into a unit with a view
     row, and includes `<cstddef>` alone (the rule for `PREAMBLE` and
     `FN_PREAMBLE`).
+  - **One C++ hands to Julia is a `String`** (2026-12-23): returned by value or by
+    `const&` (`_text_view_return_plan`, `ViewsCpp.jl`), or held by an object
+    (`member_kind`'s `:view`, `CxxMembers.Characters`). The unit's own function
+    (`replibuild_own_viewread_<n>`) asks the type's `data()` and `size()`; never read the
+    struct's fields, whose names and order are each library's.
+    - **It is read before anything the call was given ends** (`_text_view_read`, inside
+      `_with_strings`, with every argument preserved): `trimmed(s)` is a view of the string
+      the wrapper made for `s`. Read after the `finally`, it is freed memory. A new return
+      that is read through a pointer goes there too.
+    - What the function returned before is `<name>_struct`, or `<name>_ptr` for a `const&`,
+      left out where the library has a function of that name. It takes its thunk even when
+      `noexcept`.
+    - A member is not written: the view would point at a Julia string after the call. A
+      member C++ does not copy as its bytes (`nontrivial`) is no view.
+    - A name with no traits (fmt's `basic_string_view<char>`) and no scope on record is
+      not guessed to be `std`'s.
+  - `VIEW_VERSION` and `StdStrings.VIEW_CONVENTION` are one number, 2: 1 is the builder
+    alone and names no `version`. It is served: such a library's functions return the struct,
+    with a comment saying to rebuild.
   - Metadata without `ownership.views` wraps as it did: a package gets this
     on a rebuild.
 
   (`test_text_views.jl`, devtests `test_text_views_live.jl` on
   `test/text_views_test`, whose `Owner` and `Bytes` are the types that only
-  look like a view.)
+  look like a view, and `test_text_views_back_live.jl` on `test/text_views_back_test`.)
 - **A string with an allocator of its own is built and ended by the build's
   functions, never by a symbol** (2026-12-05). `_string_constructor`
   recognises only the standard allocator, on purpose: the constructor takes
@@ -6022,8 +6041,7 @@ DWARF-resolved destructors — **is** built.)
     `llama_model_loader` constructors were not.
   - **Views, what is left** (2026-12-23): one by a reference that is not `const`;
     one returned by `const&`; a `std::span<T, N>` by value (no layout: an empty member);
-    a returned view of characters (`std::string_view`), whose row has no reader; a
-    member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
+    a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
   - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
     invariants): of elements C++ builds in place and cannot copy
     (`json_ref`, `table_init_pair`). (A list of pairs or tuples is built since
@@ -6097,9 +6115,9 @@ DWARF-resolved destructors — **is** built.)
   a free function, still takes one and keeps freed memory. A
   `std::map<std::string, int>` made from Julia takes no
   `String` key. A global `std::string` has only its pointer accessor. A
-  view a function RETURNS is still its struct (a pointer and a length the
-  caller reads by hand), and a view that is a member of a record is two
-  fields. A class that owns its text and is not a `std::basic_string` (a
+  view of characters inside a container (a `std::vector<std::string_view>`, a map's key), and
+  one a `std::function` or a virtual function hands to a Julia function, is still its
+  struct. A class that owns its text and is not a `std::basic_string` (a
   library's own string class) is nominated, refused by the compiler, and
   takes no Julia string: the same `(pointer, count)` builder and the row's
   `end` function would carry it. The Hub's counts for all of these are in

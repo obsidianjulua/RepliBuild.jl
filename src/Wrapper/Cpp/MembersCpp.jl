@@ -108,6 +108,12 @@ function _member_form(key::AbstractString, entry::AbstractDict, ctx::_ContainerC
         r = _string_member_reader(key, Int(get(entry, "size", 0)), record_abi)
         r === nothing && return (nothing, Any[], "the build did not record how its characters are read")
         return ("$(_MEM).Text($(_reader_literal(r)), $(routine("set_symbol")))", Any[], "")
+    elseif how == "view"
+        v = Int(get(entry, "version", 0))
+        (v in StdStrings.VIEW_SERVED && haskey(entry, "read_symbol")) ||
+            return (nothing, Any[], "the library was built by a RepliBuild whose function for it follows convention $v. Run RepliBuild.build again")
+        jn = String(_sanitize_cpp_type_name(String(key)))
+        return ("$(_MEM).Characters{$(ctx.value_struct(jn) ? jn : "Cvoid")}($(repr(String(key))), $(routine("read_symbol")))", Any[], "")
     elseif how == "array"
         ap = _array_plan_of(key, entry, ctx.structs; value_struct = ctx.value_struct, enum_name = ctx.enum_name)
         ap isa NamedTuple || return (nothing, Any[], ap === nothing ? "the build did not describe it" : ap)
@@ -188,7 +194,7 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
         return get!(forms, key) do
             (text, ks, why) = _member_form(key, entry, ctx, record_abi; pointee_struct)
             text === nothing && return why
-            syms = String[String(get(entry, s, "")) for s in ("set_symbol", "where_symbol")]
+            syms = String[String(get(entry, s, "")) for s in ("set_symbol", "where_symbol", "read_symbol")]
             haskey(entry, "pointee") && push!(syms, String(entry["pointee"]["symbol"]))
             id = parse(Int, match(r"_(\d+)$", first(s for s in syms if !isempty(s))).captures[1])
             consts[id] = text

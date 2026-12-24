@@ -30,10 +30,10 @@ case(T, "pass by reference") do
     GC.@preserve s works(M.sv_len_ref(Ref(view_of(s))), 5)
 end
 case(T, "return by value") do
-    works(text_of(M.sv_literal()), "literal", "a struct of length and pointer, read with unsafe_string")
+    works((M.sv_literal(), text_of(M.sv_literal_struct())), ("literal", "literal"), "a String; the view itself under `_struct`")
 end
 case(T, "return by value") do
     s = "hello"
-    GC.@preserve s works(text_of(M.sv_tail(view_of(s), 2)), "lo", "a view into the caller's String")
+    GC.@preserve s works((M.sv_tail(s, 2), M.sv_tail(view_of(s), 2)), ("lo", "lo"), "a view into the caller's String, read as text")
 end
 done()

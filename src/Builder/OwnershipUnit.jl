@@ -37,15 +37,19 @@
 # A placement new of the type from `(p, len)`: the overload is the build's
 # compiler's to pick, and the constructor its C++ runtime's own.
 #
-# A type a function takes by value or by `const&` that may be a VIEW of
-# characters (`FunctionGen.text_view_key`: `std::string_view`, a library's
-# own) gets a row with a fourth function too (`VIEW_PREAMBLE`):
+# A type a function takes or returns by value or by `const&`, or a record holds,
+# that may be a VIEW of characters (`FunctionGen.text_view_key`:
+# `std::string_view`, a library's own) gets a row with two functions more
+# (`VIEW_PREAMBLE`):
 #
-#     replibuild_own_view_<n>(d, p, len)    construct at d a view of len chars at p
+#     replibuild_own_view_<n>(d, p, len)      construct at d a view of len chars at p
+#     replibuild_own_viewread_<n>(o, p, len)  where the characters of the view at o are
+#                                             (`data()`) and how many (`size()`)
 #
 # and the compiler states whether the type is such a view (`view_facts`): built
 # from `(const char*, size_t)`, read back by `data()` and `size()`, trivially
-# copyable and destructible. A wrapper then takes a Julia string there.
+# copyable and destructible. A wrapper then takes a Julia string there, and gives
+# one back for a view the library returns or holds.
 #
 # A `std::function` the library's surface names, in any position (by value, by
 # reference, behind a pointer, returned), gets two more functions on its row
@@ -173,7 +177,7 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, and the three a `container` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the builder and the reader a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, and the three a `container` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
 row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
 _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :cell ? CELL_HELPERS :
@@ -181,7 +185,7 @@ _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
                  get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
-                 get(r, "view", false) == true ? ("end", "copy", "move", "view") :
+                 get(r, "view", false) == true ? ("end", "copy", "move", "view", "viewread") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
                  row_kind(r) === :list ? ("end", "copy", "move", "listmake") :
                  row_kind(r) === :container ? ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind") :
@@ -658,7 +662,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     end
     unnamed = Dict{String,String}()      # key => why no line could name it
     fn_set = Set{String}()               # the keys that name a std::function, in any position
-    view_set = Set{String}()             # the keys that may be a view of characters (a parameter's)
+    view_set = Set{String}()             # the keys that may be a view of characters
     arr_keys = Dict{String,String}()     # a key that may be an array => the name its answers are filed under
     fixed_keys = Dict{String,String}()   # a key that may be a fixed array => the name its answers are filed under
     list_keys = Dict{String,String}()    # a key that may be a list of initial values => the name its answers are filed under
@@ -760,6 +764,20 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 get!(fixed_keys, rkey, xkey)
             end
         end
+        # A view of characters returned by value or by `const&`, which a wrapper
+        # reads into a string. (A type C++ returns through an address owns
+        # something, and is none.) The line names the type without the reference.
+        view_ref = false
+        if rkey === nothing
+            let vkey = FG.text_view_key(ret_c, structs, record_abi)
+                if vkey !== nothing
+                    view_ref = FG.array_position(ret_c) !== :value
+                    (rkey, ret_c) = (vkey, vkey)
+                    push!(view_set, vkey)
+                end
+            end
+        end
+        named_return(expr) = view_ref ? "typename std::remove_cv<typename std::remove_reference<$expr>::type>::type" : expr
         # A view of elements returned by value, the same way.
         if rkey === nothing && FG.array_position(ret_c) === :value
             let ekey = _elem_view_nominee(ret_c, structs, record_abi)
@@ -779,10 +797,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             if sp !== nothing && !sp.structor && !shim
                 args = join(sp.parameters, ", ")
                 expr = "decltype(replibuild_force::own_args<$args>::$(sp.isconst ? "mc" : "m")(&$(sp.type)::$(sp.name)))"
-                add!(rkey, ret_c, true, isempty(headers) ? 2 : 0, expr, headers, "$mangled returns it")
+                add!(rkey, ret_c, true, isempty(headers) ? 2 : 0, named_return(expr), headers, "$mangled returns it")
             elseif fs !== nothing && !shim
                 args = join(fs.parameters, ", ")
-                add!(rkey, ret_c, true, 3, "decltype(replibuild_force::own_args<$args>::m(&::$(fs.name)))", String[],
+                add!(rkey, ret_c, true, 3, named_return("decltype(replibuild_force::own_args<$args>::m(&::$(fs.name)))"), String[],
                      "$mangled returns it")
             else
                 get!(unnamed, rkey, "no function the unit can name returns it ($dm)")
@@ -902,8 +920,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             _spellable(spelled) && (named = (spelled, true))
         end
         # The standard view taken by `const&` alone has no scope on record
-        # either: it is in `std`, and the compile judges the line.
-        if named === nothing && key in view_set && startswith(key, "basic_string_view<")
+        # either: it is in `std`, and the compile judges the line. (Its name has
+        # its traits; fmt's `basic_string_view<char>` is not the standard one,
+        # and nothing here says where it is.)
+        if named === nothing && key in view_set && occursin(r"^basic_string_view<.*\bchar_traits<", key)
             spelled = "std::" * key
             _spellable(spelled) && (named = (spelled, true))
         end
@@ -1453,9 +1473,16 @@ template <class T> struct own_string {
 """
 The C++ a unit with a `view` row (`FunctionGen.text_view_key`) adds after the
 preamble, and only such a unit: the question whether a type is a view of
-characters, the function that builds one, and the row that compiles it beside
-the other three. Written apart, like `STRING_PREAMBLE`, so that every other
-unit's text is what it was.
+characters, the function that builds one, the function that reads one, and the
+row that compiles them beside the other three. Written apart, like
+`STRING_PREAMBLE`, so that every other unit's text is what it was.
+
+    int replibuild_own_view_<n>(d, p, len)       a view of the len chars at p, built at d
+    int replibuild_own_viewread_<n>(o, p, len)   `data()` and `size()` of the view at o
+
+0: done; 1: it threw; 2: the type is no such view. The reader is what makes the
+members' names nobody's business: fmt's view has `data_` and `size_`, libstdc++'s
+`_M_str` and `_M_len`.
 
 A view is known by what it has, never by its name: `std::string_view`, fmt's
 `basic_string_view<char>` and a library's own are one answer. It is built from
@@ -1467,11 +1494,12 @@ last part and is `STRING_PREAMBLE`'s; a plain record of a pointer and a count
 has no `data()` and is nobody's view.
 """
 const VIEW_PREAMBLE = raw"""
-// ── A view of characters, built from a Julia string (see OwnershipUnit.VIEW_PREAMBLE) ──
+// ── A view of characters, built from a Julia string and read into one ───────
+// (see OwnershipUnit.VIEW_PREAMBLE and RepliBuild.StdStrings; convention 2)
 // `view_shape<T>::value`: T is built from (const char*, size_t), gives them
 // back as data() and size(), and is trivially copyable and destructible.
-// `own_view<T>::from` builds one at d, or returns 2 where T is no such view;
-// `view_facts<n, flags>` is instantiated so that its NAME states the answer.
+// `own_view<T>::from` builds one at d and `read` says what the one at o is over,
+// or they return 2 where T is no such view; `view_facts<n, version, flags>` is instantiated so that its NAME states the answer.
 #include <cstddef>
 
 namespace replibuild_force {
@@ -1493,19 +1521,31 @@ template <class T> struct own_view {
     static int from_(std::true_type, void* d, const char* p, std::size_t n) { ::new (d) V(p, n); return 0; }
     static int from_(std::false_type, void*, const char*, std::size_t) { return 2; }
     static int from(void* d, const char* p, std::size_t n) { return from_(is(), d, p, n); }
+    static int read_(std::true_type, const void* o, const char** p, std::size_t* n) {
+        RB_OWN_TRY {
+            const V& v = *static_cast<const V*>(o);
+            *p = v.data();
+            *n = static_cast<std::size_t>(v.size());
+            return 0;
+        } RB_OWN_CATCH
+    }
+    static int read_(std::false_type, const void*, const char**, std::size_t*) { return 2; }
+    static int read(const void* o, const char** p, std::size_t* n) { return read_(is(), o, p, n); }
     enum : unsigned long long { flags = view_shape<V>::value ? 1ull : 0ull };
 };
 
-template <unsigned long long N, unsigned long long Flags> void view_facts() {}
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags> void view_facts() {}
 
 }  // namespace replibuild_force
 
 #define RB_OWN_VIEW_ROW(n, ...) \
     RB_OWN_ROW(n, __VA_ARGS__) \
-    template void replibuild_force::view_facts<n, replibuild_force::own_view<__VA_ARGS__>::flags>(); \
+    template void replibuild_force::view_facts<n, 2, replibuild_force::own_view<__VA_ARGS__>::flags>(); \
     extern "C" { \
     RB_OWN_EXPORT int replibuild_own_view_##n(void* d, const char* p, std::size_t len) { \
-        return replibuild_force::own_view<__VA_ARGS__>::from(d, p, len); } }
+        return replibuild_force::own_view<__VA_ARGS__>::from(d, p, len); } \
+    RB_OWN_EXPORT int replibuild_own_viewread_##n(const void* o, const char** p, std::size_t* len) { \
+        return replibuild_force::own_view<__VA_ARGS__>::read(o, p, len); } }
 """
 
 """
@@ -2655,23 +2695,33 @@ function ptr_types(ir_path::AbstractString; demangle = Compiler._demangle)
 end
 
 """
-    view_facts(ir_path) -> Dict{Int,Int}
+    view_facts(ir_path) -> Dict{Int,NamedTuple}
 
-What the compiled unit states per `view` row id: the flags in the mangled name
-of the `replibuild_force::view_facts<n, flags>` instantiation it defines
-(`VIEW_IS` when the row's type is a view of characters, `VIEW_PREAMBLE`).
+What the compiled unit states per `view` row id: `(version, flags)`, read off the
+mangled name of the `replibuild_force::view_facts<n, version, flags>`
+instantiation it defines (`VIEW_IS` when the row's type is a view of characters,
+`VIEW_PREAMBLE`).
 """
 function view_facts(ir_path::AbstractString)
-    out = Dict{Int,Int}()
+    out = Dict{Int,NamedTuple{(:version, :flags),Tuple{Int,Int}}}()
     isfile(ir_path) || return out
     for line in eachline(ir_path)
         startswith(line, "define ") || continue
-        m = match(r"@\"?_ZN16replibuild_force10view_factsIL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
+        m = match(r"@\"?_ZN16replibuild_force10view_factsIL[a-z](\d+)EL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
         m === nothing && continue
-        out[parse(Int, m.captures[1])] = parse(Int, m.captures[2])
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), flags = parse(Int, m.captures[3]))
     end
     return out
 end
+
+"""
+The convention a `view` row's two functions follow (`VIEW_PREAMBLE`): what they
+take and answer, and what the flags mean. The unit states it in each row's facts
+and the metadata's `views` entry carries it as `version`; an entry without one is
+of convention 1, which had the builder alone. `RepliBuild.StdStrings` serves the
+numbers it knows (`VIEW_SERVED`). Change any of those and this number changes with it.
+"""
+const VIEW_VERSION = 2
 
 # What a `view` row's flags say (`own_view<T>::flags` in `VIEW_PREAMBLE`).
 const VIEW_IS = 0x01     # the row's type is a view of characters a wrapper can build
@@ -3308,7 +3358,8 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
         # A `view` row: the compiler says whether the line named a view of
         # characters (the name only nominated it).
         if row_kind(r) === :view
-            if (get(view_stated, id, 0) & VIEW_IS) != 0
+            vf = get(view_stated, id, nothing)
+            if vf !== nothing && vf.version == VIEW_VERSION && (vf.flags & VIEW_IS) != 0
                 r["view_is"] = true
             elseif _only(r, "view_only")
                 return "its line named no view of characters (built from a `const char*` and a count, " *
@@ -3444,9 +3495,10 @@ and `same_as`, its name: one type has one row, under every spelling a
 signature gives it.
 
 `views`, only where there is one: per key (`FunctionGen.text_view_key`) a type
-the compiler says is a view of characters, with its `size` and `align` and
-`symbol`, the function that builds one, which GeneratorCpp's
-`_view_param_plan` reads. A row written for that alone (`view_only`) has no
+the compiler says is a view of characters, with the convention's `version`, its
+`size` and `align`, `symbol`, the function that builds one, and `read_symbol`, the
+one that says where the characters of one are, which GeneratorCpp's
+`_view_param_plan` and `_text_view_return_plan` read. A row written for that alone (`view_only`) has no
 entry in `types`: a view is its bytes, and nothing about it is held or ended.
 
 `arrays`, only where there is one: per key (`FunctionGen.array_key`) a type the
@@ -3534,10 +3586,10 @@ function metadata(plan::AbstractDict, structs, record_abi)
         haskey(r, "flags") || continue
         id = Int(r["id"])
         flags = Int(r["flags"])
-        if get(r, "view_is", false) == true
+        if get(r, "view_is", false) == true && get(r, "member_only", false) != true
             views[String(r["key"])] = Dict{String,Any}(
-                "size" => Int(r["size"]), "align" => Int(r["align"]),
-                "symbol" => helper("view", id), "from" => String(r["from"]))
+                "version" => VIEW_VERSION, "size" => Int(r["size"]), "align" => Int(r["align"]),
+                "symbol" => helper("view", id), "read_symbol" => helper("viewread", id), "from" => String(r["from"]))
         end
         arr = get(r, "arr", nothing)
         if arr isa AbstractDict

@@ -323,9 +323,15 @@ back as one.
   to a list and to any other container beside it.
 - Not carried: a view by a reference that is not `const`; one returned by reference; a
   `std::span<T, N>` by value (its layout has an empty member, and the call was a refusal); a
-  returned `std::string_view`, which is still its struct (its row has no function that reads
-  one); a view as a data member. A class the debug information only declares cannot be
+  view of elements as a data member. A class the debug information only declares cannot be
   passed by value, as before.
+- **A view of characters** (`std::string_view`, a library's own) is text both ways: taken
+  since 2026-12-05, returned by value or by `const&` and read as a member since 2026-12-23
+  (`test_text_views.jl`, `test_text_views_back_live.jl`). Not carried: one inside a container
+  (`std::vector<std::string_view>` is a vector of the view's struct, a part of a map or a pair
+  likewise: the container's own functions would have to say that a part is one); one a
+  `std::function` or a virtual function hands to a Julia function; writing a member;
+  `std::span<const char>`, which is bytes by decision; wide views.
 
 ## What it does not do
 
