@@ -33,7 +33,9 @@ collect_all() = (for _ in 1:4; GC.gc(true); end; nothing)
 
 # `own::Shape::chain` returns a std::list, which libstdc++ tags: the wrapper
 # names it `own_Shape_chain_abi_cxx11` there and `own_Shape_chain` under libc++.
-const chain = getfield(M, first(n for n in names(M; all = true) if startswith(String(n), "own_Shape_chain")))
+# The list and the map themselves (`_held`): the names alone give a Vector and a Dict
+# since 2026-12-23 (test_containers_live.jl).
+const chain = getfield(M, first(n for n in names(M; all = true) if startswith(String(n), "own_Shape_chain") && endswith(String(n), "_held")))
 # A standard type held in place: the object, in storage of the size the
 # LIBRARY says the type has (`own_sizeof`: 0 vector, 1 map, 2 list, 3
 # unique_ptr). No size is written here: a std::map is 48 bytes in libstdc++
@@ -55,7 +57,7 @@ probe("returns_are_held_or_plain") do p
     v = M.own_iota_held(4)
     check(p, "a vector", held(v, 0), true)
     check(p, "the same function without `_held`", M.own_iota(4), Cint[0, 1, 2, 3])
-    check(p, "a map", held(M.own_Shape_index(SHAPE, 3), 1), true)
+    check(p, "a map", held(M.own_Shape_index_held(SHAPE, 3), 1), true)
     check(p, "a list", held(chain(SHAPE, 3), 2), true)
     check(p, "a unique_ptr", held(M.own_Shape_boxed(SHAPE, 1), 3), true)
     check(p, "the library's sizes are sizes", all(i -> M.own_sizeof(i) > 0, 0:3), true)
@@ -73,7 +75,7 @@ collect_all()
 # a walk to the end did not stop.
 probe("held_objects_read_right") do p
     check(p, "sum of a vector", M.own_sum(M.own_iota_held(100)), 4950)
-    check(p, "the last key of a map", M.own_map_last(M.own_Shape_index(SHAPE, 40)), 40)
+    check(p, "the last key of a map", M.own_map_last(M.own_Shape_index_held(SHAPE, 40)), 40)
     check(p, "a walk to the end of a list", M.own_list_sum(chain(SHAPE, 100)), 5050)
     check(p, "an empty list", M.own_list_sum(chain(SHAPE, 0)), 0)
     check(p, "a class through its own method", M.own_Tracked_value(M.own_Shape_tracked(SHAPE, 17)), 17)

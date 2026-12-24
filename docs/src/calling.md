@@ -614,8 +614,7 @@ function. Where the static function takes a `std::string` there, it takes a
 `String` or a `CppString` at that position, and not a raw pointer.
 
 Where two overloads take objects of different C++ types that Julia holds the
-same way (two containers the wrapper does not convert, such as a
-`std::vector` and a `std::map` of a class), Julia cannot tell which one an
+same way (two containers the wrapper does not convert), Julia cannot tell which one an
 argument is for. Neither is called: the method raises an error naming both,
 and `wrap` lists them. Give one a name of its own to call each:
 
@@ -667,12 +666,13 @@ A Julia `String` passed to a `std::string` parameter becomes a C++ string for
 the length of the call, and is freed when the call returns. That is right for
 a function that reads the string during the call, which is most of them. It is
 also right for one that returns its argument, or characters of it, as a
-`const std::string&` or a `const char*`: the wrapper copies the result into a
-Julia `String` before anything is freed.
+`const std::string&`, a `std::string_view` or a `const char*`: the wrapper copies
+the result into a Julia `String` before anything is freed. The same holds for a
+container a function returns by `const&` and for a `std::span` over one.
 
 What a wrapper hands back as an address or a view is not copied: the
-`<name>_ptr` form of such a function, a returned `std::string_view`, a
-`const int&` into a vector. If it may point into an argument, pass a C++
+`<name>_ptr` and `<name>_struct` forms of such a function, a `const int&` into a
+vector, a `std::map<K, V>&` or a pointer to one. If it may point into an argument, pass a C++
 object that lasts (for a string, `std_string`, below) and keep it while you
 use the result.
 
@@ -773,11 +773,110 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
   `String` goes to the `const char*`, as it always did. The same holds
   beside `f(const std::string&)`. The view then takes only its own struct.
 - The view's own struct still goes there, as before.
-- A wide view (`std::wstring_view`) is not converted, and a `std::string_view`
-  a function **returns** is still its pointer and length.
+
+A `std::string_view` a function **returns**, by value or by `const&`, comes back as
+a `String`:
+
+```julia
+M.tvb_word(7)                            # "word"          (std::string_view word(int))
+M.tvb_kept()                             # "kept"          (const std::string_view& kept())
+M.tvb_trimmed("  padded ")               # "padded"        (std::string_view trimmed(std::string_view))
+M.tvb_word_struct(7)                     # the view itself: a pointer and a length
+```
+
+- The `String` is a copy, so what the library does with its characters later does
+  not reach it. Every byte is kept, a NUL among them, and a view of nothing is `""`.
+- `<name>_struct` returns the view itself, as `<name>` did before, and `<name>_ptr` the
+  address of one returned by `const&`. Pass it on where a view is taken, for as long as the
+  library keeps the characters: a view of a Julia string you passed to that same call is
+  over memory that is gone. Neither is there where the library has a function of that name.
+- An object that holds a view reads it as a `String` too: `RepliBuild.member(x, :payload)`
+  ([Members of an object](@ref)).
+- Still a pointer and a length: a view inside a container
+  (`std::vector<std::string_view>`), a view in a struct you copied out of C++, and one C++
+  passes to your own function. Read such a one by hand while the call that gave it to you
+  runs.
+- Not text: a wide view (`std::wstring_view`), and `std::span<const char>`, which is a
+  vector of bytes.
 
 A library built by an earlier RepliBuild gets this on a rebuild, not on a
 re-wrap.
+
+### std::ostream and std::istream
+
+A function that prints into a `std::ostream&` takes any Julia `IO`: an
+`IOBuffer`, an open file, a pipe, `stdout`. A function that reads from a
+`std::istream&` takes an `IO`, a `String` or a byte vector. The examples are
+from a library with a `Point`:
+
+```julia
+io = IOBuffer()
+M.st_print_point(io, 3, 4)               # int print_point(std::ostream&, int, int)
+String(take!(io))                        # "(3, 4)"
+
+M.st_count_bytes("hello")                # 5   (long count_bytes(std::istream&))
+M.st_count_bytes(UInt8[1, 0, 255])       # 3: any byte is data, zero included
+open(M.st_count_bytes, "data.txt")       # a file, from where it is to its end
+```
+
+Nothing goes into the TOML for this.
+
+- **Output appears when the call returns.** The function writes into memory,
+  and what it wrote goes to your `IO` in one piece after the call. If the call
+  throws, nothing is written. A function that prints progress over a long run
+  shows it all at the end.
+- **An input `IO` is read to its end before the call**, however little the
+  function reads. Afterwards the `IO` is at its end. A terminal or a socket
+  that never ends makes the call wait. To let several calls read on from one
+  another, make the stream yourself (below).
+- A function that returns the stream it was given (`operator<<` does) returns
+  your `IO`, so calls can be chained:
+  `M.st_operatorlessless(M.st_operatorlessless(io, a), b)`.
+- Where C++ has an overload that takes text (`parse(std::string_view)` beside
+  `parse(std::istream&)`), a `String` and a byte vector go to that one, as
+  they did, and an `IO` goes to the stream.
+- Where C++ has one overload that reads and one that writes
+  (`f(std::istream&)` beside `f(std::ostream&)`), an `IO` could be either, and
+  the call is a `MethodError` that says it is ambiguous. Pass a stream made as
+  below, which says which.
+- A pointer (`std::ostream*`), a wide stream (`std::wostream&`), a
+  `std::ofstream&` and a library's own stream class take no `IO`.
+
+#### A stream the function keeps
+
+Some objects keep the stream they are given and use it later: a logger's sink,
+an emitter, a tokenizer. The stream made for an `IO` ends with the call, so such
+an object would be left with a stream that no longer exists.
+
+**A constructor takes no `IO`.** Most that take a stream keep it, so an `IO`
+there is an `ArgumentError` (for an input stream, a string or bytes too),
+whether you call the constructor itself or `ManagedKeeper(io)`. Make a stream
+that lasts, and keep it for as long as the object uses it:
+
+```julia
+s = M.std_ostringstream()
+k = M.ManagedKeeper(s)                   # Keeper(std::ostream&) keeps it
+M.st_Keeper_say(k, 1)
+String(take!(s))                         # "say 1;"   what was written since the last take!
+
+i = M.std_istringstream("10 20 30")      # a string or bytes
+r = M.ManagedReader(i)                   # Reader(std::istream&) reads on from it
+M.st_Reader_next(r), M.st_Reader_next(r) # (10, 20)
+```
+
+- **Any other function that keeps the stream needs one of these too**
+  (`logger.set_output(std::ostream&)`, a `make_writer(std::ostream&)`).
+  RepliBuild cannot tell from the declaration that it does, takes your `IO`,
+  and the library then uses freed memory.
+- Both exist in every module with a function that takes a `std::ostream&` or a
+  `std::istream&`. They are not exported: call them as `M.std_ostringstream`.
+- Each is freed when Julia collects it, or at once with
+  `RepliBuild.release!(s)`, after which using it is an `ArgumentError`.
+- They also pass where a function takes a pointer to a stream
+  (`std::ostream*`).
+
+A library built by an earlier RepliBuild gets all of this on a rebuild, not on
+a re-wrap.
 
 ### A string inside a struct
 
@@ -811,10 +910,10 @@ library changed it. A string with its own allocator reads the same way.
 A struct you **copied** out of C++ (`unsafe_load(q)`, or `t.owner`) holds the
 string's bytes, which only C++ can read. Read the string from the object or
 the pointer, as above. A wide string, an array of strings and a pointer to a
-string are not read as text either. To change a string member, call a function
-of the library that does: Julia cannot assign one.
+string are not read as text either.
 
-A wrapper made by an earlier RepliBuild gets this on a re-wrap.
+`RepliBuild.setmember!(q, :name, "new")` writes one: [Members of an object](@ref)
+has that, and every other kind of member.
 
 ## std::vector
 
@@ -863,7 +962,8 @@ M.vec_grid(2, 1)                         # 2-element Vector{Vector{Pt}}
   element: `[1, 2, 3]` and `1:3` pass where `std::vector<int>` is taken. An
   element that does not fit is an error before any C++ runs
   (`M.vec_sum([2^40])` is an `InexactError`), as for a number.
-- An enum's elements come back as integers, and go in as either.
+- An enum's elements come back as values of the wrapper's enum, and go in as
+  those or as integers.
 
 ### A vector the function fills or changes
 
@@ -913,10 +1013,11 @@ words                                    # ["AB", "CD", "DONE"]
 
 ### What is not converted
 
-- `std::vector<bool>`, which C++ packs into bits, and a vector whose elements
-  are not plain data (a class with a destructor or a copy constructor of its
-  own, other than a vector or a string). These stay C++ objects, as before.
+- `std::vector<bool>`, which C++ packs into bits. It stays a C++ object.
 - A pointer to a vector (`std::vector<T>*`).
+
+A vector of a class with a destructor or a copy constructor of its own is a
+`Vector` of objects: [Maps, sets, lists and optionals](@ref).
 
 `wrap` lists the vector types it found and does not convert, with the reason.
 
@@ -932,6 +1033,9 @@ h = M.vec_iota_held(4)                   # the std::vector<int> itself
 M.vec_append(h, 40)                      # void append(std::vector<int>&, int): writes into h
 M.vec_sum(h)                             # 50
 ```
+
+[`RepliBuild.elements(h)`](@ref "Reading a container where it is") reads its elements
+without copying them.
 
 A function that returns `const std::vector<T>&` hands out a vector the library
 still owns. The wrapper copies its elements into a Julia `Vector` when you
@@ -976,6 +1080,107 @@ t                                        # Int32[1, 2, 3, 6]
 A library built by an earlier RepliBuild gets all of this on a rebuild, not on
 a re-wrap. Code that used the object a vector-returning function gave back now
 gets a `Vector`: use the `_held` name where you need the object.
+
+## std::span and other views of elements
+
+A view is a pointer and a count over elements somebody else owns: `std::span<const T>`,
+`std::span<T>`, abseil's `Span<T>`, a library's own class of that kind. A parameter
+that is one, by value, by `const&` or by `&&`, takes a Julia vector:
+
+```julia
+M.ev_sum(Cint[1, 2, 3])                  # 6      (long sum(std::span<const int>))
+M.ev_sum(1:100)                          # 5050: converted first
+v = [1.0, 2.0]
+M.ev_scale(v, 3.0)                       # void scale(std::span<double>, double)
+v                                        # [3.0, 6.0]: the function wrote into v
+M.ev_table()                             # Int32[2, 3, 5, 7, 11]   (std::span<const int> table())
+```
+
+- **Nothing is copied when the vector already holds exactly `T`**: a `Vector{T}`, or a
+  contiguous `@view` of one. C++ reads your vector's own memory. Any other vector is
+  converted to one for the call, and an element that does not fit is an
+  `InexactError`.
+- **Where the elements are not `const`, the function writes into your vector**, so
+  it has to be a `Vector{T}` or a contiguous `@view` of one. Anything else is an
+  `ArgumentError` that says so. What a function wrote before it threw stays written.
+- A span of `char` takes bytes: a `Vector{UInt8}`, and where it is only read
+  `codeunits(s)` for a string `s`. A type made for text takes the string itself:
+  [std::string_view](@ref "std::string_view").
+- The view is good for the call and no longer. A function that keeps it reads
+  memory Julia may have freed.
+- **A view a function returns by value is a `Vector{T}`**, a copy of the elements
+  it is over. `<name>_struct` returns the view itself, as `<name>` did before; pass it
+  on where a view is taken, for as long as the library keeps the elements: a view over a
+  C++ vector made from a Julia one you passed to that same call is over memory that is gone.
+- Where C++ also has an overload that takes a `std::vector`, a pointer to the same
+  elements or a `std::initializer_list` there, a Julia vector goes to that one, as it
+  did, and the view takes only its own struct. Beside a view of another element
+  type, each takes a vector of exactly its own.
+- A `std::span<T, 4>` takes a vector of exactly 4, by reference. By value the call is
+  refused.
+- Not converted: a `Span<T>&` the function may change, a view returned by
+  reference, and elements a vector is not converted for either
+  ([std::vector](@ref "std::vector")).
+
+A library built by an earlier RepliBuild gets this on a rebuild, not on a re-wrap.
+
+## std::initializer_list
+
+A function or constructor written to be called with a list of values,
+`f({1, 2, 3})`, takes a parameter declared `std::initializer_list<T>`. Pass it a
+Julia vector or a tuple:
+
+```julia
+M.il_take_ints((3, 1, 2))                # int take_ints(std::initializer_list<int>), take_ints({3, 1, 2})
+M.il_take_ints([3, 1, 2])                # the same
+M.il_take_strings(["alpha", "beta"])     # int take_strings(std::initializer_list<std::string>)
+
+bag = M.ManagedBag((10, 20))             # Bag::Bag(std::initializer_list<int>), new Bag{10, 20}
+
+a, b = M.il_make_box(11), M.il_make_box(22)
+M.il_take_boxes([a, b])                  # int take_boxes(std::initializer_list<std::shared_ptr<Box>>)
+
+M.il_take_nested([[1, 2, 3], [], [4]])   # int take_nested(std::initializer_list<std::initializer_list<int>>)
+M.il_take_complex([1.5 + 2im, 3])        # int take_complex(std::initializer_list<std::complex<double>>)
+```
+
+- An element is a number, a `Bool`, an enum, a pointer, a struct of the library
+  that is plain data, a `std::complex` (a `ComplexF64` or `ComplexF32`), a
+  `std::string`, or an object of a class C++ can copy: one a function returned
+  (a `std::shared_ptr`), one you made with `ManagedX(…)`, or a pointer to one.
+  Numbers are
+  converted as they are for a `std::vector`, and one that does not fit is an
+  error before any C++ runs.
+- An element can be a list itself, to any depth: pass vectors or tuples of
+  vectors or tuples. The rows may differ in length.
+- **Each element is a copy**, destroyed when the call returns or throws. Your
+  objects stay yours. `RepliBuild.move(x)` as an element gives `x` up.
+- The list lasts for the call, as in C++. A function that keeps the list
+  itself, and not its elements, keeps the address of memory that is gone.
+- The wrapper's own struct for the list, filled in by hand, still passes.
+
+Where another function of the same name takes a `std::vector`, or a pointer to
+the same elements, a Julia vector goes there, and **a tuple reaches the
+list**. Where another takes a `std::array`, a tuple goes there and a vector
+reaches the list. Between two lists the element type picks, and has to match
+exactly (`Cint[1, 2]` for `int`, `(1.5, 2.5)` for `double`). Two lists whose
+elements are the same to Julia, such as `int` and an enum, take neither:
+
+```julia
+M.il_beside_vector([1, 2])               # int beside_vector(const std::vector<int>&)
+M.il_beside_vector((1, 2))               # int beside_vector(std::initializer_list<int>)
+M.il_by_element(Cint[1, 2])              # int by_element(std::initializer_list<int>)
+M.il_by_element((1.5, 2.5))              # int by_element(std::initializer_list<double>)
+```
+
+A list of `std::pair`s takes `Pair`s (`["a" => 1, "b" => 2]`), and one of
+`std::tuple`s takes tuples: that is how a C++ map is written, `{{"a", 1}, {"b", 2}}`.
+
+Not made from Julia: a list of `long double`, of a class's private type, and of elements that
+cannot be copied (`std::unique_ptr`, nlohmann's `json_ref`), which C++ builds in
+place from each value between the braces. `wrap` names each such type with the
+reason. A library built by an earlier RepliBuild
+gets all of this on a rebuild, not on a re-wrap.
 
 ## std::array
 
@@ -1091,6 +1296,271 @@ between them. A struct member declared `std::array<T, N>` is that struct.
 reason. A library built by an earlier RepliBuild gets all of this on a
 rebuild, not on a re-wrap.
 
+## Maps, sets, lists and optionals
+
+Every other C++ container is a Julia collection too, without a line in the
+TOML: the standard library's and a library's own.
+
+| C++ | What you get | What you can pass |
+|:----|:-------------|:------------------|
+| `std::map`, `std::unordered_map`, a library's own map | `Dict{K,V}` | a `Dict`, or any collection of pairs |
+| `std::set`, `std::unordered_set`, a library's own set | `Set{T}` | a `Set`, or any collection |
+| `std::deque`, `std::list`, `std::forward_list`, a library's own sequence | `Vector{T}` | a vector, or any collection |
+| `std::multimap` | `Vector{Pair{K,V}}`, in C++'s order | a vector of pairs, or a `Dict` |
+| `std::multiset` | `Vector{T}`, in C++'s order | a vector, or any collection |
+| `std::vector` of a class | `Vector` of objects | a vector of objects |
+| `std::optional<T>`, a library's own optional | a `T`, or `nothing` | a `T`, or `nothing` |
+| `std::variant<A, B>` | the value it holds | a value of any of its types |
+
+```julia
+M.lib_make_ages()                        # Dict{String, Int32}             (std::map<std::string, int> make_ages())
+M.lib_take_ages(Dict("ann" => 31))       # int take_ages(const std::map<std::string, int>&)
+M.lib_take_ages(["ann" => 31])           # the same, from pairs
+
+M.lib_make_words()                       # Set{String}                     (std::set<std::string> make_words())
+M.lib_take_queue(1:3)                    # int take_queue(const std::deque<int>&)
+
+M.lib_maybe_int(3)                       # 3                               (std::optional<int> maybe_int(int))
+M.lib_maybe_int(0)                       # nothing
+M.lib_take_maybe_int(nothing)            # int take_maybe_int(std::optional<int>)
+
+M.lib_make_any(1)                        # a String here                   (std::variant<int, std::string, Tag> make_any(int))
+M.lib_take_any(5)                        # int take_any(const std::variant<int, std::string, Tag>&)
+```
+
+- **Everything is copied, each way**, as for a `std::vector`. A `Dict` you got
+  from a function is yours: changing it changes nothing in C++.
+- **They nest, to any depth.** `std::map<std::string, std::vector<int>>` is a
+  `Dict{String, Vector{Int32}}`. A `std::pair` inside a container is a `Pair`
+  and a `std::tuple` a tuple; one that a function takes or returns by itself is
+  a struct, as before ([Standard types passed by value](@ref)).
+- An element is a number, a `Bool`, an enum, a pointer, a string, a struct of
+  the library that is plain data, or an object. Numbers are converted, and one
+  that does not fit is an error before any C++ runs. An enum's elements are
+  values of the wrapper's enum, and integers are taken too.
+- **An element that is an object is a copy of its own**, held like any object a
+  function returns ([Objects returned by value](@ref)): it passes where the
+  library takes the class, and its destructor runs when Julia collects it, or
+  at `RepliBuild.release!`. What you pass is copied too, except an element given
+  with `RepliBuild.move`.
+- Two keys that are different in Julia and equal to the library (a map that
+  ignores case) are an `ArgumentError`, and the function is not called.
+- A `variant` picks the type your value has exactly, else the one it converts
+  to. A value that could be two of them as well as each other is an
+  `ArgumentError` naming the types.
+
+### A container the function fills or changes
+
+At a parameter declared `std::map<K, V>&`, with no `const`, your own `Dict`,
+`Set` or `Vector` is overwritten with what the function left, once the call has
+returned. A call that throws leaves it as it was.
+
+```julia
+ages = Dict("ann" => 31, "bob" => 7)
+M.lib_grow_ages(ages)                    # void grow_ages(std::map<std::string, int>&)
+ages                                     # Dict("bob" => 7, "zed" => 26)
+```
+
+For an optional or a variant pass a `Ref` that can hold any result:
+`r = Ref{Union{Nothing, String}}(nothing); f(r); r[]`.
+
+### The C++ container itself
+
+A function that returns one by value has a second name, with `_held`, which
+returns the C++ object as it is. One that returns `const T&` has a second name
+with `_ptr`, the address of the library's own. Either passes wherever the type is
+taken, without a copy. They are the way to keep what a Julia copy does not have:
+a `std::map`'s order, or one large object handed from call to call. `wrap` lists
+every function that has one.
+
+```julia
+h = M.lib_make_ages_held()               # the std::map itself
+M.lib_grow_ages(h)                       # writes into h
+M.lib_take_ages(h)
+```
+
+### Overloads
+
+Where other functions have the same name and as many arguments, each container
+takes a value of its own form only: a `Dict` for a map, a `Set` for a set, a
+`Vector` for a sequence. Between two maps, or two sequences, the element types
+pick, and have to match exactly (`Dict{String,Int32}` for
+`std::map<std::string, int>`). Where another function takes what you would pass,
+it goes there, as it always did: a vector beside a `std::vector` or a pointer,
+a number beside an `int` where this one takes a `std::optional<int>`. Pass the
+`_held` object to reach the other.
+
+### What is not converted
+
+- A class of the library's with `begin()` and `end()` that cannot be built from
+  its elements: it is more than they are, and stays the object it is.
+- A container whose elements C++ cannot copy (`std::unique_ptr`), or that
+  hands out no address for one (`std::vector<bool>`).
+- `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
+  visit their elements; `std::any`. A view (`std::span`) has
+  [rules of its own](@ref "std::span and other views of elements").
+- A pointer to a container (`std::map<K, V>*`).
+- A `std::variant` of plain data (`std::variant<int, double>`) at a parameter or
+  return by value. By reference it is converted.
+
+`wrap` names each type it found and does not convert, with the reason. A library
+built by an earlier RepliBuild gets all of this on a rebuild, not on a re-wrap.
+
+## Members of an object
+
+A struct or a class of the library often holds containers, strings, smart pointers
+and atomics. `RepliBuild.member` reads one from the C++ object, and
+`RepliBuild.setmember!` writes one:
+
+```julia
+r = M.lib_make_record()                             # Record make_record(), held by Julia
+
+RepliBuild.member(r, :numbers)                      # Int32[1, 2, 3]            (std::vector<int> numbers)
+RepliBuild.member(r, :attrs)                        # Dict{String, Int32}       (std::map<std::string, int> attrs)
+RepliBuild.member(r, :note)                         # "noted", or nothing       (std::optional<std::string> note)
+RepliBuild.member(r, :middle, :inner, :text)        # C++'s r.middle.inner.text
+r.numbers                                           # the same as `member(r, :numbers)`
+
+RepliBuild.setmember!(r, :numbers, 1:10)
+RepliBuild.setmember!(r, :attrs, Dict("POSITION" => 0))
+RepliBuild.setmember!(r, :note, nothing)
+RepliBuild.setmember!(r, :middle, :inner, :text, "new")
+
+j = M.lib_the_job()                                 # Job* the_job(), the library's own
+RepliBuild.member(j, :count)                        # 3                         (std::atomic<int> count)
+RepliBuild.setmember!(j, :count, 5)
+RepliBuild.member(j, :owned)                        # a Ptr{Part}, or nothing   (std::unique_ptr<Part> owned)
+```
+
+Both take an object a function returned, a `Managed` object, a factory class's object,
+or a pointer the library gave you. A name after a name goes into a struct held by value.
+
+| The member | You read | You write |
+|:-----------|:---------|:----------|
+| a container, an optional, a variant | what a function returning one gives | what a function taking one takes |
+| `std::string` | a `String` | any string |
+| `std::string_view`, a library's own view of characters | a `String` | no |
+| `std::atomic<T>`, or a class with `load()` and `store(v)` | the value, loaded | a value, stored |
+| `std::shared_ptr<X>`, `std::unique_ptr<X>`, a library's own | a `Ptr{X}`, or `nothing` when empty | no |
+| a number, an enum, a pointer, an array, a struct of plain data | its value | a value of its type |
+
+- **What you read is a copy**, as the member is now. Changing it changes nothing in
+  C++ until you write it back. A pointer read from a smart pointer is good for as
+  long as the object holds what it points at.
+- **A write is C++'s own assignment.** The new value is made first, so a value that
+  does not fit is an error and the member stays as it was. What the member held is
+  destroyed by C++.
+- The object belongs to the library as much as to you. Whether it may be changed at
+  that moment, and whether another thread is reading it, RepliBuild cannot know.
+  `private` is not checked.
+- Refused with an `ArgumentError` that gives the reason: writing a `const` member, a
+  reference, a smart pointer (which side would own the object?), a view of characters (it
+  would point at a Julia string's memory after the call is over), a struct that has one of the
+  first two, or a member of a class C++ does not copy as plain bytes. For the last,
+  write that object's own members, by a longer path.
+- **A struct you copied out of C++ has no members to read this way**
+  (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
+  That is an `ArgumentError` too. Use the object or the pointer.
+- An object C++ passes to your own function as `const T&` arrives as its address, and its
+  members read the same way:
+  `M.tvb_each(msg -> length(RepliBuild.member(Ptr{M.Msg}(msg), :payload)), 3)`.
+- A `std::function` member, a wide string, a mutex and a container RepliBuild does not
+  convert ([What is not converted](@ref "Maps, sets, lists and optionals")) read as bytes, and are not
+  written. `wrap` names the container types.
+
+A library built by an earlier RepliBuild gets this on a rebuild. Until then a string
+member reads, and nothing says which plain members are `const`: do not use
+`setmember!` with such a wrapper.
+
+## Reading a container where it is
+
+A function that returns a container gives you a copy of it, and so does
+`RepliBuild.member`. `RepliBuild.elements` copies nothing: it reads the C++
+container itself, one element at a time.
+
+```julia
+h = M.held_iota_held(5)                     # the std::vector<int> itself
+v = RepliBuild.elements(h)
+length(v)                                   # 5
+v[3]                                        # 3
+sum(v)                                      # 15
+v[3] = 700                                  # written into the C++ vector
+collect(v)                                  # an ordinary Vector{Int32}, a copy
+
+m = M.held_the_model()                      # Model& the_model(), the library's own
+RepliBuild.elements(m, :parts)[2]           # a Ptr{Part}: the second of std::vector<Part> parts
+RepliBuild.elements(m, :attrs)["NORMAL"]    # 1, from std::map<std::string, int> attrs
+RepliBuild.elements(M.held_Model_numbers_ref(m))    # std::vector<int>& numbers_ref()
+```
+
+It takes a container you hold (what a `_held` function returns), a pointer to one that a
+function of the library returned (`T&`, `T*`, and the `_ptr` form of `const T&`), or an
+object and the name of its member, by the path `RepliBuild.member` takes.
+
+| The C++ container | You get | You can |
+|:------------------|:--------|:--------|
+| `std::vector`, a library's own array | an `AbstractVector` | index, loop, write plain data with `v[i] = x` |
+| `std::map`, `std::unordered_map` | an `AbstractDict` | loop, `m[key]`, `haskey`, `get` |
+| `std::set`, `std::unordered_set` | an `AbstractSet` | loop, `x in s` |
+| `std::list`, `std::deque`, a multimap or multiset | a sequence | `length`, loop, `collect` |
+
+- **An element** that is a number, an enum or a struct of plain data is its value, and a
+  string is a `String`. An object of a class is a `Ptr` to it, not a copy: pass it to the
+  library's functions, or read it with `RepliBuild.member(p, :name)`. A container inside
+  the container is a view of its own, so `RepliBuild.elements(m, :rows)[2][1]` works, and a
+  smart pointer is the address it holds, or `nothing`.
+- **The view follows the container.** Each read asks the C++ object, so if the library
+  makes it longer you see the new elements, and an index that is gone is a `BoundsError`.
+  A view of an element the library has removed is an error too.
+- **How long it is good for.** A view of something you hold keeps it alive; after
+  `RepliBuild.release!` it is an error to use. A view through a pointer is good for as long
+  as the pointer is: when the library destroys the container, nothing can tell you. A
+  `Ptr` to an element is good until the library moves that element, and a `std::vector`
+  that grows moves all of them.
+- **A loop over a map, a set or a list** reads the elements once, when it starts. A loop over
+  an array reads each one when it gets there.
+- `m[key]` and `x in s` are the C++ container's own lookup, with its own idea of
+  equal keys. A type that has none gives an `ArgumentError`; loop over it instead.
+- Writing is refused with an `ArgumentError` where C++ would not allow it (a `const`
+  member, a `const T&` the library returned) and for an element that is not plain data.
+- Passing a view to a function that takes the container passes a copy of the elements.
+  Pass the held object or the pointer to pass the container itself.
+
+An optional, a variant and a tuple are values and have no elements: `RepliBuild.member`
+reads them.
+
+### A container the library keeps
+
+A Julia vector you pass becomes a C++ one for the length of the call. A function that
+keeps the address of what it is given needs one that lasts. The module has a function
+that makes one for every container type its functions and structs use:
+
+```julia
+x = M.std_vector_int([1, 2, 3])             # a std::vector<int> holding a copy
+M.held_keep(x)                              # void keep(const std::vector<int>& v) { kept = &v; }
+M.held_kept_sum()                           # 6
+M.held_append(x, 4)                         # void append(std::vector<int>&, int): writes into x
+collect(RepliBuild.elements(x))             # Int32[1, 2, 3, 4]
+
+ages = M.std_map_std_string_int(Dict("ann" => 31))      # std::map<std::string, int>
+bag = M.make_Bag(1:3)                       # a container class of the library's own
+```
+
+- It lasts until Julia collects it, or `RepliBuild.release!(x)` ends it. Keep `x` for as
+  long as the library uses it.
+- It passes as itself by reference and by pointer, and what the library writes is in
+  it. By value C++ makes its own copy.
+- The name is the C++ type's, without the allocator, the comparator and the hash the
+  standard library fills in: `std_vector_std_string`, `std_unordered_map_int_double`. For a
+  class of the library's it is `make_` and the class. With no argument the container is empty.
+- None is exported. Where two C++ types would have the same name, neither has a maker, and
+  `wrap` says so.
+- Where two functions of one name differ only in what their vector holds, a held object
+  does not say which one you mean, and the call is an ambiguity error. Pass
+  `RepliBuild.elements(x)` (its elements are copied), or a Julia vector.
+
+A library built by an earlier RepliBuild gets this on a rebuild.
+
 ## Containers
 
 A function that reads a `std::vector` of plain data takes a Julia vector
@@ -1114,11 +1584,10 @@ supported this way.
 
 ### Objects returned by value
 
-A function that returns a `std::map` by value (or a list, a `unique_ptr`, a
-`shared_ptr`, or a library class with a destructor) returns the C++ object
-itself. Julia holds it where C++ built it, and runs its destructor when the
-object is collected. A `std::vector` of plain data comes back as a Julia
-`Vector` ([std::vector](@ref "std::vector")); the same function with `_held`
+A function that returns a `unique_ptr`, a `shared_ptr`, or a library class with
+a destructor by value returns the C++ object itself. Julia holds it where C++ built it, and runs its destructor when the
+object is collected. A container comes back as a Julia collection
+([std::vector](@ref "std::vector"), [Maps, sets, lists and optionals](@ref)); the same function with `_held`
 after its name returns the object, which is what the examples here use:
 
 ```julia
@@ -1526,9 +1995,9 @@ struct for it:
 |:----|:------|
 | `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second` |
 | `std::array<double, 2>` | `array_double_2UL` |
-| `std::tuple<…>`, `std::optional<…>` | A struct of their contents |
+| `std::tuple<…>` | A struct of its contents |
 | `std::complex<double>` | `complex_double`, holding one `ComplexF64` |
-| `std::string_view` | As a result, its pointer and length. As a parameter, a `String` too ([std::string_view](@ref "std::string_view")) |
+| `std::string_view` | A `String`, both ways ([std::string_view](@ref "std::string_view")) |
 
 ```julia
 r = M.minmax_pair(3.0, 1.5)           # std::pair<double, double>

@@ -133,7 +133,8 @@ const _VC_FNS = Any[
     @test keys_ == sort([_VC_INT, _VC_DBL, _VC_PT, _VC_PTS, _VC_BOOL])
     @test all(c -> get(c, "array", false) == true && c["array_key"] == c["key"], cands)
     @test all(c -> _VC_OU.row_kind(c) === :array, cands)
-    @test all(c -> _VC_OU.row_helpers(c) == ("end", "copy", "move", "arrmake", "arrdata"), cands)
+    # (`Poly` has a `std::vector<Pt>` member, which adds the function that assigns one.)
+    @test all(c -> _VC_OU.row_helpers(c) == ("end", "copy", "move", "arrmake", "arrdata", (c["key"] == _VC_PT ? ("setobj",) : ())...), cands)
     # A type something crosses by value has a row for more than its two
     # functions; one taken by reference alone has it for those alone.
     only_ = Dict(k => all(c -> get(c, "array_only", false) == true, [c for c in cands if c["key"] == k]) for k in keys_)
@@ -174,9 +175,10 @@ const _VC_FNS = Any[
                                  [("v", "const $_VC_INT*", "Ptr{Cvoid}")]; name = "h")],
                       Dict{String,Any}(), Dict{String,Any}())
     @test isempty(p3b["candidates"]) && isempty(p3b["skipped"])
-    # A reference that is not const is no return a wrapper reads.
+    # A reference that is not const is the library's own, which `RepliBuild.elements`
+    # reads where it is: the type is asked about, once for its member too.
     p4 = _VC_OU.plan(Any[_VC_FNS[8]], _VC_STRUCTS, _VC_ABI)
-    @test isempty(p4["candidates"])
+    @test unique(c["key"] for c in p4["candidates"]) == [_VC_PT]
     # With no vector anywhere the plan is what it was: no row is marked.
     p5 = _VC_OU.plan(Any[_vc_fn("_ZN3vec1kEi", "vec::k(int)", "int", [("n", "int", "Cint")]; name = "k")],
                      Dict{String,Any}(), Dict{String,Any}())
@@ -1066,6 +1068,7 @@ end
                          Set(n for n in union(keys(da), keys(db)) if n != "dispatch_tier" && get(da, n, nothing) != get(db, n, nothing)))
         @test changed(code, asked) == Set(["sum", "sum_value", "sum_moved", "mean", "count_points", "kind_of", "quiet",
                                            "iota", "iota_held", "more", "vec_Poly_points", "vec_Poly_points_ptr", "names",
+                                           "vec_Poly_points_writable",      # its pointer says what it points at
                                            "append", "refill", "exchange", "split", "tally",
                                            "take_evens", "take_evens_held"])
         # ...and with no answer an out-parameter is the pointer position it was.

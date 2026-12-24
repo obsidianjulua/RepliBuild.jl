@@ -381,7 +381,8 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         # ...and a smart pointer an object Julia implements is given to is held
         # even where the library takes it only by reference (`OverrideUnit`).
         pointers = _override_unit().smart_types(forced_plans === nothing ? nothing : forced_plans.overrides)
-        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; pointers = pointers, strings = strings,
+        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; pointers = pointers,
+                         elsewhere = get(u.linked_records, "struct_definitions", Dict{String,Any}()), strings = strings,
                          template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             # What a row's functions may call (`_library_provides`, as for the
@@ -389,32 +390,57 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             # alone, before the relink. `nothing` (PE, or a closure that could
             # not be read) leaves it to the relink, which refuses the unit.
             own_provides = _library_provides(u.linked_ir, u.binary_path)
-            (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
-                                              late_headers = _late_headers(own_structs))
+            (asked, sources_before) = (oplan, u.sources)
+            (sources_o, oplan) = Own.generate_beside_members(config, sources_before, asked; provides = own_provides,
+                                                             late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
-                println("  ownership: $(count(r -> get(r, "fixed_only", false) != true, oplan["rows"])) type(s) " *
+                println("  ownership: $(count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only")), oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
-                nstr = count(r -> get(r, "string", false) == true, oplan["rows"])
+                nstr = count(r -> get(r, "string", false) == true && String(r["key"]) in strings, oplan["rows"])
                 nstr > 0 && println("  ownership: $(nstr) std::string type(s) taken as parameters, whose constructor ",
                                     "no image exports or takes an allocator of its own: compiling a function that builds one")
                 nfn = count(r -> get(r, "function", false) == true, oplan["rows"])
                 nfn > 0 && println("  ownership: $(nfn) std::function type(s): compiling a function that makes one ",
                                    "from a Julia function, and one that calls it")
                 nview = count(r -> Own.row_kind(r) === :view, oplan["rows"])
-                nview > 0 && println("  ownership: $(nview) type(s) taken as parameters that may be a view of characters: ",
-                                     "asking the compiler, and compiling a function that builds one from a Julia string")
+                nview > 0 && println("  ownership: $(nview) type(s) taken, returned or held that may be a view of characters: ",
+                                     "asking the compiler, and compiling a function that builds one from a Julia string and one that reads one")
                 narr = count(r -> Own.row_kind(r) === :array, oplan["rows"])
                 narr > 0 && println("  ownership: $(narr) type(s) that may be an array (a std::vector): asking the compiler, ",
                                     "and compiling a function that builds one from elements and one that reads them")
                 nfix = count(r -> Own.states_fixed(r), oplan["rows"])
                 nfix > 0 && println("  ownership: $(nfix) type(s) that may be or hold a fixed array (a std::array): asking ",
                                     "the compiler how many elements of what")
+                nlist = count(r -> Own.row_kind(r) === :list, oplan["rows"])
+                nlist > 0 && println("  ownership: $(nlist) type(s) that may be a list of initial values (a ",
+                                     "std::initializer_list): asking the compiler, and compiling a function that makes one")
+                nelem = count(r -> get(r, "list_elem", false) == true, oplan["rows"])
+                nelem > 0 && println("  ownership: $(nelem) class(es) such a list holds and nothing crosses by value: asking ",
+                                     "the compiler how one is copied and ended")
+                nstrm = count(r -> Own.row_kind(r) === :stream, oplan["rows"])
+                nstrm > 0 && println("  ownership: $(nstrm) type(s) that may be a standard stream: asking the compiler, and ",
+                                     "compiling the functions that make a string stream for a Julia IO")
+                nctr = count(r -> Own.row_kind(r) === :container, oplan["rows"])
+                nctr > 0 && println("  ownership: $(nctr) type(s) that may be a container (a map, a set, a list, an optional, a ",
+                                    "library's own), $(count(r -> haskey(r, "part_name"), oplan["rows"])) type(s) inside one: asking the ",
+                                    "compiler, and compiling functions that read, build and assign one")
+                nmem = count(r -> get(r, "member", false) == true, oplan["rows"])
+                nmem > 0 && println("  ownership: $(nmem) type(s) the members of the library's records have (containers, strings, ",
+                                    "smart pointers, atomics), $(count(r -> get(r, "member_only", false) == true, oplan["rows"])) of them no ",
+                                    "function names: compiling functions that read and write one")
                 for s in get(oplan, "same", Any[])
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")
                 end
-                failed = _relink_with!(u, sources_o; between = _ ->
+                relink_own() = _relink_with!(u, sources_o; between = _ ->
                     Own.checked!(oplan, _ir_output_path(get_build_path(config), _own_unit_path(config))))
+                failed = relink_own()
+                if failed !== nothing && any(r -> get(r, "member", false) == true, oplan["rows"])
+                    # Once more with what the calls ask alone: a member costs none its row.
+                    (sources_o, oplan) = Own.generate(config, sources_before, Own.without_members(asked, _forced_unit_link_reason(failed));
+                                                      provides = own_provides, late_headers = _late_headers(own_structs))
+                    failed = relink_own()
+                end
                 if failed === nothing
                     Own.exported!(oplan, _runtime_defined_names(u.binary_path))
                 else

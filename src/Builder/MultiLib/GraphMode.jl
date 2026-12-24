@@ -395,10 +395,11 @@ _metadata_key_path(lib::LibraryPlan) = lib.dir * "/metadata.key"
 
 """
 What the steps after a library's link are, as a version: a graph built before
-they compiled generated units (v2), or before the override unit (v3), has
+they compiled generated units (v2), before the override unit (v3), or before
+the ownership unit's list, stream, container, member and view rows (v4), has
 another metadata key, and is extracted again (with its units) on its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v3: generated units, the override unit (virtual functions implemented in Julia)"
+const METADATA_STEPS = "replibuild-graph-metadata-v4: generated units, the override unit, list, stream, container, member and view rows"
 
 """
     metadata_key(link_key; row_base = 0) -> String

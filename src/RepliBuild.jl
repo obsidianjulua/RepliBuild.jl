@@ -502,6 +502,22 @@ include("Runtime/CxxOverrides.jl")
 # A Julia vector where C++ takes or returns an array (a `std::vector`), copied
 # each way by the functions the build compiled for the type; wrappers name it.
 include("Runtime/CxxArrays.jl")
+# A Julia vector's own memory behind a C++ view of elements (`std::span`);
+# wrappers name it.
+include("Runtime/CxxViews.jl")
+# A Julia `IO` where C++ takes a `std::ostream&` or a `std::istream&`, through
+# a string stream the build's functions make and end; wrappers name it.
+include("Runtime/CxxStreams.jl")
+# A Julia `Dict`, `Set`, `Vector` or value where C++ takes or returns any other
+# container, read and built by the functions the build compiled for the type;
+# wrappers name it.
+include("Runtime/CxxContainers.jl")
+# How a member of a live C++ object is read and written, by those functions;
+# wrappers name it.
+include("Runtime/CxxMembers.jl")
+# The elements of a C++ container read where they are, and a container that lasts;
+# wrappers name it.
+include("Runtime/CxxElements.jl")
 
 # What a generated Rust wrapper calls at run time (thunks, the catching frame).
 include("Runtime/RustRuntime.jl")
@@ -543,7 +559,8 @@ using .JLCSIRGenerator
 using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
-using .CxxObjects: Owned, move, release!, isalive, member, pointee
+using .CxxObjects: Owned, move, release!, isalive, member, setmember!, pointee
+using .CxxElements: elements
 # `RepliBuild.disown!(x)`: C++ deletes the object from here on, not Julia;
 # `RepliBuild.shared(x)`: a `std::shared_ptr` owns it.
 using .CxxOverrides: disown!, shared

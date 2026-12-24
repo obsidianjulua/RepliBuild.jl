@@ -37,15 +37,19 @@
 # A placement new of the type from `(p, len)`: the overload is the build's
 # compiler's to pick, and the constructor its C++ runtime's own.
 #
-# A type a function takes by value or by `const&` that may be a VIEW of
-# characters (`FunctionGen.text_view_key`: `std::string_view`, a library's
-# own) gets a row with a fourth function too (`VIEW_PREAMBLE`):
+# A type a function takes or returns by value or by `const&`, or a record holds,
+# that may be a VIEW of characters (`FunctionGen.text_view_key`:
+# `std::string_view`, a library's own) gets a row with two functions more
+# (`VIEW_PREAMBLE`):
 #
-#     replibuild_own_view_<n>(d, p, len)    construct at d a view of len chars at p
+#     replibuild_own_view_<n>(d, p, len)      construct at d a view of len chars at p
+#     replibuild_own_viewread_<n>(o, p, len)  where the characters of the view at o are
+#                                             (`data()`) and how many (`size()`)
 #
 # and the compiler states whether the type is such a view (`view_facts`): built
 # from `(const char*, size_t)`, read back by `data()` and `size()`, trivially
-# copyable and destructible. A wrapper then takes a Julia string there.
+# copyable and destructible. A wrapper then takes a Julia string there, and gives
+# one back for a view the library returns or holds.
 #
 # A `std::function` the library's surface names, in any position (by value, by
 # reference, behind a pointer, returned), gets two more functions on its row
@@ -92,6 +96,53 @@
 # object of a class, and which class (`ptr_facts`, `ptr_types`). A wrapper then
 # passes a held one where C++ takes that object (`CxxObjects.points_at!`).
 #
+# A type a function takes by value, by `const&` or by `&&` that may be a LIST OF
+# INITIAL VALUES (`FunctionGen.list_key`: a `std::initializer_list`) gets one more
+# function on its row (`LIST_PREAMBLE`):
+#
+#     replibuild_own_listmake_<n>(d, p, len)    make at d a list of the len elements at p
+#
+# and the compiler states whether the type is such a list and what its elements
+# are (`list_facts`, `list_elems`). A wrapper then takes a Julia vector or tuple
+# there: `RepliBuild.CxxArrays.list_arg` is the Julia side.
+#
+# A type a function takes by value or by a reference, or returns by value or by
+# `const&`, that may be any other CONTAINER (`FunctionGen.container_key`: a map, a
+# set, a list, an optional, a library's own class with `begin()` and `end()`)
+# gets three more functions on its row, and so does each container inside one:
+#
+#     replibuild_own_ctrwhere_<n>(o, out, cap)       where its elements are
+#     replibuild_own_ctrmake_<n>(d, cols, n, which)  one built from elements
+#     replibuild_own_ctrassign_<n>(to, from)         one assigned over another
+#     replibuild_own_ctrdata_<n>(o, out)             how many, and where a contiguous one's are
+#     replibuild_own_ctrfind_<n>(o, key, out, cap)   the element with a key
+#
+# (OwnershipContainers.jl; `RepliBuild.CxxContainers` is the Julia side.)
+#
+# A type a function takes by value, by `const&` or by `&&`, or returns by value, that
+# may be a VIEW OF ELEMENTS (`FunctionGen.element_view_key`: a `std::span`, a library's
+# own) gets an array's row, whose two functions make one over the caller's memory
+# and say where its elements are (OwnershipViews.jl; `RepliBuild.CxxViews`).
+#
+# A type a data member of a library's record has by value that is one of these, a
+# string or an atomic gets the row too, once per type, and the function that writes
+# one over another where the row has none (OwnershipMembers.jl;
+# `RepliBuild.CxxMembers` is the Julia side).
+#
+# A `std::ostream&` or `std::istream&` parameter (`stream_keys`) gets a row of
+# its own kind, which has none of the functions above (`STREAM_PREAMBLE`):
+#
+#     replibuild_own_strmnew_<n>(p, len)       make a string stream (an input one
+#                                              holding a copy of the len bytes at p)
+#     replibuild_own_strmbase_<n>(s)           the address of its std::ostream part
+#     replibuild_own_strmdata_<n>(s, p, len)   where the bytes written to it are
+#     replibuild_own_strmclear_<n>(s)          forget them
+#     replibuild_own_strmend_<n>(s)            end it
+#
+# and the compiler states whether the type is the narrow standard stream
+# (`strm_facts`). A wrapper then takes a Julia `IO` there:
+# `RepliBuild.CxxStreams` is the Julia side.
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -126,20 +177,32 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the view builder a `view` row adds, the two an `array` row adds, and the pointer reader a `pointer` row adds."
-row_helpers(r) = get(r, "string", false) == true ? ("end", "copy", "move", "string") :
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the builder and the reader a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, and the three a `container` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
+row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
+_kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
+                 row_kind(r) === :cell ? CELL_HELPERS :
+                 row_kind(r) === :seen ? () :
+                 (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
+                 get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
-                 get(r, "view", false) == true ? ("end", "copy", "move", "view") :
+                 get(r, "view", false) == true ? ("end", "copy", "move", "view", "viewread") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
+                 row_kind(r) === :list ? ("end", "copy", "move", "listmake") :
+                 row_kind(r) === :container ? ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind") :
                  row_kind(r) === :pointer ? ("end", "copy", "move", "ptr") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed`, `pointer` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `string`, `function`, `view`, `array`, `fixed`, `list`, `container`, `cell`, `seen`, `pointer` it is marked, else plain."
 row_kind(r) = get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
               get(r, "array", false) == true ? :array :
               get(r, "fixed", false) == true ? :fixed :
+              get(r, "list", false) == true ? :list :
+              get(r, "stream", false) == true ? :stream :
+              get(r, "container", false) == true ? :container :
+              get(r, "cell", false) == true ? :cell :
+              get(r, "seen", false) == true ? :seen :
               get(r, "pointer", false) == true ? :pointer : :plain
 
 "Whether a row states what the compiler says about a fixed array (`FIXED_PREAMBLE`): its own type's (a `fixed` row), or its leaf's (an `array` row whose elements may be one, `leaf_fixed`)."
@@ -171,6 +234,30 @@ GeneratorCpp reads only the numbers it knows (`_fixed_described`). Change
 either and this number changes with it.
 """
 const FIXED_VERSION = 1
+
+"""
+The convention a `list` row's function and facts follow (`LIST_PREAMBLE`): what
+`listmake` takes and answers, and what the facts' flags and codes mean. The unit
+states it in each row's facts and `RepliBuild.CxxArrays` serves the numbers it
+knows (`CxxArrays.LIST_SERVED`). Change any of those and this number changes
+with it.
+"""
+const LIST_VERSION = 1
+
+"""
+The convention a `stream` row's five functions follow (`STREAM_PREAMBLE`):
+what each takes and returns, and what the facts' flags mean. The unit states it
+in each row's facts and `RepliBuild.CxxStreams` serves the numbers it knows
+(`CxxStreams.SERVED`). Change any of those and this number changes with it.
+"""
+const STREAM_VERSION = 1
+
+"The functions a `stream` row compiles, in place of the ones every other row has."
+const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend")
+
+include("OwnershipContainers.jl")
+include("OwnershipMembers.jl")
+include("OwnershipViews.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -490,14 +577,44 @@ nothing crosses it by value in the sense above (a `std::array` of plain data
 never does): the row exists for its facts alone. An `array<…>` no declaration
 names is written `std::` and its DWARF name.
 
+A type that may be a list of initial values (`FunctionGen.list_key`: an
+`initializer_list<…>` a parameter takes by value, by `const&` or by `&&`) has a
+key there the same way, marked `list`, with `list_key`, the name its answers
+are filed under, and `list_only` when nothing crosses it by value in the sense
+above (a list is its bytes, so none does): the row exists for its function
+alone. Where its elements are strings of `char` by name
+(`FunctionGen.list_string_element`) the string has a key too, named by the
+list's own spelling and marked `string` (and `list_string`): the function that
+builds one from characters, which the elements are built with. Where they are
+lists themselves the inner list has a key of its own, at every depth, and where
+they are a class (`FunctionGen.list_class_element`) the class has one, marked
+`list_elem` when nothing crosses it by value: the row by which each element is
+copied and ended, filed apart from `types` (`metadata`). A key that
+signatures spell in more than one scope (a library's own `initializer_list<int>`
+beside the standard one) is two types under one name, and is skipped.
+
+A type that may be any other container (`FunctionGen.container_key`: a standard
+one by its name, a library's own by its declarations) has a key in the same
+positions as an array, marked `container`, with `container_key`, the name its
+answers are filed under, and `container_only` when nothing crosses it by value in
+the sense above. What is inside one gets rows once the compiler has said what
+that is (`add_parts!`). So has a `std::pair` or `std::tuple` a list of initial
+values holds (`FunctionGen.list_tuple_element`).
+
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
 function returns or takes it by value, or `pointers` names it: `OverrideUnit`
 gives one an object Julia implements): any other is never held.
+
+What the data members of the library's records hold by value (a container, a string, a
+smart pointer, an atomic) is asked about last (`_add_member_rows!`): a type with a row
+keeps it, any other gets one marked `member_only`. `elsewhere` has the records a linked
+library defines, whose members are its own wrapper's.
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[],
-              template_headers = String[], pointers = Tuple{String,String,Vector{String}}[])
+              template_headers = String[], pointers = Tuple{String,String,Vector{String}}[],
+              elsewhere = Dict{String,Any}())
     # A declared member's symbol => the record that declares it.
     owner = Dict{String,String}()
     for name in sort!(collect(String, keys(record_abi)))
@@ -546,15 +663,58 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     end
     unnamed = Dict{String,String}()      # key => why no line could name it
     fn_set = Set{String}()               # the keys that name a std::function, in any position
-    view_set = Set{String}()             # the keys that may be a view of characters (a parameter's)
+    view_set = Set{String}()             # the keys that may be a view of characters
     arr_keys = Dict{String,String}()     # a key that may be an array => the name its answers are filed under
     fixed_keys = Dict{String,String}()   # a key that may be a fixed array => the name its answers are filed under
+    list_keys = Dict{String,String}()    # a key that may be a list of initial values => the name its answers are filed under
+    ctr_keys = Dict{String,String}()     # a key that may be any other container => the name its answers are filed under
+    elem_views = Set{String}()           # the keys that may be a view of elements
+    list_strings = Set{String}()         # the keys of strings such a list holds
+    list_elems_of = Set{String}()        # the keys of classes such a list holds
+    list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
     by_value = Set{String}()             # the keys some function crosses by value
     # The keys a signature read from the DWARF spells. One only a demangled
     # name spells (`parameters_source: inferred`) is that name's spelling of a
     # type the DWARF may spell another way: `std::function<int (int)>` beside
     # `function<int (int)>` (`merged`).
     dwarf_spelled = Set{String}()
+
+    # What a list of initial values holds, filed under `lkey` and written
+    # `written` (`nothing` where it cannot be): its string, its class, or the
+    # list inside it and what that one holds.
+    function nominate_elements!(lkey, written, headers, from)
+        spelled = written === nothing ? nothing : FG.list_element(written)
+        file!(key) = spelled === nothing ?
+            (get!(unnamed, key, "its spelling as $from cannot be written in a unit"); nothing) :
+            add!(key, key, false, isempty(headers) ? 2 : 1, spelled, unique(vcat(headers, named_headers(spelled))), from)
+        inner = FG.list_inner(lkey)
+        ekey = inner === nothing ? FG.list_string_element(lkey) : nothing
+        ckey = inner === nothing && ekey === nothing ? FG.list_class_element(lkey, structs, record_abi) : nothing
+        if inner !== nothing
+            get!(list_keys, inner, inner)
+            scope_seen!(inner, spelled)
+            file!(inner)
+            nominate_elements!(inner, spelled, headers, "the elements of " * from)
+        elseif ekey !== nothing
+            push!(list_strings, ekey)
+            file!(ekey)
+        elseif ckey !== nothing
+            push!(list_elems_of, ckey)
+            file!(ckey)
+        end
+        # A pair or a tuple is built from a Julia one: a container's row.
+        tkey = FG.list_tuple_element(lkey)
+        if tkey !== nothing && ckey === nothing
+            get!(ctr_keys, tkey, tkey)
+            file!(tkey)
+        end
+        return
+    end
+    scope_seen!(key, spelled) = begin
+        sm = spelled === nothing ? nothing : match(r"^(?:const\s+)?([\w:]*?)initializer_list<", strip(spelled))
+        sm === nothing || push!(get!(() -> Set{String}(), list_scopes, key), String(sm.captures[1]))
+        nothing
+    end
 
     rows = Any[f for f in functions if f isa AbstractDict]
     sort!(rows; by = f -> String(get(f, "mangled", "")))
@@ -589,10 +749,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 push!(fn_set, rkey)
             end
         end
-        # An array returned by value or by `const&`: the row is named by the
-        # same function, and filed under the type itself.
+        # An array returned by value or by a reference (one that is not `const` is
+        # the library's own, read where it is: `CxxElements`): the row is named by
+        # the same function, and filed under the type itself.
         let akey = FG.array_key(ret_c)
-            if akey !== nothing && FG.array_position(ret_c) in (:value, :const_ref)
+            if akey !== nothing && FG.array_position(ret_c) in (:value, :const_ref, :ref)
                 rkey === nothing && ((rkey, ret_c) = (akey, akey))
                 get!(arr_keys, rkey, akey)
             end
@@ -602,6 +763,33 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             if xkey !== nothing && FG.array_position(ret_c) in (:value, :const_ref)
                 rkey === nothing && ((rkey, ret_c) = (xkey, xkey))
                 get!(fixed_keys, rkey, xkey)
+            end
+        end
+        # A view of characters returned by value or by `const&`, which a wrapper
+        # reads into a string. (A type C++ returns through an address owns
+        # something, and is none.) The line names the type without the reference.
+        view_ref = false
+        if rkey === nothing
+            let vkey = FG.text_view_key(ret_c, structs, record_abi)
+                if vkey !== nothing
+                    view_ref = FG.array_position(ret_c) !== :value
+                    (rkey, ret_c) = (vkey, vkey)
+                    push!(view_set, vkey)
+                end
+            end
+        end
+        named_return(expr) = view_ref ? "typename std::remove_cv<typename std::remove_reference<$expr>::type>::type" : expr
+        # A view of elements returned by value, the same way.
+        if rkey === nothing && FG.array_position(ret_c) === :value
+            let ekey = _elem_view_nominee(ret_c, structs, record_abi)
+                ekey === nothing || ((rkey, ret_c) = (ekey, ekey); push!(elem_views, ekey))
+            end
+        end
+        # Any other container returned by value or by a reference, the same way.
+        let ckey = FG.container_key(ret_c, record_abi)
+            if ckey !== nothing && FG.array_position(ret_c) in (:value, :const_ref, :ref) && !may_point(ckey, record_abi; demangle)
+                rkey === nothing && ((rkey, ret_c) = (ckey, ckey))
+                get!(ctr_keys, rkey, ckey)
             end
         end
         if rkey !== nothing
@@ -617,10 +805,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     vals = join(("std::declval<$a>()" for a in sp.parameters), ", ")
                     "decltype(std::declval<$(sp.isconst ? "const " : "")$(sp.type)$(sp.ref)>().$(sp.name)($vals))"
                 end
-                add!(rkey, ret_c, true, isempty(headers) ? 2 : 0, expr, headers, "$mangled returns it")
+                add!(rkey, ret_c, true, isempty(headers) ? 2 : 0, named_return(expr), headers, "$mangled returns it")
             elseif fs !== nothing && !shim
                 args = join(fs.parameters, ", ")
-                add!(rkey, ret_c, true, 3, "decltype(replibuild_force::own_args<$args>::m(&::$(fs.name)))", String[],
+                add!(rkey, ret_c, true, 3, named_return("decltype(replibuild_force::own_args<$args>::m(&::$(fs.name)))"), String[],
                      "$mangled returns it")
             else
                 get!(unnamed, rkey, "no function the unit can name returns it ($dm)")
@@ -668,16 +856,57 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                     get!(fixed_keys, pkey, xkey)
                 end
             end
+            # A view of elements, by value, by `const&` or by `&&`, the same way.
+            if pkey === nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref)
+                let ekey = _elem_view_nominee(pc, structs, record_abi)
+                    ekey === nothing || ((pkey, pc) = (ekey, ekey); push!(elem_views, ekey))
+                end
+            end
+            # Any other container, by value or by any reference, the same way.
+            let ckey = FG.container_key(pc, record_abi)
+                if ckey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref) &&
+                   !may_point(ckey, record_abi; demangle)
+                    pkey === nothing && ((pkey, pc) = (ckey, ckey))
+                    get!(ctr_keys, pkey, ckey)
+                end
+            end
+            # A list of initial values, by value, by `const&` or by `&&`: filed
+            # under the type itself, and written without a `const&`.
+            is_list = false
+            let lkey = FG.list_key(pc)
+                if lkey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref)
+                    pkey === nothing && ((pkey, pc) = (lkey, lkey))
+                    get!(list_keys, pkey, lkey)
+                    is_list = true
+                    written = dparams !== nothing && length(dparams) == length(params) ? String(dparams[i]) : nothing
+                    scope_seen!(pkey, written)
+                    # ...and what it holds, named by the list's spelling.
+                    nominate_elements!(lkey, written !== nothing && _spellable(written) ? written : nothing, headers,
+                                       "the elements of parameter $i of $mangled")
+                end
+            end
             pkey === nothing && continue
             String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
-                spelled = is_view ? _value_spelling(String(dparams[i])) : String(dparams[i])
+                spelled = (is_view || is_list) ? _value_spelling(String(dparams[i])) : String(dparams[i])
                 add!(pkey, pc, false, isempty(headers) ? 2 : 1, spelled,
                      unique(vcat(headers, named_headers(spelled))), "parameter $i of $mangled")
             else
                 get!(unnamed, pkey, "its spelling in $dm cannot be written in a unit")
             end
         end
+    end
+
+    # The debug information names a type without its scope, so a library's own
+    # `initializer_list<int>` beside the standard one is one key for two
+    # types. Nothing at a parameter then says which it is: neither is asked
+    # about, and both stay what they were.
+    for (key, scopes) in list_scopes
+        (length(scopes) > 1 && !(key in by_value)) || continue
+        delete!(found, key)
+        delete!(list_keys, key)
+        unnamed[key] = "several C++ types of this library have that name (" *
+                       join(("`$(sc)initializer_list`" for sc in sort!(collect(scopes))), ", ") * ")"
     end
 
     # The smart pointers something else needs a row for (`pointers`: key,
@@ -690,9 +919,11 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     # project declares it in one, and what its spelling names. A string a
     # function takes only by `const&` crosses nothing by value, and is named
     # here alone.
-    string_set = Set{String}(String(k) for k in strings)
+    string_set = union!(Set{String}(String(k) for k in strings), list_strings)
     for key in sort!(unique(vcat(collect(String, keys(found)), collect(String, keys(unnamed)),
                                  collect(String, string_set))))
+        # (Two types under one name, above: the name says neither.)
+        length(get(list_scopes, key, ())) > 1 && !haskey(found, key) && continue
         c_type = haskey(found, key) ? String(found[key][1]["c_type"]) : key
         named = own_name(key, c_type, structs, record_abi)
         # A `std::function` no function crosses by value has no scope on
@@ -703,8 +934,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             _spellable(spelled) && (named = (spelled, true))
         end
         # The standard view taken by `const&` alone has no scope on record
-        # either: it is in `std`, and the compile judges the line.
-        if named === nothing && key in view_set && startswith(key, "basic_string_view<")
+        # either: it is in `std`, and the compile judges the line. (Its name has
+        # its traits; fmt's `basic_string_view<char>` is not the standard one,
+        # and nothing here says where it is.)
+        if named === nothing && key in view_set && occursin(r"^basic_string_view<.*\bchar_traits<", key)
             spelled = "std::" * key
             _spellable(spelled) && (named = (spelled, true))
         end
@@ -714,8 +947,22 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             spelled = startswith(key, "vector<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
+        if named === nothing && key in elem_views
+            spelled = startswith(key, "span<") ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
         if named === nothing && haskey(fixed_keys, key)
             spelled = startswith(key, "array<") ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
+        # A container nothing crosses by value likewise. (One that crosses has its
+        # scope on record, or the build could not tell which type it is.)
+        if named === nothing && haskey(ctr_keys, key) && !(key in by_value)
+            spelled = FG.is_std_container_name(key) ? "std::" * key : String(key)
+            _spellable(spelled) && (named = (spelled, true))
+        end
+        if named === nothing && haskey(list_keys, key)
+            spelled = startswith(key, "initializer_list<") ? "std::" * key : String(key)
             _spellable(spelled) && (named = (spelled, true))
         end
         if named === nothing
@@ -752,6 +999,12 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             w["id"] = length(candidates)
             w["bytes"] = bytes[key]
             key in string_set && (w["string"] = true)
+            key in list_strings && (w["list_string"] = true)
+            # A class some list holds and nothing crosses by value: the row is
+            # there to copy and end the elements (`metadata`'s `elements`).
+            # Not a `std::function` some signature names: its entry is in
+            # `types` already, with how one is called.
+            (key in list_elems_of && !(key in by_value) && !(key in fn_set)) && (w["list_elem"] = true)
             if key in fn_set
                 w["function"] = true
                 # Named only as a std::function: with no by-value crossing,
@@ -784,27 +1037,341 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # row exists for its facts alone (`checked!`).
                 key in by_value || (w["fixed_only"] = true)
             end
+            if haskey(list_keys, key)
+                w["list"] = true
+                w["list_key"] = list_keys[key]
+                # Named only as a list: with no by-value crossing the row
+                # exists for its function alone (`checked!`).
+                key in by_value || (w["list_only"] = true)
+            end
+            # (A class C++ passes by reference owns something: no view.)
+            (key in elem_views && !(key in by_value)) && _mark_elem_view!(w, key)
+            if haskey(ctr_keys, key) && get(w, "elem_view", false) != true
+                w["container"] = true
+                w["container_key"] = ctr_keys[key]
+                # Named only as a container: with no by-value crossing the row
+                # exists for its three functions alone (`checked!`).
+                key in by_value || (w["container_only"] = true)
+            end
             # A smart pointer (`may_point`): its row also asks what it points at.
             row_kind(w) === :plain && may_point(key, record_abi; demangle) && (w["pointer"] = true)
             push!(candidates, w)
         end
     end
     # The header of a standard container defines the allocator its name
-    # spells, so an array's line leaves `<memory>` to a line that names what
-    # only it declares: under `-fstandalone-debug` every type of a header the
-    # unit includes reaches the library's debug information, and from there
-    # the wrapper. (Once the lines are merged: one reached two ways has the
-    # headers of both.)
+    # spells, so an array's line (and a list's, and its string's) leaves
+    # `<memory>` to a line that names what only it declares: under
+    # `-fstandalone-debug` every type of a header the unit includes reaches
+    # the library's debug information, and from there the wrapper. (Once the
+    # lines are merged: one reached two ways has the headers of both.)
     for w in candidates
-        get(w, "array", false) == true || continue
-        (any(h -> startswith(h, "<") && h != "<memory>", w["headers"]) &&
+        (get(w, "array", false) == true || get(w, "list", false) == true || get(w, "list_string", false) == true ||
+         get(w, "container", false) == true) || continue
+        (any(h -> startswith(h, "<") && !(h in ("<memory>", "<initializer_list>")), w["headers"]) &&
          !occursin(r"\b(?:shared_ptr|unique_ptr|weak_ptr|default_delete)\b", String(w["expr"]))) &&
             (w["headers"] = String[h for h in w["headers"] if h != "<memory>"])
     end
     skipped = Dict{String,Any}[Dict{String,Any}("key" => k, "reason" => unnamed[k])
                                for k in sort!(collect(keys(unnamed))) if !haskey(found, k)]
+    _add_stream_rows!(candidates, skipped, rows, structs, record_abi, demangle,
+                      f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), named_headers)
+    _add_member_rows!(candidates, skipped, structs, record_abi, demangle, headers_of, named_headers, elsewhere)
     return Dict{String,Any}("candidates" => candidates, "skipped" => skipped)
 end
+
+# ── Streams ──────────────────────────────────────────────────────────────────
+
+# What a `stream` row's key begins with, so that it is never a type's key: a
+# row for a stream describes no object the wrapper holds, and a type it could
+# not describe is the metadata's `not_streams`, never its `skipped`.
+const _STREAM_KEY = "stream "
+
+# `std::basic_ostream<char, std::char_traits<char> >` as C++ abbreviates it,
+# with an inline namespace of the standard library's (`std::__1::`) cut.
+function _stream_spelling(t::AbstractString)::String
+    s = String(strip(t))
+    m = match(r"^std::(?:__\w+::)?basic_([io])stream<char(?:, ?std::(?:__\w+::)?char_traits<char> ?)?>$", s)
+    m !== nothing && return "std::$(m.captures[1])stream"
+    m = match(r"^std::__\w+::([io]stream)$", s)
+    return m === nothing ? s : "std::$(m.captures[1])"
+end
+
+"""
+    stream_keys(func, structs, record_abi; demangle) -> Vector{Tuple{Int,String,Bool}}
+
+The parameters of `func` (its row in the metadata) that MAY be a standard
+stream a Julia `IO` is taken for: `(position, key, asked)`, the position in
+`func["parameters"]`, and the type's name in the metadata's `ownership`
+(`streams`, `not_streams`). The build and GeneratorCpp both ask this, so the
+two agree on the positions.
+
+A name nominates, and nothing more: a parameter by a reference that is not
+`const` to a `basic_…stream<…>`, in any namespace. `asked` is whether the
+build puts the type to its compiler: `basic_ostream` and `basic_istream`, whose
+answer is the `streams` entry, or the reason in `not_streams`. Any other
+`basic_…stream` (`std::ofstream&`: a stream of a derived class, which a
+string stream is not) is never asked and never taken.
+
+The key is how the function's demangled name spells the type, `std::ostream`,
+`std::basic_ostream<wchar_t, std::char_traits<wchar_t> >`,
+`lib::basic_ostream<char>`: the DWARF gives all but the first two one bare
+name, and a library's own class must not take the standard one's answer. Where
+the name carries no parameter list (C linkage) it is the scope the type's
+definition was read in, else `std::`, which the compile judges.
+"""
+function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::Vector{Tuple{Int,String,Bool}}
+    out = Tuple{Int,String,Bool}[]
+    raw = get(func, "parameters", Any[])
+    hits = Tuple{Int,String,String,Bool}[]        # position, name in its scope, C type, asked
+    for (i, p) in enumerate(raw)
+        p isa AbstractDict || continue
+        c = String(strip(String(get(p, "c_type", ""))))
+        (endswith(c, "&") && !endswith(c, "&&") && occursin("stream", c)) || continue
+        c = String(strip(chop(c)))
+        (occursin(r"^const\s|\sconst$", c) || occursin(r"[*&(\[]", FG._outside_template_args(c))) && continue
+        for cand in FG._scope_suffixes(c)
+            m = match(r"^(?:basic_(\w*)stream(?:<|$)|std::([io])stream$)", cand)
+            m === nothing && continue
+            asked = m.captures[2] !== nothing || m.captures[1] in ("o", "i")
+            push!(hits, (i, String(cand), c, asked))
+            break
+        end
+    end
+    isempty(hits) && return out
+    spelled = _demangled_parameters(func, demangle)
+    # The positions the demangled list spells: not the object, nor what the
+    # compiler adds after it (a VTT).
+    written = Int[i for (i, p) in enumerate(raw)
+                  if !(p isa AbstractDict && (String(get(p, "name", "")) == "this" || get(p, "artificial", false) == true))]
+    for (i, cand, c, asked) in hits
+        k = findfirst(==(i), written)
+        name = nothing
+        if spelled !== nothing && k !== nothing && length(spelled) == length(written)
+            d = String(strip(spelled[k]))
+            endswith(d, "&") && !endswith(d, "&&") && (name = String(strip(chop(d))))
+        end
+        if name === nothing
+            own = own_name(cand, c, structs, record_abi)
+            name = own !== nothing ? own[1] : occursin("::", FG._outside_template_args(c)) ? c : "std::" * cand
+        end
+        push!(out, (i, _stream_spelling(name), asked))
+    end
+    return out
+end
+
+# The parameters of `func` as its demangled name spells them, or `nothing`.
+function _demangled_parameters(func, demangle)
+    dm = get(func, "demangled", nothing)
+    (dm === nothing || !occursin('(', String(dm))) && (dm = demangle(String(get(func, "mangled", ""))))
+    dm === nothing && return nothing
+    d = String(dm)
+    (open, _) = Compiler._param_list_paren(d)
+    open == 0 && return nothing
+    close = Compiler._matching_paren(d, open)
+    close == 0 && return nothing
+    inner = strip(d[nextind(d, open):prevind(d, close)])
+    return (isempty(inner) || inner == "void") ? String[] : String[String(x) for x in Compiler._split_depth0_commas(inner)]
+end
+
+"Why a parameter that is some other `basic_…stream` takes no Julia `IO`."
+const NOT_ASKED_STREAM = "it is not `std::ostream` or `std::istream` itself: a function that takes this class needs " *
+                         "an object of it, which a stream made for a Julia `IO` is not"
+
+"Why a type the build asked about is no stream a Julia `IO` is taken for (`checked!`)."
+const NOT_A_STREAM = "the build's compiler says it is neither `std::ostream` nor `std::istream` (the standard " *
+                     "library's streams of `char`)"
+
+# One `stream` row per type the functions name (`stream_keys`), after every
+# other row, in key order; a type never asked about is skipped with why. Both
+# standard streams get a row where either is named, since a module that takes
+# one makes lasting ones of both kinds.
+function _add_stream_rows!(candidates, skipped, functions, structs, record_abi, demangle, owner_headers, named_headers)
+    asked = Dict{String,Tuple{Vector{String},String}}()       # type => (headers, from)
+    for f in functions
+        Compiler._is_vtable_only(f) && continue
+        for (i, name, ask) in stream_keys(f, structs, record_abi; demangle)
+            from = "parameter $i of $(get(f, "mangled", ""))"
+            if !ask
+                any(s -> s["key"] == _STREAM_KEY * name, skipped) ||
+                    push!(skipped, Dict{String,Any}("key" => _STREAM_KEY * name, "reason" => NOT_ASKED_STREAM))
+            elseif startswith(name, "std::")
+                # Declared by the block's own header (`STREAM_PREAMBLE`).
+                get!(asked, name, (String[], from))
+            else
+                (hs, first_from) = get!(asked, name, (String[], from))
+                asked[name] = (unique(vcat(hs, owner_headers(f), named_headers(name))), first_from)
+            end
+        end
+    end
+    if haskey(asked, "std::ostream") || haskey(asked, "std::istream")
+        for name in ("std::istream", "std::ostream")
+            get!(asked, name, (String[], "the maker of a stream that lasts"))
+        end
+    end
+    for name in sort!(collect(keys(asked)))
+        if !_spellable(name)
+            push!(skipped, Dict{String,Any}("key" => _STREAM_KEY * name, "reason" => "its name cannot be written in a unit"))
+            continue
+        end
+        (hs, from) = asked[name]
+        push!(candidates, Dict{String,Any}("key" => _STREAM_KEY * name, "stream" => true, "expr" => name,
+                                           "headers" => hs, "from" => from, "rank" => 0, "c_type" => name,
+                                           "ret" => false, "id" => length(candidates), "bytes" => nothing))
+    end
+    return nothing
+end
+
+"""
+The C++ a unit with a `stream` row (`stream_keys`) adds after the other blocks,
+and only such a unit, so that every other unit's text is what it was: whether
+the type is the standard library's output or input stream of `char`, and the
+five functions that make a string stream a wrapper passes for one.
+
+The type is judged by the compiler, never by its name: `strm<T>` has functions
+that do anything only for `std::ostream` and `std::istream` themselves, so a
+library's own `basic_ostream`, and a stream of wide characters, state flags 0.
+The object is C++'s own from first to last: it is allocated and freed here, and
+Julia has its address, the address of its stream part (a string stream converts
+to it, which is this block's compile), and, for an output stream, where the
+characters written so far are and how many. Those are the object's own copy of
+them (`text`), good until the next call on the object. No layout of a stream or
+of a string is read in Julia, and no `std::string` crosses.
+"""
+const STREAM_PREAMBLE = raw"""
+// ── A string stream, passed where C++ takes a std::ostream& or std::istream& ──
+// (see OwnershipUnit.STREAM_PREAMBLE; convention 1)
+// `make(p, n)`: a new stream, an input one holding a copy of the n bytes at p;
+// null when that threw. `base(s)`: its std::ostream (std::istream) part.
+// `data(s, p, n)`: the bytes written to it so far; `clear(s)`: forget them,
+// and any error state. 0 when done, 1 when it threw, 2 where T has no such
+// thing. `end(s)`: delete it. `strm_facts<n, version, flags>` is instantiated
+// so that its NAME says which stream T is: 1 output, 2 input, 0 neither.
+#include <cstddef>
+#include <sstream>
+
+namespace replibuild_force {
+
+template <class T> struct strm {
+    enum : unsigned long long { flags = 0 };
+    static void* make(const char*, std::size_t) { return nullptr; }
+    static void* base(void*) { return nullptr; }
+    static int data(void*, const char**, std::size_t*) { return 2; }
+    static int clear(void*) { return 2; }
+    static void end(void*) {}
+};
+struct strm_out { std::ostringstream s; std::string text; };
+template <> struct strm<std::ostream> {
+    enum : unsigned long long { flags = 1 };
+    static void* make(const char*, std::size_t) { return new strm_out(); }
+    static void* base(void* s) { return static_cast<std::ostream*>(&static_cast<strm_out*>(s)->s); }
+    static int data(void* s, const char** p, std::size_t* n) {
+        strm_out* o = static_cast<strm_out*>(s);
+        o->text = o->s.str();
+        *p = o->text.data();
+        *n = o->text.size();
+        return 0;
+    }
+    static int clear(void* s) {
+        strm_out* o = static_cast<strm_out*>(s);
+        o->s.str(std::string());
+        o->s.clear();
+        o->text = std::string();
+        return 0;
+    }
+    static void end(void* s) { delete static_cast<strm_out*>(s); }
+};
+template <> struct strm<std::istream> {
+    enum : unsigned long long { flags = 2 };
+    static void* make(const char* p, std::size_t n) { return new std::istringstream(n ? std::string(p, n) : std::string()); }
+    static void* base(void* s) { return static_cast<std::istream*>(static_cast<std::istringstream*>(s)); }
+    static int data(void*, const char**, std::size_t*) { return 2; }
+    static int clear(void*) { return 2; }
+    static void end(void* s) { delete static_cast<std::istringstream*>(s); }
+};
+
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags> void strm_facts() {}
+
+}  // namespace replibuild_force
+
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+#  define RB_OWN_CATCH_NULL catch (...) { return nullptr; }
+#else
+#  define RB_OWN_CATCH_NULL
+#endif
+
+#define RB_OWN_STREAM_ROW(n, ...) \
+    template void replibuild_force::strm_facts<n, 1, replibuild_force::strm<__VA_ARGS__>::flags>(); \
+    extern "C" { \
+    RB_OWN_EXPORT void* replibuild_own_strmnew_##n(const char* p, std::size_t len) { \
+        RB_OWN_TRY { return replibuild_force::strm<__VA_ARGS__>::make(p, len); } RB_OWN_CATCH_NULL } \
+    RB_OWN_EXPORT void* replibuild_own_strmbase_##n(void* s) { return replibuild_force::strm<__VA_ARGS__>::base(s); } \
+    RB_OWN_EXPORT int replibuild_own_strmdata_##n(void* s, const char** p, std::size_t* len) { \
+        RB_OWN_TRY { return replibuild_force::strm<__VA_ARGS__>::data(s, p, len); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT int replibuild_own_strmclear_##n(void* s) { \
+        RB_OWN_TRY { return replibuild_force::strm<__VA_ARGS__>::clear(s); } RB_OWN_CATCH } \
+    RB_OWN_EXPORT void replibuild_own_strmend_##n(void* s) { replibuild_force::strm<__VA_ARGS__>::end(s); } }
+"""
+
+"""
+    strm_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per `stream` row id: `(version, flags)`, read off
+the mangled names of the `replibuild_force::strm_facts<n, version, flags>`
+instantiations it defines (`STREAM_PREAMBLE`).
+"""
+function strm_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :flags),Tuple{Int,Int}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force10strm_factsIL[a-z](\d+)EL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
+        m === nothing && continue
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), flags = parse(Int, m.captures[3]))
+    end
+    return out
+end
+
+# What a `stream` row's flags say (`strm<T>::flags` in `STREAM_PREAMBLE`).
+const STREAM_OUT = 0x01   # the row's type is std::ostream
+const STREAM_IN  = 0x02   # the row's type is std::istream
+
+# Why a `stream` row is refused, or `nothing` with its answer on the row.
+function _stream_refusal!(r::AbstractDict, stated, defined)::Union{Nothing,String}
+    f = get(stated, Int(r["id"]), nothing)
+    (f === nothing || f.version != STREAM_VERSION) && return "the compiled unit states nothing for it"
+    all(k -> helper(k, Int(r["id"])) in defined, STREAM_HELPERS) || return "the compiled unit does not define its functions"
+    f.flags in (STREAM_OUT, STREAM_IN) || return NOT_A_STREAM
+    r["input"] = f.flags == STREAM_IN
+    return nothing
+end
+
+"""
+    stream_metadata(plan) -> (streams, not_streams)
+
+The `streams` and `not_streams` of the metadata's `ownership`: per type
+(`stream_keys`) the compiler says is a standard stream, the convention's
+`version`, whether it is `input`, its row's `id` and the names of its five
+functions; and the types named like one that take no Julia `IO`, each with the
+reason, sorted.
+"""
+function stream_metadata(plan::AbstractDict)
+    streams = Dict{String,Any}()
+    for r in get(plan, "rows", Any[])
+        (row_kind(r) === :stream && haskey(r, "input")) || continue
+        id = Int(r["id"])
+        streams[String(chopprefix(String(r["key"]), _STREAM_KEY))] = Dict{String,Any}(
+            "version" => STREAM_VERSION, "input" => r["input"], "id" => id, "from" => String(r["from"]),
+            "new_symbol" => helper("strmnew", id), "base_symbol" => helper("strmbase", id),
+            "data_symbol" => helper("strmdata", id), "clear_symbol" => helper("strmclear", id),
+            "end_symbol" => helper("strmend", id))
+    end
+    not_streams = sort!(Dict{String,Any}[Dict{String,Any}("key" => String(chopprefix(String(s["key"]), _STREAM_KEY)),
+                                                          "reason" => String(s["reason"]))
+                                         for s in get(plan, "skipped", Any[]) if _is_stream_key(s["key"])];
+                        by = s -> s["key"])
+    return (streams, not_streams)
+end
+_is_stream_key(key) = startswith(String(key), _STREAM_KEY)
 
 "The C++ in front of the rows: the helper that names a function's return type, and what a row compiles."
 const PREAMBLE = raw"""
@@ -920,9 +1487,16 @@ template <class T> struct own_string {
 """
 The C++ a unit with a `view` row (`FunctionGen.text_view_key`) adds after the
 preamble, and only such a unit: the question whether a type is a view of
-characters, the function that builds one, and the row that compiles it beside
-the other three. Written apart, like `STRING_PREAMBLE`, so that every other
-unit's text is what it was.
+characters, the function that builds one, the function that reads one, and the
+row that compiles them beside the other three. Written apart, like
+`STRING_PREAMBLE`, so that every other unit's text is what it was.
+
+    int replibuild_own_view_<n>(d, p, len)       a view of the len chars at p, built at d
+    int replibuild_own_viewread_<n>(o, p, len)   `data()` and `size()` of the view at o
+
+0: done; 1: it threw; 2: the type is no such view. The reader is what makes the
+members' names nobody's business: fmt's view has `data_` and `size_`, libstdc++'s
+`_M_str` and `_M_len`.
 
 A view is known by what it has, never by its name: `std::string_view`, fmt's
 `basic_string_view<char>` and a library's own are one answer. It is built from
@@ -934,11 +1508,12 @@ last part and is `STRING_PREAMBLE`'s; a plain record of a pointer and a count
 has no `data()` and is nobody's view.
 """
 const VIEW_PREAMBLE = raw"""
-// ── A view of characters, built from a Julia string (see OwnershipUnit.VIEW_PREAMBLE) ──
+// ── A view of characters, built from a Julia string and read into one ───────
+// (see OwnershipUnit.VIEW_PREAMBLE and RepliBuild.StdStrings; convention 2)
 // `view_shape<T>::value`: T is built from (const char*, size_t), gives them
 // back as data() and size(), and is trivially copyable and destructible.
-// `own_view<T>::from` builds one at d, or returns 2 where T is no such view;
-// `view_facts<n, flags>` is instantiated so that its NAME states the answer.
+// `own_view<T>::from` builds one at d and `read` says what the one at o is over,
+// or they return 2 where T is no such view; `view_facts<n, version, flags>` is instantiated so that its NAME states the answer.
 #include <cstddef>
 
 namespace replibuild_force {
@@ -960,19 +1535,31 @@ template <class T> struct own_view {
     static int from_(std::true_type, void* d, const char* p, std::size_t n) { ::new (d) V(p, n); return 0; }
     static int from_(std::false_type, void*, const char*, std::size_t) { return 2; }
     static int from(void* d, const char* p, std::size_t n) { return from_(is(), d, p, n); }
+    static int read_(std::true_type, const void* o, const char** p, std::size_t* n) {
+        RB_OWN_TRY {
+            const V& v = *static_cast<const V*>(o);
+            *p = v.data();
+            *n = static_cast<std::size_t>(v.size());
+            return 0;
+        } RB_OWN_CATCH
+    }
+    static int read_(std::false_type, const void*, const char**, std::size_t*) { return 2; }
+    static int read(const void* o, const char** p, std::size_t* n) { return read_(is(), o, p, n); }
     enum : unsigned long long { flags = view_shape<V>::value ? 1ull : 0ull };
 };
 
-template <unsigned long long N, unsigned long long Flags> void view_facts() {}
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags> void view_facts() {}
 
 }  // namespace replibuild_force
 
 #define RB_OWN_VIEW_ROW(n, ...) \
     RB_OWN_ROW(n, __VA_ARGS__) \
-    template void replibuild_force::view_facts<n, replibuild_force::own_view<__VA_ARGS__>::flags>(); \
+    template void replibuild_force::view_facts<n, 2, replibuild_force::own_view<__VA_ARGS__>::flags>(); \
     extern "C" { \
     RB_OWN_EXPORT int replibuild_own_view_##n(void* d, const char* p, std::size_t len) { \
-        return replibuild_force::own_view<__VA_ARGS__>::from(d, p, len); } }
+        return replibuild_force::own_view<__VA_ARGS__>::from(d, p, len); } \
+    RB_OWN_EXPORT int replibuild_own_viewread_##n(const void* o, const char** p, std::size_t* len) { \
+        return replibuild_force::own_view<__VA_ARGS__>::read(o, p, len); } }
 """
 
 """
@@ -1455,6 +2042,140 @@ template <unsigned long long N, class Leaf> void fixed_leaf() {}
 """
 
 """
+The C++ a unit with a `list` row (`FunctionGen.list_key`) adds after the
+preamble, and only such a unit: the question whether a type is a list of
+initial values and of what, the function that makes one over elements the
+caller holds, and the row that compiles it beside the other three. Written
+apart, like `STRING_PREAMBLE`, so that every other unit's text is what it was.
+
+A list of initial values is known by what it has, never by its name: `begin()`
+of a const one gives a pointer to const objects and `size()` a count, it is made
+from nothing, it is trivially copyable and destructible (it owns no elements),
+and it is exactly two words. `std::initializer_list` offers no constructor from
+elements, and which word is which is its standard library's business. So the
+function writes a pointer and a count, ASKS THE OBJECT, and believes it only
+where `begin()` is that pointer and `size()` that count; else it writes them
+the other way round and asks again; else it answers 2, and nothing was made. No
+one outside this function knows the order.
+
+`list_facts<n, version, flags, size, align, kind>` states it in its name.
+`flags`: 1 the type is such a list; of its element, 2 it is trivially copyable,
+4 it can be copied, 8 it has a destructor to run, 16 it is text (a string that
+owns its characters), 32 it is such a list itself. Then the element's size,
+alignment and kind (the kinds `ARRAY_PREAMBLE` numbers). `list_elem<n, E>`
+states which type the element is. The unit includes no header for any of it: a
+row that names a `std::initializer_list` has brought its own.
+"""
+const LIST_PREAMBLE = raw"""
+// ── A list of initial values, made over elements Julia holds ───────────────
+// (see OwnershipUnit.LIST_PREAMBLE and RepliBuild.CxxArrays; convention 1)
+//
+// A type is one by what it has, never by its name: `begin()` of a const one
+// gives a pointer to const objects, `size()` a count, and it is two words that
+// own nothing. It has no constructor from elements, so its words are written
+// and the object is asked what it holds: which word is which is never assumed.
+// `list_facts<n, version, flags, size, align, kind>` and `list_elem<n, E>` are
+// instantiated so that their NAMES state what the compiler found.
+#include <cstddef>
+
+namespace replibuild_force {
+
+template <class...> struct list_void { typedef void type; };
+template <class T> T&& list_val();
+
+struct list_pointer_first { const void* p; std::size_t n; };
+struct list_count_first { std::size_t n; const void* p; };
+
+template <class T, class = void> struct list_is { enum : bool { value = false }; typedef void elem; };
+template <class T> struct list_is<T, typename list_void<
+        decltype(list_val<const T&>().begin()),
+        decltype(static_cast<std::size_t>(list_val<const T&>().size()))>::type> {
+    typedef typename std::remove_cv<decltype(list_val<const T&>().begin())>::type ptr;
+    typedef typename std::remove_pointer<ptr>::type pointee;
+    typedef typename std::remove_cv<pointee>::type elem;
+    enum : bool { value = std::is_pointer<ptr>::value && std::is_object<pointee>::value && std::is_const<pointee>::value &&
+                          std::is_trivially_copyable<T>::value && std::is_trivially_destructible<T>::value &&
+                          std::is_default_constructible<T>::value &&
+                          sizeof(T) == sizeof(list_pointer_first) && alignof(T) == alignof(list_pointer_first) };
+};
+
+// An element that is text: a string that owns its characters (it has traits
+// and an allocator, and `data()` gives its `char`s).
+template <class E, class = void> struct list_text { enum : bool { value = false }; };
+template <class E> struct list_text<E, typename list_void<typename E::traits_type, typename E::allocator_type,
+        decltype(list_val<const E&>().data())>::type> {
+    enum : bool { value = std::is_same<decltype(list_val<const E&>().data()), const char*>::value };
+};
+
+// An element's kind: 1 bool, 2 signed integer, 3 unsigned integer, 4 floating
+// point, 5 pointer, 8 enum (signed), 9 enum (unsigned), 12 class or union,
+// 13 plain char, 15 anything else.
+template <class E, bool = std::is_enum<E>::value> struct list_enum_signed { enum : bool { value = false }; };
+template <class E> struct list_enum_signed<E, true> {
+    enum : bool { value = std::is_signed<typename std::underlying_type<E>::type>::value };
+};
+template <class E> struct list_kind {
+    enum : unsigned long long { value =
+        std::is_same<E, bool>::value ? 1ull :
+        std::is_same<E, char>::value ? 13ull :
+        std::is_integral<E>::value ? (std::is_signed<E>::value ? 2ull : 3ull) :
+        std::is_floating_point<E>::value ? 4ull :
+        std::is_enum<E>::value ? (list_enum_signed<E>::value ? 8ull : 9ull) :
+        std::is_pointer<E>::value ? 5ull :
+        (std::is_class<E>::value || std::is_union<E>::value) ? 12ull : 15ull };
+};
+
+template <class T, bool = list_is<T>::value> struct own_list {     // no such list: nothing is made
+    typedef void elem;
+    enum : unsigned long long { flags = 0, size = 0, align = 0, kind = 0 };
+    static int from(void*, const void*, std::size_t) { return 2; }
+};
+template <class T> struct own_list<T, true> {
+    typedef typename list_is<T>::elem elem;
+    enum : unsigned long long {
+        flags = 1ull | (std::is_trivially_copyable<elem>::value ? 2ull : 0ull) |
+                (std::is_copy_constructible<elem>::value ? 4ull : 0ull) |
+                (std::is_trivially_destructible<elem>::value ? 0ull : 8ull) |
+                (list_text<elem>::value ? 16ull : 0ull) | (list_is<elem>::value ? 32ull : 0ull),
+        size = sizeof(elem), align = alignof(elem), kind = list_kind<elem>::value
+    };
+    // One order of the two words: written, and then asked of the object.
+    template <class Words> static bool holds(void* d, const void* p, std::size_t n) {
+        Words w;
+        w.p = p;
+        w.n = n;
+        T t;
+        __builtin_memcpy(static_cast<void*>(&t), &w, sizeof(T));
+        const T& c = t;
+        if (static_cast<const void*>(c.begin()) != p || static_cast<std::size_t>(c.size()) != n) return false;
+        __builtin_memcpy(d, static_cast<const void*>(&t), sizeof(T));
+        return true;
+    }
+    static int from(void* d, const void* p, std::size_t n) {
+        return holds<list_pointer_first>(d, p, n) || holds<list_count_first>(d, p, n) ? 0 : 2;
+    }
+};
+// The type a row's line named, with a reference and cv cut.
+template <class T> struct list_of { typedef typename std::remove_cv<typename std::remove_reference<T>::type>::type type; };
+
+template <unsigned long long N, unsigned long long Version, unsigned long long Flags, unsigned long long Size,
+          unsigned long long Align, unsigned long long Kind> void list_facts() {}
+template <unsigned long long N, class E> void list_elem() {}
+
+}  // namespace replibuild_force
+
+#define RB_OWN_LIST(...) replibuild_force::own_list<replibuild_force::list_of<__VA_ARGS__>::type>
+#define RB_OWN_LIST_ROW(n, ...) \
+    RB_OWN_ROW(n, replibuild_force::list_of<__VA_ARGS__>::type) \
+    template void replibuild_force::list_facts<n, 1, RB_OWN_LIST(__VA_ARGS__)::flags, RB_OWN_LIST(__VA_ARGS__)::size, \
+                                               RB_OWN_LIST(__VA_ARGS__)::align, RB_OWN_LIST(__VA_ARGS__)::kind>(); \
+    template void replibuild_force::list_elem<n, RB_OWN_LIST(__VA_ARGS__)::elem>(); \
+    extern "C" { \
+    RB_OWN_EXPORT int replibuild_own_listmake_##n(void* d, const void* p, std::size_t len) { \
+        RB_OWN_TRY { return RB_OWN_LIST(__VA_ARGS__)::from(d, p, len); } RB_OWN_CATCH } }
+"""
+
+"""
 The C++ a unit with a `function` row (`FunctionGen.std_function_key`) adds
 after the preamble, and only such a unit: what makes a `std::function` from a
 Julia function, what calls one, and the row that compiles both beside the
@@ -1824,8 +2545,14 @@ which only a unit with one has), `RB_OWN_FN_ROW` for a `function` row (after
 `ARRAY_PREAMBLE`, likewise; `row_kind`), and `RB_OWN_FIXED_ROW` for a `fixed`
 row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
 array (after `FIXED_PREAMBLE`, likewise; `states_fixed`), and `RB_OWN_PTR_ROW`
-for a `pointer` row (after `PTR_PREAMBLE`, likewise). Every row is exactly one line, which
-is how a compiler diagnostic is traced back to its row (`row_of_line`).
+for a `pointer` row (after `PTR_PREAMBLE`, likewise), `RB_OWN_LIST_ROW` for
+a `list` row (after `LIST_PREAMBLE`, likewise), `RB_OWN_CTR_ROW` for a
+`container` row (after `CONTAINER_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
+`stream` row (after `STREAM_PREAMBLE`, likewise). A member's rows are written after
+`MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW`, `RB_OWN_PTR_SEEN_ROW`, and a
+line of its own for the function that writes one (`row_sets`). Every row is exactly one
+line (two with that one, both with the row's number), which is how a compiler
+diagnostic is traced back to its row (`row_of_line`).
 """
 function unit_text(headers::AbstractVector, rows::AbstractVector)::String
     io = IOBuffer()
@@ -1859,8 +2586,26 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, FIXED_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :list, rows)
+        print(io, LIST_PREAMBLE)
+        println(io)
+    end
+    if any(r -> row_kind(r) === :container, rows)
+        print(io, CONTAINER_PREAMBLE)
+        println(io)
+    end
     if any(r -> row_kind(r) === :pointer, rows)
         print(io, PTR_PREAMBLE)
+        println(io)
+    end
+    if any(r -> row_kind(r) === :stream, rows)
+        print(io, STREAM_PREAMBLE)
+        println(io)
+    end
+    seen_ptr(r) = row_kind(r) === :pointer && get(r, "member_only", false) == true
+    if any(r -> row_kind(r) in (:cell, :seen) || row_sets(r) !== nothing || seen_ptr(r), rows)
+        print(io, MEMBER_PREAMBLE)
+        any(seen_ptr, rows) && print(io, MEMBER_PTR_ROW)
         println(io)
     end
     for r in rows
@@ -1869,8 +2614,13 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
-              kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
+              kind === :stream ? "RB_OWN_STREAM_ROW" :
+              kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" :
+              kind === :cell ? "RB_OWN_CELL_ROW" : kind === :seen ? "RB_OWN_SEEN_ROW" : seen_ptr(r) ? "RB_OWN_PTR_SEEN_ROW" :
+              kind === :container ? "RB_OWN_CTR_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
+        sets = row_sets(r)
+        sets === nothing || println(io, "RB_OWN_SET$(sets === :text ? "TEXT" : "OBJ")_ROW($(Int(r["id"])), $(r["expr"]))")
     end
     return String(take!(io))
 end
@@ -1879,7 +2629,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|PTR_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -1959,23 +2709,33 @@ function ptr_types(ir_path::AbstractString; demangle = Compiler._demangle)
 end
 
 """
-    view_facts(ir_path) -> Dict{Int,Int}
+    view_facts(ir_path) -> Dict{Int,NamedTuple}
 
-What the compiled unit states per `view` row id: the flags in the mangled name
-of the `replibuild_force::view_facts<n, flags>` instantiation it defines
-(`VIEW_IS` when the row's type is a view of characters, `VIEW_PREAMBLE`).
+What the compiled unit states per `view` row id: `(version, flags)`, read off the
+mangled name of the `replibuild_force::view_facts<n, version, flags>`
+instantiation it defines (`VIEW_IS` when the row's type is a view of characters,
+`VIEW_PREAMBLE`).
 """
 function view_facts(ir_path::AbstractString)
-    out = Dict{Int,Int}()
+    out = Dict{Int,NamedTuple{(:version, :flags),Tuple{Int,Int}}}()
     isfile(ir_path) || return out
     for line in eachline(ir_path)
         startswith(line, "define ") || continue
-        m = match(r"@\"?_ZN16replibuild_force10view_factsIL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
+        m = match(r"@\"?_ZN16replibuild_force10view_factsIL[a-z](\d+)EL[a-z](\d+)EL[a-z](\d+)EEEvv\"?\(", line)
         m === nothing && continue
-        out[parse(Int, m.captures[1])] = parse(Int, m.captures[2])
+        out[parse(Int, m.captures[1])] = (version = parse(Int, m.captures[2]), flags = parse(Int, m.captures[3]))
     end
     return out
 end
+
+"""
+The convention a `view` row's two functions follow (`VIEW_PREAMBLE`): what they
+take and answer, and what the flags mean. The unit states it in each row's facts
+and the metadata's `views` entry carries it as `version`; an entry without one is
+of convention 1, which had the builder alone. `RepliBuild.StdStrings` serves the
+numbers it knows (`VIEW_SERVED`). Change any of those and this number changes with it.
+"""
+const VIEW_VERSION = 2
 
 # What a `view` row's flags say (`own_view<T>::flags` in `VIEW_PREAMBLE`).
 const VIEW_IS = 0x01     # the row's type is a view of characters a wrapper can build
@@ -2116,6 +2876,73 @@ function fixed_described(codes::AbstractVector, leaf)
                             "elem" => Dict{String,Any}("size" => Int(codes[levels + 2]), "align" => Int(codes[levels + 3]),
                                                        "kind" => Int(codes[levels + 4]), "type" => leaf))
 end
+
+"""
+    list_facts(ir_path) -> Dict{Int,NamedTuple}
+
+What the compiled unit states per `list` row id: `(version, flags, size, align,
+kind)`, read off the mangled names of the `replibuild_force::list_facts<n,
+version, flags, size, align, kind>` instantiations it defines
+(`LIST_PREAMBLE`): the flags (`LIST_IS`, …), then the element's size, alignment
+and kind.
+"""
+function list_facts(ir_path::AbstractString)
+    out = Dict{Int,NamedTuple{(:version, :flags, :size, :align, :kind),NTuple{5,Int}}}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        m = match(r"@\"?_ZN16replibuild_force10list_factsI((?:L[a-z]\d+E){6})EEvv\"?\(", line)
+        m === nothing && continue
+        c = Int[parse(Int, x.captures[1]) for x in eachmatch(r"L[a-z](\d+)E", m.captures[1])]
+        out[c[1]] = (version = c[2], flags = c[3], size = c[4], align = c[5], kind = c[6])
+    end
+    return out
+end
+
+"""
+    list_elems(ir_path; demangle) -> Dict{Int,String}
+
+The element type each `list` row id states, as C++ writes it (`il::Pt`): the
+second argument of the `replibuild_force::list_elem<n, E>` instantiation the
+compiled unit defines, read from the symbol's demangled name, as `arr_leaves`
+reads an array's leaf. A row whose symbol the demangler cannot read has no
+entry, and neither has a type that is no such list (`void`).
+"""
+function list_elems(ir_path::AbstractString; demangle = Compiler._demangle)
+    out = Dict{Int,String}()
+    isfile(ir_path) || return out
+    for line in eachline(ir_path)
+        startswith(line, "define ") || continue
+        s = match(r"@\"?(_ZN16replibuild_force9list_elemIL[a-z](\d+)E[^\"\s(]+)\"?\(", line)
+        s === nothing && continue
+        dm = demangle(String(s.captures[1]))
+        dm === nothing && continue
+        m = match(r"list_elem<(.*)>\(\)\s*$"s, String(dm))
+        m === nothing && continue
+        parts = Compiler._split_depth0_commas(String(m.captures[1]))
+        length(parts) >= 2 || continue
+        t = String(strip(join(parts[2:end], ", ")))
+        (isempty(t) || t == "void") && continue
+        out[parse(Int, s.captures[2])] = t
+    end
+    return out
+end
+
+# What a `list` row's `flags` say (`own_list<T>::flags` in `LIST_PREAMBLE`).
+const LIST_IS     = 0x01  # the row's type is a list of initial values
+const LIST_PLAIN  = 0x02  # its element is trivially copyable
+const LIST_COPIES = 0x04  # its element can be copied
+const LIST_ENDS   = 0x08  # its element has a destructor to run
+const LIST_TEXT   = 0x10  # its element is a string that owns its characters
+const LIST_NESTED = 0x20  # its element is such a list itself
+
+# Whether a row was written for its question alone (`view_only`, `array_only`,
+# …): never one that also copies a list's elements.
+_only(r, what) = get(r, what, false) == true && get(r, "list_elem", false) != true
+
+"Why a type the build asked about is no list of initial values a Julia vector is taken for (`checked!`)."
+const NOT_A_LIST = "the build's compiler says it is no list of initial values (`begin()` of one gives no pointer to " *
+                   "const elements, or it has no `size()`, or it is more than those two words)"
 
 """
     fn_facts(ir_path) -> Dict{Int,NamedTuple}
@@ -2351,11 +3178,15 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             isempty(rows) && break
             text = unit_text(headers(), rows)
             (ok, out) = Compiler._unit_probe(config, probe, text; ir = probe_ir)
+            # What a container holds gets rows of its own once the compiler has
+            # said what that is, and the unit is compiled again (`add_parts!`).
+            ok && add_parts!(rows, probe_ir) && (ok = false; continue)
             ok && break
             bad = Compiler._unit_bad_lines(out, probe)
             ids = row_of_line(text)
             named = Dict{Int,String}(ids[line] => reason for (line, reason) in bad if haskey(ids, line))
             if !isempty(named)
+                demote_containers!(rows, named) && continue
                 drop!((_, r) -> haskey(named, Int(r["id"])) ? "does not compile: $(named[Int(r["id"])])" : nothing)
             elseif !headers_checked && !block_compiles()
                 # Asked again: the headers may have changed since. In a block
@@ -2500,7 +3331,15 @@ written for its facts alone. An array row whose leaf is no fixed array is
 kept as it is: the leaf is then whatever else it is. A `pointer` row takes
 what the compiler says it points at as `ptr` (`ptr_facts`, `ptr_types`: the
 class's C++ name, whether `get()` found it, whether it is `const`); one that
-is no smart pointer is kept as a plain row.
+is no smart pointer is kept as a plain row. A `list` row takes the compiler's
+answer as `list_desc` (`list_facts`, `list_elems`); one that is no list of
+initial values is named in the plan's `not_lists` and skipped when it was
+written for its function alone. A `container` row takes the compiler's answer as
+`ctr_desc` (`container_described`); one that is no container is named in the
+plan's `not_containers`, and skipped when it was written for its functions alone.
+A `stream` row has none of this:
+it takes which standard stream its type is (`strm_facts`), and is skipped when
+the compiler says it is neither.
 """
 function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compiler._demangle)
     stated = facts(ir_path)
@@ -2514,9 +3353,20 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     ptr_stated = ptr_facts(ir_path)
     ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
+    list_stated = list_facts(ir_path)
+    list_type = isempty(list_stated) ? Dict{Int,String}() : list_elems(ir_path; demangle)
+    not_lists = get!(() -> Dict{String,Any}[], plan, "not_lists")
+    strm_stated = strm_facts(ir_path)
+    ctr_stated = ctr_facts(ir_path)
+    ctr_named = isempty(ctr_stated) ? Dict{Int,Vector{String}}() : ctr_types(ir_path; demangle)
+    not_containers = get!(() -> Dict{String,Any}[], plan, "not_containers")
+    cell_stated = cell_facts(ir_path)
+    cell_named = isempty(cell_stated) ? Dict{Int,String}() : cell_types(ir_path; demangle)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
     return _refuse!(plan, r -> begin
         id = Int(r["id"])
+        # A `stream` row states facts of its own and has functions of its own.
+        row_kind(r) === :stream && return _stream_refusal!(r, strm_stated, defined)
         f = get(stated, id, nothing)
         f === nothing && return "the compiled unit states nothing for it"
         all(k -> helper(k, id) in defined, row_helpers(r)) ||
@@ -2531,16 +3381,17 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                iseven(length(ff.codes))
                 r["fn"] = Dict{String,Any}("version" => ff.version, "throws" => (ff.flags & FN_THROWS) != 0,
                                            "codes" => ff.codes)
-            elseif get(r, "function_only", false) == true
+            elseif _only(r, "function_only")
                 return "its line named no std::function"
             end
         end
         # A `view` row: the compiler says whether the line named a view of
         # characters (the name only nominated it).
         if row_kind(r) === :view
-            if (get(view_stated, id, 0) & VIEW_IS) != 0
+            vf = get(view_stated, id, nothing)
+            if vf !== nothing && vf.version == VIEW_VERSION && (vf.flags & VIEW_IS) != 0
                 r["view_is"] = true
-            elseif get(r, "view_only", false) == true
+            elseif _only(r, "view_only")
                 return "its line named no view of characters (built from a `const char*` and a count, " *
                        "read by `data()` and `size()`, trivially copyable)"
             end
@@ -2553,9 +3404,14 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                length(af.codes) >= 4 && af.codes[1] >= 1 && length(af.codes) == af.codes[1] + 3
                 r["arr"] = Dict{String,Any}("version" => af.version, "flags" => af.flags, "codes" => af.codes,
                                             "leaf" => get(arr_leaf, id, nothing))
+                let why = _elem_view_refusal!(plan, r, af.flags)
+                    why === nothing || return why
+                end
+            elseif get(r, "elem_view", false) == true
+                return _elem_view_refusal!(plan, r, 0)
             else
-                push!(not_arrays, Dict{String,Any}("key" => String(get(r, "array_key", r["key"])), "reason" => NOT_AN_ARRAY))
-                get(r, "array_only", false) == true && return NOT_AN_ARRAY
+                get(r, "member_only", false) == true || push!(not_arrays, Dict{String,Any}("key" => String(get(r, "array_key", r["key"])), "reason" => NOT_AN_ARRAY))
+                _only(r, "array_only") && return NOT_AN_ARRAY
             end
         end
         # A fixed array, its own type's or its leaf's: the compiler says
@@ -2567,7 +3423,30 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                 r["fixed_desc"] = fixed_described(xf.codes, get(fix_leaf, id, nothing))
             elseif row_kind(r) === :fixed
                 push!(not_fixed, Dict{String,Any}("key" => String(get(r, "fixed_key", r["key"])), "reason" => NOT_FIXED))
-                get(r, "fixed_only", false) == true && return NOT_FIXED
+                _only(r, "fixed_only") && return NOT_FIXED
+            end
+        end
+        # A `list` row: the compiler says whether the line named a list of
+        # initial values (the name only nominated it), and of what.
+        if row_kind(r) === :list
+            lf = get(list_stated, id, nothing)
+            if lf !== nothing && (lf.flags & LIST_IS) != 0 && lf.version == LIST_VERSION && lf.size > 0
+                r["list_desc"] = Dict{String,Any}("version" => lf.version, "flags" => lf.flags, "size" => lf.size,
+                                                  "align" => lf.align, "kind" => lf.kind, "type" => get(list_type, id, nothing))
+            else
+                push!(not_lists, Dict{String,Any}("key" => String(get(r, "list_key", r["key"])), "reason" => NOT_A_LIST))
+                get(r, "list_only", false) == true && return NOT_A_LIST
+            end
+        end
+        # A `container` row: the compiler says whether the type is one (the
+        # name or its declarations only nominated it), which kind, and of what.
+        if row_kind(r) === :container
+            d = container_described(get(ctr_stated, id, nothing), get(ctr_named, id, nothing))
+            if d !== nothing
+                r["ctr_desc"] = d
+            else
+                get(r, "member_only", false) == true || push!(not_containers, Dict{String,Any}("key" => String(get(r, "container_key", r["key"])), "reason" => NOT_A_CONTAINER))
+                _only(r, "container_only") && return NOT_A_CONTAINER
             end
         end
         # A `pointer` row: the compiler says whether the type is a smart
@@ -2580,6 +3459,9 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
             ((pf & PTR_IS) != 0 && t !== nothing) &&
                 (r["ptr"] = Dict{String,Any}("type" => t, "via" => (pf & PTR_GET) != 0 ? "get" : "operator->",
                                              "const" => (pf & PTR_CONST) != 0))
+        end
+        let why = _member_refusal!(r, cell_stated, cell_named)
+            why === nothing || return why
         end
         want = get(r, "bytes", nothing)
         (want !== nothing && Int(want) != f.size) &&
@@ -2608,6 +3490,24 @@ function exported!(plan::AbstractDict, runtime)
                                "the library does not export its functions")
 end
 
+# What the metadata says of a type from its row: the compiler's facts and the
+# three functions' names.
+_type_entry(r, id::Int, flags::Int) = Dict{String,Any}(
+    "size" => Int(r["size"]), "align" => Int(r["align"]),
+    "ends" => (flags & ENDS) != 0, "copy" => (flags & COPYABLE) != 0,
+    "move" => (flags & MOVABLE) != 0, "bitwise" => (flags & BITWISE) != 0,
+    "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
+    "move_symbol" => helper("move", id), "from" => String(r["from"]))
+
+# ...and, for a smart pointer, what it points at.
+function _pointee!(entry::AbstractDict, r, id::Int)
+    ptr = get(r, "ptr", nothing)
+    ptr isa AbstractDict || return entry
+    entry["pointee"] = Dict{String,Any}("type" => String(ptr["type"]), "symbol" => helper("ptr", id),
+                                        "via" => String(ptr["via"]), "const" => ptr["const"] == true)
+    return entry
+end
+
 """
     metadata(plan, structs, record_abi) -> Dict
 
@@ -2625,9 +3525,10 @@ and `same_as`, its name: one type has one row, under every spelling a
 signature gives it.
 
 `views`, only where there is one: per key (`FunctionGen.text_view_key`) a type
-the compiler says is a view of characters, with its `size` and `align` and
-`symbol`, the function that builds one, which GeneratorCpp's
-`_view_param_plan` reads. A row written for that alone (`view_only`) has no
+the compiler says is a view of characters, with the convention's `version`, its
+`size` and `align`, `symbol`, the function that builds one, and `read_symbol`, the
+one that says where the characters of one are, which GeneratorCpp's
+`_view_param_plan` and `_text_view_return_plan` read. A row written for that alone (`view_only`) has no
 entry in `types`: a view is its bytes, and nothing about it is held or ended.
 
 `arrays`, only where there is one: per key (`FunctionGen.array_key`) a type the
@@ -2655,6 +3556,44 @@ that alone (`fixed_only`) has no entry in `types`. `not_fixed_arrays`, only
 where there is one: the types the build asked about and the compiler said are
 no fixed array, each with the reason.
 
+`lists`, only where there is one: per key (`FunctionGen.list_key`) a type the
+compiler says is a list of initial values: the convention's `version`, the
+object's `size` and `align`, `symbol`, the function that makes one, and `elem`:
+the element's `size`, `align`, `kind`, `type` (its C++ name, or `nothing` where
+the demangler could not read it), and what the flags say of it (`plain`,
+`copy`, `ends`, `text`, `list`), which GeneratorCpp's `_list_plan` reads. A row
+written for that alone (`list_only`) has no entry in `types`. `elements`, only
+where there is one: the classes such a list holds that nothing crosses by value
+(`list_elem`), each entry as in `types`. Apart, because `types` says what a
+wrapper holds and takes at every other position, and a list somewhere changes
+none of those; a class that is plain data, or that C++ cannot copy, has none. `not_lists`, only
+where there is one: the types the build asked about and the compiler said are
+no such list, each with the reason.
+
+`streams` and `not_streams`, only where there is one: the standard streams a
+function takes by reference and the functions that make one, and the types
+named like one that take no Julia `IO` (`stream_metadata`).
+
+`containers`, only where there is one: per key (`FunctionGen.container_key`) a type
+the compiler says is a container that is no array of plain data: the convention's
+`version`, `form` (`CONTAINER_FORMS`), `size`, `align`, `ends`, `copy`, `move` and
+the three functions' names as in `types`, `where_symbol`, `make_symbol`,
+`assign_symbol`, `builds`, `assigns`, `type`, its C++ name, and `parts`: per part its
+`class` (`PART_PLAIN`, …), `size`, `align`, `kind` and `type`, which GeneratorCpp's
+`_container_plan` reads. `parts`, only where there is one: per C++ name a part that
+is a class of its own: an entry as in `arrays`, as in `containers`, or as in
+`types`. `not_containers`: the types asked about that are none, each with the
+reason.
+
+`element_views` and `not_element_views`, only where there is one: per key
+(`FunctionGen.element_view_key`) a type the compiler says is a view of elements, an
+entry as in `arrays`; and the ones asked about that are none, each with the reason
+(`elem_view_metadata!`).
+
+`members`, only where a member was asked about: the convention's `version`, `types`, the
+answers for the types data members have (`file_member!`), and `skipped`, the rest with
+why. A type only a member has is in no table above.
+
 A row is filed under the key `FunctionGen.owned_key` gives its C type in THIS
 extraction (`structs`, `record_abi`), which is the one a generator will ask
 with. The unit's own debug info can give a type a layout it had none of
@@ -2666,15 +3605,21 @@ function metadata(plan::AbstractDict, structs, record_abi)
     views = Dict{String,Any}()
     arrays = Dict{String,Any}()
     fixed_arrays = Dict{String,Any}()
+    elem_views = Dict{String,Any}()
+    lists = Dict{String,Any}()
+    elements = Dict{String,Any}()
+    containers = Dict{String,Any}()
+    parts = Dict{String,Any}()
+    members = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
         haskey(r, "flags") || continue
         id = Int(r["id"])
         flags = Int(r["flags"])
-        if get(r, "view_is", false) == true
+        if get(r, "view_is", false) == true && get(r, "member_only", false) != true
             views[String(r["key"])] = Dict{String,Any}(
-                "size" => Int(r["size"]), "align" => Int(r["align"]),
-                "symbol" => helper("view", id), "from" => String(r["from"]))
+                "version" => VIEW_VERSION, "size" => Int(r["size"]), "align" => Int(r["align"]),
+                "symbol" => helper("view", id), "read_symbol" => helper("viewread", id), "from" => String(r["from"]))
         end
         arr = get(r, "arr", nothing)
         if arr isa AbstractDict
@@ -2706,24 +3651,45 @@ function metadata(plan::AbstractDict, structs, record_abi)
                 "version" => FIXED_VERSION, "size" => Int(r["size"]), "align" => Int(r["align"]),
                 "from" => String(r["from"])), deepcopy(xd))
         end
+        ld = get(r, "list_desc", nothing)
+        if ld isa AbstractDict
+            has(bit) = (Int(ld["flags"]) & bit) != 0
+            lists[String(get(r, "list_key", r["key"]))] = Dict{String,Any}(
+                "version" => Int(ld["version"]), "size" => Int(r["size"]), "align" => Int(r["align"]),
+                "symbol" => helper("listmake", id),
+                "elem" => Dict{String,Any}("size" => Int(ld["size"]), "align" => Int(ld["align"]), "kind" => Int(ld["kind"]),
+                                           "type" => ld["type"], "plain" => has(LIST_PLAIN), "copy" => has(LIST_COPIES),
+                                           "ends" => has(LIST_ENDS), "text" => has(LIST_TEXT), "list" => has(LIST_NESTED)),
+                "from" => String(r["from"]))
+        end
+        file_elem_view!(elem_views, r, arrays)
+        file_member!(members, r, id, flags, arrays) && continue
+        haskey(r, "ctr_desc") && !haskey(r, "part_name") &&
+            (containers[String(get(r, "container_key", r["key"]))] = container_entry(r, id, flags))
+        if haskey(r, "part_name")
+            # What a container holds (`add_parts!`): an array, a container, or a
+            # class with the functions that copy and end one.
+            name = String(r["part_name"])
+            parts[name] = haskey(r, "ctr_desc") ? container_entry(r, id, flags) :
+                          haskey(r, "arr") ? pop!(arrays, String(r["array_key"])) : _type_entry(r, id, flags)
+            _pointee!(parts[name], r, id)
+            continue
+        end
+        if get(r, "list_elem", false) == true
+            ((flags & BITWISE) != 0 || (flags & COPYABLE) == 0) || (elements[String(r["key"])] = _type_entry(r, id, flags))
+            continue
+        end
         (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
-         get(r, "fixed_only", false) == true) && continue
+         get(r, "fixed_only", false) == true || get(r, "list_only", false) == true ||
+         get(r, "container_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
         get!(filed, String(r["key"]), key)
         haskey(types, key) && continue
-        types[key] = Dict{String,Any}(
-            "size" => Int(r["size"]), "align" => Int(r["align"]),
-            "ends" => (flags & ENDS) != 0, "copy" => (flags & COPYABLE) != 0,
-            "move" => (flags & MOVABLE) != 0, "bitwise" => (flags & BITWISE) != 0,
-            "end_symbol" => helper("end", id), "copy_symbol" => helper("copy", id),
-            "move_symbol" => helper("move", id), "from" => String(r["from"]))
+        types[key] = _type_entry(r, id, flags)
         get(r, "string", false) == true && (types[key]["string_symbol"] = helper("string", id))
-        ptr = get(r, "ptr", nothing)
-        ptr isa AbstractDict &&
-            (types[key]["pointee"] = Dict{String,Any}("type" => String(ptr["type"]), "symbol" => helper("ptr", id),
-                                                      "via" => String(ptr["via"]), "const" => ptr["const"] == true))
+        _pointee!(types[key], r, id)
         fnf = get(r, "fn", nothing)
         if fnf isa AbstractDict
             codes = Int[Int(c) for c in fnf["codes"]]
@@ -2748,7 +3714,8 @@ function metadata(plan::AbstractDict, structs, record_abi)
         types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
-                                     if !haskey(types, String(s["key"]))];
+                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) &&
+                                        !_is_member_key(s["key"])];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
     isempty(views) || (out["views"] = views)
@@ -2766,7 +3733,22 @@ function metadata(plan::AbstractDict, structs, record_abi)
         push!(not_fixed, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
     end
     isempty(not_fixed) || (out["not_fixed_arrays"] = not_fixed)
-    return out
+    isempty(lists) || (out["lists"] = lists)
+    isempty(elements) || (out["elements"] = elements)
+    not_lists = Dict{String,Any}[]
+    for n in sort!(Any[n for n in get(plan, "not_lists", Any[]) if n isa AbstractDict]; by = n -> String(n["key"]))
+        (haskey(lists, String(n["key"])) || any(m -> m["key"] == n["key"], not_lists)) && continue
+        push!(not_lists, Dict{String,Any}("key" => String(n["key"]), "reason" => String(n["reason"])))
+    end
+    isempty(not_lists) || (out["not_lists"] = not_lists)
+    (streams, not_streams) = stream_metadata(plan)
+    isempty(streams) || (out["streams"] = streams)
+    isempty(not_streams) || (out["not_streams"] = not_streams)
+    elem_view_metadata!(out, elem_views, plan)
+    let m = members_metadata(members, plan)
+        m === nothing || (out["members"] = m)
+    end
+    return file_containers!(out, containers, parts, plan)
 end
 
 end # module OwnershipUnit

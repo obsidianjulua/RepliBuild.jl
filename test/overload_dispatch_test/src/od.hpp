@@ -2,6 +2,7 @@
 // Julia's dispatch could reach a C++ function other than the one C++ would.
 // Every function returns a number that says which of them ran.
 #pragma once
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -25,8 +26,9 @@ private:
 Matcher* make_matcher(const char* pattern);   // a typed pointer the library hands out
 void free_matcher(Matcher* m);
 
-// 2. Two overloads taking containers Julia builds no value of (their element
-//    is not plain data): one Julia signature (the shape of tinygltf::Value).
+// 2. Two overloads taking different containers (the shape of tinygltf::Value).
+//    A Julia vector is the array and a dictionary the object; an untyped
+//    pointer could be either.
 class Node {
 public:
     typedef std::vector<Node> Array;
@@ -49,6 +51,11 @@ int count_of(const Node::Array& a);   // 300 + size
 int count_of(const Node::Object& o);  // 400 + size
 Node::Object make_object();           // two members
 Node::Array make_array();             // three elements
+// Two containers that are one Julia type, a vector of Node: no Julia value
+// says which function it is for.
+typedef std::deque<Node> Queue;
+int tally(const Node::Array& a);      // 500 + size
+int tally(const Queue& q);            // 600 + size
 
 // 3. A `const char*` overload and a `std::string` overload at one position,
 //    beside an enum overload, which types the `const char*` position strictly

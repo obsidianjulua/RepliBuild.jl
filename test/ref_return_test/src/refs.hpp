@@ -9,9 +9,17 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <initializer_list>
+#include <list>
+#include <map>
 #include <new>
+#include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace rr {
@@ -49,9 +57,41 @@ char* copy_of(const Text& s);
 // What follows the first space of the caller's own characters.
 const char* after_space(std::string_view s);
 
+// ── The same with every other container, and with views over the argument ────
+using Counts = std::map<Text, int, std::less<Text>, Poison<std::pair<const Text, int>>>;
+using Ids = std::set<int, std::less<int>, Poison<int>>;
+using Names = std::list<Text, Poison<Text>>;
+using Entries = std::vector<std::tuple<int, Text>>;
+
+const Counts& same_counts(const Counts& m);
+const std::map<std::string, int>& same_std_counts(const std::map<std::string, int>& m);
+const Ids& same_ids(const Ids& s);
+const Names& same_names(const Names& l);
+const std::optional<Text>& same_maybe(const std::optional<Text>& o);
+const Entries& same_entries(const Entries& e);
+const Text& name_at(const Names& l, int i);                            // an element of the argument
+std::string_view view_of(const Text& s);
+std::span<const int> head(const Ints& v, std::size_t n);
+std::span<const int> tail(std::span<const int> v);                     // over the caller's own memory
+std::span<const int> listed(std::initializer_list<int> l);
+std::span<const Text> texts(const std::vector<Text>& v);
+// Read from the bytes the call returns.
+std::optional<int> find(const Ints& v, int x);
+std::pair<const Text&, int> longer(const Text& a, const Text& b);
+// Built in the caller's buffer, and holding a reference to the argument.
+std::pair<const Text&, Text> with_upper(const Text& s);
+// Adds to the caller's map, and returns that map, or a view of the key given.
+const Counts& put(Counts& m, const Text& key, int n);
+std::string_view put_view(Counts& m, const Text& key, int n);
+std::span<const int> grow_view(Ints& v, int x);
+// Each calls `f` and cannot be thrown through: where a Julia error made `f` give
+// 0, what is returned is not readable.
+const Counts& quiet_counts(const Counts& m, const std::function<int(int)>& f) noexcept;
+std::span<const int> quiet_head(const Ints& v, const std::function<int(int)>& f) noexcept;
+std::string_view quiet_view(const Text& s, const std::function<int(int)>& f) noexcept;
+
 // ── An address, never read by the wrapper ───────────────────────────────────
 const int& first_of(const Ints& v);
-std::string_view view_of(const Text& s);
 
 // ── Beside the rest of what a call can carry ────────────────────────────────
 // Throws std::invalid_argument when `fail`.
@@ -67,6 +107,10 @@ Text joined(const Text& a, const Text& b);
 const std::string& greeting();
 const char* motto(int i);
 const std::vector<int>& primes();
+const Counts& table();
+std::span<const int> digits();
+std::string_view slogan();
+std::optional<int> lucky(int i);
 
 // ── An object that ends when Julia collects it ──────────────────────────────
 class Named {
