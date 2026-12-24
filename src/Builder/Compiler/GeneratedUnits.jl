@@ -371,8 +371,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             # alone, before the relink. `nothing` (PE, or a closure that could
             # not be read) leaves it to the relink, which refuses the unit.
             own_provides = _library_provides(u.linked_ir, u.binary_path)
-            (sources_o, oplan) = Own.generate(config, u.sources, oplan; provides = own_provides,
-                                              late_headers = _late_headers(own_structs))
+            (asked, sources_before) = (oplan, u.sources)
+            (sources_o, oplan) = Own.generate_beside_members(config, sources_before, asked; provides = own_provides,
+                                                             late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
                 println("  ownership: $(count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only")), oplan["rows"])) type(s) " *
                         "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
@@ -412,8 +413,15 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                     println("  ownership: `$(s["key"])` is `$(s["as"])` spelled another way (the compiler says they ",
                             "are one type): one row for both")
                 end
-                failed = _relink_with!(u, sources_o; between = _ ->
+                relink_own() = _relink_with!(u, sources_o; between = _ ->
                     Own.checked!(oplan, _ir_output_path(get_build_path(config), _own_unit_path(config))))
+                failed = relink_own()
+                if failed !== nothing && any(r -> get(r, "member", false) == true, oplan["rows"])
+                    # Once more with what the calls ask alone: a member costs none its row.
+                    (sources_o, oplan) = Own.generate(config, sources_before, Own.without_members(asked, _forced_unit_link_reason(failed));
+                                                      provides = own_provides, late_headers = _late_headers(own_structs))
+                    failed = relink_own()
+                end
                 if failed === nothing
                     Own.exported!(oplan, _runtime_defined_names(u.binary_path))
                 else

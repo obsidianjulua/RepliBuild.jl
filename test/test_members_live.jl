@@ -110,5 +110,27 @@ if requires("members, live", :libJLCS, :clangxx)
         end
         @test sort!(collect(setdiff(keys(v), ("PROBE_DONE",)))) == sort(MEL_PROBES)
     end
+
+    # Two source files, each with a `struct` of one name in its own header. The header a
+    # call's types need compiles, the one the members bring does too, and not both.
+    @testset "a member costs no call its row" begin
+        dir = mktempdir()
+        write(joinpath(dir, "calls.hpp"), "#pragma once\n#include <map>\nstruct Clash { int a; };\n" *
+              "struct Maker { std::map<int, int> made(int n) const; int unused; };\n")
+        write(joinpath(dir, "holds.hpp"), "#pragma once\n#include <vector>\nstruct Clash { double b; char c; };\nstruct Holds { std::vector<int> v; };\n")
+        write(joinpath(dir, "calls.cpp"), "#include \"calls.hpp\"\nstd::map<int, int> Maker::made(int n) const { return {{n, 2 * n}}; }\n")
+        write(joinpath(dir, "holds.cpp"), "#include \"holds.hpp\"\nint held(const Holds* h) { return int(h->v.size()); }\n")
+        toml = joinpath(dir, "replibuild.toml")
+        text = read(toml_path, String)
+        text = replace(text, "name = \"mt\"" => "name = \"clash\"", escape_string(MEL_DIR) => escape_string(dir), r"source_files = [^\n]*" =>
+                       "source_files = [\"$(escape_string(joinpath(dir, "calls.cpp")))\", \"$(escape_string(joinpath(dir, "holds.cpp")))\"]")
+        write(toml, text)
+        redirect_stdout(devnull) do
+            RepliBuild.build(toml)
+        end
+        own = RepliBuild._read_json(joinpath(dir, "julia", "compilation_metadata.json"))["ownership"]
+        @test any(startswith("map<int, int"), keys(get(own, "containers", Dict())))
+        @test any(s -> startswith(s["key"], "vector<int") && occursin("without the types only a member has", s["reason"]), own["members"]["skipped"])
+    end
 end
 end # requires

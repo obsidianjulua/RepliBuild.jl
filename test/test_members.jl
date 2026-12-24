@@ -143,6 +143,10 @@ _mb_structs() = Dict{String,Any}(
     # What a member adds is dropped first when the row does not compile.
     r = deepcopy(mine[1])
     @test _MB_OU.row_sets(r) === :object && _MB_OU.demote_containers!(Dict{String,Any}[r], Dict(Int(r["id"]) => "no")) && _MB_OU.row_sets(r) === nothing
+    # ...and what the calls ask alone is the plan with nothing of a member's in it.
+    bare = _MB_OU.without_members(q, "two headers clash")
+    @test strip_marks.(bare["candidates"]) == strip_marks.(before) && !any(r -> haskey(r, "member"), bare["candidates"])
+    @test all(k -> any(s -> s["key"] == "member $k" && occursin("two headers clash", s["reason"]), bare["skipped"]), ("map<int, int>", "atomic<int>"))
     # A library whose records hold none: nothing is asked.
     @test isempty(_MB_OU.plan(Any[], Dict{String,Any}("P" => _mb_rec(8, _mb_m("a", "int", 0, 4))), Dict{String,Any}(); demangle = _ -> nothing)["candidates"])
 end

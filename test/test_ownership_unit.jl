@@ -268,7 +268,7 @@ end
     @test _OU.unreached(reach, widget) === nothing
     # The build hands the unit what the library provides and the late headers.
     src = compiler_source()
-    @test occursin("Own.generate(config, u.sources, oplan; provides = own_provides,", src)
+    @test occursin("Own.generate_beside_members(config, sources_before, asked; provides = own_provides,", src)
 end
 
 @testset "a type's own name, where no function is declared" begin

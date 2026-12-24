@@ -3545,7 +3545,9 @@ the test named when you touch the area.
     position uses (`member_kind`); a type a function names shares that row, marked
     `member`, and any other gets one whose key starts with `member ` and whose answers
     are filed in `ownership.members` alone. A row that stops compiling with what the
-    member adds loses that first (`demote_containers!`).
+    member adds loses that first (`demote_containers!`), and a unit whose rows were
+    lost with the members' headers, or that does not link, is made again without them
+    (`generate_beside_members`, `without_members`).
   - **Two C++ types under one name are told apart by the member's own scope**
     (`type_scope`): a library's `vector<int, …>` is never read with the standard one's
     functions, nor the other way round.

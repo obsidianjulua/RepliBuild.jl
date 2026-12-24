@@ -423,6 +423,56 @@ function file_member!(types::AbstractDict, r, id::Int, flags::Int, arrays::Abstr
     return only
 end
 
+# What a type no function names is skipped with when its row cost the others theirs.
+const _MEMBER_COST = "the ownership unit was compiled without the types only a member has: with them "
+
+"Whether the plan `generate` was given has rows only a member asks for."
+_has_member_rows(plan::AbstractDict) = any(r -> get(r, "member_only", false) == true, get(plan, "candidates", Any[]))
+
+"""
+    without_members(plan, why) -> Dict
+
+`plan` with no row only a member asks for, and no function a member adds to another's:
+what the calls alone ask. Every type only a member has is skipped, with `why`.
+"""
+function without_members(plan::AbstractDict, why::AbstractString)
+    out = Dict{String,Any}(plan)
+    rows = Dict{String,Any}[Dict{String,Any}(r) for r in get(plan, "candidates", Any[])]
+    gone = sort!(unique(String[String(r["key"]) for r in rows if get(r, "member_only", false) == true]))
+    filter!(r -> get(r, "member_only", false) != true, rows)
+    foreach(r -> delete!(r, "member"), rows)
+    out["candidates"] = rows
+    out["skipped"] = vcat(Any[s for s in get(plan, "skipped", Any[])],
+                          Any[Dict{String,Any}("key" => k, "reason" => _MEMBER_COST * why) for k in gone])
+    return out
+end
+
+"""
+    generate_beside_members(config, cpp_files, plan; kwargs...) -> (cpp_files, plan)
+
+`generate`, where a member costs no call its row. A member's row brings the headers of the
+records that hold it, and two headers of a library may each compile and not together (two
+source files, each with a `struct` of one name): the unit then loses rows that were fine, or
+all of them. Where a type a call named was lost to what the include block did or did not
+declare (`_LOST_TO_HEADERS`), the unit is asked again with what the calls ask alone, and that
+one is kept when it loses fewer.
+"""
+function generate_beside_members(config, cpp_files::Vector{String}, plan::AbstractDict; kwargs...)
+    made = generate(config, cpp_files, plan; kwargs...)
+    _has_member_rows(plan) || return made
+    before = Set{String}(String(s["key"]) for s in get(plan, "skipped", Any[]))
+    lost(p) = Any[s for s in p["skipped"] if !(String(s["key"]) in before) && !_is_member_key(s["key"])]
+    blamed = Any[s for s in lost(made[2]) if occursin(_LOST_TO_HEADERS, String(s["reason"]))]
+    isempty(blamed) && return made
+    path = Compiler._own_unit_path(config)
+    text = isfile(path) ? read(path, String) : nothing
+    alone = generate(config, cpp_files, without_members(plan, String(first(blamed)["reason"])); kwargs...)
+    length(lost(alone[2])) < length(lost(made[2])) && return alone
+    text === nothing ? rm(path; force = true) : Compiler._write_if_changed(path, text)
+    return made
+end
+const _LOST_TO_HEADERS = r"the unit did not compile|the unit would define|undeclared|unknown type name|no (?:member|type|template) named|redefinition|incomplete type|ambiguous"
+
 "The metadata's `ownership.members`: the convention, `types` and why the rest have no answer; `nothing` where no member was asked about."
 function members_metadata(types::AbstractDict, plan::AbstractDict)
     skipped = Dict{String,Any}[]
