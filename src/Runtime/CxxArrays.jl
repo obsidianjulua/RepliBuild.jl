@@ -164,6 +164,8 @@ _elements(x) = x isa AbstractVector && !is_object(x)
 # enumerator is its integer, as a scalar parameter takes one.
 _element(::Type{E}, e) where {E} = convert(E, e)::E
 _element(::Type{E}, e::Base.Enum) where {E<:Integer} = E(e)::E
+# ...and where the element is an enum, an integer is the enumerator of that value.
+_element(::Type{E}, e::Integer) where {E<:Base.Enum} = E(e)::E
 # A tuple for a fixed array (`std::array<double, 2>` is `NTuple{2, Cdouble}`):
 # each of its elements as the element type (`fixed_tuple`).
 _element(::Type{T}, e::Tuple) where {T<:Tuple} = fixed_tuple(T, e)
@@ -350,11 +352,15 @@ end
 # Any other `Vector`: the result converted to its type first, so that an
 # element that does not convert leaves it untouched.
 function _write_back!(x::Vector, ::Type{J}, s::Shape, p::Ptr{Cvoid}) where {J}
-    new = convert(typeof(x), read(J, s, p))::typeof(x)
+    new = _as_vector(typeof(x), read(J, s, p))
     resize!(x, length(new))
     copyto!(x, new)
     return x
 end
+
+_as_vector(::Type{V}, v::Vector) where {V<:Vector} = convert(V, v)::V
+# (Enumerators into a vector of integers: Base converts an enum by its constructor.)
+_as_vector(::Type{Vector{T}}, v::Vector{<:Base.Enum}) where {T<:Integer} = T[T(e) for e in v]
 
 """
     settle!(a::InOut) -> nothing
@@ -467,6 +473,305 @@ function fixed_out(::Type{T}, ::Type{P}, x) where {T<:Tuple,P}
     (x isa Tuple || x isa Base.RefValue{<:Tuple}) && _refuse_fixed_out(T, x)
     return JITManager.pointer_arg(P, x)
 end
+
+# ── A Julia vector or tuple where C++ takes a list of initial values ─────────
+#
+# C++ writes `f({a, b, c})` for a function that takes a `std::initializer_list<T>`:
+# the compiler makes an array of `T` that lasts for the call and hands over a
+# small object naming it. A wrapper does the same: the elements go into a block
+# Julia holds for the call, and the object is made over it by the function the
+# build compiled for the type (`OwnershipUnit.LIST_PREAMBLE`):
+#
+#     replibuild_own_listmake_<n>(d, p, len)    make at d a list of the len elements at p
+#
+# which asks the object it made what it holds. Nothing here knows the layout.
+#
+# The elements are the values themselves where C++ copies one by its bytes;
+# strings built from Julia strings; or copies made by the type's own copy
+# constructor. Each one built is ended once, after the call, or at once when a
+# later one cannot be made.
+
+"""
+The convention of the function a `List` names (`OwnershipUnit.LIST_VERSION`,
+which is this number): what `listmake` takes and answers.
+"""
+const LIST_CONVENTION = 1
+
+"The conventions this runtime serves. A wrapper is generated only for metadata of one of them (`GeneratorCpp._list_plan`)."
+const LIST_SERVED = 1:1
+
+"""
+    List(name, version, size, elem_size, elem, text_symbol, make_symbol, library)
+
+One type of a list of initial values of a wrapped library, as the build's
+compiler described it (the metadata's `ownership`, `lists`): its C++ `name`, the
+object's `size`, the size of an element, and the function that makes one.
+`elem` is the element's ownership kind where each element is an object that is
+built and ended (a string, a `std::shared_ptr`), `nothing` where it is its
+bytes, the inner list's own `List` where the elements are lists themselves, and
+the element's `CxxContainers.Shape` where each is built from a Julia value (a
+`std::pair`);
+`text_symbol` the function that builds one from characters where the
+elements are strings, else empty. Addresses are found in `library` at first use
+(`resolve!`), never when the wrapper is written or precompiled.
+"""
+mutable struct List
+    const name::String
+    const version::Int
+    const size::Int
+    const elem_size::Int
+    const elem::Any                  # `nothing`, a `Kind`, a `List`, or a container's shape (`CxxContainers`)
+    const text_symbol::String
+    const make_symbol::String
+    const library::String
+    maker::Ptr{Cvoid}
+    texter::Ptr{Cvoid}
+    process::UInt
+    List(name, version, size, elem_size, elem, text_symbol, make_symbol, library) =
+        new(String(name), Int(version), Int(size), Int(elem_size), elem, String(text_symbol), String(make_symbol),
+            String(library), C_NULL, C_NULL, UInt(0))
+end
+
+# What an element that is built is ended by, and how its functions are found.
+# (`CxxContainers`, which loads after this module, adds its `Shape`.)
+_element_kind(k) = k
+_resolve_element!(::Nothing, library) = nothing
+_resolve_element!(k::Kind, library) = CxxObjects.resolve!(k, library)
+_resolve_element!(l::List, library) = resolve!(l)
+
+"""
+    resolve!(list) -> list
+
+Find `list`'s functions, and its element kind's three, in its library, once per
+process. A library built before the wrapper asked for them is an error that
+says to build again.
+"""
+function resolve!(l::List)
+    l.process == CxxObjects._PROCESS[] && return l
+    lock(_LOCK) do
+        l.process == CxxObjects._PROCESS[] && return
+        _resolve_element!(l.elem, l.library)
+        handle = Libdl.dlopen(l.library)
+        find(sym) = begin
+            p = Libdl.dlsym(handle, Symbol(sym); throw_error = false)
+            p === nothing && error("RepliBuild: `$(l.library)` has no `$sym`, a function its wrapper makes a C++ " *
+                                   "`$(l.name)` with. The wrapper and the library are not from the same build: run " *
+                                   "RepliBuild.build and RepliBuild.wrap again.")
+            Ptr{Cvoid}(p)
+        end
+        l.maker = find(l.make_symbol)
+        l.texter = isempty(l.text_symbol) ? C_NULL : find(l.text_symbol)
+        l.process = CxxObjects._PROCESS[]
+    end
+    return l
+end
+
+"""
+    ListArg
+
+A list of initial values made for one call: `object` holds the C++ list, and
+`elements` the block it names, a `Vector` of plain elements or the bytes of
+objects. `built` is how many objects in the block are to be ended, and `spend`
+the caller's objects given with `move`. Both blocks live as long as this
+object, which the wrapper holds across the call and ends after it
+(`list_end!`); one no call was made with is ended when Julia collects it.
+A list of lists holds the lists in its block in `inner`: each one's words are
+in the block, and its own elements live, and end, with it.
+"""
+mutable struct ListArg
+    const list::List
+    const object::Vector{UInt8}
+    const elements::Vector
+    const spend::Vector{Any}
+    const inner::Vector{ListArg}
+    built::Int
+end
+
+@noinline _refuse_list_type(@nospecialize(E), l::List) =
+    error("RepliBuild: the wrapper passes the elements of a C++ `$(l.name)` as `$E`, and the library says each is " *
+          "$(l.elem_size) byte(s). The wrapper and the library are not from the same build: run RepliBuild.build and " *
+          "RepliBuild.wrap again.")
+@noinline _refuse_text_element(l::List, @nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given as an element of a C++ `$(l.name)`, whose elements are strings: " *
+                        "a Julia string goes there."))
+@noinline _refuse_inner(l::List, @nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given as an element of a C++ `$(l.name)`, whose elements are lists " *
+                        "themselves: a vector or a tuple goes there."))
+@noinline _text_failed(l::List, rc) =
+    error("building an element of a C++ `$(l.name)` from a Julia string $(rc == 1 ? "threw a C++ exception" : "failed (status $rc)"); " *
+          "the function was not called.")
+@noinline _list_failed(l::List, rc, n) =
+    error("a C++ `$(l.name)` was not made over $n element(s) (status $rc): neither way of writing its two words gave a " *
+          "list that names those elements. The function was not called.")
+@noinline _refuse_length(n, i) =
+    throw(DimensionMismatch("a collection that said it holds $n element(s) gave $i"))
+
+# One element of `list`, built at `p`; the caller's object to spend, or `nothing`.
+_build_element!(::Type{E}, l::List, p::Ptr{Cvoid}, x) where {E} = _build_element!(E, l.elem, p, x)
+_build_element!(::Type{E}, k::Kind, p::Ptr{Cvoid}, x) where {E} = CxxObjects.copy_into!(E, k, p, x)
+# Whether `elem` builds an element from a Julia value of the type `E` names.
+_is_built_from(elem, ::Type) = false
+function _build_element!(::Type{String}, l::List, p::Ptr{Cvoid}, x)
+    x isa AbstractString || _refuse_text_element(l, x)
+    s = String(x)
+    rc = GC.@preserve s ccall(l.texter, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t), p, pointer(s), sizeof(s))
+    rc == 0 || _text_failed(l, rc)
+    return nothing
+end
+
+# End the objects built in the block, last first, as C++ ends an array's. Also
+# the finalizer, so it must not throw and must not switch tasks.
+function _end_elements!(a::ListArg)
+    while !isempty(a.inner)
+        _end_elements!(pop!(a.inner))
+    end
+    k = _element_kind(a.list.elem)
+    (k isa Kind && k.ends) || (a.built = 0; return nothing)
+    while a.built > 0
+        a.built -= 1
+        GC.@preserve a ccall(k.ender, Cvoid, (Ptr{Cvoid},), pointer(a.elements) + a.built * a.list.elem_size)
+    end
+    return nothing
+end
+
+"""
+    list_arg(E, list, x)
+
+What a wrapper makes of `x` where C++ takes a list of initial values by value,
+by `const&` or by `&&`. A Julia vector or tuple becomes a `ListArg`: each
+element as `E`, in a block of its own.
+
+  * Plain elements are converted as an array's are (`_element`: an integer that
+    does not fit is an `InexactError`, an enumerator is its integer).
+  * `E === String`: a C++ string built from each Julia string.
+  * `E === Vector{F}`: a list of lists. Each element is a vector or a tuple,
+    of any length, made into a list of `F` the same way; what the block holds
+    is that list's words.
+  * Any other object: a copy made by the type's copy constructor from what a
+    by-value parameter of it takes (`CxxObjects.copy_into!`). The caller's
+    objects stay the caller's, except one given with `move`.
+
+When an element cannot be made, the ones already built are ended and its error
+is thrown: no C++ function ran. Anything else is returned as it is, and goes
+where it always went.
+
+The block is good for the call and no longer, as in C++: a function that keeps
+the list keeps the address of elements that are gone.
+"""
+list_arg(::Type{E}, l::List, x) where {E} = x
+function list_arg(::Type{E}, l::List, x::Union{AbstractVector,Tuple}) where {E}
+    resolve!(l)
+    n = length(x)
+    k = l.elem
+    k isa List && return _nested_list(E, l, k, x, n)
+    _is_built_from(k, E) || (E === String ? (k !== nothing && l.texter != C_NULL) :
+                    (isbitstype(E) && sizeof(E) == l.elem_size)) || _refuse_list_type(E, l)
+    k = _element_kind(k)
+    k === nothing || k.size == l.elem_size || _refuse_list_type(E, l)
+    block = k === nothing ? Vector{E}(undef, n) : Vector{UInt8}(undef, n * l.elem_size)
+    a = ListArg(l, zeros(UInt8, l.size), block, Any[], ListArg[], 0)
+    if k === nothing
+        i = 0
+        for e in x
+            i += 1
+            i <= n || _refuse_length(n, i)
+            block[i] = _element(E, e)
+        end
+        i == n || _refuse_length(n, i)
+    else
+        k.ends && finalizer(_end_elements!, a)
+        try
+            i = 0
+            for e in x
+                i += 1
+                i <= n || _refuse_length(n, i)
+                s = GC.@preserve a _build_element!(E, l, Ptr{Cvoid}(pointer(block) + (i - 1) * l.elem_size), e)
+                a.built = i
+                s === nothing || push!(a.spend, s)
+            end
+            i == n || _refuse_length(n, i)
+        catch
+            _end_elements!(a)
+            rethrow()
+        end
+    end
+    return _made!(a, n)
+end
+
+# The list object, made over the block that is filled.
+function _made!(a::ListArg, n::Int)
+    l = a.list
+    rc = GC.@preserve a ccall(l.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t),
+                              pointer(a.object), Ptr{Cvoid}(pointer(a.elements)), n)
+    if rc != 0
+        _end_elements!(a)
+        _list_failed(l, rc, n)
+    end
+    return a
+end
+
+# A list of lists: each element made into a list of its own, whose words are
+# what the block holds. A made list is two words of plain data (the build's
+# compiler said so), so its bytes are the element.
+_nested_list(::Type{E}, l::List, ::List, x, ::Int) where {E} = _refuse_list_type(E, l)
+function _nested_list(::Type{Vector{F}}, l::List, k::List, x, n::Int) where {F}
+    k.size == l.elem_size || _refuse_list_type(Vector{F}, l)
+    a = ListArg(l, zeros(UInt8, l.size), Vector{UInt8}(undef, n * k.size), Any[], ListArg[], 0)
+    try
+        for e in x
+            (e isa AbstractVector || e isa Tuple) || _refuse_inner(l, e)
+            i = length(a.inner) + 1
+            i <= n || _refuse_length(n, i)
+            push!(a.inner, list_arg(F, k, e))
+            copyto!(a.elements, (i - 1) * k.size + 1, a.inner[i].object, 1, k.size)
+        end
+        length(a.inner) == n || _refuse_length(n, length(a.inner))
+    catch
+        _end_elements!(a)
+        rethrow()
+    end
+    return _made!(a, n)
+end
+
+"What a by-reference parameter is given: the address of the list `list_arg` made, or anything else as it is."
+list_pointer(a::ListArg) = Ptr{Cvoid}(pointer(a.object))
+list_pointer(x) = x
+
+"""
+    list_value(T, a)
+
+What a by-value parameter of the wrapper's type `T` is given: the list
+`list_arg` made, read as a `T` (the wrapper's struct is the C layout, and a list
+is its bytes), or anything else as it is.
+"""
+function list_value(::Type{T}, a::ListArg) where {T}
+    (isbitstype(T) && sizeof(T) == length(a.object)) || _refuse_list_value(T, a.list)
+    return GC.@preserve a unsafe_load(Ptr{T}(pointer(a.object)))
+end
+list_value(::Type{T}, x) where {T} = x
+
+@noinline _refuse_list_value(@nospecialize(T), l::List) =
+    error("RepliBuild: a C++ `$(l.name)` of $(l.size) bytes cannot be passed as `$T`. The wrapper and the library are " *
+          "not from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+
+"""
+    list_end!(a) -> nothing
+
+After the call, whether it returned or threw: end every element built for it,
+and what is left of each object given with `move`. Nothing for a value that
+passed through.
+"""
+function list_end!(a::ListArg)
+    while !isempty(a.inner)
+        list_end!(pop!(a.inner))
+    end
+    _end_elements!(a)
+    while !isempty(a.spend)
+        CxxObjects._spend(pop!(a.spend))
+    end
+    return nothing
+end
+list_end!(x) = nothing
 
 # ── A Julia vector read from a C++ array ─────────────────────────────────────
 

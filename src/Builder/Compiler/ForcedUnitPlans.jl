@@ -199,6 +199,10 @@ in this order:
    unit's row named a destructor defined nowhere. The include block puts such
    a header last (`_include_block`); `template_headers` are not late.
 
+A record with none of these, declared in the library's own source files, has
+the headers the build found it in otherwise (`umbrella_headers`,
+`_adopt_umbrella_headers!`), if any.
+
 `def` is the record's `struct_definitions` entry, or its `decl_files` alone.
 """
 function _record_unit_headers(def, template_headers = String[])::Vector{String}
@@ -208,12 +212,88 @@ function _record_unit_headers(def, template_headers = String[])::Vector{String}
     for h in get(def, "member_definition_files", String[])
         String(h) in hs || push!(hs, String(h))
     end
+    isempty(hs) && append!(hs, String[String(h) for h in get(def, "umbrella_headers", String[])])
     (isempty(template_headers) ||
      !any(f -> _is_template_instantiation_tu(String(f)), decl_files)) && return hs
     return unique(vcat(String[String(h) for h in template_headers], hs))
 end
 _record_unit_headers(decl_files::AbstractVector, template_headers = String[]) =
     _record_unit_headers(Dict{String,Any}("decl_files" => decl_files), template_headers)
+
+# What a user can do about a class declared in a source file alone. Including
+# the source would define the library a second time.
+const _NO_HEADER_ADVICE = "; if a header the library ships declares it too, name that header in [wrap] shim_headers"
+
+"""
+    _umbrella_candidates(struct_defs, record_abi, template_headers) -> Vector{NamedTuple}
+
+The library records no header declares, as the debug info says, that have a
+constructor or member function a unit could force: `(key, type, size)`, `type`
+as C++ names it from the global namespace, sorted by key. An amalgamated
+library (one `.cpp` with every header pasted in, as simdjson ships) declares
+all its classes so. A class no unit can name (in an anonymous namespace, local
+to a function) is not one.
+"""
+function _umbrella_candidates(struct_defs::AbstractDict, record_abi::AbstractDict, template_headers = String[])
+    out = NamedTuple{(:key, :type, :size),Tuple{String,String,Int}}[]
+    for key in sort!(collect(String, keys(struct_defs)))
+        startswith(key, "__enum__") && continue
+        def = struct_defs[key]
+        def isa AbstractDict || continue
+        (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
+        isempty(get(def, "decl_files", String[])) && continue
+        isempty(_record_unit_headers(def, template_headers)) || continue
+        entry = get(record_abi, key, nothing)
+        entry isa AbstractDict || continue
+        (isempty(get(entry, "constructors", Any[])) && isempty(get(entry, "methods", Any[]))) && continue
+        scope = get(def, "scope", nothing)
+        (scope isa AbstractString && !_is_stdlib_scope(scope)) || continue
+        type = isempty(scope) ? key : "$scope::$key"
+        (_class_spellable(type) && !occursin(r"lambda|unnamed|\{", type)) || continue
+        size = tryparse(Int, string(get(def, "byte_size", "")))
+        size === nothing && continue
+        push!(out, (key = key, type = type, size = size))
+    end
+    return out
+end
+
+"""
+    _adopt_umbrella_headers!(config, struct_defs, record_abi) -> Int
+
+Give each record declared in a source file alone (`_umbrella_candidates`) the
+recipe's own headers (`[wrap] shim_headers`, `[types] template_headers`) as
+`umbrella_headers`, where they declare it too: an amalgamated library ships a
+header with the declarations its source repeats. The compiler answers, one
+line per class: the name is a type there and has the size the library's has,
+so a class of another layout under that name is not taken for it. Those left
+keep their refusal, which says what to add. How many were found.
+"""
+function _adopt_umbrella_headers!(config::RepliBuildConfig, struct_defs::AbstractDict, record_abi::AbstractDict)::Int
+    headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
+                          String[String(h) for h in config.types.template_headers]))
+    isempty(headers) && return 0
+    left = _umbrella_candidates(struct_defs, record_abi, config.types.template_headers)
+    isempty(left) && return 0
+    cache_dir = get_cache_path(config)
+    mkpath(cache_dir)
+    path = joinpath(cache_dir, "replibuild_umbrella_probe.cpp")
+    ok = false
+    for _ in 1:2
+        isempty(left) && break
+        text = join([(startswith(h, "<") || startswith(h, "\"")) ? "#include $h" : "#include \"$h\"" for h in headers], "\n") *
+               "\n" * join(["static_assert(sizeof(::$(c.type)) == $(c.size), \"another layout\");" for c in left], "\n") * "\n"
+        (ok, out) = _unit_probe(config, path, text)
+        ok && break
+        bad = _unit_bad_lines(out, path)
+        left = [c for (i, c) in enumerate(left) if !haskey(bad, length(headers) + i)]
+    end
+    rm(path; force = true)
+    ok || return 0
+    for c in left
+        struct_defs[c.key]["umbrella_headers"] = headers
+    end
+    return length(left)
+end
 
 """
     _late_headers(structs) -> Set{String}
@@ -303,7 +383,7 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
                         "the name has distinct definitions in this library" :
                         isempty(headers) ?
                         "declared in no header the unit can include" *
-                        (isempty(decl_files) ? "" : " (" * join(decl_files, ", ") * ")") : nothing
+                        (isempty(decl_files) ? "" : " (" * join(decl_files, ", ") * ")") * _NO_HEADER_ADVICE : nothing
         for c in ctors
             c isa AbstractDict || continue
             sym = String(get(c, "symbol", ""))
@@ -354,9 +434,9 @@ end
     _method_spelling(demangled) -> Union{Nothing,NamedTuple}
 
 How the forced unit names a demangled member function: `(type, name,
-parameters, isconst, structor)`, `("btRigidBody", "applyCentralImpulse",
-["btVector3 const&"], false, false)` for `btRigidBody::applyCentralImpulse(
-btVector3 const&)`. The parameter list is the LAST paren group, so
+parameters, isconst, ref, structor)`, `("btRigidBody", "applyCentralImpulse",
+["btVector3 const&"], false, "", false)` for `btRigidBody::applyCentralImpulse(
+btVector3 const&)`. `ref` is the member's ref-qualifier (`"&"`, `"&&"`, or `""`). The parameter list is the LAST paren group, so
 `operator()(int) const` reads as `operator()`; the name is cut at the last
 depth-0 `::`, or at `::operator` for an operator (a conversion operator's
 name holds a type, `operator float*`). `structor` says the name is the
@@ -364,7 +444,7 @@ class's own or starts with `~`.
 
 `nothing` when the unit cannot take its address by that spelling: a member
 function template or anything else whose demangling opens with a return type
-(a depth-0 space before the name), a `volatile` or ref-qualified member, a
+(a depth-0 space before the name), a `volatile` member, a
 variadic list, an anonymous namespace, a lambda or local class, or a name with
 no class part.
 
@@ -373,13 +453,13 @@ member returning `std::string` demangles as `C::text[abi:cxx11]() const`, and
 `&C::text` names it; clang puts the tag back into the symbol it emits.
 """
 function _method_spelling(demangled::AbstractString)
-    s = String(strip(_without_abi_tags(demangled)))
+    (s, ref) = _cut_ref_qualifier(String(strip(_without_abi_tags(demangled))))
     isconst = false
     if endswith(s, " const")
         isconst = true
         s = String(strip(s[1:end-6]))
     end
-    endswith(s, ")") || return nothing              # volatile, `&`, `&&`
+    endswith(s, ")") || return nothing              # volatile
     # The opening paren of the last group.
     depth = 0
     open = 0
@@ -443,8 +523,26 @@ function _method_spelling(demangled::AbstractString)
     bare(t) = (k = findfirst('<', t); k === nothing ? t : t[1:prevind(t, k)])
     structor = startswith(name, "~") || name == bare(last_part)
     return (type = String(type), name = String(name), parameters = params,
-            isconst = isconst, structor = structor)
+            isconst = isconst, ref = ref, structor = structor)
 end
+
+"""
+    _cut_ref_qualifier(s) -> (rest, ref)
+
+`s`, a member function's spelling, without the ref-qualifier after its
+parameter list (and `const`), and that qualifier: `"&"`, `"&&"` or `""`. A
+conversion operator to a reference (`C::operator int&`) ends in `&` and has
+none: a qualifier follows a `)` or `const`.
+"""
+function _cut_ref_qualifier(s::AbstractString)
+    m = match(r"(?<=\))\s*(const)?\s*(&&?)\s*$", s)
+    m === nothing && return (String(s), "")
+    head = String(rstrip(s[1:prevind(s, m.offset)]))
+    return (m.captures[1] === nothing ? head : head * " const", String(m.captures[2]))
+end
+
+"A plan row's ref-qualifier (its `ref`, stated only where the member has one)."
+_row_ref(f::AbstractDict)::String = String(get(f, "ref", ""))
 
 """
     _inline_method_plan(struct_defs, record_abi, symbols, exclude_patterns;
@@ -463,7 +561,9 @@ emits with the class's vtable wherever that is emitted. Skipped with a
 reason: a record whose name has distinct definitions or that no header
 declares, a symbol `[wrap] exclude_symbols` drops, a member the unit
 cannot name (`_method_spelling`), and a member of a class template's
-specialization (`_TEMPLATE_MEMBER_SKIP`). Whether a forced member has a body in its
+specialization (`_TEMPLATE_MEMBER_SKIP`) that is not one `[types] templates`
+lists and the templates unit left to this one (`by_member`,
+`_member_by_member_records!`). Whether a forced member has a body in its
 header is not known here; `generate_inline_definitions` reads that off the
 unit's IR. Sorted by class, then symbol.
 """
@@ -487,9 +587,9 @@ spelling, as it always was.
 """
 function _short_call_demangled(dm::AbstractString, sp, k::Integer)::String
     if !occursin("[abi:", dm)
-        return "$(sp.type)::$(sp.name)($(join(sp.parameters[1:k], ", ")))" * (sp.isconst ? " const" : "")
+        return "$(sp.type)::$(sp.name)($(join(sp.parameters[1:k], ", ")))" * (sp.isconst ? " const" : "") * sp.ref
     end
-    s = String(strip(dm))
+    (s, _) = _cut_ref_qualifier(String(strip(dm)))
     endswith(s, " const") && (s = String(strip(s[1:end-6])))
     # The opening paren of the last group: tags hold no parentheses.
     depth = 0
@@ -504,12 +604,12 @@ function _short_call_demangled(dm::AbstractString, sp, k::Integer)::String
     end
     inner = strip(s[nextind(s, open):prevind(s, lastindex(s))])
     params = isempty(inner) ? String[] : _split_depth0_commas(inner)
-    return s[1:prevind(s, open)] * "(" * join(params[1:k], ", ") * ")" * (sp.isconst ? " const" : "")
+    return s[1:prevind(s, open)] * "(" * join(params[1:k], ", ") * ")" * (sp.isconst ? " const" : "") * sp.ref
 end
 
 function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
                              exclude_patterns::Vector{String}; demangle = _demangle,
-                             template_headers = String[])
+                             template_headers = String[], by_member = Set{String}())
     defined = Set{String}(String(get(s, "mangled", "")) for s in symbols if s isa AbstractDict)
     forced = Dict{String,Any}[]
     skipped = Dict{String,Any}[]
@@ -528,11 +628,13 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
         headers = _record_unit_headers(def, template_headers)
         record_reason = get(def, "conflict", false) == true ?
                         "the name has distinct definitions in this library" :
-                        isempty(headers) ? "declared in no header the unit can include" : nothing
+                        isempty(headers) ? "declared in no header the unit can include" * _NO_HEADER_ADVICE : nothing
         for m in methods
             m isa AbstractDict || continue
             sym = String(get(m, "symbol", ""))
             (isempty(sym) || sym in defined) && continue
+            # A constructor template's instance the library has, by its variants.
+            occursin(r"C4I", sym) && any(in(defined), _constructor_variants(sym)) && continue
             (get(m, "artificial", false) == true || get(m, "deleted", false) == true ||
              get(m, "virtual", false) == true || get(m, "accessibility", "public") != "public") && continue
             dm = demangle(sym)
@@ -561,13 +663,14 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
                                 "cannot be named in C++ (a member template, or a qualifier the unit does not spell)")
                 continue
             end
-            if occursin('<', spelled.type)
+            if occursin('<', spelled.type) && !(name in by_member)
                 skip(name, sym, _TEMPLATE_MEMBER_SKIP)
                 continue
             end
             push!(forced, Dict{String,Any}("class" => name, "symbol" => sym, "type" => spelled.type,
                                            "name" => spelled.name, "parameters" => spelled.parameters,
                                            "const" => spelled.isconst, "headers" => headers))
+            isempty(spelled.ref) || (forced[end]["ref"] = spelled.ref)
         end
     end
     return Dict{String,Any}("forced" => forced, "skipped" => skipped)
@@ -931,7 +1034,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
             push!(spelled, (sym, m, sp))
             demangled_of[sym] = String(dm)
         end
-        full = Set{Any}((sp.type, sp.name, sp.isconst, sp.parameters) for (_, _, sp) in spelled)
+        full = Set{Any}((sp.type, sp.name, sp.isconst, sp.ref, sp.parameters) for (_, _, sp) in spelled)
         seen = Set{Any}()
         for (sym, m, sp) in spelled
             (get(m, "artificial", false) == true || get(m, "deleted", false) == true ||
@@ -950,7 +1053,7 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
             end
             for k in (length(sp.parameters)-1):-1:0
                 prefix = sp.parameters[1:k]
-                key = (sp.type, sp.name, sp.isconst, prefix)
+                key = (sp.type, sp.name, sp.isconst, sp.ref, prefix)
                 key in full && continue
                 # Per member: a sibling sharing the prefix has its own row,
                 # and the unit's IR says which of them the call is.
@@ -962,10 +1065,11 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
                     "omitted" => length(sp.parameters) - k,
                     "headers" => headers, "defined" => is_defined,
                     "demangled" => _short_call_demangled(demangled_of[sym], sp, k))
+                isempty(sp.ref) || (row["ref"] = sp.ref)
                 push!(rows, row)
                 # ...and the same call of a static member, with no object: of
                 # the two rows exactly one compiles (`plainfn`, `nonstatic`).
-                (ctor || sp.isconst) || push!(rows, merge(row, Dict{String,Any}("static" => true)))
+                (ctor || sp.isconst || !isempty(sp.ref)) || push!(rows, merge(row, Dict{String,Any}("static" => true)))
             end
         end
     end
@@ -1072,6 +1176,7 @@ function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractD
                 "const" => sp.isconst, "parameters" => sp.parameters, "full" => sp.parameters,
                 "omitted" => 0, "headers" => headers, "virtual" => true,
                 "demangled" => String(dm)))
+            isempty(sp.ref) || (rows[end]["ref"] = sp.ref)
         end
     end
     for (i, r) in enumerate(rows)
@@ -1095,14 +1200,19 @@ is this constructor's and not another's, is the unit's compile and its IR to
 answer, as for `_default_argument_plan`; so is whether the class is plain
 data (`replibuild_force::heap_object`), which a Julia value is, never a heap
 object. Left out: what `_default_argument_plan` leaves out of a record, a
-deleted, private or protected constructor, a constructor template, one
+deleted, private or protected constructor, a constructor template's instance
+`[types] instantiate` does not name (`instantiated`), one
 `[wrap] exclude_symbols` drops, and a prefix another constructor declares in
 full. Sorted by class, then symbol, longest prefix first.
 """
 function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
                                 exclude_patterns::Vector{String}; demangle = _demangle,
-                                template_headers = String[])
+                                template_headers = String[], instantiated = Set{String}())
     rows = Dict{String,Any}[]
+    # A constructor template's instance is a row only where the recipe names
+    # it (`instantiated`: the `[types] instantiate` symbols). The debug info
+    # declares it among the class's `methods`.
+    named(sym) = any(in(instantiated), _constructor_variants(sym))
     for name in sort!(collect(String, keys(struct_defs)))
         startswith(name, "__enum__") && continue
         def = struct_defs[name]
@@ -1110,7 +1220,10 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
         entry = get(record_abi, name, nothing)
         entry isa AbstractDict || continue
         ctors = get(entry, "constructors", nothing)
-        (ctors isa AbstractVector && !isempty(ctors)) || continue
+        ctors isa AbstractVector || (ctors = Any[])
+        isempty(instantiated) || (ctors = vcat(ctors, Any[m for m in get(entry, "methods", Any[])
+            if m isa AbstractDict && occursin(r"C4I", String(get(m, "symbol", ""))) && named(String(m["symbol"]))]))
+        isempty(ctors) && continue
         (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
         _is_stdlib_scope(get(def, "scope", "")) && continue
         headers = _record_unit_headers(def, template_headers)
@@ -1119,7 +1232,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
         for c in ctors
             c isa AbstractDict || continue
             sym = String(get(c, "symbol", ""))
-            (isempty(sym) || occursin(r"C4I", sym)) && continue
+            (isempty(sym) || (occursin(r"C4I", sym) && !named(sym))) && continue
             dm = demangle(sym)
             dm === nothing && continue
             sp = _constructor_spelling(_without_abi_tags(dm))

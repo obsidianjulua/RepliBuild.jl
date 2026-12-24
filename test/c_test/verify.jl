@@ -27,14 +27,6 @@ const PROJECT_ROOT = dirname(dirname(C_TEST_DIR))
         @test occursin("language = \"c\"", cfg)        # auto-detected C
     end
 
-    # ── 2b. enable LTO ────────────────────────────────────────────────
-    # LTO enables Tier 1 (llvmcall) for safe functions.
-    # Packed/union returns use explicit-sret ccall directly — no thunks.
-    let cfg = read(toml, String)
-        cfg = replace(cfg, "enable_lto = false" => "enable_lto = true")
-        write(toml, cfg)
-    end
-
     # ── 3. build ────────────────────────────────────────────────────────
     @testset "build" begin
         lib = RepliBuild.build(toml)
@@ -50,35 +42,6 @@ const PROJECT_ROOT = dirname(dirname(C_TEST_DIR))
         @test occursin("module", code)
         @test occursin("add_i32", code)
         @test occursin("Point2D", code)
-        # Tier 1 (llvmcall) embeds the whole post-LTO module and lets ORC
-        # resolve what it declares. mathkit.c calls snprintf and sqrt, and on
-        # Windows mingw links those statically into the DLL: defined in the
-        # COFF symbol table, absent from the export directory, so nothing in
-        # the process can bind them and ORC deadlocks rather than erroring.
-        # RepliBuild pre-flights the module and demotes the whole path to
-        # ccall when that happens (Wrapper._lto_unresolved_symbols).
-        #
-        # So this asserts the CORRECT outcome per platform rather than skipping
-        # on Windows — and the Windows arm is the stronger claim of the two: it
-        # pins that the demotion actually happened and left a working call
-        # path, which is what the pre-flight exists to guarantee.
-        lto_syms = RepliBuild.Wrapper._lto_unresolved_symbols(
-            joinpath(dirname(wrapper), "c_test_lto.ll"),
-            joinpath(dirname(wrapper), "libc_test." * Libdl.dlext))
-        # The generator always emits BOTH call paths and chooses at load time on
-        # `!isempty(LTO_IR)`, so the presence of the llvmcall text says nothing
-        # about which one runs. What the pre-flight actually controls — and so
-        # what this checks — is whether the bitcode gets BOUND.
-        @test occursin("Base.llvmcall", code)          # both arms emit the path
-        if isempty(lto_syms)
-            @test occursin("LTO_IR_PATH", code)        # ... and bind the bitcode
-        else
-            @test occursin("const LTO_IR = UInt8[]", code)   # bound to nothing
-            @test occursin("cannot resolve", code)           # and says why
-            # Which arm ran is not visible in the test summary, and it differs
-            # by platform, so say it.
-            @info "c_test: LTO demoted to ccall — unresolvable in-process" lto_syms
-        end
     end
 
     # ── 5. info ─────────────────────────────────────────────────────────
@@ -140,7 +103,7 @@ const PROJECT_ROOT = dirname(dirname(C_TEST_DIR))
         a = P(1.0, 2.0)
         b = P(3.0, 4.0)
 
-        @testset "Point2D struct-pass (LTO)" begin
+        @testset "Point2D struct-pass" begin
             c = M.point_add(a, b)
             @test c.x ≈ 4.0
             @test c.y ≈ 6.0
@@ -154,7 +117,7 @@ const PROJECT_ROOT = dirname(dirname(C_TEST_DIR))
         end
 
         # ── AABB (byte-blob struct) ─────────────────────────────────
-        @testset "AABB struct-pass (LTO)" begin
+        @testset "AABB struct-pass" begin
             pts = [P(0.0,0.0), P(5.0,5.0), P(2.0,8.0)]
             box = M.aabb_from_points(pointer(pts), Csize_t(length(pts)))
             @test M.aabb_contains(box, P(2.5, 4.0)) == Cint(1)

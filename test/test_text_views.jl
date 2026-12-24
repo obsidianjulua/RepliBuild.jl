@@ -16,7 +16,13 @@
 #   * A `const std::string&` return is read into a `String` where the library
 #     keeps it (`_string_ref_return_plan`), with the address under `<name>_ptr`.
 #
-# The live calls are devtests' test_text_views_live.jl.
+#   * A view a function RETURNS, or a record HOLDS, comes back as a `String`
+#     (2026-12-23), read by one more function of the view's row
+#     (`replibuild_own_viewread_<n>`, convention 2); a library built before has
+#     none, and its functions return the struct with a comment saying so.
+#
+# The live calls are devtests' test_text_views_live.jl and
+# test_text_views_back_live.jl.
 
 using Test
 using RepliBuild
@@ -131,7 +137,7 @@ const _TV_FNS = Any[
     @test sort!(unique(String[c["key"] for c in cands])) == ["View", _TV_SV]
     @test all(c -> get(c, "view", false) == true && get(c, "view_only", false) == true, cands)
     @test all(c -> _TV_OU.row_kind(c) === :view, cands)
-    @test all(c -> _TV_OU.row_helpers(c) == ("end", "copy", "move", "view"), cands)
+    @test all(c -> _TV_OU.row_helpers(c) == ("end", "copy", "move", "view", "viewread"), cands)
     # Written as the type, never as a reference to it: by a parameter's
     # spelling with its `const&` cut, and by its own name.
     exprs = Dict(k => String[c["expr"] for c in cands if c["key"] == k] for k in ("View", _TV_SV))
@@ -171,7 +177,10 @@ end
     text = _TV_OU.unit_text(["text.hpp"], rows)
     @test occursin("RB_OWN_VIEW_ROW($(rows[1]["id"]), txt::View)", text)
     @test occursin("#define RB_OWN_VIEW_ROW(n, ...)", text)
-    @test occursin("replibuild_own_view_##n", text)
+    @test occursin("replibuild_own_view_##n", text) && occursin("replibuild_own_viewread_##n", text)
+    # The convention the unit states is the one the metadata carries and the runtime serves.
+    @test occursin("view_facts<n, $(_TV_OU.VIEW_VERSION), ", _TV_OU.VIEW_PREAMBLE)
+    @test _TV_OU.VIEW_VERSION == _TV_SS.VIEW_CONVENTION && _TV_SS.VIEW_CONVENTION in _TV_SS.VIEW_SERVED && 1 in _TV_SS.VIEW_SERVED
     # Every row is one line, read back by its id.
     ids = _TV_OU.row_of_line(text)
     @test sort!(collect(values(ids))) == sort!(Int[r["id"] for r in rows])
@@ -208,8 +217,8 @@ function _tv_ir(dir, rows)
         for (id, size, flags, view) in rows
             println(io, "define weak_odr dso_local void @_ZN16replibuild_force9own_factsILy$(id)ELy$(size)ELy8ELy$(flags)EEEvv() #0 comdat {\n  ret void\n}")
             view === nothing ||
-                println(io, "define weak_odr dso_local void @_ZN16replibuild_force10view_factsILy$(id)ELy$(view)EEEvv() #0 comdat {\n  ret void\n}")
-            for k in ("end", "copy", "move", "view")
+                println(io, "define weak_odr dso_local void @_ZN16replibuild_force10view_factsILy$(id)ELy2ELy$(view)EEEvv() #0 comdat {\n  ret void\n}")
+            for k in ("end", "copy", "move", "view", "viewread")
                 println(io, "define dso_local i32 @$(_TV_OU.helper(k, id))(ptr noundef %0) #1 {\n  ret i32 0\n}")
             end
         end
@@ -225,7 +234,7 @@ end
                                                      "headers" => String[], "c_type" => key, "ret" => false, "bytes" => 16,
                                                      "view" => true, "view_only" => true), Dict{String,Any}(String(k) => v for (k, v) in kw))
         ir = _tv_ir(dir, [(0, 16, 14, 1), (1, 16, 7, 0), (2, 16, 14, nothing), (3, 24, 7, 0)])
-        @test _TV_OU.view_facts(ir) == Dict(0 => 1, 1 => 0, 3 => 0)
+        @test _TV_OU.view_facts(ir) == Dict(i => (version = 2, flags = f) for (i, f) in (0 => 1, 1 => 0, 3 => 0))
         @test isempty(_TV_OU.view_facts(joinpath(dir, "absent.ll")))
         plan = Dict{String,Any}("rows" => Any[row(0, "View"), row(1, "Owner"), row(2, "Odd"),
                                               # Crossed by value too: the row keeps its three functions.
@@ -246,7 +255,8 @@ end
         md = _TV_OU.metadata(plan, Dict{String,Any}(), Dict{String,Any}())
         # A view has an entry of its own, with the function that builds one...
         @test md["views"] == Dict{String,Any}("View" => Dict{String,Any}(
-            "size" => 16, "align" => 8, "symbol" => "replibuild_own_view_0", "from" => "parameter 1 of f0"))
+            "version" => 2, "size" => 16, "align" => 8, "symbol" => "replibuild_own_view_0",
+            "read_symbol" => "replibuild_own_viewread_0", "from" => "parameter 1 of f0"))
         # ...and none among the types held and ended: it is its bytes.
         @test !haskey(md["types"], "View")
         @test haskey(md["types"], "Kept") && !haskey(md["views"], "Kept")
@@ -254,7 +264,7 @@ end
         # With no view, the metadata has no such table: it is what it was.
         @test !haskey(_TV_OU.metadata(Dict{String,Any}("rows" => Any[], "skipped" => Any[]),
                                       Dict{String,Any}(), Dict{String,Any}()), "views")
-        # The builder has to be in the library, like a row's other functions.
+        # The builder and the reader have to be in the library, like a row's other functions.
         exported = Dict{String,Any}("rows" => Any[merge(row(0, "View"), Dict{String,Any}("flags" => 14, "size" => 16, "align" => 8))],
                                     "skipped" => Any[])
         _TV_OU.exported!(exported, Set(["replibuild_own_end_0", "replibuild_own_copy_0", "replibuild_own_move_0"]))
@@ -606,5 +616,210 @@ end
         end
         @test Base.invokelatest(_TV_W._view_param_plan, "const View&", "Ref{View}", _TV_STRUCTS, _TV_ABI;
                                 own_views = views) isa NamedTuple
+    end
+end
+
+# ── A view C++ hands to Julia (2026-12-23) ───────────────────────────────────
+
+# A function that returns `ret`, of the Julia type `jt`.
+_tv_ret(name, mangled, ret, jt, params = Tuple{String,String}[]; kw...) =
+    (f = _tv_fn(mangled, "txt::$name(" * join(first.(params), ", ") * ")", "int", params; name);
+     f["return_type"] = Dict{String,Any}("c_type" => ret, "julia_type" => jt);
+     merge!(f, Dict{String,Any}(String(k) => v for (k, v) in kw)))
+const _TV_SVJ = "basic_string_view_char_std_char_traits_char"
+
+@testset "a returned view is asked about like a taken one" begin
+    plan(fs; structs = _TV_STRUCTS, abi = _TV_ABI) = _TV_OU.plan(Any[fs...], structs, abi)["candidates"]
+    c = plan([_tv_ret("word", "_ZN3txt4wordEv", _TV_SV, _TV_SV), _tv_ret("own", "_ZN3txt3ownEv", "const View&", "Ptr{View}")])
+    @test sort!(unique(String[x["key"] for x in c])) == ["View", _TV_SV]
+    @test all(x -> _TV_OU.row_kind(x) === :view && get(x, "view_only", false) == true, c)
+    # By the function that returns it, a reference cut in the line, and by its own name.
+    @test Set(x["expr"] for x in c if x["key"] == _TV_SV) ==
+          Set(["decltype(replibuild_force::own_args<>::m(&txt::word))", "std::$_TV_SV"])
+    @test Set(x["expr"] for x in c if x["key"] == "View") ==
+          Set(["typename std::remove_cv<typename std::remove_reference<decltype(replibuild_force::own_args<>::m(&txt::own))>::type>::type",
+               "txt::View"])
+    # Not one the caller may write through, not an address, not wide characters.
+    @test isempty(plan([_tv_ret("a", "_ZN3txt1aEv", "View&", "Ptr{View}"), _tv_ret("b", "_ZN3txt1bEv", "const View*", "Ptr{View}"),
+                        _tv_ret("w", "_ZN3txt1wEv", "basic_string_view<wchar_t, std::char_traits<wchar_t> >", "Any")]))
+    # A name with no traits is not the standard view's, and nothing guesses it is.
+    fmt = plan([_tv_fn("_Z1fRKN3fmt17basic_string_viewIcEE", "f(...)", "int", [("const basic_string_view<char>&", "Ref{Any}")])];
+               structs = Dict{String,Any}(), abi = Dict{String,Any}())
+    @test !any(x -> startswith(x["expr"], "std::"), fmt)
+end
+
+@testset "a member that is a view of characters" begin
+    kind(c; nontrivial = false) = _TV_OU.member_kind(c, _TV_ABI; nontrivial, demangle = _ -> nothing)
+    @test kind(_TV_SV) == (:view, _TV_SV) && kind("const $_TV_SV") == (:view, _TV_SV) && kind("View") == (:view, "View")
+    @test kind("$_TV_SV*") === nothing && kind("View[2]") === nothing && kind("Entry") === nothing
+    # What C++ does not copy as its bytes owns something: no view.
+    @test kind("View"; nontrivial = true) === nothing
+
+    holder(m...) = Dict{String,Any}("kind" => "struct", "byte_size" => "0x20", "scope" => "txt", "members" => Any[m...])
+    member(name, ct, off, scope) = Dict{String,Any}("name" => name, "c_type" => ct, "julia_type" => ct, "offset" => off, "size" => 16,
+                                                    "type_scope" => scope)
+    structs = merge(_TV_STRUCTS, Dict{String,Any}("Msg" => holder(member("payload", _TV_SV, "0x0", "std"), member("tag", "View", "0x10", "txt"))))
+    # A type a function names shares its row; one only a member has gets one of its own.
+    cands = _TV_OU.plan(Any[_tv_ret("own", "_ZN3txt3ownEv", "View", "View")], structs, _TV_ABI)["candidates"]
+    @test all(c -> get(c, "member", false) == true && _TV_OU.row_kind(c) === :view, cands)
+    only_member = only(c for c in cands if get(c, "member_only", false) == true)
+    @test only_member["key"] == "member $_TV_SV" && only_member["expr"] == "std::$_TV_SV"
+    @test all(c -> c["key"] == "View", filter(c -> c !== only_member, cands)) && length(cands) > 1
+    # A view is not written, so a member adds no function to its row.
+    @test _TV_OU.row_helpers(only_member) == ("end", "copy", "move", "view", "viewread")
+
+    # Its answer is filed for members, and never where a call would find it.
+    row = merge(only_member, Dict{String,Any}("id" => 4, "flags" => 14, "size" => 16, "align" => 8, "view_is" => true))
+    md = _TV_OU.metadata(Dict{String,Any}("rows" => Any[row], "skipped" => Any[]), structs, _TV_ABI)
+    @test !haskey(md, "views") && isempty(md["types"])
+    e = md["members"]["types"][_TV_SV]
+    @test (e["how"], e["read_symbol"], e["version"], e["size"], e["scope"]) == ("view", "replibuild_own_viewread_4", 2, 16, "std")
+
+    # The form the wrapper names for it, with the struct a path goes on through, where there is one.
+    ctx(vs) = _TV_W._ContainerContext(Dict{String,Any}(), Dict{String,Any}(), Dict{String,Any}(), Dict{String,Any}(), structs, vs,
+                                      (_, _) -> nothing, Dict{Int,Any}(), Dict{Int,Any}())
+    form(e; vs = _ -> true) = _TV_W._member_form(_TV_SV, e, ctx(vs), _TV_ABI; pointee_struct = _ -> nothing)
+    @test startswith(form(e)[1], "RepliBuild.CxxMembers.Characters{$_TV_SVJ}(") && occursin("viewread_4", form(e)[1])
+    @test startswith(form(e; vs = _ -> false)[1], "RepliBuild.CxxMembers.Characters{Cvoid}(")
+    @test form(merge(e, Dict{String,Any}("version" => 99)))[1] === nothing
+    a = RepliBuild.CxxMembers.Characters{Tuple{Int}}("View", RepliBuild.CxxMembers.Routine("x", "y"))
+    err = try RepliBuild.CxxMembers.write_member!(a, C_NULL, "s", Int, :payload); nothing catch e; e end
+    @test err isa ArgumentError && occursin("cannot be written: it is a view of characters", err.msg)
+end
+
+# What a unit's reader does, for a view that is a pointer and a count.
+function _tv_reader(o::Ptr{Cvoid}, p::Ptr{Ptr{UInt8}}, n::Ptr{Csize_t})::Cint
+    v = unsafe_load(Ptr{Tuple{Ptr{UInt8},Csize_t}}(o))
+    v[2] == 99 && return Cint(1)
+    unsafe_store!(p, v[1]); unsafe_store!(n, v[2])
+    return Cint(0)
+end
+
+@testset "the runtime reads one" begin
+    reader = @cfunction(_tv_reader, Cint, (Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{Csize_t}))
+    read(p, n) = (v = Ref((Ptr{UInt8}(p), Csize_t(n))); GC.@preserve v _TV_SS.read_view(Base.unsafe_convert(Ptr{Cvoid}, v), reader, "f"))
+    s = "a\0b, and more"
+    GC.@preserve s begin
+        @test read(pointer(s), sizeof(s)) == s                      # every byte, a NUL among them
+        @test read(pointer(s), 3) == "a\0b"                         # its own length
+        @test read(pointer(s), 0) == "" && read(C_NULL, 0) == ""
+        @test_throws "points at none" read(C_NULL, 4)
+        @test_throws "threw a C++ exception" read(pointer(s), 99)
+    end
+    lib = Base.Libc.Libdl.dlpath(Base.Libc.Libdl.dlopen(Base.libllvm_path()))
+    @test_throws "null reference" _TV_SS.read_view(C_NULL, lib, "no_such", "f")
+    @test_throws "not from the same build" _TV_SS.read_view_value((1, 2), 16, lib, "no_such", "f")
+    @test_throws "is not the 16 bytes" _TV_SS.read_view_value(1, 16, lib, "no_such", "f")
+end
+
+@testset "the wrapper: a view returned" begin
+    dir = mktempdir()
+    write(joinpath(dir, "replibuild.toml"), """
+    [project]
+    name = "txt"
+    root = "$(escape_string(dir))"
+    [wrap]
+    language = "cpp"
+    [types]
+    strictness = "warn"
+    allow_unknown_structs = true
+    [cache]
+    enabled = false
+    """)
+    cfg = RepliBuild.ConfigurationManager.load_config(joinpath(dir, "replibuild.toml"))
+    lib = abspath(first(filter(p -> occursin("libjulia", basename(p)), Base.Libc.Libdl.dllist())))
+    quiet = (is_noexcept = true, nounwind = true)
+    fns = Any[
+        _tv_ret("word", "_ZN3txt4wordEi", _TV_SV, _TV_SV, [("int", "Cint")]),
+        _tv_ret("word_quiet", "_ZN3txt10word_quietEv", "View", "View"; quiet...),
+        _tv_ret("kept", "_ZN3txt4keptEv", "const $_TV_SV&", "Ptr{Cvoid}"; quiet...),
+        _tv_ret("trimmed", "_ZN3txt7trimmedESt17basic_string_viewIcSt11char_traitsIcEE", _TV_SV, _TV_SV, [(_TV_SV, _TV_SV)]),
+        _tv_ret("title", "_ZN3txt5titleEv", _TV_SV, _TV_SV),
+        _tv_ret("title_struct", "_ZN3txt12title_structEv", "int", "Cint"),
+        _tv_ret("home", "_ZN3txt4homeEv", "const View&", "Ptr{View}"),
+        _tv_ret("home_ptr", "_ZN3txt8home_ptrEv", "int", "Cint"),
+        # One name: a C string, with its `_ptr`, beside a view, with its `_struct`.
+        _tv_ret("label", "_ZN3txt5labelEi", _TV_SV, _TV_SV, [("int", "Cint")]),
+        _tv_ret("label", "_ZN3txt5labelEd", "const char*", "Cstring", [("double", "Cdouble")]),
+        # Not one: an address, a reference the caller may write through.
+        _tv_ret("where", "_ZN3txt5whereEv", "const View*", "Ptr{View}"),
+        _tv_ret("open", "_ZN3txt4openEv", "View&", "Ptr{View}")]
+    entry(n; v2 = true) = merge(Dict{String,Any}("size" => 16, "align" => 8, "symbol" => "replibuild_own_view_$n"),
+                                v2 ? Dict{String,Any}("version" => 2, "read_symbol" => "replibuild_own_viewread_$n") : Dict{String,Any}())
+    views(; kw...) = Dict{String,Any}("View" => entry(2; kw...), _TV_SV => entry(7; kw...))
+    function gen(v)
+        meta = Dict{String,Any}("functions" => deepcopy(fns), "globals" => Dict{String,Any}(),
+                                "struct_definitions" => deepcopy(_TV_STRUCTS), "record_abi" => deepcopy(_TV_ABI),
+                                "ownership" => merge(Dict{String,Any}("types" => Dict{String,Any}(), "skipped" => Any[]),
+                                                     v === nothing ? Dict{String,Any}() : Dict{String,Any}("views" => v)))
+        res = redirect_stdout(devnull) do
+            Base.invokelatest(_TV_W.generate_introspective_module_cpp, cfg, lib, meta, "Txt", _TV_W.create_type_registry(cfg), true)
+        end
+        return res isa Tuple ? String(first(res)) : String(res)
+    end
+    defs(code) = [String(m.captures[1]) for m in eachmatch(r"\nfunction ([^\n]*)\n", code)]
+    body(code, head) = String(split(split(code, "\nfunction $head\n")[2], "\nend\n")[1])
+    code = gen(views())
+    @test !any(a -> a isa Expr && a.head in (:incomplete, :error), Meta.parseall(code).args)
+    @test allunique(_TV_W._method_sig_keys(code))
+
+    @testset "a String, and what came before under a name of its own" begin
+        for h in ("word(a1::Integer)::String", "word_struct(a1::Integer)", "word_quiet()::String", "word_quiet_struct()",
+                  "kept()::String", "kept_ptr()")
+            @test (h, count(==(h), defs(code))) == (h, 1)
+        end
+        exported = Set(String(m.match) for l in split(code, '\n') if startswith(l, "export ") for m in eachmatch(r"\w+", l))
+        @test issubset(["word", "word_struct", "word_quiet_struct", "kept_ptr"], exported)
+        @test occursin("StdStrings.read_view_value(RepliBuild.JITManager.invoke(", body(code, "word(a1::Integer)::String"))
+        @test occursin("16, LIBRARY_PATH, \"replibuild_own_viewread_7\", \"word\")", body(code, "word(a1::Integer)::String"))
+        @test occursin("\"replibuild_own_viewread_2\"", body(code, "word_quiet()::String"))
+        @test occursin("StdStrings.read_view(Base.convert(Ptr{Cvoid}, ", body(code, "kept()::String"))
+        # Which call is made does not decide it: a noexcept function takes its thunk too.
+        @test all(h -> occursin("[Tier 2]", body(code, h)), ("word_quiet()::String", "kept()::String"))
+        # The sibling is what the function was.
+        @test !occursin("read_view", body(code, "word_struct(a1::Integer)") * body(code, "kept_ptr()"))
+    end
+    @testset "read while what it may be over is held" begin
+        b = body(code, only(d for d in defs(code) if startswith(d, "trimmed(")))
+        @test occursin("(GC.@preserve _rb_t1 GC.@preserve a1 RepliBuild.StdStrings.read_view_value(", b)
+    end
+    @testset "names" begin
+        # The library's own function of the sibling's name keeps it.
+        @test count(d -> startswith(d, "title_struct("), defs(code)) == 1 && count(d -> startswith(d, "home_ptr("), defs(code)) == 1
+        @test occursin("not offered as `title_struct`", body(code, "title()::String"))
+        @test occursin("not offered as `home_ptr`", body(code, "home()::String"))
+        @test count(d -> startswith(d, "label("), defs(code)) == 2
+        @test count(d -> startswith(d, "label_struct("), defs(code)) == 1 && count(d -> startswith(d, "label_ptr("), defs(code)) == 1
+        @test "where_struct()" ∉ defs(code) && !any(d -> occursin("::String", d) && (startswith(d, "where") || startswith(d, "open")), defs(code))
+    end
+
+    old = gen(nothing)
+    drop(code) = join(filter(l -> !occursin("this returns is a view of characters", l), split(code, '\n')), '\n')
+    stamp(code) = replace(code, r"(# Generated:|\"generated_at\" =>)[^\n]*" => "")
+    @testset "a library with no reader keeps the struct, and says so" begin
+        first_convention = gen(views(v2 = false))
+        @test !occursin("read_view", first_convention) && !occursin("word_struct(", first_convention)
+        notes = count(l -> occursin("Run RepliBuild.build and RepliBuild.wrap again.", l) && occursin("is a view of characters", l),
+                      split(first_convention, '\n'))
+        @test notes == 7                                   # word, word_quiet, kept, trimmed, title, home, label(int)
+        # Nothing else of a function that takes none moved.
+        for d in ("word", "word_quiet", "kept", "title", "home")
+            h = only(x for x in defs(old) if startswith(x, d * "("))
+            @test h in defs(first_convention) && strip(drop(body(first_convention, h))) == strip(body(old, h))
+        end
+    end
+    @testset "a convention this RepliBuild does not serve is not acted on" begin
+        later = Dict{String,Any}(k => merge(v, Dict{String,Any}("version" => 99)) for (k, v) in views())
+        @test stamp(gen(later)) == stamp(old)
+        @test !occursin("read_view", old) && !occursin("view_arg", old)
+    end
+    @testset "negative check: the plan neutered is the old wrapper" begin
+        @eval _TV_W _text_view_return_plan(::AbstractString, ::AbstractString, structs, record_abi; kw...) = nothing
+        neutered = try gen(views()) finally
+            src = read(joinpath(pkgdir(RepliBuild), "src", "Wrapper", "Cpp", "ViewsCpp.jl"), String)
+            Base.include_string(_TV_W, String(match(r"\nfunction _text_view_return_plan\(.*?\nend\n"s, src).match))
+        end
+        @test !occursin("read_view", neutered) && !occursin("word_struct", neutered)
+        @test occursin("word_struct", gen(views()))
     end
 end

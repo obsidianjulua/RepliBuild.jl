@@ -19,6 +19,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       inline_methods::Union{Nothing,AbstractDict}=nothing,
                                       default_arguments::Union{Nothing,AbstractDict}=nothing,
                                       heap_constructors::Union{Nothing,AbstractDict}=nothing,
+                                      overrides::Union{Nothing,AbstractDict}=nothing,
                                       thread_locals::Union{Nothing,Set{String}}=nothing,
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                       ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
@@ -98,6 +99,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         r === nothing && continue
         sym["demangled"] = _heap_function_name(String(r["class"])) * "(" * join(String[String(p) for p in r["parameters"]], ", ") * ")"
     end
+
+    # ...and one that makes an object whose virtual functions are Julia's
+    # (`OverrideUnit`) is `_rb_over_<Class>(slots, context, args)`.
+    # What else that unit made clang emit is not the library's API.
+    _override_unit().own!(symbols, global_vars, overrides)
 
     # Parse function signatures (basic type inference from symbol names)
     functions = parse_function_signatures(symbols, sig_struct_names, sig_enum_names)
@@ -192,7 +198,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # (`nounwind`, which `_mark_noexcept!` records beside `is_noexcept`): ccall
     # is where those already were, so that only narrows.
     candidates = config.wrap.language == :c ? Set{String}() :
-                 _scan_noexcept_functions(source_files, get_include_dirs(config))
+                 _scan_noexcept_functions(filter(!=(_override_unit().unit_path(config)), source_files), get_include_dirs(config))
     # The pure virtual member functions: no symbol defines one, so each gets
     # its row here, from its declaration (`_vtable_only_plan`). In front of
     # the symbols' rows, so where one Julia signature stands for a pure
@@ -203,6 +209,14 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # the ones the in-process demangler refuses are read here in one batch
     # (`_warm_demangler!`), never one process each.
     config.wrap.language == :cpp && _warm_demangler!(record_abi)
+    # The classes of `[types] templates` compiled one member at a time, and
+    # the headers of those only a source file declares, for the plans below
+    # and the ownership unit's.
+    by_member = Set{String}()
+    if config.wrap.language == :cpp
+        by_member = _member_by_member_records!(config, struct_defs)
+        _adopt_umbrella_headers!(config, struct_defs, record_abi)
+    end
     if config.wrap.language == :cpp
         _mark_abstract_records!(record_abi, struct_defs)
         vplan = _vtable_only_plan(struct_defs, record_abi, symbols, dwarf_return_types)
@@ -210,6 +224,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     end
     _apply_default_argument_identity!(functions, bound_defaults)
     _apply_heap_identity!(functions, bound_heap)
+    _override_unit().identify!(functions, overrides)
     _mark_noexcept!(functions, candidates, nounwind)
     _mark_byval_params!(functions, byval)
 
@@ -241,7 +256,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         p
     elseif config.wrap.language == :cpp
         _inline_method_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
-                            template_headers = config.types.template_headers)
+                            template_headers = config.types.template_headers, by_member = by_member)
     else
         Dict{String,Any}("forced" => Any[], "skipped" => Any[])
     end
@@ -295,7 +310,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                          "deleters" => Dict{String,Any}(get(heap_constructors, "deleters", Dict{String,Any}())))
     elseif config.wrap.language == :cpp
         _heap_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
-                               template_headers = config.types.template_headers)
+                               template_headers = config.types.template_headers, instantiated = instantiated)
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
     end
@@ -338,7 +353,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # Extract STL method symbols if templates are configured
     stl_methods = Dict{String,Any}()
     if !isempty(config.types.templates)
-        stl_methods = extract_stl_method_symbols(binary_path, config.types.templates)
+        stl_methods = extract_stl_method_symbols(binary_path, config.types.templates;
+                                                 table = _types_table(config))
         if !isempty(stl_methods)
             stl_count = sum(length(v) for v in values(stl_methods))
             println("  metadata: $(length(stl_methods)) STL containers, $stl_count methods")
@@ -433,6 +449,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         # Metadata version (for future compatibility)
         "metadata_version" => "1.0"
     )
+    # The classes whose virtual functions Julia can implement, and the ones
+    # refused (`OverrideUnit`); no key where the library has neither.
+    (overrides === nothing || (isempty(get(overrides, "classes", Any[])) && isempty(get(overrides, "skipped", Any[])))) ||
+        (metadata["overrides"] = filter(((k, _),) -> k != "brought", overrides))
 
     return metadata
 end
@@ -821,6 +841,7 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                    inline_methods::Union{Nothing,AbstractDict}=nothing,
                                    default_arguments::Union{Nothing,AbstractDict}=nothing,
                                    heap_constructors::Union{Nothing,AbstractDict}=nothing,
+                                   overrides::Union{Nothing,AbstractDict}=nothing,
                                    thread_locals::Union{Nothing,Set{String}}=nothing,
                                    tls_accessors::Union{Nothing,AbstractVector}=nothing,
                                    ownership::Union{Nothing,AbstractDict}=nothing)::String
@@ -831,6 +852,7 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                             inline_methods=inline_methods,
                                             default_arguments=default_arguments,
                                             heap_constructors=heap_constructors,
+                                            overrides=overrides,
                                             thread_locals=thread_locals,
                                             tls_accessors=tls_accessors,
                                             ownership=ownership)

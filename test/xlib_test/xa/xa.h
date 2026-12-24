@@ -37,6 +37,26 @@ enum Color { RED = 1, GREEN = 2, BLUE = 3 };
 struct Dir { struct Ctx { int depth; int id; }; int n; };
 struct Pad { struct Ctx { double zoom; }; int n; };
 
+// Two classes a caller makes with `new`: xa's `ManagedTank` and `ManagedKeg`
+// own them, and xb's functions take them.
+class Tank {
+public:
+    explicit Tank(int n);
+    ~Tank();
+    int level() const;
+private:
+    int n_;
+    int *drops_;
+};
+class Keg {
+public:
+    explicit Keg(int n);
+    ~Keg();
+    int size() const;
+private:
+    int *n_;
+};
+
 Dir::Ctx make_dir_ctx(int depth, int id);
 Pad::Ctx make_pad_ctx(double zoom);
 Shape *create_shape(int id);
@@ -46,5 +66,8 @@ Plain make_plain(int x, double y);
 int color_value(Color c);
 Pt xa_shift(Pt p, int d);
 int shape_get(const Shape *s);
+// Told apart by the pointer: an overload set.
+int kind_of(const Shape *s);
+int kind_of(const Leaf *l);
 
 #endif

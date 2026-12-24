@@ -233,7 +233,7 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         @test occursin("\nmutable struct ManagedTObject\n", core_text) && !occursin("\nmutable struct TObject\n", core_text)
         # No import, no import chunk, no sidecar.
         @test _XT_W._type_imports_chunk(_XT_CORE["struct_definitions"], _XT_W._sanitize_cpp_type_name, _XT_CORE, ".") ==
-              ("", Dict{String,Vector{String}}())
+              ("", Dict{String,Vector{String}}(), Dict{Tuple{String,String},String}())
         d = mktempdir()
         _XT_W._write_type_imports(d, Dict{String,Any}())
         @test !isfile(joinpath(d, _XT_W.TYPE_IMPORTS))
@@ -396,7 +396,9 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
             @test (name, occursin("\nconst $name = Base.parentmodule(@__MODULE__).XCore.$name\n", hist_text)) == (name, true)
             @test (name, occursin(Regex("^(?:mutable )?struct $name\\b", "m"), hist_text)) == (name, false)
         end
-        @test !occursin("ManagedTObject", hist_text)
+        # The owner's Managed type by alias, never a second one.
+        @test occursin("\nconst ManagedTObject = Base.parentmodule(@__MODULE__).XCore.ManagedTObject\n", hist_text)
+        @test !occursin("struct ManagedTObject", hist_text)
         @test !occursin("primitive type Color", hist_text)
         # The enum's values come with it, aliasing what the owner binds: GREEN
         # under XCore's collision name, RED under XHist's own (it binds `RED()`).
@@ -421,6 +423,80 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         @test _XT_W._assert_wrapper_loadable(hist_text, "XHist"; imported = imported) === nothing
         # The manifest lists XHist's own types only.
         @test sort(collect(keys(hist_manifest["types"]))) == ["Config", "NoScope", "Only", "THist"]
+    end
+
+    @testset "an imported class's owning type is a parameter's too" begin
+        # XTank: a class its library makes with `new` (the build's `_rb_new_Tank`),
+        # one with a deleter function of its own, and a factory struct.
+        rec(n) = _xt_rec("class", 16, _xt_mem("p", "Ptr{Cvoid}", "void*", "0x0", 8), _xt_mem(n, "Cint", "int", "0x8", 4))
+        heap = _xt_row("_ZN14replibuild_new2n0Ei", "_rb_new_Tank(int)"; params = (_xt_p("n", "Cint", "int"),), ret = _xt_ptr("Tank"))
+        heap["heap_constructor"] = Dict{String,Any}("class" => "Tank", "omitted" => 0)
+        tank_md = _xt_meta(Any[heap, _xt_dtor("Tank", 1), _xt_dtor("Vat", 1),
+                               _xt_row("_Z8free_vatP3Vat", "free_vat(Vat*)"; params = (_xt_p("v", "Ptr{Vat}", "Vat*"),)),
+                               _xt_row("_Z10create_urni", "create_urn(int)"; params = (_xt_p("n", "Cint", "int"),), ret = _xt_ptr("Urn")),
+                               _xt_row("_Z11destroy_urnP3Urn", "destroy_urn(Urn*)"; params = (_xt_p("u", "Ptr{Urn}", "Urn*"),))],
+                           Dict{String,Any}("Tank" => rec("t"), "Vat" => rec("v"), "Urn" => rec("u")))
+        tank_md["heap_constructors"] = Dict{String,Any}("deleters" => Dict{String,Any}("Tank" => "_ZN16replibuild_force3delI4TankEEvPT_"))
+        (tank_text, tank_manifest, _, _, _) = _xt_wrap("XTank", tank_md, Any[])
+        types = tank_manifest["types"]
+        @test (types["Tank"]["managed"], types["Tank"]["managed_ref"]) == ("ManagedTank", true)
+        @test (types["Vat"]["managed"], types["Vat"]["managed_ref"]) == ("ManagedVat", false)
+        @test (types["Urn"]["kind"], types["Urn"]["managed"], types["Urn"]["managed_ref"]) == ("idiomatic", nothing, false)
+
+        ref(n, t) = _xt_p(n, "Ref{$t}", "const $t&")
+        ptr(n, t) = _xt_p(n, "Ptr{$t}", "$t*")
+        fns = Any[_xt_row("_Z5levelRK4Tank", "level(Tank const&)"; params = (ref("t", "Tank"),), ret = _XT_INT),
+                  _xt_row("_Z4peekRK4Tank", "peek(Tank const&)"; params = (ref("t", "Tank"),), ret = _XT_INT, noexcept = true),
+                  _xt_row("_Z4sizeRK3Vat", "size(Vat const&)"; params = (ref("v", "Vat"),), ret = _XT_INT),
+                  _xt_row("_Z4pourP4Tank", "pour(Tank*)"; params = (ptr("t", "Tank"),), ret = _XT_INT),
+                  _xt_row("_Z4pourP3Vat", "pour(Vat*)"; params = (ptr("v", "Vat"),), ret = _XT_INT),
+                  _xt_row("_Z4pourP3Urn", "pour(Urn*)"; params = (ptr("u", "Urn"),), ret = _XT_INT),
+                  _xt_row("_Z4pourP3Own", "pour(Own*)"; params = (ptr("o", "Own"),), ret = _XT_INT)]
+        user(extra...; structs = Dict{String,Any}()) =
+            _xt_meta(Any[fns..., extra...], merge(Dict{String,Any}("Own" => _xt_rec("struct", 4, _xt_mem("o", "Cint", "int", "0x0", 4))), structs))
+        sig(text, f) = String[m.captures[1] for m in eachmatch(Regex("^function $f\\((.*)\\)(?:::[A-Za-z]+)?\$", "m"), text)]
+        owner(manifest) = _xt_earlier("XTank", manifest, tank_md)
+        (text, manifest, imports, _, md) = _xt_wrap("XUser", user(), Any[owner(tank_manifest)])
+        @test sort(collect(keys(imports))) == ["Tank", "Urn", "Vat"]
+        @test occursin("\nconst ManagedTank = Base.parentmodule(@__MODULE__).XTank.ManagedTank\n", text)
+        @test occursin("\nconst ManagedVat = Base.parentmodule(@__MODULE__).XTank.ManagedVat\n", text)
+        @test !occursin("struct Managed", text) && !occursin("ManagedUrn", text) && !occursin("_rb_owner_", text)
+        @test sig(text, "level") == sig(text, "peek") == ["t::Union{Ref{Tank}, ManagedTank}"]
+        # The fact decides, not the name: Vat's type has no conversion to Ref{Vat}.
+        @test sig(text, "size") == ["v::Ref{Vat}"]
+        @test Set(sig(text, "pour")) == Set(["t::Union{Ptr{Tank}, Ref{Tank}, AbstractVector{Tank}, ManagedTank}",
+                                             "v::Union{Ptr{Vat}, Ref{Vat}, AbstractVector{Vat}, ManagedVat}",
+                                             "u::Union{Ptr{Urn}, Ref{Urn}, AbstractVector{Urn}, Urn}",
+                                             "o::Union{Ptr{Own}, Ref{Own}, AbstractVector{Own}}"])
+        @test _XT_W._assert_wrapper_loadable(text, "XUser"; imported = ["Tank", "Urn", "Vat"]) === nothing
+        @test sort(collect(keys(manifest["types"]))) == ["Own"]             # an alias is nobody's to own again
+
+        # An owner wrapped before the manifest said so: as it was.
+        old = deepcopy(tank_manifest)
+        foreach(t -> delete!(t, "managed_ref"), values(old["types"]))
+        (before, _, _, _, _) = _xt_wrap("XUser", user(), Any[owner(old)])
+        @test !occursin("Managed", replace(before, r"^\s*#.*$"m => ""))
+        @test sig(before, "level") == ["t::Ref{Tank}"]
+        @test "t::Union{Ptr{Tank}, Ref{Tank}, AbstractVector{Tank}}" in sig(before, "pour")
+
+        # The name is this module's own already (a function, an enum, an enumerator):
+        # no alias, nothing rebound, and the signature names the owner's.
+        qualified = "Base.parentmodule(@__MODULE__).XTank.ManagedTank"
+        for (what, extra, structs) in (
+                ("function", (_xt_row("_Z11ManagedTankv", "ManagedTank()"; ret = _XT_INT),), Dict{String,Any}()),
+                ("enum", (_xt_row("_Z1e11ManagedTank", "e(ManagedTank)"; params = (_xt_p("x", "ManagedTank", "ManagedTank"),), ret = _XT_INT),),
+                 Dict{String,Any}("__enum__ManagedTank" => _xt_enum("MT_A" => 1, "MT_B" => 2))),
+                ("enumerator", (_xt_row("_Z1e4Kind", "e(Kind)"; params = (_xt_p("x", "Kind", "Kind"),), ret = _XT_INT),),
+                 Dict{String,Any}("__enum__Kind" => _xt_enum("ManagedTank" => 1, "K_B" => 2))))
+            (own, _, _, _, _) = _xt_wrap("XUser", user(extra...; structs), Any[owner(tank_manifest)])
+            @test (what, occursin("\nconst ManagedTank = Base.parentmodule", own)) == (what, false)
+            @test (what, sig(own, "level")) == (what, ["t::Union{Ref{Tank}, $qualified}"])
+            @test (what, _XT_W._assert_wrapper_loadable(own, "XUser"; imported = ["Tank", "Urn", "Vat"])) == (what, nothing)
+        end
+        # The type matters: XTank's own signatures and XUser's name one type.
+        @test _XT_W._managed_aliases(Dict("A" => (mod = "X", name = "ManagedA", by_ref = true, spelled = "m1", factory = false),
+                                          "B" => (mod = "Y", name = "ManagedA", by_ref = true, spelled = "m2", factory = false)), Set{String}()) ==
+              (Dict(("X", "ManagedA") => "ManagedA"), [("Y", "ManagedA")])
     end
 
     @testset "a referenced-only type, a sibling, and a placeholder" begin

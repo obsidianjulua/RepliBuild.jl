@@ -67,6 +67,93 @@ function _cstring_policy_lines(free_sym::String; indent::String="    ")::String
 end
 
 """
+    _cstring_block(call, free_sym) -> String
+
+The policy of `_cstring_policy_lines` as one expression around `call`, for a
+body that copies the characters inside the call (`_within_call`): nothing in it
+may leave the function, since an array the call wrote is written back after it.
+"""
+function _cstring_block(call::AbstractString, free_sym::String)::String
+    isempty(free_sym) && return """
+    begin
+            ptr = $call
+            ptr == C_NULL ? nothing : Base.unsafe_string(ptr)
+        end"""
+    free = free_sym == "free" ? "libc_free(ptr)" : "ccall((:$(free_sym), LIBRARY_PATH), Cvoid, (Cstring,), ptr)"
+    return """
+    begin
+            ptr = $call
+            ptr == C_NULL ? nothing : begin
+                _rb_text = Base.unsafe_string(ptr)
+                $free
+                _rb_text
+            end
+        end"""
+end
+
+"""
+    _within_call(raw, held, ends; checked, written) -> nothing | Function
+
+Where a return that is an address into C++ memory is read, for a call the
+wrapper builds something for. The address may be of an argument
+(`const std::string& pick(const std::string& a, …)` returns `a`), and an
+argument made from a Julia string or vector is a C++ object that ends with the
+call: read after that, the result was freed memory, with no error. So the read
+belongs inside the `try` whose `finally` ends them.
+
+`raw` is the call, `held` the locals it was built from (what a `GC.@preserve`
+keeps), `ends` the statements that end them. `checked` writes what goes around
+the call alone (a Julia error a callback kept is thrown), `written` what goes
+around the finished read (an array is written back). The answer takes `block`,
+which writes the read around the call's text (`_reference_block`,
+`_cstring_block`), and gives the whole expression: a kept Julia error is thrown
+before anything is read, the read is done before an array is written back, and
+all of it before anything is ended. `nothing` where the call has nothing of its
+own: such a body reads its return after the call, as it always did.
+
+Every return the wrapper reads through an address goes through this one, a new
+one too: the read is never written after a `_with_strings` call.
+"""
+function _within_call(raw::AbstractString, held::Vector{String}, ends::Vector{String};
+                      checked = identity, written = identity)::Union{Nothing,Function}
+    isempty(held) && return nothing
+    call = checked(String(raw))
+    return function (block)
+        read = written("GC.@preserve $(join(held, " ")) $(block(call))")
+        return isempty(ends) ? "($read)" : "(try $read finally $(join(ends, "; ")) end)"
+    end
+end
+
+# What the docstring of an address (`<name>_ptr`) says where the call builds
+# its arguments: the address may be of one of them.
+_temporary_address_doc(within) = within === nothing ? "" :
+    "\nAn argument made from a Julia value ends with the call: an address into one is\nnot good after it."
+
+# The ccall types a string passes at: a pointer to bytes, whatever the header
+# calls them (`char`, `unsigned char`, a typedef of either).
+_is_byte_pointer(ccall_type::AbstractString) = ccall_type in ("Ptr{UInt8}", "Ptr{Int8}", "Ptr{Cchar}", "Cstring")
+
+"""
+    _text_arguments(names, ccall_types) -> Vector{String}
+
+Of a plain `ccall`'s arguments (the locals `names`, each passed at the type
+beside it), those whose characters a returned `char*` may point into: a string
+or a byte buffer. `strchr`, `strstr` and `strcpy` return one, and nothing else
+holds it once the call has returned: the copy `cstring_arg` makes of a
+`SubString` is a local of the wrapper, and an inlined wrapper's `String` is one
+of the caller's, dead after its last use. `unsafe_string` allocates before it
+copies, so a collection freed what it was about to read (found 2026-12-24).
+
+They are the `held` of `_within_call`. That costs a wrapper given a `String`, a
+`Ptr` or an integer no GC frame, which it must not have (a function that leaves
+by `longjmp`; `JITManager.cstring_arg`): `ccall` roots the same values for the
+call already, and a value that is the function's own argument is its caller's
+to root. Never hold anything here that the call itself does not take.
+"""
+_text_arguments(names, ccall_types)::Vector{String} =
+    String[n for (n, t) in zip(names, ccall_types) if _is_byte_pointer(t)]
+
+"""
     _points_to_plain_char(c_type) -> Bool
 
 Whether the C spelling `c_type` is a pointer to plain `char`, cv-qualifiers
@@ -118,7 +205,7 @@ string and passes the rest as `cstring_arg` does. GeneratorC, GeneratorCpp's
 """
 function _cstring_param_arg(name::AbstractString, c_type::AbstractString,
                             ccall_type::AbstractString)::Union{String,Nothing}
-    ccall_type in ("Ptr{UInt8}", "Ptr{Int8}", "Ptr{Cchar}", "Cstring") || return nothing
+    _is_byte_pointer(ccall_type) || return nothing
     _points_to_plain_char(c_type) || return nothing
     _points_to_writable_char(c_type) && return "RepliBuild.JITManager.char_buffer_arg($name)"
     return "RepliBuild.JITManager.cstring_arg($name)"
@@ -164,6 +251,12 @@ nothing else. The NULL policy, the copy, the `[wrap.cstring_owned]` free, the
 `_ptr` sibling and its docstring are derived here, once, for every tier and both
 generators.
 
+`within` is given where the characters may be an argument's (`_within_call`: a
+call that builds its arguments, a plain `ccall` that takes a string): they are
+copied before it is ended or let go, and the policy is one expression inside
+the call (`_cstring_block`), after `head`. Without it the text is `raw_bind` and
+`_cstring_policy_lines`.
+
 **Why this is one function and not a branch in each caller.** It used to be
 inline in the ccall path of both generators, so the C++ MLIR-dispatch path —
 which `continue`s past that code — emitted a bare `Cstring` instead: 77
@@ -174,20 +267,22 @@ presented. [`_assert_cstring_policy`](@ref) enforces that on the way out.
 """
 function _cstring_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString,
                                raw_bind::AbstractString, raw_return::AbstractString,
-                               free_sym::AbstractString; doc_comment::AbstractString="")::String
+                               free_sym::AbstractString; doc_comment::AbstractString="",
+                               head::AbstractString="", within::Union{Nothing,Function}=nothing)::String
+    body = within === nothing ? "$raw_bind\n$(_cstring_policy_lines(String(free_sym)))" :
+                                "$(head)return " * within(c -> _cstring_block(c, String(free_sym)))
     owned_note = isempty(free_sym) ? "" : ", NOT freed — caller owns the buffer"
     return """
     $doc_comment
     function $julia_name($param_sig)::Union{String,Nothing}
-    $raw_bind
-    $(_cstring_policy_lines(String(free_sym)))
+    $body
     end
 
     \"\"\"
         $(julia_name)_ptr($param_sig) -> Cstring
 
     Raw-pointer variant of `$julia_name`: returns the C `char*` unchanged
-    (no copy, no NULL check$(owned_note)).
+    (no copy, no NULL check$(owned_note)).$(_temporary_address_doc(within))
     \"\"\"
     function $(julia_name)_ptr($param_sig)::Cstring
     $raw_return

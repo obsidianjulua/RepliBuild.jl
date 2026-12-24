@@ -2696,6 +2696,9 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                             member_resolved["vector_size"] = nothing
                         end
                         m_align === nothing || (member_resolved["alignment"] = m_align)
+                        # Whether a wrapper may write it, and as what
+                        # (`_member_type_facts`).
+                        merge!(member_resolved, _member_type_facts(member_type_ref, type_refs))
                         push!(resolved_members, member_resolved)
                     end
                 end
@@ -3080,12 +3083,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         if _sz == 0
             _bs = get(struct_defs[_key], "byte_size", nothing)
             if !isnothing(_bs)
-                _info["size"] = try
-                    _s = string(_bs)
-                    startswith(_s, "0x") ? parse(Int, _s[3:end], base=16) : parse(Int, _s)
-                catch
-                    0
-                end
+                _info["size"] = _metadata_int(_bs, 0)
             end
         end
     end

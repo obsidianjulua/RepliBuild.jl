@@ -658,12 +658,13 @@ thunk passes when the DWARF gave the type a size: the buffer is the caller's
 is then held and ended by what the build's compiler said about the type
 (`owned_key`, the metadata's `ownership`), never read.
 
-Only a `std::function` by name (`std_function_key`): every other record that
-is `:indirect` in a return keeps its refusal.
+Only a `std::function` by name (`std_function_key`), and since 2026-12-23 a
+`variant<…>`, which a wrapper reads in that buffer (`CxxContainers.take!`) and ends:
+every other record that is `:indirect` in a return keeps its refusal.
 """
 function returned_std_function_bytes(c_type::AbstractString, record_abi)::Int
     t = _strip_top_cv(String(c_type))
-    (std_function_key(t) == t) || return 0
+    (std_function_key(t) == t || any(c -> startswith(c, "variant<"), _scope_suffixes(t))) || return 0
     for cand in _scope_suffixes(t)
         facts = get(record_abi, cand, nothing)
         facts isa AbstractDict || continue
@@ -856,6 +857,73 @@ function text_view_key(c_type::AbstractString, structs, record_abi)
     return bare
 end
 
+# A public constructor whose first parameter is a pointer, by its linkage name.
+const _POINTER_CTOR = r"C[1-4](?:B\d+[A-Za-z0-9_]+)*EP.+$"
+
+# Whether the record's own declarations look like a view of elements: a public
+# constructor from a pointer and something more, and public `data()` and `size()`.
+function _declares_element_view(entry)
+    entry isa AbstractDict || return false
+    named(r, re) = r isa AbstractDict && get(r, "accessibility", "public") == "public" && get(r, "deleted", false) != true &&
+                   occursin(re, String(get(r, "symbol", "")))
+    methods = get(entry, "methods", Any[])
+    return any(r -> named(r, _POINTER_CTOR), get(entry, "constructors", Any[])) &&
+           any(r -> named(r, _TEXT_VIEW_DATA), methods) && any(r -> named(r, _TEXT_VIEW_SIZE), methods)
+end
+
+# Whether an object of the record `key` holds a pointer, itself or in a member or
+# base held by value. One that does not has its elements inside it and is no view of
+# anyone's memory. `true` where the layout is not known: the compiler says.
+function _holds_pointer(key::AbstractString, structs, depth::Int = 0)::Bool
+    def = get(structs, key, nothing)
+    (def isa AbstractDict && depth < 6) || return true
+    held = String[String(get(m, "c_type", "")) for m in get(def, "members", Any[]) if m isa AbstractDict]
+    append!(held, String[String(get(b, "type", get(b, "name", ""))) for b in get(def, "base_classes", Any[]) if b isa AbstractDict])
+    for t in held
+        occursin(r"\*(?:\s|const|volatile)*$", t) && return true
+        t = _strip_top_cv(t)
+        k = findfirst(c -> haskey(structs, c), _scope_suffixes(t))
+        k === nothing || (_holds_pointer(_scope_suffixes(t)[k], structs, depth + 1) && return true)
+    end
+    return false
+end
+
+"""
+    element_view_key(c_type, structs, record_abi) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its
+`element_views`) where it MAY be a view of elements someone else owns, which a
+Julia vector's own memory can be behind: `c_type` names it by value or by one
+reference (`array_position` says which). `nothing` for anything else, and for a
+view of characters (`text_view_key`), which takes a Julia string.
+
+This only NOMINATES: a `span<…>` by name, or a record whose own declarations look
+like one (`_declares_element_view`: abseil's `Span`, a library's own) and that
+holds a pointer. Whether the type IS such a view, and of what, is the build's
+compiler's answer (`OwnershipUnit.ARRAY_PREAMBLE`: `data()` and `size()`, trivially
+copyable and destructible), so a caller acts on the `element_views` entry filed under
+this key, never on the key alone. The build asks it which types to put to the
+compiler and GeneratorCpp which positions take and return a Julia vector
+(`_elem_view_plan`), so the two agree.
+"""
+function element_view_key(c_type::AbstractString, structs, record_abi)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    cands = _scope_suffixes(t)
+    any(c -> occursin(r"^basic_string(?:_view)?<", c), cands) && return nothing
+    for c in cands
+        entry = get(record_abi, c, nothing)
+        _declares_text_view(entry) && return nothing
+        startswith(c, "span<") && return String(c)
+        entry === nothing && continue
+        return _declares_element_view(entry) && _holds_pointer(c, structs) ? String(c) : nothing
+    end
+    return nothing
+end
+
 """
     array_key(c_type) -> Union{Nothing,String}
 
@@ -915,6 +983,204 @@ function fixed_array_key(c_type::AbstractString)
     (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
     any(c -> startswith(c, "array<"), _scope_suffixes(t)) || return nothing
     return String(t)
+end
+
+"""
+    list_key(c_type) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its `lists`)
+where it MAY be a list of initial values, which a Julia vector or tuple is
+taken for: `c_type` names it by value or by one reference (`&`, `&&`), and the
+key is its spelling with that reference and the cv-qualifiers cut. `nothing`
+for anything else, a pointer to one included.
+
+This only NOMINATES, by the name: an `initializer_list<…>` (the standard one, or
+a library's own template of that name). Whether the type IS such a list, and of
+what, is the build's compiler's answer (`OwnershipUnit.LIST_PREAMBLE`), so a
+caller acts on the `lists` entry filed under this key, never on the key alone.
+The build asks it which types to put to the compiler and GeneratorCpp which
+positions take a Julia vector or tuple (`_list_plan`), so the two agree.
+"""
+function list_key(c_type::AbstractString)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    any(c -> startswith(c, "initializer_list<"), _scope_suffixes(t)) || return nothing
+    return String(t)
+end
+
+"""
+    list_element(spelled) -> Union{Nothing,String}
+
+The element a spelling of a list of initial values names, in the debug
+information's words or the demangler's: the text between the first `<` after
+`initializer_list` and the last `>`. `nothing` where there is none.
+"""
+function list_element(spelled::AbstractString)
+    m = match(r"\binitializer_list<\s*(.*\S)\s*>[^>]*$"s, String(spelled))
+    return m === nothing ? nothing : String(m.captures[1])
+end
+
+"""
+    list_string_element(key) -> Union{Nothing,String}
+
+The `basic_string<char, …>` a list of initial values (`list_key`) holds, by its
+name without scope, which is what the string is filed under in the metadata's
+`ownership` `types`; `nothing` for any other element. The name only nominates:
+the compiler says whether the element is text.
+"""
+function list_string_element(key::AbstractString)
+    e = list_element(key)
+    e === nothing && return nothing
+    e = _strip_top_cv(e)
+    occursin(r"[*&(\[]", _outside_template_args(e)) && return nothing
+    for c in _scope_suffixes(e)
+        (startswith(c, "basic_string<char,") || startswith(c, "basic_string<char>")) && return String(c)
+    end
+    return nothing
+end
+
+"""
+    list_inner(key) -> Union{Nothing,String}
+
+The list of initial values a list of them (`list_key`) holds, by its name
+without scope: the key the inner list is filed under in the metadata's
+`ownership` `lists`. `nothing` for any other element. The name only nominates.
+"""
+function list_inner(key::AbstractString)
+    e = list_element(key)
+    e === nothing && return nothing
+    k = list_key(e)
+    (k === nothing || array_position(e) !== :value) && return nothing
+    for c in _scope_suffixes(k)
+        startswith(c, "initializer_list<") && return String(c)
+    end
+    return nothing
+end
+
+const _LIST_SCALARS = Set(["bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t",
+                           "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
+                           "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double",
+                           "decltype(nullptr)", "std::nullptr_t"])
+
+"Whether an element's spelling is a `std::pair` or a `std::tuple`, in any inline namespace of `std`."
+is_std_pair(e::AbstractString) = occursin(r"^std::(?:\w+::)*(?:pair|tuple)<", String(e))
+
+"""
+    list_class_element(key, structs, record_abi) -> Union{Nothing,String}
+
+The key of the class a list of initial values (`list_key`) holds, where the
+build has to be asked how one is copied: the name a by-value crossing of the
+class would be filed under, its entry in `structs` or `record_abi`, else its
+name without scope. `nothing` for an element that is no class by its name (a
+scalar, a pointer, an enum), for a string of `char` and an inner list, which
+have rows of their own, for a `std::complex` (plain data), and for a
+`std::pair` or `std::tuple` this extraction gives no layout: a caller has no
+value of one. A class that is plain data is named here too; the compiler says
+so, and nothing is filed for it.
+"""
+function list_class_element(key::AbstractString, structs, record_abi)
+    e = list_element(key)
+    e === nothing && return nothing
+    e = _strip_top_cv(e)
+    (isempty(e) || e in _LIST_SCALARS || occursin(r"[*&(\[]", _outside_template_args(e))) && return nothing
+    (list_key(e) !== nothing || list_string_element(key) !== nothing || occursin(r"^std::(?:\w+::)*complex<", e)) && return nothing
+    cands = _scope_suffixes(e)
+    any(c -> haskey(structs, "__enum__" * c), cands) && return nothing
+    for c in cands
+        haskey(structs, c) || continue
+        d = structs[c]
+        return (d isa AbstractDict && get(d, "conflict", false) == true) ? nothing : String(c)
+    end
+    is_std_pair(e) && return nothing
+    for c in cands
+        haskey(record_abi, c) && return String(c)
+    end
+    return String(last(cands))
+end
+
+"""
+    list_tuple_element(key) -> Union{Nothing,String}
+
+The `std::pair<…>` or `std::tuple<…>` a list of initial values (`list_key`) holds,
+by its name without scope: the key its row, a container's, is filed under
+(`ownership.containers`). `nothing` for any other element.
+"""
+function list_tuple_element(key::AbstractString)
+    e = list_element(key)
+    e === nothing && return nothing
+    e = _strip_top_cv(e)
+    (is_std_pair(e) && !occursin(r"[*&(\[]", _outside_template_args(e))) || return nothing
+    for c in _scope_suffixes(e)
+        occursin(r"^(?:pair|tuple)<", c) && return String(c)
+    end
+    return nothing
+end
+
+const _CONTAINER_NAME = r"^(?:map|unordered_map|multimap|unordered_multimap|set|unordered_set|multiset|unordered_multiset|deque|list|forward_list|optional|variant)<"
+
+"Whether `name`, a type's name without scope, is one a standard container (or a pair or tuple) has."
+is_std_container_name(name::AbstractString) =
+    occursin(_CONTAINER_NAME, name) || occursin(r"^(?:pair|tuple)<", name)
+
+# A declared member `name()` by its linkage name, ABI tags allowed.
+_declares(syms, name) = any(s -> occursin(name, s), syms)
+const _CTR_BEGIN = r"5begin(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_END = r"3end(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_HAS_VALUE = r"9has_value(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_VALUE = r"(?:5value|de)(?:B\d+[A-Za-z0-9_]+)*Ev$"
+const _CTR_INDEX = r"5index(?:B\d+[A-Za-z0-9_]+)*Ev$"
+
+# Whether a record's own public declarations look like a container's:
+# `begin()` and `end()`, or `has_value()` and a way to the value, or, for a
+# class template's specialization, `index()`.
+function _declares_container(name, entry)
+    entry isa AbstractDict || return false
+    syms = String[String(get(r, "symbol", "")) for r in get(entry, "methods", Any[])
+                  if r isa AbstractDict && String(get(r, "accessibility", "public")) == "public" && get(r, "deleted", false) != true]
+    isempty(syms) && return false
+    return (_declares(syms, _CTR_BEGIN) && _declares(syms, _CTR_END)) ||
+           (_declares(syms, _CTR_HAS_VALUE) && _declares(syms, _CTR_VALUE)) ||
+           (endswith(name, ">") && _declares(syms, _CTR_INDEX))
+end
+
+"""
+    container_key(c_type, record_abi) -> Union{Nothing,String}
+
+The name a type is filed under in the metadata's `ownership` (its `containers`)
+where it MAY be a container a Julia collection stands for, and is none the rules
+above have: `c_type` names it by value or by one reference (`&`, `&&`), and the key
+is its spelling with that reference and the cv-qualifiers cut. `nothing` for
+anything else, a pointer to one included.
+
+This only NOMINATES: a standard container that is not contiguous, an optional or
+a variant by its name; a library's own class by what it declares
+(`record_abi`'s `methods`: `begin()` and `end()`, `has_value()` and `value()` or
+`*x`, `index()` on a template). Whether the type IS one, which kind and of what,
+is the build's compiler's answer (`OwnershipUnit.CONTAINER_PREAMBLE`), so a caller
+acts on the `containers` entry filed under this key, never on the key alone. A
+`std::vector` is `array_key`'s, and has an entry under that same key where its
+elements are no plain data. A pair or a tuple at a position of its own is none:
+it keeps its struct.
+"""
+function container_key(c_type::AbstractString, record_abi)
+    t = _strip_top_cv(String(c_type))
+    isempty(t) && return nothing
+    t = endswith(t, "&&") ? chop(t; tail = 2) : endswith(t, "&") ? chop(t) : t
+    t = _strip_top_cv(t)
+    (isempty(t) || occursin(r"[*&(\[]", _outside_template_args(t))) && return nothing
+    cands = _scope_suffixes(t)
+    any(c -> occursin(_CONTAINER_NAME, c), cands) && return String(t)
+    any(c -> occursin(r"^(?:vector|array|initializer_list|span|function|basic_string|basic_string_view|shared_ptr|unique_ptr|pair|tuple)<", c),
+        cands) && return nothing
+    for c in cands
+        entry = get(record_abi, c, nothing)
+        entry === nothing && continue
+        return _declares_container(c, entry) && !_declares_text_view(entry) ? String(t) : nothing
+    end
+    return nothing
 end
 
 """

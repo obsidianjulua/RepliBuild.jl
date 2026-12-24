@@ -79,7 +79,10 @@ end
 probe("string_view") do p
     msg = "hello world"
     GC.@preserve msg begin
-        v = M.tail_view(pointer(msg), 5)
+        # A view of characters comes back as text; its record is what the
+        # function returned before, under `_struct`.
+        check(p, "tail_view", M.tail_view(pointer(msg), 5), "world")
+        v = M.tail_view_struct(pointer(msg), 5)
         check(p, "length", Int(v._M_len), 5)
         check(p, "text", unsafe_string(v._M_str, v._M_len), "world")
     end
@@ -102,13 +105,19 @@ probe("tuple_from_bases") do p
     check(p, "tup_sum", M.tup_sum(t), 72.5)
 end
 probe("optional_from_bases") do p
-    some, none = M.maybe(true, 3.25), M.maybe(false, 9.0)
+    # The name alone gives the value or `nothing` (2026-12-23); the object, whose
+    # layout this case is about, is under `_held`. Both pass.
+    check(p, "the values", (M.maybe(true, 3.25), M.maybe(false, 9.0), M.maybe_int(true, 41), M.maybe_int(false, 5)),
+          (3.25, nothing, Int32(41), nothing))
+    check(p, "the values, passed", (M.maybe_or(3.25, -1.0), M.maybe_or(nothing, -1.0), M.maybe_int_or(41, -1), M.maybe_int_or(nothing, -1)),
+          (3.25, -1.0, Int32(41), Int32(-1)))
+    some, none = M.maybe_held(true, 3.25), M.maybe_held(false, 9.0)
     bs, bn = bytes(some), bytes(none)
     check(p, "maybe(true)", (at(Float64, bs, 0), bs[9]), (3.25, 0x01))
     check(p, "maybe(false) engaged", bn[9], 0x00)
     check(p, "maybe_or(some)", M.maybe_or(some, -1.0), 3.25)
     check(p, "maybe_or(none)", M.maybe_or(none, -1.0), -1.0)
-    si, ni = M.maybe_int(true, 41), M.maybe_int(false, 5)
+    si, ni = M.maybe_int_held(true, 41), M.maybe_int_held(false, 5)
     bi = bytes(si)
     check(p, "maybe_int(true)", (at(Int32, bi, 0), bi[5]), (Int32(41), 0x01))
     check(p, "maybe_int_or(some)", M.maybe_int_or(si, -1), Int32(41))

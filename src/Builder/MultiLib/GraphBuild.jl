@@ -58,11 +58,12 @@ import ..BuildGraph
 import ..BuildGraph: TargetGraph, GraphTarget, CompileGroup, IncludeDir, GraphSource,
                      topological_order
 import ..ConfigurationManager
-import ..ConfigurationManager: RepliBuildConfig
+import ..ConfigurationManager: RepliBuildConfig, TypesConfig, graph_types_table
 import ..Compiler
 import ..BuildBridge
 
-export plan_graph, build_graph, scope_ids, link_key_path, GraphPlan, LibraryPlan, TUCompile, TargetResult
+export plan_graph, build_graph, scope_ids, library_types, link_key_path, GraphPlan, LibraryPlan, TUCompile,
+       TargetResult
 
 "The compiler driver for each language this build compiles."
 const _COMPILERS = Dict("C" => "clang", "CXX" => "clang++")
@@ -111,6 +112,8 @@ dependencies: relative rpaths or the import library, then `link_libraries` as
 link-line arguments. `skipped_sources` are sources left out by language.
 `unit_group` is the compile group RepliBuild's generated units are compiled
 under (`unit_group`), `nothing` for a library none can be compiled for.
+`types` is the library's `[graph.types.<target>]` table (`library_types`), all
+of it empty for a library that has none.
 """
 struct LibraryPlan
     id::String
@@ -132,6 +135,7 @@ struct LibraryPlan
     defines::Vector{String}
     skipped_sources::Vector{String}
     unit_group::Union{Nothing,CompileGroup}
+    types::TypesConfig
 end
 
 """
@@ -159,8 +163,9 @@ What `build_graph` did with one target. `status` is `:built` (a library),
 `:folded` (compiled into the libraries `folded_into`) or `:skipped` (`note`
 says why). For a built library, `dir` holds it (`library`), its link
 intermediates and `graph_target.toml`; `sources` and `ir_files` are every
-translation unit linked into it, and `linked_ir` the module(s) the library was
-linked from, which is where `nounwind` and `byval` facts are read.
+translation unit linked into it, then its type units (`type_units`), and
+`linked_ir` the module(s) the library was linked from, which is where
+`nounwind` and `byval` facts are read.
 """
 struct TargetResult
     id::String
@@ -273,6 +278,18 @@ function _reach(byid::AbstractDict, pos::AbstractDict, closures::AbstractDict, t
 end
 
 """
+    find_target(targets, name) -> Union{Nothing,GraphTarget}
+
+The target a recipe means by `name`: the one with that File API id, else the
+first with that name. Every key of `[graph]` that names a target asks this.
+"""
+function find_target(targets::AbstractVector{GraphTarget}, name::AbstractString)::Union{Nothing,GraphTarget}
+    i = findfirst(t -> t.id == name, targets)
+    i === nothing && (i = findfirst(t -> t.name == name, targets))
+    return i === nothing ? nothing : targets[i]
+end
+
+"""
     _library_ids(order, byid, pos, closures, only) -> Vector{String}
 
 The targets that become libraries, in topological order. With `only ===
@@ -302,10 +319,8 @@ function _library_ids(order::Vector{GraphTarget}, byid::AbstractDict, pos::Abstr
     isempty(wanted) && error("GraphBuild: `only` names no target")
     libs = Set{String}()
     for w in wanted
-        i = findfirst(t -> t.id == w, order)
-        i === nothing && (i = findfirst(t -> t.name == w, order))
-        i === nothing && error("GraphBuild: `only` names '$w', which is not a target id or name in the graph")
-        t = order[i]
+        t = find_target(order, w)
+        t === nothing && error("GraphBuild: `only` names '$w', which is not a target id or name in the graph")
         t.kind in (:shared, :module, :static) ||
             error("GraphBuild: `only` names '$(t.name)', a :$(t.kind) target, which builds no library; " *
                   "name the :shared, :module or :static target that uses it")
@@ -335,6 +350,69 @@ function scope_ids(g::TargetGraph; only = nothing)::Vector{String}
         union!(keep, closures[id])
     end
     return [t.id for t in order if t.id in keep]
+end
+
+"""
+    _library_bucket(members) -> Symbol
+
+The bucket of a library made of `members` (its target, then those it folds):
+`:c` when every translation unit is C, else `:cpp`.
+"""
+_library_bucket(members)::Symbol =
+    all(m.compile_groups[s.group].language == "C" for m in members for s in m.sources
+        if s.group > 0 && !(m.compile_groups[s.group].language in _SKIPPED_LANGUAGES)) ? :c : :cpp
+
+"The type keys of a library with no `[graph.types.<target>]` table."
+_no_types() = ConfigurationManager.parse_types_config(Dict{String,Any}())
+
+"""
+    library_types(g, types; only = nothing) -> Dict{String,TypesConfig}
+
+The `[graph.types.<target>]` tables (`GraphConfig.types`) by the id of the
+library each is for, in a build of `g` with `only` (as `plan_graph` takes it).
+A table names a target as a `[graph] targets` entry does (`find_target`). An
+error, naming the table, for one that names no target, a target that is no
+library of this build (folded into others, not selected, an executable or an
+interface target), a C library, or a library another table names already. It
+reads no file, so a wrong name is refused before anything is generated.
+"""
+function library_types(g::TargetGraph, types::AbstractDict{String,TypesConfig};
+                       only = nothing)::Dict{String,TypesConfig}
+    out = Dict{String,TypesConfig}()
+    isempty(types) && return out
+    order = topological_order(g)
+    pos = Dict(t.id => i for (i, t) in enumerate(order))
+    byid = Dict(t.id => t for t in order)
+    closures = _closures(order)
+    lib_ids = _library_ids(order, byid, pos, closures, only)
+    folds = Dict(id => _reach(byid, pos, closures, byid[id]).folded for id in lib_ids)
+    libraries = "The libraries this recipe builds: " * join(sort!([byid[id].name for id in lib_ids]), ", ") * "."
+    named = Dict{String,String}()
+    for name in sort!(collect(keys(types)))
+        table = graph_types_table(name)
+        t = find_target(order, name)
+        t === nothing && error("$table names no target of $(g.source_dir). $libraries CMake " *
+                                 "lists no target for a library that is only headers (INTERFACE): name one compiled " *
+                                 "with its include folder.")
+        if !(t.id in lib_ids)
+            into = [byid[id].name for id in lib_ids if t.id in folds[id]]
+            isempty(into) ||
+                error("$table names $(t.name), $(t.kind == :object ? "an object" : "a static") library folded into " *
+                      "$(join(into, ", ")): it has no library of its own. Name the one that is to have the entries: " *
+                      "[graph.types.$(into[1])].")
+            t.kind in (:shared, :module, :static, :object) ||
+                error("$table names $(t.name), a target of kind $(t.kind), which builds no library. Name the library " *
+                      "that is to have the entries, one compiled with the headers' include folder. $libraries")
+            error("$table names $(t.name), which this recipe does not build: add it to [graph] targets. $libraries")
+        end
+        _library_bucket(vcat([t], [byid[x] for x in folds[t.id]])) == :c &&
+            error("$table names $(t.name), a C library. The table lists C++ types and functions, which only a " *
+                  "C++ library can have.")
+        haskey(named, t.id) && error("$table and $(named[t.id]) both name the library $(t.name). Keep one.")
+        named[t.id] = table
+        out[t.id] = types[name]
+    end
+    return out
 end
 
 """
@@ -551,13 +629,15 @@ function unit_compile_flags(grp::CompileGroup)::Vector{String}
 end
 
 """
-    plan_graph(g, out_dir; only = nothing, windows = Sys.iswindows()) -> GraphPlan
+    plan_graph(g, out_dir; only = nothing, types = Dict(), windows = Sys.iswindows()) -> GraphPlan
 
 Decide everything `build_graph` does without running a tool: which targets
 become libraries (see the module comment), which translation units each links
 and with which arguments each compiles, and what each library links against.
 `only` limits the build to the named targets (names or ids) and the shared
-targets they link against.
+targets they link against. `types` are the `[graph.types.<target>]` tables
+(`library_types` says which library each is for, and refuses one that names
+none).
 
 Refused, with an error naming the targets: a target whose `generated` sources
 that a compile reads (`_compile_reads`) do not exist yet (run the build's
@@ -566,6 +646,7 @@ with no translation unit, and two targets whose names are not distinct
 directory names on every host.
 """
 function plan_graph(g::TargetGraph, out_dir::AbstractString; only = nothing,
+                    types::AbstractDict{String,TypesConfig} = Dict{String,TypesConfig}(),
                     windows::Bool = Sys.iswindows())::GraphPlan
     out = _posix_abs(out_dir)
     order = topological_order(g)
@@ -575,6 +656,7 @@ function plan_graph(g::TargetGraph, out_dir::AbstractString; only = nothing,
     closures = _closures(order)
     lib_ids = _library_ids(order, byid, pos, closures, only)
     reaches = Dict(id => _reach(byid, pos, closures, byid[id]) for id in lib_ids)
+    types_of = library_types(g, types; only)
 
     # Every target that gets a directory: the libraries and what they fold.
     with_dir = Set{String}(lib_ids)
@@ -636,7 +718,7 @@ function plan_graph(g::TargetGraph, out_dir::AbstractString; only = nothing,
         end
         isempty(units) && error("GraphBuild: target '$(t.name)' (:$(t.kind)) has no C or C++ " *
                                 "translation unit, its own or folded, to link into a library")
-        bucket = all(u -> u[3].language == "C", units) ? :c : :cpp
+        bucket = _library_bucket(members)
 
         tus = TUCompile[]
         seen_ir = Set{String}()
@@ -678,7 +760,7 @@ function plan_graph(g::TargetGraph, out_dir::AbstractString; only = nothing,
             [_library_file(out, n; windows) for n in dep_names], link_libraries,
             _link_args(out, t.name, dep_names, link_libraries; windows),
             include_dirs, system_include_dirs, defines, skipped,
-            unit_group(byid, t.id, tus, bucket)))
+            unit_group(byid, t.id, tus, bucket), get(_no_types, types_of, t.id)))
     end
 
     folded_into = Dict{String,Vector{String}}()
@@ -844,7 +926,9 @@ what wrapping needs: `module_name` (`[wrap] module_name`; empty derives it
 from the target name) and `graph`, the `[graph]` section the library belongs
 to. Its `[compile]` section is the library's unit group (`unit_group`): the
 flags and `-I` path a generated unit is compiled and probed with
-(`unit_compile_flags`), and every source the library links.
+(`unit_compile_flags`), and every source the library links. Its `[types]`
+section is the library's own table (`LibraryPlan.types`), so whatever reads
+`config.types` in a single library's build or wrap reads this library's.
 """
 function _library_config(lib::LibraryPlan; optimization_level::AbstractString = "2",
                          fallback::Bool = false, module_name::AbstractString = "",
@@ -882,7 +966,7 @@ function _library_config(lib::LibraryPlan; optimization_level::AbstractString = 
         CM.parse_workflow_config(data),
         CM.parse_cache_config(data),
         CM.parse_dependencies_config(data),
-        CM.parse_types_config(data),
+        lib.types,
         nothing,
         graph,
         nothing,
@@ -920,26 +1004,28 @@ function _link_levels(libraries::Vector{LibraryPlan})
 end
 
 """
-    _link_one(lib; optimization_level, fallback, module_name = "", graph = nothing)
-        -> (library, linked_ir)
+    _link_one(lib; optimization_level, fallback, module_name = "", graph = nothing,
+              unit_ir = String[]) -> (library, linked_ir)
 
-Link one library: `link_optimize_ir` over every translation unit's IR, then
-`create_library` with the per-TU list as its source-location fallback and the
-library's own link arguments. The config is `_library_config`'s, with the same
-keywords graph mode extracts metadata and wraps with.
+Link one library: `link_optimize_ir` over every translation unit's IR and
+that of its type units (`type_units`), then `create_library` with the per-TU
+list as its source-location fallback and the library's own link arguments. The
+config is `_library_config`'s, with the same keywords graph mode extracts
+metadata and wraps with.
 """
 function _link_one(lib::LibraryPlan; optimization_level::AbstractString, fallback::Bool,
                    module_name::AbstractString = "",
-                   graph::Union{Nothing,ConfigurationManager.GraphConfig} = nothing)
+                   graph::Union{Nothing,ConfigurationManager.GraphConfig} = nothing,
+                   unit_ir::Vector{String} = String[])
     config = _library_config(lib; optimization_level, fallback, module_name, graph)
     # What the last build's generated units left for their own relinks: the
     # forced definitions' symbols and the thread-local and ownership units,
     # which `create_library` asks about. This link is the project's own.
     for p in (Compiler._forced_symbols_path(config), Compiler._tls_unit_path(config),
-              Compiler._own_unit_path(config))
+              Compiler._own_unit_path(config), Compiler._override_unit().unit_path(config))
         rm(p; force = true)
     end
-    (linked_ir, path) = relink(lib, config, [tu.ir_file for tu in lib.tus])
+    (linked_ir, path) = relink(lib, config, vcat([tu.ir_file for tu in lib.tus], unit_ir))
     return (path, linked_ir)
 end
 
@@ -986,7 +1072,7 @@ function unit_compile(lib::LibraryPlan, source::AbstractString, build_dir::Abstr
 end
 
 """
-    units_ir(lib, sources, build_dir) -> Vector{String}
+    units_ir(lib, sources, build_dir; force = false) -> Vector{String}
 
 The IR of `sources`, which are `lib`'s translation units in order and then
 generated units (`Compiler.GeneratedUnits`'s `compile`): each translation
@@ -995,15 +1081,49 @@ IR is missing, older than it or from other arguments (`_compile_all`, which
 reports every failure as an error).
 """
 function units_ir(lib::LibraryPlan, sources::AbstractVector{<:AbstractString},
-                  build_dir::AbstractString)::Vector{String}
+                  build_dir::AbstractString; force::Bool = false)::Vector{String}
     n = length(lib.tus)
     (length(sources) >= n && all(i -> _posix(sources[i]) == lib.tus[i].source, 1:n)) ||
         error("GraphBuild: the sources to compile for $(lib.name) do not start with its translation units")
     mkpath(build_dir)
     units = TUCompile[unit_compile(lib, s, build_dir) for s in sources[n+1:end]]
-    _compile_all(units)
+    _compile_all(units; force)
     return vcat(String[tu.ir_file for tu in lib.tus], String[u.ir_file for u in units])
 end
+
+"""
+    type_units(lib, config; force = false) -> (sources, ir_files)
+
+The units made from `lib`'s `[graph.types.<target>]` table, compiled: what a
+single library's first pass compiles for its `[types]` section
+(`Compiler.generate_type_units`), under the library's unit group. They are
+part of the library's first link and of its link key, and the symbols they
+ask the link to export are written beside them
+(`Compiler.record_template_instance_symbols!`, `_instantiated_symbols`).
+Both empty for a library with no table, whose stale ones are removed. A unit
+that does not compile (a `templates` entry; the others are checked entry by
+entry first) is an error naming the table.
+"""
+function type_units(lib::LibraryPlan, config::RepliBuildConfig; force::Bool = false)
+    n = length(lib.tus)
+    _has_types(lib) && println("  types: $(lib.name)")
+    sources = Compiler.generate_type_units(config, String[tu.source for tu in lib.tus])
+    ir_files = try
+        units_ir(lib, sources, ConfigurationManager.get_build_path(config); force)
+    catch e
+        e isa ErrorException || rethrow()
+        error("$(graph_types_table(lib.name)): the unit made from its entries does not compile.\n$(e.msg)")
+    end
+    Compiler.record_template_instance_symbols!(config, sources)
+    return (sources[n+1:end], ir_files[n+1:end])
+end
+
+"The lists of `lib`'s `[graph.types.<target>]` table, in the order of its keys."
+_type_entries(lib::LibraryPlan) =
+    (lib.types.templates, lib.types.template_headers, lib.types.records, lib.types.instantiate)
+
+"Whether `lib` has a `[graph.types.<target>]` table with an entry."
+_has_types(lib::LibraryPlan)::Bool = any(!isempty, _type_entries(lib))
 
 """
     _write_manifest(lib, library, linked_ir; generated = String[])
@@ -1011,7 +1131,8 @@ end
 `<dir>/graph_target.toml`: what metadata extraction and wrapping need to take
 this library on alone (its sources, include path, defines, bucket and linked
 IR) and what it was linked against, with the units RepliBuild compiled into it
-after its first link (`generated_units`, written again once they are). Keys
+(`generated_units`: its type units, and those of the steps after its first
+link, written again once they are). Keys
 sorted, so the file is a function of the build.
 """
 function _write_manifest(lib::LibraryPlan, library::String, linked_ir::Vector{String};
@@ -1048,7 +1169,7 @@ function _feed_list!(ctx, xs)
 end
 
 """
-    _link_key(lib, dep_keys; optimization_level, fallback) -> String
+    _link_key(lib, dep_keys; optimization_level, fallback, unit_ir = String[]) -> String
 
 What linking `lib` depends on, as one SHA-256 through `Compiler._key_feed!`:
 every translation unit's IR, byte for byte, with the compile key beside it (its
@@ -1061,9 +1182,13 @@ reproducible, so it would write the same library.
 The IR is read by content, not by mtime. A generated source that the build's
 own step rewrites unchanged on every run (`GraphGenerators` runs every step
 every time) recompiles to the same IR, and then relinks nothing.
+
+A library with a `[graph.types.<target>]` table also takes its entries as
+written, which extraction and wrapping read, and its type units' IR
+(`unit_ir`) as a translation unit's. One with none has the key it always had.
 """
 function _link_key(lib::LibraryPlan, dep_keys::AbstractDict; optimization_level::AbstractString,
-                   fallback::Bool)::String
+                   fallback::Bool, unit_ir::Vector{String} = String[])::String
     ctx = SHA.SHA256_CTX()
     Compiler._key_feed!(ctx, "replibuild-graph-link-v1")
     _feed_list!(ctx, String[lib.name, string(lib.kind), string(lib.bucket), basename(lib.library),
@@ -1073,10 +1198,17 @@ function _link_key(lib::LibraryPlan, dep_keys::AbstractDict; optimization_level:
     _feed_list!(ctx, lib.link_names)
     _feed_list!(ctx, String[dep_keys[d] for d in lib.link_dependencies])
     Compiler._key_feed!(ctx, string(length(lib.tus)))
-    for tu in lib.tus
-        Compiler._key_feed!(ctx, read(tu.ir_file))
-        k = Compiler._compile_key_path(tu.ir_file)
+    function feed_ir(ir_file)
+        Compiler._key_feed!(ctx, read(ir_file))
+        k = Compiler._compile_key_path(ir_file)
         Compiler._key_feed!(ctx, isfile(k) ? read(k) : UInt8[])
+    end
+    foreach(tu -> feed_ir(tu.ir_file), lib.tus)
+    if _has_types(lib)
+        Compiler._key_feed!(ctx, "replibuild-graph-types-v1")
+        foreach(entries -> _feed_list!(ctx, entries), _type_entries(lib))
+        Compiler._key_feed!(ctx, string(length(unit_ir)))
+        foreach(feed_ir, unit_ir)
     end
     return bytes2hex(SHA.digest!(ctx))
 end
@@ -1125,6 +1257,8 @@ before a link starts, so a failed link never leaves a key claiming success.
 The second method builds a plan made beforehand. `module_names` (target id =>
 name) and `graph` go into each library's config (`_library_config`), so graph
 mode links, extracts metadata from and wraps one library under one config.
+Each library's type units (`type_units`) are compiled after the translation
+units and before any link.
 """
 function build_graph(g::TargetGraph, out_dir::AbstractString; only = nothing,
                      optimization_level::AbstractString = "2", fallback::Bool = false,
@@ -1140,6 +1274,9 @@ function build_graph(plan::GraphPlan; optimization_level::AbstractString = "2",
     println("RepliBuild graph | $(length(plan.libraries)) libraries, " *
             "$(length(plan.compiles)) translation units")
     _compile_all(plan.compiles; force)
+    units = Dict(lib.id => type_units(lib, _library_config(lib; optimization_level, fallback, graph,
+                                                           module_name = get(module_names, lib.id, "")); force)
+                 for lib in plan.libraries)
 
     linked = Dict{String,Tuple{String,Vector{String}}}()
     link_keys = Dict{String,String}()
@@ -1148,7 +1285,8 @@ function build_graph(plan::GraphPlan; optimization_level::AbstractString = "2",
         # Before the wave links: each key takes the keys of the libraries it
         # links against, which earlier waves settled.
         for lib in wave
-            link_keys[lib.id] = _link_key(lib, link_keys; optimization_level, fallback)
+            link_keys[lib.id] = _link_key(lib, link_keys; optimization_level, fallback,
+                                            unit_ir = units[lib.id][2])
         end
         failures = Pair{String,String}[]
         lk = ReentrantLock()
@@ -1164,8 +1302,9 @@ function build_graph(plan::GraphPlan; optimization_level::AbstractString = "2",
                 end
                 rm(link_key_path(lib); force = true)
                 r = _link_one(lib; optimization_level, fallback,
-                              module_name = get(module_names, lib.id, ""), graph)
-                _write_manifest(lib, r...)
+                              module_name = get(module_names, lib.id, ""), graph,
+                              unit_ir = units[lib.id][2])
+                _write_manifest(lib, r...; generated = units[lib.id][1])
                 write(link_key_path(lib), link_keys[lib.id])
                 lock(lk) do
                     linked[lib.id] = r
@@ -1186,10 +1325,10 @@ function build_graph(plan::GraphPlan; optimization_level::AbstractString = "2",
     println(relinked == 0 ? "  link: $n cached" :
             "  link: $relinked/$n librar$(n == 1 ? "y" : "ies") ($(n - relinked) cached)")
     println("  done: $(round(time() - start, digits = 2))s")
-    return _results(plan, linked)
+    return _results(plan, linked, units)
 end
 
-function _results(plan::GraphPlan, linked::AbstractDict)
+function _results(plan::GraphPlan, linked::AbstractDict, units::AbstractDict)
     libs = Dict(lib.id => lib for lib in plan.libraries)
     notes = Dict(plan.notes)
     out = TargetResult[]
@@ -1198,8 +1337,10 @@ function _results(plan::GraphPlan, linked::AbstractDict)
         if haskey(libs, id)
             lib = libs[id]
             (library, linked_ir) = linked[id]
+            (unit_sources, unit_ir) = units[id]
             push!(out, TargetResult(id, t.name, t.kind, :built, lib.dir, library, lib.bucket,
-                                    [tu.source for tu in lib.tus], [tu.ir_file for tu in lib.tus],
+                                    vcat([tu.source for tu in lib.tus], unit_sources),
+                                    vcat([tu.ir_file for tu in lib.tus], unit_ir),
                                     linked_ir, lib.link_dependencies, String[], ""))
         else
             into = [lib.name for lib in plan.libraries if id in lib.folded]

@@ -131,8 +131,13 @@ if requires("The ownership unit, live", :clangxx)
     @testset "nothing of the unit is the library's API" begin
         unit = joinpath(OWN_DIR, ".replibuild_cache", "replibuild_own.cpp")
         @test isfile(unit)
-        # One row a type, whatever kind of row it is (a `std::vector` has an array row).
-        @test count(l -> occursin(r"^RB_OWN_(?:[A-Z]+_)?ROW\(", l), eachline(unit)) == length(types)
+        # One row a type, whatever kind of row it is (a `std::vector` has an array row),
+        # and beside them only what the members of its records add (test_members_live.jl).
+        rows = [String(m.captures[1]) for l in eachline(unit) for m in eachmatch(r"^RB_OWN_(?:[A-Z_]+_)?ROW\((\d+),", l)]
+        ids(d, ks) = Set(String(match(r"\d+$", e[k]).match) for e in values(d) for k in ks if haskey(e, k))
+        of_types = ids(types, ("end_symbol",))
+        of_members = ids(get(get(md["ownership"], "members", Dict()), "types", Dict()), ("end_symbol", "set_symbol", "load_symbol"))
+        @test length(of_types) == length(types) && Set(rows) == union(of_types, of_members)
         @test count(l -> startswith(l, "RB_OWN_ARRAY_ROW("), eachline(unit)) == 1
         # The forced unit's `replibuild_new::` (objects made with `new`) and
         # `replibuild_default::` rows are API by design; nothing else is.
@@ -259,7 +264,9 @@ if requires("The ownership unit, live", :clangxx)
                 (key, t) = _own_type(own3["types"], prefix)
                 @test (prefix, key === nothing) == (prefix, false)
                 key === nothing && continue
-                @test (prefix, t["from"]) == (prefix, "its own name")
+                # (The list is also what `walk` takes by `const&`, a position a
+                # container is asked about at since 2026-12-23.)
+                @test (prefix, prefix == "list<int" ? occursin("parameter 1 of _Z4walk", t["from"]) : t["from"] == "its own name") == (prefix, true)
                 @test (prefix, t["ends"], t["copy"]) == (prefix, true, true)
                 @test (prefix, t["size"]) == (prefix, _OWN_FG._parse_num(md3["record_abi"][key]["byte_size"]))
                 seen += 1

@@ -51,16 +51,8 @@ function compile_project(config::RepliBuildConfig)
     # unit of their own beside them.
     cpp_files = generate_header_sources(config, cpp_files)
 
-    # Generate template instantiations
-    cpp_files = generate_template_instantiations(config, cpp_files)
-
-    # ...and the unit that makes `[types] records` visible to the DWARF.
-    cpp_files = generate_visible_records(config, cpp_files)
-
-    # ...and the unit emitting the functions `[types] instantiate` names, in
-    # this first pass so the first extraction sees them. It writes its
-    # symbols beside it for every link of this build (`create_library`).
-    cpp_files = generate_instantiated_functions(config, cpp_files)
+    # ...and the units the `[types]` section is compiled into.
+    cpp_files = generate_type_units(config, cpp_files)
 
     # The forced-constructor sidecar belongs to THIS build's second link (step
     # 4b); a stale one must not shape the first. So does the thread-local
@@ -68,6 +60,7 @@ function compile_project(config::RepliBuildConfig)
     rm(_forced_symbols_path(config); force=true)
     rm(_tls_unit_path(config); force=true)
     rm(_own_unit_path(config); force=true)
+    rm(_override_unit().unit_path(config); force=true)
 
     # Generate macro shims
     cpp_files = generate_macro_shims(config, cpp_files)
@@ -139,6 +132,8 @@ function compile_project(config::RepliBuildConfig)
     _report_invisible_records(config, metadata_path)
     # ...and a `[types] instantiate` entry the metadata cannot offer a wrapper.
     _report_unbound_instances(config, metadata_path)
+    # ...and the members of a `[types] templates` entry that do not compile.
+    _report_dropped_members(config, metadata_path)
 
     # Guard: the functions metadata says are wrappable must actually be reachable
     # through the dynamic symbol table the generated wrapper will dlsym against.

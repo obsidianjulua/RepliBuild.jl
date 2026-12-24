@@ -80,10 +80,10 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
 
     @testset "the wrapper" begin
         # Held in place: the storage, born once C++ has built into it. A
-        # `std::vector` of plain data is held under the name with `_held`:
-        # the name itself reads it into a Julia vector (test_vectors_live.jl).
+        # container is held under the name with `_held`: the name itself reads
+        # it into a Julia value (test_vectors_live.jl, test_containers_live.jl).
         held = ("own_iota_held" => bytes_of("vector<int"), "own_Shape_points_held" => bytes_of("vector<int"),
-                "own_Shape_index" => bytes_of("map<int, int"), chain => bytes_of("list<int"),
+                "own_Shape_index_held" => bytes_of("map<int, int"), chain * "_held" => bytes_of("list<int"),
                 "own_Shape_boxed" => bytes_of("unique_ptr<own::Tracked"), "own_Shape_tracked" => "Tracked",
                 "own_Shape_token" => "Token", "own_Shape_broken" => "Tracked")
         for (f, T) in held
@@ -132,7 +132,7 @@ if requires("A C++ object Julia holds where C++ built it, live", :libJLCS, :clan
         @test occursin("RepliBuild.CxxObjects.Owned{$(bytes_of("unique_ptr<own::Tracked"))}", only(body("own_boxed_value")))
         # One constant per kind a call site names, each defined once.
         named = sort!(unique(String[m.match for m in eachmatch(r"\b_RB_OWN_\d+\b", join(vcat((body(String(f)) for f in
-                    ("own_iota_held", "own_Shape_points_held", "own_Shape_index", chain, "own_Shape_boxed",
+                    ("own_iota_held", "own_Shape_points_held", "own_Shape_index_held", chain * "_held", "own_Shape_boxed",
                      "own_Shape_tracked", "own_Shape_token", "own_Shape_take", "own_Shape_see", "own_Shape_redeem"))...)))]))
         defined = String[m.captures[1] for m in eachmatch(r"^const (_RB_OWN_\d+) = RepliBuild\.CxxObjects\.Kind\("m, code)]
         @test length(named) == 6                       # vector, map, list, unique_ptr, Tracked, Token

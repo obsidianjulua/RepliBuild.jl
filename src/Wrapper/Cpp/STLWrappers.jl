@@ -390,5 +390,6 @@ Base.unsafe_convert(::Type{Ptr{Cvoid}}, x::Union{CppVector, CppString, CppMap}) 
 # wrapper takes a Julia vector for a `std::vector` it passes as that object,
 # and its elements are not copied into another one.
 CxxArrays.is_object(::CppVector) = true
+CxxArrays.is_object(::CppMap) = true
 
 end # module STLWrappers

@@ -646,4 +646,55 @@ function view_value(::Type{T}, v::TextView) where {T}
 end
 view_value(::Type{T}, x) where {T} = x
 
+# ── ...and one C++ hands to Julia, read into a String (2026-12-23) ────────────
+
+"The convention of the functions that build and read a view of characters (`OwnershipUnit.VIEW_VERSION`, which is this number)."
+const VIEW_CONVENTION = 2
+
+"The conventions this runtime serves. A library built at 1 has the builder and no reader: a view it returns stays its struct."
+const VIEW_SERVED = 1:2
+
+"""
+    read_view(p, lib, symbol, fname) -> String
+
+The characters of the C++ view of characters at address `p` (`std::string_view`, a
+library's own), copied: they are somebody else's, and nothing says for how long.
+`symbol` is the function the build compiled into `lib` for the type
+(`replibuild_own_viewread_<n>`: `int symbol(const void* o, const char** p, size_t* n)`,
+its `data()` and `size()`). Every byte is kept, a NUL among them; a view of nothing,
+whatever its `data()`, is `""`.
+"""
+function read_view(p::Ptr, lib::AbstractString, symbol::AbstractString, fname::AbstractString)::String
+    p == C_NULL && error("$fname: the library returned a null reference where a view of characters was expected.")
+    c = destructor(lib, symbol)
+    c == C_NULL && _no_view_reader(lib, symbol, fname)
+    return read_view(p, c, fname)
+end
+function read_view(p::Ptr, reader::Ptr{Cvoid}, fname)::String
+    data = Ref{Ptr{UInt8}}(C_NULL)
+    len = Ref{Csize_t}(0)
+    status = ccall(reader, Cint, (Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{Csize_t}), p, data, len)
+    status == 0 || error("$fname: reading a C++ view of characters threw a C++ exception.")
+    len[] == 0 && return ""
+    data[] == C_NULL && error("$fname: a C++ view of $(Int(len[])) character(s) points at none (its `data()` is null).")
+    return unsafe_string(data[], len[])
+end
+@noinline _no_view_reader(lib, symbol, fname) =
+    error("$fname: `$lib` has no `$symbol`, the function its wrapper reads a view of characters with. The wrapper and " *
+          "the library are not from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+
+"""
+    read_view_value(x, bytes, lib, symbol, fname) -> String
+
+`read_view` for a view a call returned by value: `x` is the wrapper's struct of it,
+whose `bytes` bytes are the view.
+"""
+function read_view_value(x, bytes::Int, lib::AbstractString, symbol::AbstractString, fname::AbstractString)::String
+    (isbits(x) && sizeof(x) == bytes) ||
+        error("$fname: a `$(typeof(x))` is not the $bytes bytes of the C++ view of characters it returns. The wrapper " *
+              "and the library are not from the same build: run RepliBuild.build and RepliBuild.wrap again.")
+    r = Ref(x)
+    return GC.@preserve r read_view(Base.unsafe_convert(Ptr{Cvoid}, r), lib, symbol, fname)
+end
+
 end # module StdStrings
