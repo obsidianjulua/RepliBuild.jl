@@ -7280,6 +7280,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         haskey(idiomatic_classes, jn) && push!(out, jn)
         any(k -> _sanitize_cpp_type_name(k) == jn && !haskey(idiomatic_classes, jn), keys(deleters)) &&
             push!(out, "Managed" * jn)
+        # The owning type of a class Julia can implement, beside the factory
+        # struct or where the library has nothing that deletes one.
+        jn in heap_owned_set && !("Managed" * jn in out) && push!(out, "Managed" * jn)
         # A class a by-value return hands back as the object itself passes
         # where its pointer or reference is taken.
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
