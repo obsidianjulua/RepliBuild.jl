@@ -165,7 +165,10 @@ else
         @test Dict(k => v["kind"] for (k, v) in xa) ==
               Dict("Shape" => "idiomatic", "Leaf" => "struct", "Plain" => "struct", "__enum__Color" => "enum",
                    "Dir" => "struct", "Pad" => "struct", "Dir::Ctx" => "struct", "Pad::Ctx" => "struct")
-        @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] === nothing
+        # Shape's factory struct owns what `create_shape` makes; `ManagedShape`
+        # is the owning type of one whose virtual functions are Julia's.
+        @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] == "ManagedShape"
+        @test xa["Plain"]["managed"] === nothing && xa["Dir"]["managed"] === nothing
         @test !haskey(xa, "Pt")                                             # imported, so not its own
         xb = W._read_type_manifest(libdir("xb"))["types"]
         @test Dict(k => v["kind"] for (k, v) in xb) ==

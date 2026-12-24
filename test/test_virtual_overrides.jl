@@ -116,7 +116,7 @@ const _VO_CLASS() = Dict{String,Any}("id" => 3, "class" => "L", "type" => "n::L"
     # Without a Julia function: the version the class inherits, by name.
     @test occursin("if (rb_slots[1].call) return S::call(rb_slots[1]); return this->n::B::g(); }", g)
     @test occursin("auto g() const noexcept(noexcept(this->n::B::g())) -> decltype(this->n::B::g()) override", g)
-    @test occursin("n::L* m7(void* slots, void* context, replibuild_force::over_id<int> a0)", line((:ctor, 7, 0)))
+    @test occursin("n::L* m7(void* slots, void* context, decltype(replibuild_force::over_id<int>()) a0)", line((:ctor, 7, 0)))
     @test count("replibuild_over_end_3(", text) == 1
     # Nothing but the function that makes an object is described to the DWARF.
     @test all(r -> occursin("RB_OVER_ND", line(r)), [(:method, 3, 0), (:method, 3, 1)]) && !occursin("RB_OVER_ND", line((:ctor, 7, 0)))

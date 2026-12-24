@@ -195,9 +195,11 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
 
     @testset "the DWARF has the shapes under test" begin
         # Not vacuous: one C unit and two C++ units, each defining what it should,
-        # and the build's own forced unit (its classes are made with `new`).
-        @test n == 4
+        # and the build's own two: the forced unit (its classes are made with
+        # `new`) and the subclasses whose virtual functions are Julia's.
+        @test n == 5
         @test occursin(r"DW_AT_name\s*:.*replibuild_ctors\.cpp", dump)
+        @test occursin(r"DW_AT_name\s*:.*replibuild_over\.cpp", dump)
         @test count(l -> occursin(r"DW_AT_name\s*:.*: dt_traits$", l), split(dump, '\n')) >= 2
         @test occursin(r"DW_AT_name\s*:.*: _Bool\n", dump) && occursin(r"DW_AT_name\s*:.*: bool\n", dump)
         @test occursin("(lambda at ", dump)

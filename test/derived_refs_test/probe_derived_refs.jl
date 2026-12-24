@@ -81,6 +81,9 @@ probe("the_plain_call") do p
     check(p, "read_id_fast(Ptr{Circle})", read_id_fast(c), Cint(109))
     check(p, "read_id_fast(Ref(Circle))", read_id_fast(Ref(unsafe_load(c))), Cint(109))
     check(p, "read_id_fast(Ptr{Shape})", read_id_fast(M.dr_make_shape(2)), Cint(102))
+    i = M.dr_new_item(4)
+    check(p, "count_of_fast(Ptr{Item})", count_of_fast(i), Cint(4))
+    check(p, "count_of_fast(Ref(Counted))", count_of_fast(Ref(unsafe_load(M.Item_as_Counted(i)))), Cint(4))
 end
 
 probe("a_reference_that_is_not_const") do p
@@ -141,6 +144,9 @@ probe("an_overload_set_on_the_reference") do p
     # a reference beside a pointer to a derived class keeps what it took
     check(p, "touch(Ptr{Circle})", M.dr_touch(M.dr_make_circle(1)), Cint(20))
     check(p, "touch(Ptr{Shape})", M.dr_touch(M.dr_make_shape(1)), Cint(10))
+    check(p, "touch(ManagedCircle)", M.dr_touch(M.ManagedCircle(1)), Cint(20))
+    check(p, "touch(ManagedShape)", M.dr_touch(M.ManagedShape(id = () -> 5)), Cint(10))
+    check(p, "read_id_fast(ManagedShape)", read_id_fast(M.ManagedShape(id = () -> 5)), Cint(5))
 end
 
 probe("a_virtual_base_is_the_helpers") do p

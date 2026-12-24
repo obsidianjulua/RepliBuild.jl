@@ -101,7 +101,7 @@ const PREAMBLE = raw"""
 #define RB_OVER_ND __attribute__((nodebug))
 namespace replibuild_force {
 
-template <class T> using over_id = T;             // lets any type spelling stand in a declarator
+template <class T> T over_id() noexcept;          // decltype of it lets any type spelling stand in a declarator
 template <class T> T&& over_val() noexcept;
 struct over_slot { void* call; void* holder; };   // one per function: the C function, and what it is given
 
@@ -406,7 +406,9 @@ _is_self(p, type) = strip(replace(String(p), r"\bconst\b|&" => "")) == type
 
 # ── The unit ─────────────────────────────────────────────────────────────────
 
-_ids(params) = String["replibuild_force::over_id<$p>" for p in params]
+# A parameter's type, usable in a declarator whatever its spelling. Never through
+# an alias template: that is a typedef to the debug information (`over_id<double>`).
+_ids(params) = String["decltype(replibuild_force::over_id<$p>())" for p in params]
 
 # The base's own version of method `m`, called with `args`.
 _base_call(m, args) = "this->$(m["decl"])::$(m["name"])($(join(args, ", ")))"

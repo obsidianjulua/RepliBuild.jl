@@ -120,6 +120,7 @@ if requires("virtual functions implemented in Julia, live", :libJLCS, :clangxx)
         # A typedef is filed under its bare name: none of the unit's own, and no
         # name its text says `noexcept` of, is taken for the library's.
         @test !any(k -> k in ("CR", "entry", "how", "codes", "ret"), keys(meta["typedef_table"]))
+        @test !any(startswith("over_"), keys(meta["typedef_table"]))
         @test isempty(f["mangled"] for f in meta["functions"] if get(f, "is_noexcept", false) == true && f["name"] in ("peek", "weight", "scale"))
         ours = filter(s -> occursin("replibuild_over", s), symbols)
         @test length(ours) == sum(length(c["ctors"]) + count(m -> haskey(m, "base"), c["methods"]) for c in values(classes))
