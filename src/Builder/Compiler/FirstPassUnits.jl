@@ -1,7 +1,42 @@
 # Compiler/FirstPassUnits.jl - part of `module Compiler`, included by Builder/Compiler.jl.
 # Units generated before the first link: the templates unit
 # (`[types] templates`), `[types] records`, `[types] instantiate`,
-# `[compile] header_sources`.
+# `[compile] header_sources`. `generate_type_units` writes the three of
+# `[types]`, for a single library and for a library of a graph.
+
+"""
+    _types_table(config) -> String
+
+The TOML table `config.types` was written in, for messages: `[types]`, or for
+a library of a graph its own `[graph.types.<target>]`, which names it.
+"""
+_types_table(config::RepliBuildConfig)::String =
+    config.graph === nothing ? "[types]" : ConfigurationManager.graph_types_table(config.project.name)
+
+"The keys that list the headers a `[types]` unit includes, for messages. A graph library has no `[wrap]` keys."
+_type_header_keys(config::RepliBuildConfig)::String =
+    config.graph === nothing ? "[wrap] shim_headers and [types] template_headers" :
+                               _types_table(config) * " template_headers"
+
+"""
+    generate_type_units(config, cpp_files) -> cpp_files
+
+`cpp_files` with the units `config.types` is compiled into, each only when its
+list has entries: the templates unit, the records unit and the instantiate
+unit. They are compiled in the first pass, so the first link and the first
+extraction have what they define, and once they are,
+`record_template_instance_symbols!` reads the templates unit's IR for the
+link. `compile_project` and graph mode (`GraphBuild.type_units`) both call it.
+"""
+function generate_type_units(config::RepliBuildConfig, cpp_files::Vector{String})::Vector{String}
+    cpp_files = generate_template_instantiations(config, cpp_files)
+    # ...the unit that makes `[types] records` visible to the DWARF.
+    cpp_files = generate_visible_records(config, cpp_files)
+    # ...and the unit emitting the functions `[types] instantiate` names. It
+    # writes its symbols beside it for every link of this build
+    # (`create_library`).
+    return generate_instantiated_functions(config, cpp_files)
+end
 
 """
 Auto-detect STL headers needed for template instantiations.
@@ -466,7 +501,7 @@ function generate_template_instantiations(config::RepliBuildConfig, cpp_files::V
                 "members are compiled one at a time")
     elseif !ok
         @warn """
-              Template odr-use forcing did not compile — falling back to bare explicit \
+              $(config.graph === nothing ? "" : _types_table(config) * " templates: ")Template odr-use forcing did not compile — falling back to bare explicit \
               instantiations. On libstdc++ that is the same thing; on libc++ any container \
               member your own code never calls will be missing from the build, and binding \
               it will fail with "no <method> thunk available".
@@ -564,7 +599,7 @@ function record_template_instance_symbols!(config::RepliBuildConfig, cpp_files::
         JSON.print(io, symbols)
     end
     isempty(symbols) ||
-        println("  templates: $(length(symbols)) hidden member(s) of [types] templates instances made exportable")
+        println("  templates: $(length(symbols)) hidden member(s) of $(_types_table(config)) templates instances made exportable")
     return symbols
 end
 
@@ -816,9 +851,9 @@ function generate_visible_records(config::RepliBuildConfig, cpp_files::Vector{St
             rok || push!(bad, "  $r: $(first_error(rout))")
         end
         rm(probe; force = true)
-        isempty(bad) && error("[types] records: the generated unit does not compile: $(first_error(out))")
-        error("[types] records: $(length(bad)) entr$(length(bad) == 1 ? "y does" : "ies do") not compile " *
-              "against the headers in [wrap] shim_headers and [types] template_headers " *
+        isempty(bad) && error("$(_types_table(config)) records: the generated unit does not compile: $(first_error(out))")
+        error("$(_types_table(config)) records: $(length(bad)) entr$(length(bad) == 1 ? "y does" : "ies do") not compile " *
+              "against the headers in $(_type_header_keys(config)) " *
               "($(isempty(headers) ? "none listed" : join(headers, ", "))):\n" * join(bad, "\n") *
               "\nAn entry is a class name as C++ spells it (`ns::Class`), and its header must be among those.")
     end
@@ -934,21 +969,24 @@ function _report_invisible_records(config::RepliBuildConfig, metadata_path::Abst
         (a isa AbstractDict && _is_system_decl_file(String(get(a, "file", "")))) ? push!(toolchain, r) : push!(homed, r)
     end
     isempty(toolchain) || @warn """
-        [types] records: $(length(toolchain)) class(es) declared in a system or toolchain header are not in \
+        $(_types_table(config)) records: $(length(toolchain)) class(es) declared in a system or toolchain header are not in \
         the metadata: $(join(toolchain, ", ")).
         The build keeps the layout of such a class only where an exported function or global holds or passes \
-        it by value; listing it in [types] records does not make it the library's own.
+        it by value; listing it in $(_types_table(config)) records does not make it the library's own.
         """
     if !isempty(homed)
+        where_flags = config.graph === nothing ? "[compile] flags" :
+                      "the CMake project's C++ flags ([graph] options: `-DCMAKE_CXX_FLAGS=…`, with " *
+                      "`-DCMAKE_CXX_COMPILER=clang++`, since CMake tries the flags with its own compiler)"
         advice = _full_class_debug_info(config) ?
             "The build already asks for every class's definition (`-fstandalone-debug` or " *
-            "`-fno-use-ctor-homing` is in [compile] flags), so constructor homing is not the reason: the " *
+            "`-fno-use-ctor-homing` is in $where_flags), so constructor homing is not the reason: the " *
             "build's debug information describes the class and the metadata did not keep it." :
             "Under clang's default `-g` a class with a constructor is defined only where a constructor of " *
             "it is emitted (constructor homing). Add `-fstandalone-debug` (or `-Xclang -fno-use-ctor-homing`) " *
-            "to [compile] flags."
+            "to $where_flags."
         @warn """
-            [types] records: $(length(homed)) class(es) compiled into the build and still have no \
+            $(_types_table(config)) records: $(length(homed)) class(es) compiled into the build and still have no \
             definition in its debug info: $(join(homed, ", ")).
             $advice
             """
@@ -1019,10 +1057,11 @@ end
 #   argument of the class. The entry is spelled as any function of the
 #   namespace, and the call is tried where the name is not found.
 #
-# C++ only: a C project, a Rust project and a graph-mode project refuse the
-# key at load (`ConfigurationManager._check_instantiate`). Graph mode runs
-# none of the generated units; its libraries are what the project's own
-# build system compiles.
+# C++ only: a C project and a Rust project refuse the key at load
+# (`ConfigurationManager._check_instantiate`), and a graph recipe refuses the
+# whole section: each of its libraries has a table of its own,
+# `[graph.types.<target>]`, compiled into that library by the same functions
+# (`generate_type_units`).
 # =============================================================================
 
 "Generated unit emitting the functions `[types] instantiate` names."
@@ -1655,7 +1694,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
         return cpp_files
     end
     config.wrap.language == :cpp ||
-        error("[types] instantiate names C++ functions, and this project's [wrap] language is " *
+        error("$(_types_table(config)) instantiate names C++ functions, and this project's [wrap] language is " *
               "$(repr(string(config.wrap.language))).")
     rm(symbols_path; force = true)
     rm(entries_path; force = true)
@@ -1664,11 +1703,11 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     headers = unique(vcat(String[String(h) for h in config.wrap.shim_headers],
                           String[String(h) for h in config.types.template_headers]))
     header_list = isempty(headers) ? "none listed" : join(headers, ", ")
-    fail(lines) = error("[types] instantiate: $(length(lines)) entr$(length(lines) == 1 ? "y" : "ies") " *
+    fail(lines) = error("$(_types_table(config)) instantiate: $(length(lines)) entr$(length(lines) == 1 ? "y" : "ies") " *
                         "cannot be emitted:\n" * join(lines, "\n") *
                         "\nAn entry is a function as C++ spells it (`ns::f<double>`, `ns::C::g`), " *
                         "with its parameter list where the name is several overloads (`ns::f<double>(double)`), " *
-                        "declared in the headers of [wrap] shim_headers and [types] template_headers ($(header_list)).")
+                        "declared in the headers of $(_type_header_keys(config)) ($(header_list)).")
 
     parsed = Any[]
     bad = String[]
@@ -1696,8 +1735,9 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
             hok || push!(hbad, "  $h: $(first_error(hout))")
         end
         cleanup()
-        error("[types] instantiate: the headers the unit includes ([wrap] shim_headers, then [types] " *
-              "template_headers) do not compile" *
+        error("$(_types_table(config)) instantiate: the headers the unit includes (" *
+              (config.graph === nothing ? "[wrap] shim_headers, then [types] template_headers" : _type_header_keys(config)) *
+              ") do not compile" *
               (isempty(hbad) ? " together: $(first_error(inc_out))" : ":\n" * join(hbad, "\n")))
     end
 
@@ -1755,7 +1795,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
             note === nothing ? delete!(notes, r) : (notes[r] = note)
         end
         cleanup()
-        isempty(named) && error("[types] instantiate: the generated unit does not compile: $(first_error(out))")
+        isempty(named) && error("$(_types_table(config)) instantiate: the generated unit does not compile: $(first_error(out))")
         fail(String["  $(parsed[r + 1][1]): $(_instance_row_error(parsed[r + 1][1], parsed[r + 1][2], named[r];
                                                                   note = get(notes, r, nothing)))"
                     for r in sort!(collect(keys(named)))])
@@ -1765,7 +1805,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     (irok, irout) = _unit_probe(config, probe, text; ir = probe_ir)
     if !(irok && isfile(probe_ir))
         cleanup()
-        error("[types] instantiate: the generated unit did not compile to IR: $(first_error(irout))")
+        error("$(_types_table(config)) instantiate: the generated unit did not compile to IR: $(first_error(irout))")
     end
     held = _instance_symbols(probe_ir)
     (defined, _) = _ir_defined_declared(probe_ir)
@@ -1783,11 +1823,12 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
     end
     cleanup()
     if !isempty(foreign)
-        error("[types] instantiate: the headers the unit includes define $(length(foreign)) function(s) or " *
+        error("$(_types_table(config)) instantiate: the headers the unit includes define $(length(foreign)) function(s) or " *
               "variable(s) with external linkage ($(_demangle(first(foreign)))$(length(foreign) > 1 ? ", …" : "")). " *
-              "Such a header is an implementation file for one translation unit: list it in [compile] " *
-              "header_sources, which compiles it once by itself, and leave it out of [wrap] shim_headers and " *
-              "[types] template_headers.")
+              "Such a header is an implementation file for one translation unit: " *
+              (config.graph === nothing ?
+               "list it in [compile] header_sources, which compiles it once by itself, and leave it out of " :
+               "leave it out of ") * _type_header_keys(config) * ".")
     end
     symbols = String[]
     of_entry = Dict{String,Vector{String}}()
@@ -1819,7 +1860,7 @@ function generate_instantiated_functions(config::RepliBuildConfig, cpp_files::Ve
         JSON.print(io, of_entry)
     end
     # A constructor is one function under two symbols.
-    println("  instantiate: $(length(unique(values(of_entry)))) function(s) [types] instantiate names, compiled from the headers")
+    println("  instantiate: $(length(unique(values(of_entry)))) function(s) $(_types_table(config)) instantiate names, compiled from the headers")
     return vcat(cpp_files, [unit_path])
 end
 
@@ -1877,7 +1918,7 @@ function _report_unbound_instances(config::RepliBuildConfig, metadata_path::Abst
     entries = _instantiated_entries(config)
     isempty(entries) && return Tuple{String,String}[]
     unbound = _unbound_instances(entries, get(_read_json(metadata_path), "functions", Any[]))
-    isempty(unbound) || @warn "[types] instantiate: $(length(unbound)) entr$(length(unbound) == 1 ? "y is" : "ies are") " *
+    isempty(unbound) || @warn "$(_types_table(config)) instantiate: $(length(unbound)) entr$(length(unbound) == 1 ? "y is" : "ies are") " *
                               "compiled into the library and cannot be wrapped:\n" *
                               join(("  $e: $why" for (e, why) in unbound), "\n")
     return unbound

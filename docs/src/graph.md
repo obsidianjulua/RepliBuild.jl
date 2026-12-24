@@ -68,6 +68,7 @@ options    = ["-DBUILD_SHARED_LIBS=ON",
 | `targets` | The library targets you want, by their CMake names (the first argument of `add_library`). Leave it out for every library in the project. |
 | `options` | What you would pass to `cmake` on the command line. Use it to switch off tests, tools and examples, and to ask for shared libraries (`-DBUILD_SHARED_LIBS=ON`) when the project leaves that open. |
 | `build_type` | `CMAKE_BUILD_TYPE`. Default `"Release"`. |
+| `types` | A table per library, `[graph.types.<target>]`: the C++ templates and header-only functions to compile into it ([below](#Templates-and-header-only-functions)). |
 | `project_targets` | Targets of the project's own build to make as well, for files the libraries read when they run: `["move_artifacts"]` in CERN ROOT, which copies its plugin lists and other data into place. `build` has the project's own build system make them and says so; a name that is not a target of the project is an error. |
 
 `discover` does not write a `[graph]` section. Add it by hand.
@@ -234,6 +235,77 @@ it: its constructors and members are called through the module of the
 library that defines them (`GuFixture.Shapes` above), never through another
 library's module.
 
+## Templates and header-only functions
+
+**How to tell.** Something you can see in a C++ library's headers is not in
+its module: a class template (`StatusOr<T>`), a function template
+(`StrJoin`), an inline function (`OkStatus()`), or a class that none of the
+library's own files uses. Such code is compiled only where something uses it.
+
+Ask for it, in a table named after the CMake target of the library that is to
+have it. For a project whose library `box` has this header:
+
+```cpp
+namespace gt {
+template <class T> class Box {
+public:
+    explicit Box(T v);
+    T get() const;
+};
+template <class T> T twice(T v) { return v + v; }
+inline int answer() { return 42; }
+class Marker { /* used by none of box's files */ };
+}
+```
+
+```toml
+[graph]
+source  = "."
+targets = ["crate"]                       # crate links box
+options = ["-DCMAKE_CXX_COMPILER=clang++",
+           "-DCMAKE_CXX_FLAGS=-fstandalone-debug"]     # for records, see below
+
+[graph.types.box]
+template_headers = ["box.h"]
+templates        = ["gt::Box<int>"]
+instantiate      = ["gt::twice<double>", "gt::answer"]
+records          = ["gt::Marker"]
+```
+
+```julia
+B = GtFixture.RBox                        # box's module: Julia has a Box already
+b = Ref{B.Box_int}()
+B.gt_Box_int_Box(b, 5)
+B.gt_Box_int_get(b)                       # 5
+B.gt_twice_double(2.25)                   # 4.5
+B.gt_answer()                             # 42
+```
+
+The four keys are those of a recipe for one library, and mean the same:
+
+| Key | What to put there |
+|:----|:------------------|
+| `template_headers` | The headers the other three need, written as in an `#include`. |
+| `templates` | Types made from a template, all their member functions included: [C++ templates and containers](toml.md#C-templates-and-containers). |
+| `instantiate` | Functions: [C++ functions only the headers define](toml.md#C-functions-only-the-headers-define). |
+| `records` | Classes no source file mentions: [Types declared only in headers](toml.md#Types-declared-only-in-headers). When `build` warns that one has no definition, add the two `options` above. (The flag is clang's, and CMake tries it with its own compiler while it configures.) |
+
+- **Which library.** Any C++ library this recipe builds, whether you named it
+  in `targets` or it came along. The headers are looked up in the include
+  folders CMake gives that library, and compiled with its flags. For a target
+  that is only headers (`add_library(x INTERFACE)`), use a library that
+  includes them.
+- **Put an entry in the library others link**, not in each of them. A type
+  one library has is the same Julia type in the libraries that link it. A
+  function two libraries ask for is in the module of the one that loads
+  first, and `wrap` says so for the other.
+- A table for a name that is not such a library stops `build` before anything
+  is compiled: an unknown target, a C library, a static library folded into
+  another. An entry that does not compile stops `build` too, and the message
+  names the table and the entry.
+- A `[types]` section with entries is an error in a graph project, since it
+  does not say which library they are for.
+
 ## Rebuilding and registering
 
 - Unchanged files are not recompiled and unchanged libraries are not linked
@@ -245,11 +317,13 @@ library's module.
 
 ## Limits
 
-- **The other recipe keys do not apply.** `[compile]`, `[types]`, and the
-  `[wrap]` keys for macros, variadic functions, renames and exclusions are not
-  used in a graph project: flags come from CMake, and each library is wrapped
-  as it is. A macro or a `static inline` function outside a class therefore
-  has no Julia function; call the exported function it forwards to. `[link]
-  optimization_level` does apply.
+- **The other recipe keys do not apply.** `[compile]`, and the `[wrap]` keys
+  for macros, variadic functions, renames and exclusions, are not used in a
+  graph project: flags come from CMake, and each library is wrapped as it is.
+  A macro, or a C library's `static inline` function, therefore has no Julia
+  function; call the exported function it forwards to. Templates and inline
+  functions of a C++ library have
+  [a table of their own](#Templates-and-header-only-functions), in place of
+  `[types]`. `[link] optimization_level` does apply.
 - **Types are shared within one project**, not between two separately wrapped
   projects.

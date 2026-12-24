@@ -1229,9 +1229,11 @@ forced unit emitted, the forced rows the unit's guard declined (an abstract
 class, or a constructor not constructible from its declared parameters), and
 the rows skipped before the unit with their reasons. Nothing for metadata
 without the key, or with nothing to report. With `what = "member function"`
-the same lines for the metadata's `inline_methods`.
+the same lines for the metadata's `inline_methods`. With `graph`, for a library
+of a graph, a reason that names `[types] templates` names the table a graph
+recipe has instead.
 """
-function _report_inline_constructors(plan; what::String = "constructor")
+function _report_inline_constructors(plan; what::String = "constructor", graph::Bool = false)
     plan isa AbstractDict || return
     forced = [f for f in get(plan, "forced", Any[]) if f isa AbstractDict]
     skipped = [s for s in get(plan, "skipped", Any[]) if s isa AbstractDict]
@@ -1298,6 +1300,7 @@ function _report_inline_constructors(plan; what::String = "constructor")
         end
         for reason in sort!(collect(keys(by_reason)))
             classes = sort!(unique(by_reason[reason]))
+            graph && (reason = replace(reason, "[types] templates" => "[graph.types.<target>] templates"))
             println("  wrap: $(length(classes)) class(es) with an inline $(what) left undefined, $reason: ",
                     show(classes))
         end
@@ -3351,21 +3354,22 @@ end
 The two functions for an array returned by `const&` (`_array_plan`): `<name>`,
 which copies the elements of the array the reference names into a Julia
 vector, and `<name>_ptr`, which returns the address as the function always
-did. `head` is what a body opens with and `call` the expression that makes the
+did. `within` is where the elements are copied when the call builds its
+arguments (`_within_call`). `head` is what a body opens with and `call` the expression that makes the
 call and gives the address, as for a `const std::string&`
 (`_string_ref_wrapper_pair`). With `with_ptr = false` only `<name>` is
 written: the library has a function whose wrapper is named `<name>_ptr`.
 """
 function _array_ref_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
                                  call::AbstractString, plan; doc_comment::AbstractString = "",
-                                 with_ptr::Bool = true)::String
+                                 with_ptr::Bool = true, within::Union{Nothing,Function} = nothing)::String
     shown = replace(plan.key, r"[\r\n`]" => " ")
+    body = _reference_body(head, call, "$julia_name: the library returned a null reference where a C++ array was expected.",
+                           "RepliBuild.CxxArrays.read($(plan.jtype), $(_array_const(plan.kind)), ptr)", within)
     read = """
     $doc_comment
     function $julia_name($param_sig)::$(plan.jtype)
-    $(with_ptr ? "" : "    # The address of this array is not offered as `$(julia_name)_ptr`: the library has a function of that name.\n")$(head)ptr = Base.convert(Ptr{Cvoid}, $call)
-        ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a C++ array was expected.")))
-        return RepliBuild.CxxArrays.read($(plan.jtype), $(_array_const(plan.kind)), ptr)
+    $(with_ptr ? "" : "    # The address of this array is not offered as `$(julia_name)_ptr`: the library has a function of that name.\n")$body
     end
 
     """
@@ -3375,7 +3379,7 @@ function _array_ref_wrapper_pair(julia_name::AbstractString, param_sig::Abstract
         $(julia_name)_ptr($param_sig) -> Ptr{Cvoid}
 
     The address of the C++ `$shown` `$julia_name` reads: the library's own
-    object, not a copy. It is good for as long as the library keeps the object.
+    object, not a copy. It is good for as long as the library keeps the object.$(_temporary_address_doc(within))
     \"\"\"
     function $(julia_name)_ptr($param_sig)
     $(head)return $call
@@ -3395,22 +3399,23 @@ the call returns and `Base.reinterpret` reads as the tuple: the build's
 compiler said the array is its elements and nothing else, and the struct is
 the C layout. The sibling `<name>_struct` returns that struct. By `const&` the
 tuple is read from the address the call returns, a copy of what the library
-keeps; the sibling `<name>_ptr` returns the address. `head` is what a body
+keeps, made inside the call when it builds its arguments (`within`,
+`_within_call`); the sibling `<name>_ptr` returns the address. `head` is what a body
 opens with and `call` the expression that makes the call. With
 `with_sibling = false` only `<name>` is written: the library has a function
 whose wrapper has the sibling's name.
 """
 function _fixed_return_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
                                     call::AbstractString, plan, by_ref::Bool, was::AbstractString;
-                                    doc_comment::AbstractString = "", with_sibling::Bool = true)::String
+                                    doc_comment::AbstractString = "", with_sibling::Bool = true,
+                                    within::Union{Nothing,Function} = nothing)::String
     shown = replace(plan.key, r"[\r\n`]" => " ")
     sib = by_ref ? "$(julia_name)_ptr" : "$(julia_name)_struct"
     note = with_sibling ? "" :
         "    # What this function returned before is not offered as `$sib`: the library has a function of that name.\n"
     body = by_ref ?
-        "$(note)$(head)ptr = Base.convert(Ptr{Cvoid}, $call)\n" *
-        "    ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a C++ array was expected.")))\n" *
-        "    return Base.unsafe_load(Ptr{$(plan.jtype)}(ptr))" :
+        note * _reference_body(head, call, "$julia_name: the library returned a null reference where a C++ array was expected.",
+                               "Base.unsafe_load(Ptr{$(plan.jtype)}(ptr))", within) :
         "$(note)$(head)return Base.reinterpret($(plan.jtype), $call)"
     read = """
     $doc_comment
@@ -3427,7 +3432,7 @@ function _fixed_return_wrapper_pair(julia_name::AbstractString, param_sig::Abstr
         $(sib)($param_sig) -> $was
 
     The address of the C++ `$shown` `$julia_name` reads: the library's own
-    array, not a copy, good for as long as the library keeps it.
+    array, not a copy, good for as long as the library keeps it.$(_temporary_address_doc(within))
     `$julia_name` returns a copy of its elements as a tuple.
     \"\"\"
     function $(sib)($param_sig)
@@ -3475,6 +3480,27 @@ function _report_arrays(plans::AbstractDict, refusals::AbstractDict, not_arrays,
 end
 
 """
+    _reference_body(head, call, null_error, value, within) -> String
+
+The body of a function that reads what the reference it is given names: the
+address in `ptr`, an error for a null one, then `value`, an expression over
+`ptr`. With `within` (`_within_call`) all three are inside the call.
+"""
+function _reference_body(head::AbstractString, call::AbstractString, null_error::AbstractString,
+                         value::AbstractString, within::Union{Nothing,Function})::String
+    within === nothing && return """
+    $(head)ptr = Base.convert(Ptr{Cvoid}, $call)
+        ptr == C_NULL && Base.error($(repr(null_error)))
+        return $value"""
+    return "$(head)return " * within(c -> """
+    begin
+            ptr = Base.convert(Ptr{Cvoid}, $c)
+            ptr == C_NULL && Base.error($(repr(null_error)))
+            $value
+        end""")
+end
+
+"""
     _string_ref_return_plan(c_ret, record_abi) -> nothing | StdStrings.Reader
 
 How a `const std::basic_string<char, …>&` a function returns is read into a
@@ -3518,7 +3544,8 @@ The two functions for a `const std::string&` return (`_string_ref_return_plan`):
 `<name>`, which reads the string the reference names into a `String`, and
 `<name>_ptr`, which returns the address as the function always did. `head` is
 what a body opens with (the tier's comment, the argument setup) and `call` the
-expression that makes the call and gives the address.
+expression that makes the call and gives the address. Where the call builds its
+arguments, `within` (`_within_call`) is where the string is read.
 
 With `with_ptr = false` only `<name>` is written, and a comment says why: the
 library has a function whose wrapper is named `<name>_ptr` already, and two
@@ -3526,30 +3553,28 @@ definitions of one method are a wrapper that does not load.
 """
 function _string_ref_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString, head::AbstractString,
                                   call::AbstractString, reader; doc_comment::AbstractString = "",
-                                  with_ptr::Bool = true)::String
+                                  with_ptr::Bool = true, within::Union{Nothing,Function} = nothing)::String
+    body = _reference_body(head, call, "$julia_name: the library returned a null reference where a std::string was expected.",
+                           "RepliBuild.StdStrings.read_string(ptr, $(_reader_literal(reader)))", within)
     with_ptr || return """
     $doc_comment
     function $julia_name($param_sig)::String
         # The address of this std::string is not offered as `$(julia_name)_ptr`: the library has a function of that name.
-    $(head)ptr = Base.convert(Ptr{Cvoid}, $call)
-        ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a std::string was expected.")))
-        return RepliBuild.StdStrings.read_string(ptr, $(_reader_literal(reader)))
+    $body
     end
 
     """
     return """
     $doc_comment
     function $julia_name($param_sig)::String
-    $(head)ptr = Base.convert(Ptr{Cvoid}, $call)
-        ptr == C_NULL && Base.error($(repr("$julia_name: the library returned a null reference where a std::string was expected.")))
-        return RepliBuild.StdStrings.read_string(ptr, $(_reader_literal(reader)))
+    $body
     end
 
     \"\"\"
         $(julia_name)_ptr($param_sig) -> Ptr{Cvoid}
 
     The address of the `std::string` `$julia_name` reads: the library's own
-    object, not a copy. It is good for as long as the library keeps the object.
+    object, not a copy. It is good for as long as the library keeps the object.$(_temporary_address_doc(within))
     \"\"\"
     function $(julia_name)_ptr($param_sig)
     $(head)return $call
@@ -4532,8 +4557,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "bound as <X>_delete_<X>, which frees the object: ", join(first(names, 8), ", "),
                 length(names) > 8 ? ", …" : "")
     end
-    _report_inline_constructors(get(metadata, "inline_constructors", nothing))
-    _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function")
+    _report_inline_constructors(get(metadata, "inline_constructors", nothing);
+                                graph = config.graph !== nothing)
+    _report_inline_constructors(get(metadata, "inline_methods", nothing); what = "member function",
+                                graph = config.graph !== nothing)
     _report_vtable_methods(get(metadata, "vtable_methods", nothing))
     let bound = [r for r in get(get(metadata, "default_arguments", Dict{String,Any}()), "bound", Any[])
                  if r isa AbstractDict && get(r, "emitted", false) == true && get(r, "virtual", false) != true &&
@@ -6305,12 +6332,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # `STRUCT_SIZES` and `sizeof` agree and a holder measures it
                     # right; the 8-byte placeholder stays only for a record whose
                     # size the metadata does not know.
-                    byte_size = try
-                        s = string(get(struct_info, "byte_size", "0"))
-                        startswith(s, "0x") ? parse(Int, s[3:end], base = 16) : parse(Int, s)
-                    catch
-                        0
-                    end
+                    byte_size = _metadata_int(get(struct_info, "byte_size", "0"), 0)
                     if byte_size > 0
                         push!(blob_struct_names, julia_struct_name)
                         jl_layouts[julia_struct_name] = (byte_size, 1)
@@ -8364,6 +8386,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # reference, the address of a copy of a tuple, or of a `Ref` of
             # exactly that type, which the function may write
             # (`fixed_arg`, `fixed_out`). Nothing is built or ended.
+            fixed_syms = String[]
             for (xi, xp) in enumerate(fixed_params)
                 xp === nothing && continue
                 (xplan, xpos) = xp
@@ -8375,6 +8398,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     string_setup *= "$sym = RepliBuild.CxxArrays.$(xpos === :ref ? "fixed_out" : "fixed_arg")(" *
                                     "$(xplan.jtype), $(was), $(param_names[xi]))\n    "
                     invoke_pointer_types[xi] = nothing
+                    push!(fixed_syms, sym)
                 end
                 invoke_names[xi] = sym
             end
@@ -8384,15 +8408,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 ")\n    " * string_setup)
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
             _written(call) = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms; init = call)
+            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms)
+            ends = String[["RepliBuild.StdStrings.release!($s)" for s in string_syms];
+                          ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms];
+                          ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms];
+                          ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms];
+                          ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms]]
             _with_strings(call) = begin
-                held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms)
                 isempty(held) && return call
                 kept = _written(_checked("GC.@preserve $(join(held, " ")) $call"))
-                ends = vcat(["RepliBuild.StdStrings.release!($s)" for s in string_syms],
-                            ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms],
-                            ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms],
-                            ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms],
-                            ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms])
                 isempty(ends) ? "($kept)" : "(try " * kept * " finally " * join(ends, "; ") * " end)"
             end
             # The two lines that end a body whose return is built in the
@@ -8602,10 +8626,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             fixed_by_ref && !startswith(String(jit_ret_type), "Ptr{") && (fixed_ret = nothing)
             fixed_sibling = fixed_ret !== nothing &&
                             !((fixed_by_ref ? "$(julia_name)_ptr" : "$(julia_name)_struct") in library_function_names)
-            fixed_def(head, call) = _fixed_return_wrapper_pair(julia_name, param_sig, head, call, fixed_ret, fixed_by_ref,
+            fixed_def(head, call, within) = _fixed_return_wrapper_pair(julia_name, param_sig, head, call, fixed_ret, fixed_by_ref,
                                                                String(jit_ret_type);
                                                                doc_comment = _array_return_doc(doc_comment, fixed_ret.jtype),
-                                                               with_sibling = fixed_sibling)
+                                                               with_sibling = fixed_sibling, within)
 
             if config.compile.aot_thunks
                 # AOT dispatch is the JIT dispatch with a different way of
@@ -8660,27 +8684,29 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                 raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
+                # A return read through an address is read inside the call.
+                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = _written)
                 if is_cstring_ret
                     _aot_head = "    # [Tier 2] Dispatch to MLIR AOT Thunk (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
                         _aot_head * "ptr = " * invoke_call,
                         _aot_head * "return " * invoke_call,
-                        cstring_free_sym; doc_comment=doc_comment)
+                        cstring_free_sym; doc_comment=doc_comment, head=_aot_head, within=within)
                 elseif string_ref_reader !== nothing
                     func_def = _string_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::string is read where the library keeps it\n    " *
                         string_setup, invoke_call, string_ref_reader; doc_comment=doc_comment,
-                        with_ptr=string_ref_ptr)
+                        with_ptr=string_ref_ptr, within=within)
                 elseif array_by_ref
                     func_def = _array_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR AOT Thunk; the array is read where the library keeps it\n    " *
                         string_setup, invoke_call, array_ret;
-                        doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr)
+                        doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr, within=within)
                 elseif array_by_value
                     func_def = array_value_def("# [Tier 2] Dispatch to MLIR AOT Thunk, built in the caller's buffer", invoke_call, raw_call)
                 elseif fixed_ret !== nothing
                     func_def = fixed_def("    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::array comes back as its tuple\n    " *
-                                         string_setup, invoke_call)
+                                         string_setup, invoke_call, within)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -8717,27 +8743,29 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                 raw_call = invoke_call
                 invoke_call = _with_strings(invoke_call)
+                # A return read through an address is read inside the call.
+                within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = _written)
                 if is_cstring_ret
                     _jit_head = "    # [Tier 2] Dispatch to MLIR JIT (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
                         _jit_head * "ptr = " * invoke_call,
                         _jit_head * "return " * invoke_call,
-                        cstring_free_sym; doc_comment=doc_comment)
+                        cstring_free_sym; doc_comment=doc_comment, head=_jit_head, within=within)
                 elseif string_ref_reader !== nothing
                     func_def = _string_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR JIT; the std::string is read where the library keeps it\n    " *
                         string_setup, invoke_call, string_ref_reader; doc_comment=doc_comment,
-                        with_ptr=string_ref_ptr)
+                        with_ptr=string_ref_ptr, within=within)
                 elseif array_by_ref
                     func_def = _array_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR JIT; the array is read where the library keeps it\n    " *
                         string_setup, invoke_call, array_ret;
-                        doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr)
+                        doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr, within=within)
                 elseif array_by_value
                     func_def = array_value_def("# [Tier 2] Dispatch to MLIR JIT, built in the caller's buffer", invoke_call, raw_call)
                 elseif fixed_ret !== nothing
                     func_def = fixed_def("    # [Tier 2] Dispatch to MLIR JIT; the std::array comes back as its tuple\n    " *
-                                         string_setup, invoke_call)
+                                         string_setup, invoke_call, within)
                 elseif in_place
                     func_def = """
                     $in_place_doc
@@ -9059,10 +9087,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # branch above and with the C generator — see _cstring_wrapper_pair.
             cstring_free_sym = get(config.wrap.cstring_owned, func_name, "")
             _cs_call = "ccall((:$mangled, LIBRARY_PATH), Cstring, $ccall_types, $ccall_args)"
+            # The characters may be a string argument's: read inside the call
+            # (`_text_arguments`).
+            _cs_within = _within_call(_cs_call, _text_arguments(ccall_param_names, param_types), String[])
             func_def = _cstring_wrapper_pair(julia_name, param_sig,
                 "$conversion_code    ptr = $_cs_call",
                 "$conversion_code    return $_cs_call",
-                cstring_free_sym; doc_comment=doc_comment)
+                cstring_free_sym; doc_comment=doc_comment, head="$conversion_code    ", within=_cs_within)
             push!(exports, "$(julia_name)_ptr")
         elseif !isempty(conversion_code)
             # Has parameter conversions

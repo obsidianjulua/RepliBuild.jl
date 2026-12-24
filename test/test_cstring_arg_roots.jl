@@ -66,6 +66,40 @@ end"""))
 Core.eval(_CAR_MOD, :(bare(message::Any)::Cvoid =
     ccall((:lj_fail, "libnowhere"), Cvoid, (Ptr{UInt8},), message)))
 
+# A function that returns `char*` (2026-12-24): the argument is kept until the
+# characters are copied, since they may be its own. The whole text is the
+# generator's: `_text_arguments` and `_cstring_wrapper_pair` as both plain
+# paths call them, and the varargs path's own functions.
+Core.eval(_CAR_MOD, :(const LIBRARY_PATH = "libnowhere"))
+function _car_text(name, params, free)
+    sig = join(("$(n)::$(t in ("Cint", "Csize_t") ? "Integer" : "Any")" for (n, t, _) in params), ", ")
+    setup = ""
+    locals = String[]
+    for (n, t, c) in params
+        conv = t in ("Cint", "Csize_t") ? "$t($n)" : _CAR_W._cstring_param_arg(n, c, t)
+        conv === nothing || (setup *= "    $(n)_c = $conv\n")
+        push!(locals, conv === nothing ? n : "$(n)_c")
+    end
+    types = [t for (_, t, _) in params]
+    call = "ccall((:$name, LIBRARY_PATH), Cstring, ($(join(types, ", ")),), $(join(locals, ", ")))"
+    return _CAR_W._cstring_wrapper_pair(name, sig, "$setup    ptr = $call", "$setup    return $call", free;
+        head = "$setup    ", within = _CAR_W._within_call(call, _CAR_W._text_arguments(locals, types), String[]))
+end
+const _CAR_TEXTS = Dict(
+    "after" => _car_text("after", [("s", "Ptr{UInt8}", "const char*"), ("c", "Cint", "int")], ""),
+    "second" => _car_text("second", [("a", "Ptr{UInt8}", "const char*"), ("b", "Ptr{UInt8}", "const char*")], ""),
+    "put" => _car_text("put", [("dst", "Ptr{UInt8}", "char*"), ("src", "Ptr{UInt8}", "const char*")], ""),
+    "named" => _car_text("named", [("ptr", "Ptr{UInt8}", "const zchar*"), ("h", "Ptr{Cvoid}", "void*")], ""),
+    "count" => _car_text("count", [("h", "Ptr{Cvoid}", "void*"), ("i", "Cint", "int")], ""))
+const _CAR_VARARGS = first(_CAR_W.generate_vararg_wrappers("pickf", "pickf", "pickf",
+    [Dict{String,Any}("name" => "fmt", "julia_type" => "Ptr{UInt8}", "c_type" => "const char*"),
+     Dict{String,Any}("name" => "varargs...", "julia_type" => "")],
+    Dict{String,Any}("julia_type" => "Cstring", "c_type" => "const char*"),
+    [["Cint"], ["Cstring"]], false, "pickf(const char*, ...)", :c))
+for text in [collect(values(_CAR_TEXTS)); _CAR_VARARGS]
+    Core.eval(_CAR_MOD, Meta.parseall(text))
+end
+
 _car_ir(f, T) = sprint(io -> code_llvm(io, f, T; debuginfo = :none))
 # Julia's GC lowering names the frame it allocates.
 _car_frame(f, T) = occursin("gcframe", _car_ir(f, T))
@@ -145,5 +179,48 @@ _car_frame(f, T) = occursin("gcframe", _car_ir(f, T))
         # The message is built in the callee: nothing here allocates.
         @test !occursin("gc_pool_alloc", ir) && !occursin("gc_small_alloc", ir) &&
               !occursin("jl_alloc", ir)
+    end
+
+    @testset "a char* return: the argument is kept until its characters are copied" begin
+        @test _CAR_W._text_arguments(["s_c", "n_c", "b", "h", "t"],
+                                     ["Ptr{UInt8}", "Cint", "Ptr{Cchar}", "Ptr{Cvoid}", "Cstring"]) == ["s_c", "b", "t"]
+        @test occursin("return (GC.@preserve s_c begin", _CAR_TEXTS["after"])
+        @test occursin("return (GC.@preserve a_c b_c begin", _CAR_TEXTS["second"])
+        @test occursin("return (GC.@preserve dst_c src_c begin", _CAR_TEXTS["put"])
+        # An argument named as the result's own local: kept before the call
+        # rebinds the name, so it is the argument that is kept.
+        @test occursin("return (GC.@preserve ptr begin\n        ptr = ccall(", _CAR_TEXTS["named"])
+        # No text among the arguments: the text it always had.
+        @test !occursin("@preserve", _CAR_TEXTS["count"])
+        @test occursin("    ptr == C_NULL && return nothing\n    s = unsafe_string(ptr)\n    return s\nend", _CAR_TEXTS["count"])
+        # The tail of a variadic call too, its string converted to a named copy.
+        @test occursin("return (GC.@preserve fmt_c begin", _CAR_VARARGS)
+        @test occursin("    va_1_c = Base.cconvert(Cstring, va_1)\n    return (GC.@preserve fmt_c va_1_c begin", _CAR_VARARGS)
+        @test occursin("; va_1_c::Cstring)::Cstring", _CAR_VARARGS)
+        # `<name>_ptr` hands the address back and keeps nothing.
+        @test all(t -> !occursin("@preserve", split(t, "_ptr(")[end]), values(_CAR_TEXTS))
+    end
+
+    @testset "and that is no GC frame for a String, a pointer or an integer" begin
+        # The detector sees one where there has to be one.
+        @test _car_frame(_CAR_MOD.after, (SubString{String}, Int))
+        S, P = String, Ptr{UInt8}
+        cases = [(_CAR_MOD.after, (S, Int)), (_CAR_MOD.after, (P, Int32)), (_CAR_MOD.after, (Ptr{Cvoid}, Int)),
+                 (_CAR_MOD.after, (Cstring, Int)), (_CAR_MOD.second, (S, S)), (_CAR_MOD.second, (S, P)),
+                 (_CAR_MOD.put, (P, S)), (_CAR_MOD.named, (S, Ptr{Cvoid})), (_CAR_MOD.count, (Ptr{Cvoid}, Int)),
+                 (_CAR_MOD.pickf, (S,)), (_CAR_MOD.pickf_Cint, (S, Int)), (_CAR_MOD.pickf_Cstring, (S, Cstring))]
+        checked = 0
+        for (f, T) in cases
+            ir = _car_ir(f, T)
+            @test (nameof(f), T, occursin("gcframe", ir)) == (nameof(f), T, false)
+            @test occursin("cstr_to_string", ir)     # the copy is in this function
+            checked += 1
+        end
+        @test checked == length(cases) == 12
+        # Inlined into a callback whose string is its own argument or a literal.
+        Core.eval(_CAR_MOD, :(raises(x) = (after(x, 1); Int32(0))))
+        Core.eval(_CAR_MOD, :(raises_literal() = (after("left by longjmp", 1); Int32(0))))
+        @test !_car_frame(_CAR_MOD.raises, (String,))
+        @test !_car_frame(_CAR_MOD.raises_literal, ())
     end
 end

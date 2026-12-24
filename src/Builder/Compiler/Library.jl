@@ -344,7 +344,7 @@ libc++ by name, so every other package keeps the export table it had.
 function _stl_exportable_ir(config::RepliBuildConfig, files::Vector{String})
     (config.wrap.language == :c || isempty(config.types.templates)) && return files
     (out, n) = _unhide_libcxx_ir(files, joinpath(get_build_path(config), "libcxx_exported"))
-    n > 0 && println("  link: $n libc++ member(s) made exportable for [types] templates")
+    n > 0 && println("  link: $n libc++ member(s) made exportable for $(_types_table(config)) templates")
     return out
 end
 

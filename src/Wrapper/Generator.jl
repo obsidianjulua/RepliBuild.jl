@@ -1876,7 +1876,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     aot_failure[] === nothing ||
         (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
-    _report_uncalled_instances(config, wrapper_content, metadata)
+    _report_uncalled_instances(config, wrapper_content, metadata;
+                               earlier = graph_imports === nothing ? Any[] : graph_imports.earlier)
     _assert_module_name_free(wrapper_content, module_name, config.config_file; graph = config.graph !== nothing)
     let report = _screen_report(screen)
         isempty(report) ||
@@ -1931,23 +1932,30 @@ _instance_called(text::AbstractString, symbol::AbstractString) =
     occursin("(:thunk_$(symbol),", text)
 
 """
-    _uncalled_instances(entries, text, functions) -> Vector{Tuple{String,String}}
+    _uncalled_instances(entries, text, functions; earlier = []) -> Vector{Tuple{String,String}}
 
 The `[types] instantiate` entries (entry => the symbols its row defines,
 `Compiler._instantiated_entries`) whose functions the final wrapper text
 calls under none of their symbols, each with the reason. An entry is the
 recipe's own line: its function is in the wrapper under the name every C++
-function gets, or this says why not.
+function gets, or this says why not. In a graph, a function one of the
+`earlier` libraries' wrappers binds is called through that library's module
+(`_drop_functions_bound_earlier!`), which the reason names.
 """
 function _uncalled_instances(entries::AbstractDict, text::AbstractString,
-                             functions::AbstractVector)::Vector{Tuple{String,String}}
+                             functions::AbstractVector;
+                             earlier::AbstractVector = Any[])::Vector{Tuple{String,String}}
+    binder(syms) = findfirst(e -> any(in(get(e.manifest, "bound_symbols", String[])), syms), earlier)
     described = Set{String}(String(get(f, "mangled", "")) for f in functions if f isa AbstractDict)
     out = Tuple{String,String}[]
     for e in sort!(collect(keys(entries)))
         syms = String[String(s) for s in entries[e]]
         isempty(syms) && continue
         any(s -> _instance_called(text, s), syms) && continue
-        why = if !any(in(described), syms)
+        owner = binder(syms)
+        why = if owner !== nothing
+            "$(earlier[owner].mod), a library wrapped before this one, has the function too: call it there"
+        elseif !any(in(described), syms)
             "the build's metadata has no function for it (the build says why; a build older than this " *
             "RepliBuild left the standard library's out: build again)"
         elseif any(s -> occursin("Mangled symbol: `$(s)`", text), syms)
@@ -1961,15 +1969,16 @@ function _uncalled_instances(entries::AbstractDict, text::AbstractString,
 end
 
 "Say, by entry, which `[types] instantiate` functions the wrapper does not call (`_uncalled_instances`)."
-function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractString, metadata::AbstractDict)
+function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractString, metadata::AbstractDict;
+                                    earlier::AbstractVector = Any[])
     (isempty(config.types.instantiate) || config.wrap.language != :cpp) && return Tuple{String,String}[]
     entries = Compiler._instantiated_entries(config)
     isempty(entries) && return Tuple{String,String}[]
-    uncalled = _uncalled_instances(entries, text, get(metadata, "functions", Any[]))
+    uncalled = _uncalled_instances(entries, text, get(metadata, "functions", Any[]); earlier)
     # One line per reason, naming every entry it holds.
     for why in sort!(unique!(last.(uncalled)))
         named = String[e for (e, w) in uncalled if w == why]
-        println("  wrap: [types] instantiate: $(length(named)) entr$(length(named) == 1 ? "y is" : "ies are") ",
+        println("  wrap: $(Compiler._types_table(config)) instantiate: $(length(named)) entr$(length(named) == 1 ? "y is" : "ies are") ",
                 "not called by the wrapper, $why: ", join(("`$e`" for e in named), ", "))
     end
     return uncalled
@@ -2379,11 +2388,15 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
     # `(; type, size, align)`, the buffer aligned by the wrapper when `align > 0`),
     # and the plain call. The sret buffer goes first, before the fixed arguments
     # and the `;`, exactly as the plain path's ccall places it.
-    function call_lines(va::String)
+    # Text among the arguments, the tail's (`va_text`) included, is held until
+    # the characters are copied (`_text_arguments`).
+    function call_lines(va::String, va_text::Vector{String}=String[])
         tail = isempty(va) ? ";" : "; $va"
         if is_cstring_ret
-            return "    ptr = @ccall LIBRARY_PATH.var\"$mangled\"($fixed_atccall$tail)::Cstring\n" *
-                   _cstring_policy_lines(cstring_free)
+            call = "@ccall LIBRARY_PATH.var\"$mangled\"($fixed_atccall$tail)::Cstring"
+            within = _within_call(call, vcat(_text_arguments(fixed_ccall_names, fixed_param_types), va_text), String[])
+            within === nothing || return "    return " * within(c -> _cstring_block(c, cstring_free))
+            return "    ptr = $call\n" * _cstring_policy_lines(cstring_free)
         elseif sret === nothing
             return "    return @ccall LIBRARY_PATH.var\"$mangled\"($fixed_atccall$tail)::$julia_return_type"
         end
@@ -2447,7 +2460,16 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
 
         # @ccall varargs: everything after `;` is variadic, each with its own
         # declared type. Lowers to a variadic foreigncall, so AL is set correctly.
-        va_atccall = join(["$(n)::$(t)" for (n, t) in zip(va_param_names, va_types)], ", ")
+        # Where the result is text that may be one of them, a string is
+        # converted first: the copy `@ccall` would make of a `SubString` has no
+        # name to hold it by.
+        va_conversion = ""
+        va_ccall_names = map(zip(va_param_names, va_types)) do (n, t)
+            is_cstring_ret && t == "Cstring" || return n
+            va_conversion *= "    $(n)_c = Base.cconvert(Cstring, $n)\n"
+            return "$(n)_c"
+        end
+        va_atccall = join(["$(n)::$(t)" for (n, t) in zip(va_ccall_names, va_types)], ", ")
 
         overload_doc = ""
         if generate_docs
@@ -2465,7 +2487,7 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
         code *= """
         $overload_doc
         function $overload_name($all_sig)::$sig_return_type
-        $fixed_conversion$(call_lines(va_atccall))
+        $fixed_conversion$va_conversion$(call_lines(va_atccall, _text_arguments(va_ccall_names, va_types)))
         end
 
         """

@@ -51,16 +51,8 @@ function compile_project(config::RepliBuildConfig)
     # unit of their own beside them.
     cpp_files = generate_header_sources(config, cpp_files)
 
-    # Generate template instantiations
-    cpp_files = generate_template_instantiations(config, cpp_files)
-
-    # ...and the unit that makes `[types] records` visible to the DWARF.
-    cpp_files = generate_visible_records(config, cpp_files)
-
-    # ...and the unit emitting the functions `[types] instantiate` names, in
-    # this first pass so the first extraction sees them. It writes its
-    # symbols beside it for every link of this build (`create_library`).
-    cpp_files = generate_instantiated_functions(config, cpp_files)
+    # ...and the units the `[types]` section is compiled into.
+    cpp_files = generate_type_units(config, cpp_files)
 
     # The forced-constructor sidecar belongs to THIS build's second link (step
     # 4b); a stale one must not shape the first. So does the thread-local

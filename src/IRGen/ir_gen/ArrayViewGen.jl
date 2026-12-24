@@ -31,6 +31,7 @@ import ...INTERNAL_TYPE_BLOCKLIST
 # `long` is 32 bits on Windows, 64 on Unix — see the constant's docstring.
 import ...C_LONG_MLIR
 import ...C_WCHAR_MLIR
+import ..._metadata_int
 
 export generate_array_view_thunks
 
@@ -47,14 +48,7 @@ const _AV_ELEM_MLIR = Dict{String,String}(
     "int8_t" => "i8", "uint8_t" => "i8",
 )
 
-function _parse_int_maybe_hex(raw)::Int
-    s = raw isa String ? raw : string(raw)
-    try
-        (startswith(s, "0x") || startswith(s, "0X")) ? parse(Int, s[3:end], base=16) : parse(Int, s)
-    catch
-        -1
-    end
-end
+_parse_int_maybe_hex(raw)::Int = _metadata_int(raw, -1)
 
 """
 Shared thunk prologue: load `obj` (args[0]) and `index` (args[1], i64→index),
