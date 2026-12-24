@@ -1022,7 +1022,7 @@ function _link_one(lib::LibraryPlan; optimization_level::AbstractString, fallbac
     # forced definitions' symbols and the thread-local and ownership units,
     # which `create_library` asks about. This link is the project's own.
     for p in (Compiler._forced_symbols_path(config), Compiler._tls_unit_path(config),
-              Compiler._own_unit_path(config))
+              Compiler._own_unit_path(config), Compiler._override_unit().unit_path(config))
         rm(p; force = true)
     end
     (linked_ir, path) = relink(lib, config, vcat([tu.ir_file for tu in lib.tus], unit_ir))

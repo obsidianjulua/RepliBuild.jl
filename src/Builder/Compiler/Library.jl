@@ -72,7 +72,7 @@ function _pe_export_intent(ir_files::Vector{String})
                 # The macro shims, the thread-local accessors and the
                 # ownership unit's functions are ours.
                 is_shim = occursin("replibuild_shim_", line) || occursin("replibuild_tls_", line) ||
-                          occursin("replibuild_own_", line)
+                          occursin("replibuild_own_", line) || occursin("replibuild_over", line)
                 is_shim && (saw_shim = true)
                 if occursin("dllexport", line) && !is_shim
                     saw_foreign_export = true

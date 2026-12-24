@@ -4367,6 +4367,18 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         deleters_mangled[cls] = String(sym)
         push!(deleting_dtors, cls)
     end
+    # 4. Else what ends an object whose virtual functions are Julia's, for a
+    #    class Julia can implement (VirtualOverrides.jl).
+    (override_classes, override_skipped) = _override_classes(metadata, struct_types, _imported)
+    override_only = Set{String}()              # classes with no deleter of their own
+    for cls in sort!(collect(keys(override_classes)))
+        haskey(deleters, cls) && continue
+        deleters[cls] = "delete"
+        deleters_mangled[cls] = String(override_classes[cls]["end_symbol"])
+        push!(deleting_dtors, cls)
+        push!(override_only, cls)
+    end
+    override_late = String[]                   # owning types that follow a factory class's struct
 
     # =============================================================================
     # IDIOMATIC CLASS WRAPPER PREPARATION
@@ -6699,6 +6711,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # class names, which changes with the Julia release.
         for s_name in sort!(collect(keys(deleters)))
             deleter = deleters[s_name]
+            if haskey(override_classes, s_name)
+                jn = _sanitize_cpp_type_name(s_name)
+                hn = s_name in deleting_dtors ? get(heap_ctors, s_name, nothing) : nothing
+                c = override_classes[s_name]
+                chunk = _override_managed_chunk(c, jn, deleters_mangled[s_name],
+                                                !(s_name in override_only) || c["ends_any"] == true,
+                                                hn === nothing ? nothing : first(hn),
+                                                String[b for b in _primary_bases(s_name) if _base_defined_here(b)])
+                push!(haskey(idiomatic_classes, jn) || haskey(idiomatic_classes, s_name) ? override_late : managed_chunks, chunk)
+                continue
+            end
             # Skip: a full idiomatic wrapper will be generated for this class
             (haskey(idiomatic_classes, s_name) ||
              haskey(idiomatic_classes, _sanitize_cpp_type_name(s_name))) && continue
@@ -7238,6 +7261,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # A reference to a class made with `new`: its owning type passes there too.
     heap_owned_set = Set{String}(heap_owned)
+    # ...and so does the owning type of a class Julia can implement.
+    foreach(k -> push!(heap_owned_set, _sanitize_cpp_type_name(k)), keys(override_classes))
     _managed_ref(ct) = begin
         isempty(heap_owned_set) && return nothing
         m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ct))
@@ -7255,6 +7280,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         haskey(idiomatic_classes, jn) && push!(out, jn)
         any(k -> _sanitize_cpp_type_name(k) == jn && !haskey(idiomatic_classes, jn), keys(deleters)) &&
             push!(out, "Managed" * jn)
+        # The owning type of a class Julia can implement, beside the factory
+        # struct or where the library has nothing that deletes one.
+        jn in heap_owned_set && !("Managed" * jn in out) && push!(out, "Managed" * jn)
         # A class a by-value return hands back as the object itself passes
         # where its pointer or reference is taken.
         jn in owned_struct_names && push!(out, "$(_OWNED){$jn}")
@@ -7701,6 +7729,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             any(((pi, p),) -> _fixed_param(mangled, pi, String(get(p, "c_type", ""))) !== nothing,
                                 enumerate(func["parameters"])) ||
                             _fixed_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
+        # So is a call C++ declares `noexcept` that is given an object of a
+        # class Julia can implement: that body keeps a Julia error C++ could
+        # not throw out of it (`CxxOverrides.NoThrow`). A method's own object
+        # does not ask for it: every `noexcept` getter would take a thunk.
+        no_throw_scope = !isempty(override_classes) && get(func, "is_noexcept", false) == true &&
+                         any(p -> get(p, "name", "") != "this" &&
+                                  _override_pointee(String(get(p, "c_type", ""))) in keys(override_classes), func["parameters"])
+        use_mlir_dispatch = use_mlir_dispatch || no_throw_scope
         # A virtual member function is reached through the object's vtable,
         # and only a thunk does that (`jlcs.vcall`). A `ccall` names the
         # symbol, which is `p->Class::f()`: a `noexcept` virtual was routed
@@ -8406,14 +8442,18 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 (string_setup = "RepliBuild.CxxArrays.distinct_outputs(" *
                                 join((param_names[oi] for (oi, w) in enumerate(array_outs) if w !== nothing), ", ") *
                                 ")\n    " * string_setup)
+            # The last line before the call: nothing between it and the call throws.
+            no_throw_scope && (string_setup *= "_rb_k = RepliBuild.CxxOverrides.NoThrow()\n    ")
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
             _written(call) = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms; init = call)
-            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms)
+            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms,
+                        no_throw_scope ? ["_rb_k"] : String[])
             ends = String[["RepliBuild.StdStrings.release!($s)" for s in string_syms];
                           ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms];
                           ["RepliBuild.CxxFunctions.settle!($f)" for f in fn_syms];
                           ["RepliBuild.CxxObjects.settle!($a)" for a in array_syms];
-                          ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms]]
+                          ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms];
+                          no_throw_scope ? ["RepliBuild.CxxOverrides.settle!(_rb_k)"] : String[]]
             _with_strings(call) = begin
                 isempty(held) && return call
                 kept = _written(_checked("GC.@preserve $(join(held, " ")) $call"))
@@ -9499,6 +9539,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # filtered after it, they shifted the position (ROOT's Hist, 1,037 of
     # them: an index past the end; elsewhere enums exported out of place).
     all_exports = String[n for n in exports if !startswith(n, "_rb_")]
+    # ...nor the class's own version of a virtual function (`<f>_base`).
+    let own = _override_base_names(override_classes)
+        isempty(own) || filter!(n -> !(replace(n, r"_(?:ptr|held|struct)$" => "") in own || n in own), all_exports)
+    end
 
     # Enum types and enumerators go here, in `sort!(collect(enum_types))`
     # order, but are spliced in below once `_render_enum_chunks` has settled
@@ -9769,7 +9813,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # ...and the ownership kinds its call sites name (`_ownership_kind_chunk`),
     # then the arrays' constants, which name their kinds (`_array_shape_chunk`).
     array_section = _array_shape_chunk(_funcs, array_plans)
-    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section, ownership_kinds) * array_section
+    # An object Julia implements can be given to a smart pointer: those kinds too.
+    override_smart = _override_smart_section(override_classes, own_types, ownership_kinds)
+    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section * override_smart, ownership_kinds) * array_section
     # ...and what each smart pointer kind points at (`_pointee_chunk`), after
     # the structs: this module's struct for the class the build's compiler
     # named (`sp::Box`: a record of the debug information's, in that scope),
@@ -9797,7 +9843,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
         return nothing
     end
-    function_section *= _pointee_chunk(_funcs, ownership_kinds, _pointee_struct)
+    function_section *= _pointee_chunk(_funcs * override_smart, ownership_kinds, _pointee_struct)
+    # ...and the classes whose virtual functions Julia can implement.
+    function_section *= join(override_late) *
+                        _override_section(override_classes, n -> (s = _pointee_struct(n); s === nothing ? nothing : s[1])) * override_smart
+    _report_overrides(override_classes, override_skipped, _sanitize_cpp_type_name)
     # ...and where each class's part is in the objects of the classes derived
     # from it, for the references and upcast helpers the text has
     # (`_base_offset_chunk`), after every type it names.

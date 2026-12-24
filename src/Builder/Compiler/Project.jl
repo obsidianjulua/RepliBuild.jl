@@ -60,6 +60,7 @@ function compile_project(config::RepliBuildConfig)
     rm(_forced_symbols_path(config); force=true)
     rm(_tls_unit_path(config); force=true)
     rm(_own_unit_path(config); force=true)
+    rm(_override_unit().unit_path(config); force=true)
 
     # Generate macro shims
     cpp_files = generate_macro_shims(config, cpp_files)

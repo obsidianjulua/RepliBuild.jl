@@ -97,13 +97,18 @@ xl_probe_code(load::String, prelude::String) = """
           (M.Xb.dir_ctx_sum(M.Xa.make_dir_ctx(3, 4)),))
     check("imports_listed", Set(keys(M.Xb.IMPORTED_FROM)) == Set([:Xa, :Xc]) && Set(keys(M.Xa.IMPORTED_FROM)) == Set([:Xc]),
           (M.Xb.IMPORTED_FROM, M.Xa.IMPORTED_FROM))
+    # A Shape whose virtual function is Julia's, in xa's own overload set and in xb.
+    j = M.Xa.ManagedShape(1; get = () -> 77)
+    check("override_in_overloads", M.Xa.kind_of(j) == 577 && M.Xa.kind_of(s) == 570 && M.Xa.kind_of(M.Xa.ManagedLeaf(3)) == 603,
+          (M.Xa.kind_of(j), M.Xa.kind_of(s)))
     println("PROBE_DONE")
     """
 
 const XL_PROBES = ["identity_plain", "identity_color", "identity_shape", "identity_leaf", "identity_pt",
                    "identity_mode", "enum_values", "plain_value", "use", "twice", "pt_c_owner", "mode", "virtual_dispatch",
                    "subleaf_virtual", "derived_fields", "subleaf_fields", "holder", "layout_table",
-                   "leaf_layout_not_handle", "shape_factory_struct", "identity_ctx", "ctx_value", "imports_listed"]
+                   "leaf_layout_not_handle", "shape_factory_struct", "identity_ctx", "ctx_value", "imports_listed",
+                   "override_in_overloads"]
 
 function xl_run(load::String; prelude::String = "")
     r = run_isolated(`-e $(xl_probe_code(load, prelude))`; timeout = 600)
@@ -165,7 +170,10 @@ else
         @test Dict(k => v["kind"] for (k, v) in xa) ==
               Dict("Shape" => "idiomatic", "Leaf" => "struct", "Plain" => "struct", "__enum__Color" => "enum",
                    "Dir" => "struct", "Pad" => "struct", "Dir::Ctx" => "struct", "Pad::Ctx" => "struct")
-        @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] === nothing
+        # Shape's factory struct owns what `create_shape` makes; `ManagedShape`
+        # is the owning type of one whose virtual functions are Julia's.
+        @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] == "ManagedShape"
+        @test xa["Plain"]["managed"] === nothing && xa["Dir"]["managed"] === nothing
         @test !haskey(xa, "Pt")                                             # imported, so not its own
         xb = W._read_type_manifest(libdir("xb"))["types"]
         @test Dict(k => v["kind"] for (k, v) in xb) ==
