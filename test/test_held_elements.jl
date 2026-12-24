@@ -62,6 +62,8 @@ end
     # One type under two spellings is one maker, of the first.
     (ms, _) = _HE_W._container_makers([array(4, "std::" * _HE_VEC), array(3, _HE_VEC)])
     @test only(ms).plan.kind.id == 3
+    fixed(n) = "vector<std::array<int, $n>, std::allocator<std::array<int, $n> > >"
+    @test names([array(1, fixed("2UL")), array(2, fixed("2ul"))]) == (["std_vector_std_array_int_2"], Dict{String,Vector{String}}())
     # Two types that come out as one name have none; each is said.
     two = [ctr(1, "std::map<int, ns::A>", "map"), ctr(2, "std::map<int, ns_A>", "map")]
     @test names(two) == (String[], Dict("std_map_int_ns_A" => ["std::map<int, ns::A>", "std::map<int, ns_A>"]))
