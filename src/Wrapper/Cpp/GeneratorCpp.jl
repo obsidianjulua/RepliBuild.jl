@@ -10309,10 +10309,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # and is never asked.
     let ids = _crossing_identities(functions, struct_types, _ccall_param_type),
         spelled = Dict{String,String}(String(get(f, "mangled", "")) => String(get(f, "demangled", "")) for f in functions)
+        describe = s -> (d = get(spelled, s, ""); isempty(d) ? s : d)
         func_chunks = _dedup_method_chunks(func_chunks;
             distinct = (a, b) -> haskey(ids, a) && haskey(ids, b) && _crossings_differ(ids[a], ids[b]),
-            describe = s -> (d = get(spelled, s, ""); isempty(d) ? s : d),
-            refuse = receiver_refused)
+            describe, refuse = receiver_refused)
+        # What two overloads told apart by their containers' Julia values
+        # both take still calls neither.
+        append!(func_chunks, _container_overlap_stubs(func_chunks, describe))
     end
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,

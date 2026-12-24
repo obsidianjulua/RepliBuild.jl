@@ -72,32 +72,60 @@ probe("julia_string_reaches_the_static") do p
     check(p, "match(s, s, 0)", M.od_Matcher_match("ab@cd", "ab@cd", 0), Int32(201))
 end
 
-probe("containers_julia_cannot_tell_apart_call_neither") do p
-    obj = M.od_make_object_abi_cxx11()
-    arr = M.od_make_array()
-    # C++ calls size_of(const Object&) for the map (202) and size_of(const
-    # Array&) for the vector (103). Julia's argument is the same kind of
-    # object for both, so the call is an error naming them, never the other.
-    for (what, x) in (("map", obj), ("vector", arr), ("untyped pointer", Ptr{Cvoid}(0)))
-        e = raised(() -> M.od_size_of(x))
-        check(p, "size_of($what) raised", e isa ErrorException, true)
-        e isa ErrorException && check(p, "size_of($what) names both",
-                                      occursin("od::size_of(std::map<", e.msg) && occursin("od::size_of(std::vector<", e.msg), true)
+# Whether calling `f` raised the wrapper's refusal, which names each of `both`.
+function refused(p, what, f, both...)
+    e = raised(f)
+    check(p, "$what raised", e isa ErrorException, true)
+    e isa ErrorException && check(p, "$what names both", all(b -> occursin(b, e.msg), both), true)
+end
+
+probe("each_container_reaches_its_own") do p
+    # C++ calls size_of(const Object&) for a map (202) and size_of(const
+    # Array&) for a vector (103): so do a dictionary and a vector, and the C++
+    # objects themselves.
+    check(p, "size_of(dictionary)", M.od_size_of(M.od_make_object_abi_cxx11()), Int32(202))
+    check(p, "size_of(vector)", M.od_size_of(M.od_make_array()), Int32(103))
+    check(p, "size_of(the map)", M.od_size_of(M.od_make_object_abi_cxx11_held()), Int32(202))
+    check(p, "size_of(the std::vector)", M.od_size_of(M.od_make_array_held()), Int32(103))
+    # The constructors from the two containers, alike: kind() says which ran.
+    for (what, x, kind) in (("dictionary", M.od_make_object_abi_cxx11(), 2), ("vector", M.od_make_array(), 1))
+        h = Libc.malloc(M.struct_size(:Node))
+        try
+            M.od_Node_Node(h, x)
+            check(p, "Node(h, $what).kind()", M.od_Node_kind(h), Int32(kind))
+            M.od_Node_destroy_Node(h)
+        finally
+            Libc.free(h)
+        end
+        n = M.ManagedNode(x)
+        check(p, "ManagedNode($what).kind()", M.od_Node_kind(n), Int32(kind))
+        RepliBuild.release!(n)
     end
-    check(p, "methods(size_of)", length(methods(M.od_size_of)), 1)
-    # The constructors from the two containers, alike.
+end
+
+probe("containers_julia_cannot_tell_apart_call_neither") do p
+    # An untyped pointer is a value of both overloads: an error naming them,
+    # never one of the two (it went to the vector's, a null read as a vector).
+    refused(p, "size_of(untyped pointer)", () -> M.od_size_of(C_NULL), "od::size_of(std::map<", "od::size_of(std::vector<")
     h = Libc.malloc(M.struct_size(:Node))
     try
-        check(p, "Node(h, map) raised", raised(() -> M.od_Node_Node(h, obj)) isa ErrorException, true)
+        refused(p, "Node(h, untyped pointer)", () -> M.od_Node_Node(h, C_NULL), "std::map<", "std::vector<")
     finally
         Libc.free(h)
     end
+    # A std::vector and a std::deque of one class are one Julia type: nothing
+    # tells the two functions apart, so no argument calls either.
+    for (what, x) in (("vector", M.od_make_array()), ("the std::vector", M.od_make_array_held()), ("untyped pointer", C_NULL))
+        refused(p, "tally($what)", () -> M.od_tally(x), "od::tally(std::vector<", "od::tally(std::deque<")
+    end
+    check(p, "methods(tally)", length(methods(M.od_tally)), 1)
 end
 
 probe("a_name_of_its_own_calls_it") do p
     # [wrap.rename] gave the map's `count_of` a name of its own: each is called.
     check(p, "count_of_object(map)", M.od_count_of_object(M.od_make_object_abi_cxx11()), Int32(402))
     check(p, "count_of(vector)", M.od_count_of(M.od_make_array()), Int32(303))
+    check(p, "count_of(untyped pointer to one)", (a = M.od_make_array_held(); GC.@preserve a M.od_count_of(Ptr{Cvoid}(pointer_from_objref(a)))), Int32(303))
 end
 
 # A const char* overload and a std::string overload at one position, beside
