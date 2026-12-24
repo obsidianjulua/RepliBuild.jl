@@ -133,7 +133,8 @@ const _VC_FNS = Any[
     @test keys_ == sort([_VC_INT, _VC_DBL, _VC_PT, _VC_PTS, _VC_BOOL])
     @test all(c -> get(c, "array", false) == true && c["array_key"] == c["key"], cands)
     @test all(c -> _VC_OU.row_kind(c) === :array, cands)
-    @test all(c -> _VC_OU.row_helpers(c) == ("end", "copy", "move", "arrmake", "arrdata"), cands)
+    # (`Poly` has a `std::vector<Pt>` member, which adds the function that assigns one.)
+    @test all(c -> _VC_OU.row_helpers(c) == ("end", "copy", "move", "arrmake", "arrdata", (c["key"] == _VC_PT ? ("setobj",) : ())...), cands)
     # A type something crosses by value has a row for more than its two
     # functions; one taken by reference alone has it for those alone.
     only_ = Dict(k => all(c -> get(c, "array_only", false) == true, [c for c in cands if c["key"] == k]) for k in keys_)
@@ -176,7 +177,7 @@ const _VC_FNS = Any[
     @test isempty(p3b["candidates"]) && isempty(p3b["skipped"])
     # A reference that is not const is no return a wrapper reads.
     p4 = _VC_OU.plan(Any[_VC_FNS[8]], _VC_STRUCTS, _VC_ABI)
-    @test isempty(p4["candidates"])
+    @test [c["key"] for c in p4["candidates"]] == ["member $_VC_PT"]      # `Poly`'s member, no return
     # With no vector anywhere the plan is what it was: no row is marked.
     p5 = _VC_OU.plan(Any[_vc_fn("_ZN3vec1kEi", "vec::k(int)", "int", [("n", "int", "Cint")]; name = "k")],
                      Dict{String,Any}(), Dict{String,Any}())

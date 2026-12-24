@@ -362,9 +362,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                       get(meta_now, "record_abi", Dict{String,Any}()),
                                                       u.linked_records)
         strings = Own.string_keys(get(meta_now, "functions", Any[]), own_abi)
-        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi; strings = strings,
-                         template_headers = String[String(h) for h in config.types.template_headers],
-                         elsewhere = get(u.linked_records, "struct_definitions", Dict{String,Any}()))
+        oplan = Own.plan(get(meta_now, "functions", Any[]), own_structs, own_abi;
+                         elsewhere = get(u.linked_records, "struct_definitions", Dict{String,Any}()), strings = strings,
+                         template_headers = String[String(h) for h in config.types.template_headers])
         if !(isempty(oplan["candidates"]) && isempty(oplan["skipped"]))
             # What a row's functions may call (`_library_provides`, as for the
             # forced unit): a type whose row reaches anything else is refused
