@@ -591,7 +591,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -3409,7 +3409,10 @@ the test named when you touch the area.
   - **What the unit makes clang emit is not the library's API**
     (`brought!`, `own!`): deriving from a class emits its inline virtual
     functions, destructors and vtable. Unfiltered they were new wrapper
-    functions, virtual ones called by symbol.
+    functions, virtual ones called by symbol. The unit's functions are
+    `nodebug` (`RB_OVER_ND`) but for the ones that make an object, no cast
+    names a typedef of its own (a cast's type goes to the DWARF, filed under
+    its bare name: `entry`, `CR`), and its text is not scanned for `noexcept`.
   - A kept error is thrown by the running thunk call (`JITManager.KEPT`, asked
     in `_check_pending_exception`), since no argument of that call names the
     object. A new way of calling a thunk goes through both.

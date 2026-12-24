@@ -104,5 +104,5 @@ emitted, so an interface written wholly in a header needs `-fstandalone-debug`.
 Per call from C++: one indirect call, one Julia dynamic dispatch, and what the
 Julia function does: about 120 ns for a function of one integer (one machine,
 Julia 1.13). While such an object exists every thunk call is also counted and
-collection-safe: 49 ns for a call that takes 37 ns otherwise. Per class in the build: one subclass (reactphysics3d: 39 classes, 0.5 MB of a 7.4 MB library
+collection-safe: 49 ns for a call that takes 37 ns otherwise. Per class in the build: one subclass (reactphysics3d: 39 classes, 0.2 MB of a 7.1 MB library
 with full debug information).
