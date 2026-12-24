@@ -367,6 +367,7 @@ function _type_manifest(metadata, text::AbstractString, facts::AbstractDict;
         kind == "placeholder" && continue      # a definition that fell to a forward declaration is not owned
         push!(covered, jn)
         layout = get(layouts, jn, nothing)
+        managed = get(kinds, "Managed" * jn, "") == "managed" ? "Managed" * jn : nothing
         types[String(key)] = Dict{String,Any}(
             "julia_name" => jn,
             "kind" => kind,
@@ -376,7 +377,7 @@ function _type_manifest(metadata, text::AbstractString, facts::AbstractDict;
             "layout_signature" => _layout_signature(info),
             "layout" => layout === nothing ? nothing : Any[layout[1], layout[2]],
             "class_risk" => jn in class_risk,
-            "managed" => get(kinds, "Managed" * jn, "") == "managed" ? "Managed" * jn : nothing,
+            "managed" => managed,
             # For an enum: `[base, bound, value]` per enumerator, in declaration
             # order, where `bound` is the name the owner's text binds it under
             # (`_render_enum_chunks`'s collision rule applied), so an importer
@@ -384,6 +385,12 @@ function _type_manifest(metadata, text::AbstractString, facts::AbstractDict;
             "enumerators" => kind == "enum" ? get(enumerators, jn, nothing) : nothing,
             "strong_members" => _strong_members(metadata, String(key); index = strong_index),
             "entry_sha" => _sha256_hex(_canonical_text(info)))
+        # Whether the class's owning type (its `Managed` type or factory
+        # struct) converts to `Ref{T}`, read off the text: a plain call that
+        # takes a reference passes it only then.
+        (managed !== nothing || kind == "idiomatic") &&
+            (types[String(key)]["managed_ref"] =
+                occursin("\nBase.cconvert(::Type{Ref{$jn}}, obj::$(something(managed, jn)))", text))
     end
     for (name, kind) in kinds
         kind == "placeholder" || continue
@@ -724,6 +731,7 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             "layout" => get(otype, "layout", nothing),
             "class_risk" => get(otype, "class_risk", false) == true,
             "managed" => get(otype, "managed", nothing),
+            "managed_ref" => get(otype, "managed_ref", nothing),
             "enumerators" => get(otype, "enumerators", nothing),
             "owner_entry" => entry,
             "owner_key" => there,
@@ -760,6 +768,12 @@ function _apply_type_imports!(metadata, imports::AbstractDict)
                                              "kind" => imp["kind"], "layout" => imp["layout"],
                                              "class_risk" => imp["class_risk"],
                                              "enumerators" => get(imp, "enumerators", nothing))
+        # The owner's owning type for it, where the owner's manifest says how
+        # it converts (`_imported_owners`).
+        if get(imp, "managed_ref", nothing) isa Bool
+            entry["imported"]["managed"] = get(imp, "managed", nothing)
+            entry["imported"]["managed_ref"] = imp["managed_ref"]
+        end
         # Matched through the other spelling (`_scope_alternates`): the owner's
         # name is bound here too.
         get(imp, "owner_key", key) == key || (entry["imported"]["owner_key"] = imp["owner_key"])
@@ -903,6 +917,77 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
+    _imported_owners(dwarf_structs, sanitize) -> Dict{String,NamedTuple}
+
+The owning Julia type of each imported class that has one, by the class's name
+here: what the owner's wrapper deletes its objects through. `name` is that
+type there (`ManagedTank`, or the class's own factory struct), `mod` the
+owner's module, `by_ref` whether it converts where C++ takes a reference on
+a plain call (the owner's text says: a class made with `new`), and `spelled`
+what a signature here writes: a mark that `_name_imported_owners` replaces
+once the names this module binds are known, or, for a factory struct, the
+class's name here, which is that struct. A class whose owner's manifest does
+not say `managed_ref` (wrapped before it was recorded) has no entry.
+A class can have both types (`factory` with a `Managed` name: a factory's
+struct, and the type of an object whose virtual functions are Julia's).
+"""
+function _imported_owners(dwarf_structs, sanitize)
+    out = Dict{String,NamedTuple{(:mod, :name, :by_ref, :spelled, :factory),Tuple{String,String,Bool,String,Bool}}}()
+    for (k, v) in dwarf_structs
+        imp = _import_of(v)
+        imp === nothing && continue
+        by_ref = get(imp, "managed_ref", nothing)
+        by_ref isa Bool || continue
+        here = _type_julia_spelling(k, sanitize)
+        mod = String(imp["module"])
+        managed = get(imp, "managed", nothing)
+        factory = get(imp, "kind", "") == "idiomatic"
+        if managed isa AbstractString
+            out[here] = (mod = mod, name = String(managed), by_ref = by_ref, spelled = "_rb_owner_$(mod)_$(managed)_", factory = factory)
+        elseif factory
+            out[here] = (mod = mod, name = String(imp["name"]), by_ref = by_ref, spelled = here, factory = true)
+        end
+    end
+    return out
+end
+
+"""
+    _managed_aliases(owners, claimed) -> (aliases, refused)
+
+Of the owners' `Managed` types (`_imported_owners`), the ones this module can
+name as the owner does: `aliases` maps `(module, name)` to that name, and
+`refused` lists the rest, whose name something here binds already (`claimed`)
+or an earlier owner's type of that name took.
+"""
+function _managed_aliases(owners::AbstractDict, claimed)
+    aliases = Dict{Tuple{String,String},String}()
+    refused = Tuple{String,String}[]
+    used = Set{String}()
+    for at in sort!(unique!(Tuple{String,String}[(o.mod, o.name) for (here, o) in owners if o.spelled != here]))
+        if at[2] in used || at[2] in claimed
+            push!(refused, at)
+        else
+            push!(used, at[2])
+            aliases[at] = at[2]
+        end
+    end
+    return (aliases, refused)
+end
+
+"""
+    _name_imported_owners(text, owners, aliases) -> String
+
+`text` with each mark a signature carries for an owner's `Managed` type
+(`_imported_owners`) written as the alias the import section binds
+(`aliases`, from `_type_imports_chunk`), or, where it binds none, as the owner's own name through the graph module.
+"""
+function _name_imported_owners(text::AbstractString, owners::AbstractDict, aliases::AbstractDict)::String
+    marks = Pair{String,String}[o.spelled => get(aliases, (o.mod, o.name), "Base.parentmodule(@__MODULE__).$(o.mod).$(o.name)")
+                                for (here, o) in owners if o.spelled != here]
+    return isempty(marks) ? String(text) : replace(String(text), sort!(unique!(marks); by = first)...)
+end
+
+"""
     _fresh_imports(dwarf_structs, sanitize) -> Set{String}
 
 The imports, by their name here, that exist only because a bare name was split
@@ -927,7 +1012,7 @@ end
 
 """
     _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir, taken)
-        -> (text, enumerator_names)
+        -> (text, enumerator_names, managed_aliases)
 
 The import section of a wrapper: one
 `const <name> = Base.parentmodule(@__MODULE__).<Owner>.<name>` per imported
@@ -947,11 +1032,15 @@ bound (RIO's `kSTLstring`, EReadWrite's, beside the newly imported
 `IMPORTED_FROM` (each owner's manifest, relative to this wrapper, and its digest
 as imported) and `_check_type_imports`, which `__init__` calls to warn when an
 owner was re-wrapped since. `enumerator_names` maps each imported enum's name
-here to the enumerator names bound here, for the export list. Empty when
+here to the enumerator names bound here, for the export list. After the types,
+the owning type of each class that has one (`const ManagedX = ….ManagedX`),
+left out where the module binds that name itself (`pending`: its enums' names,
+which `taken` does not have); `managed_aliases` says which. Empty when
 nothing is imported, so a single-library wrapper is unchanged.
 """
 function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::AbstractString,
-                             taken::AbstractDict = Dict{String,Symbol}(); reserved = Set{String}())
+                             taken::AbstractDict = Dict{String,Symbol}(); reserved = Set{String}(),
+                             pending = Set{String}())
     lines = Tuple{String,String,String}[]
     enums = Tuple{String,String,String,Vector{Any}}[]   # (module, name here, owner's name, enumerators)
     fresh_imports = _fresh_imports(dwarf_structs, sanitize)
@@ -969,11 +1058,15 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
         en isa AbstractVector && !isempty(en) && push!(enums, (String(imp["module"]), name, String(imp["name"]), en))
     end
     enumerator_names = Dict{String,Vector{String}}()
-    isempty(lines) && return ("", enumerator_names)
+    isempty(lines) && return ("", enumerator_names, Dict{Tuple{String,String},String}())
     for l in also
         (haskey(taken, l[2]) || any(x -> x[2] == l[2], lines)) || push!(lines, l)
     end
     sort!(unique!(lines))
+    # What an owner's `Managed` type may not take: every name this module binds
+    # itself, its own enums' (`pending`) and the other imports' included.
+    claimed = union(Set{String}(keys(taken)), pending, (l[2] for l in lines),
+                    (String(e[1]) for x in enums for e in x[4] if e isa AbstractVector && length(e) >= 2))
     sort!(enums; by = e -> (e[1], e[2]))
     io = IOBuffer()
     print(io, """
@@ -990,6 +1083,14 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
         # the graph module, which included the owner before this file.
         println(io, "const ", name, " = Base.parentmodule(@__MODULE__).", mod, ".", owner_name)
     end
+    # The owners' `Managed` types, under the names they have there.
+    (managed_aliases, managed_refused) = _managed_aliases(_imported_owners(dwarf_structs, sanitize), claimed)
+    for (mod, name) in sort!(collect(keys(managed_aliases)))
+        println(io, "const ", name, " = Base.parentmodule(@__MODULE__).", mod, ".", name)
+    end
+    isempty(managed_refused) ||
+        println("  wrap: $(length(managed_refused)) owning type(s) of other libraries of the graph keep their owner's name ",
+                "only, since this module binds it itself: ", join(("$m.$n" for (m, n) in managed_refused), ", "))
     # The enumerators, with the owner's collision rule: a base name this wrapper
     # binds itself, names as an imported type, or shares with another imported
     # enum is bound as `<enum>_<name>`.
@@ -1056,7 +1157,7 @@ function _type_imports_chunk(dwarf_structs, sanitize, metadata, output_dir::Abst
         end
 
         """)
-    return (String(take!(io)), enumerator_names)
+    return (String(take!(io)), enumerator_names, managed_aliases)
 end
 
 """

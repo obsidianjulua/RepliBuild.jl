@@ -4,7 +4,8 @@
 #
 # test/xlib_test/ (copied to a temp dir first; see its CMakeLists.txt): xc, a C
 # library with a POD `Pt` and an enum `Mode`; xa, a C++ library linking xc,
-# with a polymorphic `Shape` (factory + deleter function), a `Leaf` nothing in
+# with a polymorphic `Shape` (factory + deleter function), classes made with `new`
+# (`Tank`, `Keg`) that xb takes by reference and by pointer, a `Leaf` nothing in
 # xa derives from, a header-only `Plain` and `Color`; xb, a C++ library linking
 # xa, deriving from `Shape` and `Leaf`, passing `Plain`, `Color`, `Shape*`,
 # `Pt` and `Mode` through its own API and embedding `Plain`. xa also has two
@@ -89,7 +90,7 @@ xl_probe_code(load::String, prelude::String) = """
     # factory struct (it keeps its layout and a Managed type); Shape has the
     # library's deleter function and keeps its factory struct.
     check("leaf_layout_not_handle", fieldnames(M.Xa.Leaf) != (:handle,) && isdefined(M.Xa, :ManagedLeaf), fieldnames(M.Xa.Leaf))
-    check("shape_factory_struct", fieldnames(M.Xa.Shape) == (:handle,) && !isdefined(M.Xb, :ManagedShape), fieldnames(M.Xa.Shape))
+    check("shape_factory_struct", fieldnames(M.Xa.Shape) == (:handle,) && M.Xb.ManagedShape === M.Xa.ManagedShape, fieldnames(M.Xa.Shape))
     # A name xa split by scope and xb did not: one type.
     check("identity_ctx", M.Xb.Ctx === M.Xa.Dir_Ctx && M.Xb.Dir_Ctx === M.Xa.Dir_Ctx && M.Xa.Pad_Ctx !== M.Xa.Dir_Ctx,
           (isdefined(M.Xb, :Ctx) ? M.Xb.Ctx : nothing,))
@@ -97,10 +98,28 @@ xl_probe_code(load::String, prelude::String) = """
           (M.Xb.dir_ctx_sum(M.Xa.make_dir_ctx(3, 4)),))
     check("imports_listed", Set(keys(M.Xb.IMPORTED_FROM)) == Set([:Xa, :Xc]) && Set(keys(M.Xa.IMPORTED_FROM)) == Set([:Xc]),
           (M.Xb.IMPORTED_FROM, M.Xa.IMPORTED_FROM))
+    # xa's owning types in xb's functions: the same type, never a second one.
+    t = M.Xa.ManagedTank(21)
+    check("managed_alias", M.Xb.ManagedTank === M.Xa.ManagedTank && M.Xb.ManagedLeaf === M.Xa.ManagedLeaf, "")
+    check("managed_by_ref", M.Xb.tank_twice(t) == 42 && M.Xb.tank_peek(t) == 21 &&
+                            M.Xb.dispatch_tier(:tank_peek) === :tier3, M.Xb.dispatch_tier(:tank_peek))
+    hr = Ref(h)
+    check("managed_in_overloads", M.Xb.pour(t) == 121 && M.Xb.pour(hr) == 208, (M.Xb.pour(t), M.Xb.pour(hr)))
+    check("factory_in_overloads", M.Xb.name_of(s) == 307 && M.Xb.name_of(hr) == 408, (M.Xb.name_of(s),))
+    refused = try M.Xb.pour(M.Xa.ManagedKeg(1)); false catch e; e isa MethodError end
+    check("overloads_refuse_others", refused, "")
+    # xb's own `ManagedKeg` is its function: no alias, and the class still passes.
+    check("managed_name_taken", M.Xb.ManagedKeg(1) == 2 && M.Xb.keg_size(M.Xa.ManagedKeg(9)) == 9, M.Xb.ManagedKeg)
+    RepliBuild.release!(t)
+    gone = try M.Xb.tank_twice(t); "called" catch e; e isa ArgumentError ? "" : sprint(showerror, e) end
+    check("managed_released", gone == "", gone)
     # A Shape whose virtual function is Julia's, in xa's own overload set and in xb.
     j = M.Xa.ManagedShape(1; get = () -> 77)
     check("override_in_overloads", M.Xa.kind_of(j) == 577 && M.Xa.kind_of(s) == 570 && M.Xa.kind_of(M.Xa.ManagedLeaf(3)) == 603,
           (M.Xa.kind_of(j), M.Xa.kind_of(s)))
+    # ...and in the later library's: by an untyped pointer, and in its overload set.
+    check("override_in_later_library", M.Xb.use(j, p, M.Xa.GREEN) == 77 + 3 + 4 + 2 && M.Xb.name_of(j) == 301 &&
+                                       M.Xb.shape_twice(j) == 154, M.Xb.use(j, p, M.Xa.GREEN))
     println("PROBE_DONE")
     """
 
@@ -108,7 +127,9 @@ const XL_PROBES = ["identity_plain", "identity_color", "identity_shape", "identi
                    "identity_mode", "enum_values", "plain_value", "use", "twice", "pt_c_owner", "mode", "virtual_dispatch",
                    "subleaf_virtual", "derived_fields", "subleaf_fields", "holder", "layout_table",
                    "leaf_layout_not_handle", "shape_factory_struct", "identity_ctx", "ctx_value", "imports_listed",
-                   "override_in_overloads"]
+                   "managed_alias", "managed_by_ref", "managed_in_overloads", "factory_in_overloads",
+                   "overloads_refuse_others", "managed_name_taken", "managed_released",
+                   "override_in_overloads", "override_in_later_library"]
 
 function xl_run(load::String; prelude::String = "")
     r = run_isolated(`-e $(xl_probe_code(load, prelude))`; timeout = 600)
@@ -169,7 +190,10 @@ else
         xa = W._read_type_manifest(libdir("xa"))["types"]
         @test Dict(k => v["kind"] for (k, v) in xa) ==
               Dict("Shape" => "idiomatic", "Leaf" => "struct", "Plain" => "struct", "__enum__Color" => "enum",
-                   "Dir" => "struct", "Pad" => "struct", "Dir::Ctx" => "struct", "Pad::Ctx" => "struct")
+                   "Dir" => "struct", "Pad" => "struct", "Dir::Ctx" => "struct", "Pad::Ctx" => "struct",
+                   "Tank" => "struct", "Keg" => "struct")
+        @test xa["Tank"]["managed"] == "ManagedTank" && xa["Tank"]["managed_ref"] === true
+        @test xa["Shape"]["managed_ref"] === true && !haskey(xa["Plain"], "managed_ref")
         # Shape's factory struct owns what `create_shape` makes; `ManagedShape`
         # is the owning type of one whose virtual functions are Julia's.
         @test xa["Leaf"]["managed"] == "ManagedLeaf" && xa["Shape"]["managed"] == "ManagedShape"
@@ -184,7 +208,7 @@ else
         # owner emitted it, so xa imports it instead of emitting a second type.
         @test sort(collect(keys(xa_imports))) == ["Pt", "__enum__Mode"]
         xb_imports = RepliBuild._read_json(libdir("xb") * "/" * W.TYPE_IMPORTS)["imports"]
-        @test sort(collect(keys(xb_imports))) == ["Ctx", "Dir", "Leaf", "Plain", "Pt", "Shape", "__enum__Color", "__enum__Mode"]
+        @test sort(collect(keys(xb_imports))) == ["Ctx", "Dir", "Keg", "Leaf", "Plain", "Pt", "Shape", "Tank", "__enum__Color", "__enum__Mode"]
         @test xb_imports["Ctx"]["module"] == "Xa" && xb_imports["Ctx"]["owner_key"] == "Dir::Ctx"
         @test xb_imports["Plain"]["module"] == "Xa" && xb_imports["Pt"]["module"] == "Xc"
         @test haskey(xb_imports["Plain"]["owner_entry"], "members")
@@ -197,8 +221,14 @@ else
                               ("Pt", "Xc"), ("Mode", "Xc"))
             @test (name, occursin("\nconst $name = Base.parentmodule(@__MODULE__).$owner.$name\n", xb)) == (name, true)
             @test (name, occursin(Regex("^(?:mutable )?struct $name\\b", "m"), xb)) == (name, false)
-            @test (name, occursin("Managed$name", xb)) == (name, false)
+            @test (name, occursin(Regex("^(?:mutable )?struct Managed$name\\b", "m"), xb)) == (name, false)
         end
+        # xa's owning types are xb's by alias; the name xb binds itself is not taken.
+        @test all(n -> occursin("\nconst Managed$n = Base.parentmodule(@__MODULE__).Xa.Managed$n\n", xb), ("Leaf", "Tank", "Shape"))
+        @test !occursin("const ManagedKeg", xb) && occursin(r"^function ManagedKeg\("m, xb)
+        @test occursin("function tank_twice(t::Union{Ref{Tank}, ManagedTank})", xb)
+        @test occursin("function keg_size(k::Union{Ref{Keg}, Base.parentmodule(@__MODULE__).Xa.ManagedKeg})", xb)
+        @test !occursin("_rb_owner_", xb)
         @test !occursin(r"^primitive type (Color|Mode)\b"m, xb)
         for (v, owner) in (("GREEN", "Xa"), ("RED", "Xa"), ("MODE_B", "Xc"))
             @test (v, occursin("\nconst $v = Base.parentmodule(@__MODULE__).$owner.$v\n", xb)) == (v, true)
@@ -218,7 +248,7 @@ else
     end
 
     @testset "live, in a child" begin
-        v = xl_run("include($(repr(graph_file)))")
+        v = xl_run("include($(repr(graph_file)))"; prelude = "using RepliBuild")
         checked = 0
         for name in XL_PROBES
             @test (name, get(v, name, "no PROBE line")) == (name, "PASS")

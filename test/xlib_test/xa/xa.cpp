@@ -9,6 +9,14 @@ Leaf::Leaf(int v) : v_(v) {}
 Leaf::~Leaf() {}
 int Leaf::value() const { return v_; }
 
+Tank::Tank(int n) : n_(n), drops_(new int[4]) {}
+Tank::~Tank() { delete[] drops_; }
+int Tank::level() const { return n_; }
+
+Keg::Keg(int n) : n_(new int(n)) {}
+Keg::~Keg() { delete n_; }
+int Keg::size() const { return *n_; }
+
 Shape *create_shape(int id) { return new Shape(id); }
 void destroy_shape(Shape *s) { delete s; }
 Leaf *make_leaf(int v) { return new Leaf(v); }

@@ -4738,7 +4738,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                tier1_registry * introspection * _funcs * footer
     (imports_section, imported_enum_names) =
         _type_imports_chunk(dwarf_structs, _sanitize_c_type_name, metadata, get_output_path(config),
-                            _toplevel_names(own_text))
+                            _toplevel_names(own_text);
+                            pending = union(_pending_enum_type_names(enum_chunks),
+                                            (String(first(m)) for c in enum_chunks if c isa _PendingEnum
+                                             for m in c.members)))
     taken = _toplevel_names(own_text * imports_section)
     (rendered_enums, enum_member_names) = _render_enum_chunks(enum_chunks, taken)
     # An enum whose declared name is not the library's spelling also answers
