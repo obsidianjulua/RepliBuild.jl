@@ -439,6 +439,32 @@ this and `_read_json` as the only two places `src/` parses JSON.
 """
 _parse_json(text::AbstractString) = JSON.parse(String(text); dicttype=Dict{String,Any})
 
+"""
+    _metadata_int(x, default = nothing)
+
+The integer a metadata value states, or `default` when it states none.
+
+The metadata holds a number three ways: a record's `byte_size` is the text
+the DWARF dump printed (`"0x18"`, or decimal), a member's `size` and `offset`
+are JSON integers, and a size nothing recorded is `nothing`. Every reader of
+one asks here, so that what counts as a number is decided once. What it
+cannot read (`nothing`, a `Bool`, empty text, text that is no integer) is
+`default`: the caller says what "no size" means where it is (`0` for a size
+that is then checked, `-1`, or `nothing`).
+
+Defined at package level because Builder, IRGen and Wrapper all read sizes.
+"""
+function _metadata_int(x, default = nothing)
+    (x === nothing || x isa Bool) && return default
+    try
+        x isa Integer && return Int(x)
+        s = x isa AbstractString ? x : string(x)
+        return (startswith(s, "0x") || startswith(s, "0X")) ? parse(Int, s[3:end], base = 16) : parse(Int, s)
+    catch
+        return default
+    end
+end
+
 # ============================================================================
 # LOAD MODULES
 # ============================================================================

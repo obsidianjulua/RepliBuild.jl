@@ -78,10 +78,10 @@ const _INC = RepliBuild.ConfigurationManager
         err = try _INC._check_instantiate(types(["f"]), mk(:rust), nothing, "r.toml"); nothing
               catch e; sprint(showerror, e) end
         @test err !== nothing && occursin("[rust] instantiate", err)
-        # Graph mode runs no generated unit.
+        # A graph recipe states its entries per library.
         err = try _INC._check_instantiate(types(["f"]), mk(:cpp), :a_graph, "g.toml"); nothing
               catch e; sprint(showerror, e) end
-        @test err !== nothing && occursin("not applied in graph mode", err)
+        @test err !== nothing && occursin("Write them under [graph.types.<target>]", err)
         # Nothing listed: every project takes it, the config unchanged.
         t0 = types(String[])
         @test _INC._check_instantiate(t0, mk(:c), :a_graph, "x.toml") === t0
@@ -91,23 +91,32 @@ const _INC = RepliBuild.ConfigurationManager
 
     @testset "an entry: the name, the parameter list, const" begin
         p(e) = _IN._parse_instance_entry(e)
-        @test p("boost::math::tgamma<double>") == (name = "boost::math::tgamma<double>", params = nothing, isconst = false)
-        @test p("boost::math::tgamma<double>(double)") == (name = "boost::math::tgamma<double>", params = "double", isconst = false)
-        @test p("ns::C::get() const") == (name = "ns::C::get", params = "", isconst = true)
-        @test p("f(void)") == (name = "f", params = "", isconst = false)
+        @test p("boost::math::tgamma<double>") == (name = "boost::math::tgamma<double>", params = nothing, isconst = false, ref = "")
+        @test p("boost::math::tgamma<double>(double)") == (name = "boost::math::tgamma<double>", params = "double", isconst = false, ref = "")
+        @test p("ns::C::get() const") == (name = "ns::C::get", params = "", isconst = true, ref = "")
+        @test p("f(void)") == (name = "f", params = "", isconst = false, ref = "")
         # noexcept picks nothing and is dropped.
-        @test p("ns::bump(int) noexcept") == (name = "ns::bump", params = "int", isconst = false)
-        @test p("ns::C::g(int) const noexcept") == (name = "ns::C::g", params = "int", isconst = true)
+        @test p("ns::bump(int) noexcept") == (name = "ns::bump", params = "int", isconst = false, ref = "")
+        @test p("ns::C::g(int) const noexcept") == (name = "ns::C::g", params = "int", isconst = true, ref = "")
         # Parentheses inside template arguments are not a parameter list.
         @test p("ns::Quad<double, 15>::integrate<double (*)(double)>") ==
-              (name = "ns::Quad<double, 15>::integrate<double (*)(double)>", params = nothing, isconst = false)
+              (name = "ns::Quad<double, 15>::integrate<double (*)(double)>", params = nothing, isconst = false, ref = "")
         # ...and a parameter list holding a function pointer is read whole.
         @test p("ns::Quad<double, 15>::integrate<double (*)(double)>(double (*)(double), double, double)") ==
               (name = "ns::Quad<double, 15>::integrate<double (*)(double)>",
-               params = "double (*)(double), double, double", isconst = false)
+               params = "double (*)(double), double, double", isconst = false, ref = "")
         # An operator's own parentheses are its name.
-        @test p("ns::C::operator()") == (name = "ns::C::operator()", params = nothing, isconst = false)
-        @test p("ns::C::operator()(int) const") == (name = "ns::C::operator()", params = "int", isconst = true)
+        @test p("ns::C::operator()") == (name = "ns::C::operator()", params = nothing, isconst = false, ref = "")
+        @test p("ns::C::operator()(int) const") == (name = "ns::C::operator()", params = "int", isconst = true, ref = "")
+        # A ref-qualifier, after `const` where there is one.
+        @test p("ns::C::f(int) &") == (name = "ns::C::f", params = "int", isconst = false, ref = "&")
+        @test p("ns::C::f(int)&&") == (name = "ns::C::f", params = "int", isconst = false, ref = "&&")
+        @test p("ns::C::f() const&") == (name = "ns::C::f", params = "", isconst = true, ref = "&")
+        @test p("ns::C::f() const & noexcept") == (name = "ns::C::f", params = "", isconst = true, ref = "&")
+        @test p("ns::C::operator int&") == (name = "ns::C::operator int&", params = nothing, isconst = false, ref = "")
+        @test occursin("no parameter list", p("ns::C::operator() &"))
+        # A constructor template's instance: whether the name is one is the compiler's to say.
+        @test p("ns::C::C(const int&)") == (name = "ns::C::C", params = "const int&", isconst = false, ref = "")
         # What is wrong with an entry, said.
         @test p("   ") == "an empty entry"
         @test p("f) const") isa String
@@ -135,6 +144,80 @@ const _INC = RepliBuild.ConfigurationManager
         @test isempty(_IN._instance_row_of_line(_IN._instantiate_unit_text(["lib.hpp"], Any[])))
         # No row named through a call: no helper for one, the unit as it was.
         @test !occursin("pick_exact", text) && !occursin("RB_PICK_RETURNS", text)
+    end
+
+    # Functions with no address to take (2026-12-23): a constructor template's
+    # instance, and a friend defined inside its class.
+    @testset "a function named by a use: a constructor template, a hidden friend" begin
+        # How a refused row is named next: `why` is clang's, `kind` its scope's.
+        pe = _IN._parse_instance_entry
+        nf = _IN._next_form
+        (none, deduce) = ("no member named 'swap' in namespace 'mini'", "no matching function for call to 'm'")
+        @test nf(pe("mini::swap(int)"), nothing, none, :free) === :friend
+        @test nf(pe("mini::swap(int)"), nothing, deduce, :free) === :free
+        @test nf(pe("mini::swap(int)"), :free, "no matching function for call to 'pick_instance_0'", :free) === :friend
+        @test nf(pe("mini::swap(int)"), :friend, none, :free) === nothing
+        @test nf(pe("mini::swap"), nothing, none, :free) === nothing             # no list: nothing to call it with
+        @test nf(pe("mini::C::f(int)"), nothing, none, :member) === nothing      # a member is no friend
+        @test nf(pe("mini::C::f(int) const"), nothing, deduce, :member) === :member
+        @test nf(pe("mini::Alias::Box(int)"), nothing, "qualified reference to 'Box' is a constructor name rather than a type", :member) === :ctor
+
+        # Written with template arguments, which C++ has no way to write.
+        ctor = "qualified reference to 'V' is a constructor name rather than a template name in this context"
+        e = "ns::V<long>::V<const long&>(const long&)"
+        @test nf(pe(e), nothing, ctor, :member) === nothing
+        @test occursin("write the parameter list alone (`ns::V<long>::V(const long&)`)", _IN._instance_row_error(e, pe(e), ctor))
+
+        entries = Any[(e, pe(e)) for e in ["ct::Box::Box(const int&)", "mini::operator==(const mini::B&, mini::B)", "mini::f(int)"]]
+        picks = Dict(0 => :ctor, 1 => :friend)
+        text = _IN._instantiate_unit_text(["h.hpp"], entries; picks = picks)
+        @test occursin("\ntemplate ct::Box::Box(const int&);   // ct::Box::Box(const int&)\n", text)
+        @test occursin("static void replibuild_use_1(id<const mini::B&> a0, id<mini::B> a1) { (void)operator==(" *
+                       "static_cast<id<const mini::B&>&&>(a0), static_cast<id<mini::B>&&>(a1)); } }   // mini::operator==", text)
+        @test !occursin("replibuild_use_0", text)                                # a constructor's use is the probe's
+        @test !occursin("pick_exact", text)
+        ptext = _IN._instantiate_unit_text(["h.hpp"], entries; picks = picks, probe = true)
+        @test occursin("static void replibuild_use_0(void* p, id<const int&> a0) { ::new (p) ::ct::Box(" *
+                       "static_cast<id<const int&>&&>(a0)); } } template ct::Box::Box(const int&);", ptext)
+        @test sort!(collect(values(_IN._instance_row_of_line(ptext)))) == [0, 1, 2]
+        # No such row: the unit has no helper for one.
+        @test !occursin("id = T", _IN._instantiate_unit_text(["h.hpp"], entries[3:3]))
+    end
+
+    @testset "which function a use names, read off the unit's IR" begin
+        ir = """
+        @_ZN2ct3BoxC1IiEERKT_ = weak_odr dso_local unnamed_addr alias void (ptr, ptr), ptr @_ZN2ct3BoxC2IiEERKT_
+        define weak_odr dso_local void @_ZN2ct3BoxC2IiEERKT_(ptr %0, ptr %1) {
+          ret void
+        }
+        define internal void @_ZN16replibuild_forceL16replibuild_use_0EPvRKi(ptr %0, ptr %1) {
+          call void @_ZN2ct3BoxC1IiEERKT_(ptr %0, ptr %1)
+        }
+        define internal void @_ZN16replibuild_forceL16replibuild_use_1EPvc(ptr %0, i8 %1) {
+          call void @_ZN2ct3BoxC1Ec(ptr %0, i8 %1)
+        }
+        define internal void @_ZN16replibuild_forceL16replibuild_use_2EN4mini2v13DayERKS2_(i32 %0, ptr %1) {
+          call void @_ZN4mini2v13DayC1EOS1_(ptr %0, ptr %1)
+          %3 = call i1 @_ZN4mini2v1eqENS0_3DayERKS1_(i32 %0, ptr %1)
+        }
+        define internal void @_ZN16replibuild_forceL16replibuild_use_3EN4mini2v13DayEl(i32 %0, i64 %1) {
+          %3 = call i32 @_ZN4mini2v14joinENS0_3DayEi(i32 %0, i32 1)
+        }
+        define internal void @_ZN16replibuild_forceL16replibuild_use_4EN4mini2v13DayE(i32 %0) {
+          ret void
+        }
+        """
+        (path, io) = mktemp(); write(io, ir); close(io)
+        pe = _IN._parse_instance_entry
+        u = _IN._use_row_symbols(path, Dict{Int,Any}(
+            0 => (pe("ct::Box::Box(const int&)"), :ctor), 1 => (pe("ct::Box::Box(char)"), :ctor),
+            2 => (pe("mini::operator==(mini::Day, const mini::Day&)"), :friend),     # the inline namespace unwritten
+            3 => (pe("mini::join(mini::Day, long)"), :friend), 4 => (pe("mini::gone(mini::Day)"), :friend)))
+        @test sort(u[0][1]) == ["_ZN2ct3BoxC1IiEERKT_", "_ZN2ct3BoxC2IiEERKT_"] && isempty(u[0][2])
+        @test isempty(u[1][1]) && occursin("another constructor", u[1][2])
+        @test u[2][1] == ["_ZN4mini2v1eqENS0_3DayERKS1_"] && isempty(u[2][2])
+        @test isempty(u[3][1]) && occursin("reaches `mini::v1::join(mini::v1::Day, int)`", u[3][2])
+        @test isempty(u[4][1]) && occursin("always_inline", u[4][2])
     end
 
     # A plain overload whose overload set also holds a function template: the

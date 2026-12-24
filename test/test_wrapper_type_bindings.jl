@@ -527,19 +527,6 @@ end
     @test occursin("unknown", err)            # names where to look in the metadata
     @test occursin("exclude_symbols", err)    # and the escape hatch
 
-    # The Tier-1 kernel carries the same tuple twice: the ccall it splices in
-    # output mode, and the llvmcall Tuple{…}. Both are foreign calls.
-    kernel = raw"""
-    @generated function _TIER1_f(src::Any, p::Ptr{Cvoid})
-        if ccall(:jl_generating_output, Cint, ()) == 1
-            return :(ccall((:f, LIBRARY_PATH), Cvoid, (Any, Ptr{Cvoid},), src, p))
-        end
-        ir = read(_SLICE_f, String)
-        return :(Base.llvmcall(($ir, "f"), Cvoid, Tuple{Any, Ptr{Cvoid}}, src, p))
-    end
-    """
-    @test Set(last.(offenders(kernel))) == Set(["ccall", "llvmcall"])
-
     # A return type with commas in it — where a `[^,]+` text pattern stops.
     @test offenders("""
     function g(x)

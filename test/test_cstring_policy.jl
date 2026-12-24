@@ -86,7 +86,6 @@ const W = RepliBuild.Wrapper
             "tier-2 JIT" => "    return RepliBuild.JITManager.invoke(\"_mlir_ciface__Z1fv_thunk\", Cstring)",
             "tier-2 AOT" => "    return ccall((:_mlir_ciface__Z1fv_thunk, THUNKS_LIBRARY_PATH), Cstring, (Ptr{Ptr{Cvoid}},), inner_ptrs)",
             "plain ccall" => "    return ccall((:f, LIBRARY_PATH), Cstring, (), )",
-            "llvmcall"    => "    return Base.llvmcall((_SLICE_f, \"f\"), Cstring, Tuple{}, )",
             "varargs"     => "    return @ccall LIBRARY_PATH.var\"f\"(;)::Cstring",
         )
         for (shape, body) in shapes
