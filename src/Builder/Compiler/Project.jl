@@ -139,6 +139,8 @@ function compile_project(config::RepliBuildConfig)
     _report_invisible_records(config, metadata_path)
     # ...and a `[types] instantiate` entry the metadata cannot offer a wrapper.
     _report_unbound_instances(config, metadata_path)
+    # ...and the members of a `[types] templates` entry that do not compile.
+    _report_dropped_members(config, metadata_path)
 
     # Guard: the functions metadata says are wrappable must actually be reachable
     # through the dynamic symbol table the generated wrapper will dlsym against.

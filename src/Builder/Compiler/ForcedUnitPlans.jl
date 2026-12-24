@@ -481,7 +481,9 @@ emits with the class's vtable wherever that is emitted. Skipped with a
 reason: a record whose name has distinct definitions or that no header
 declares, a symbol `[wrap] exclude_symbols` drops, a member the unit
 cannot name (`_method_spelling`), and a member of a class template's
-specialization (`_TEMPLATE_MEMBER_SKIP`). Whether a forced member has a body in its
+specialization (`_TEMPLATE_MEMBER_SKIP`) that is not one `[types] templates`
+lists and the templates unit left to this one (`by_member`,
+`_member_by_member_records!`). Whether a forced member has a body in its
 header is not known here; `generate_inline_definitions` reads that off the
 unit's IR. Sorted by class, then symbol.
 """
@@ -527,7 +529,7 @@ end
 
 function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
                              exclude_patterns::Vector{String}; demangle = _demangle,
-                             template_headers = String[])
+                             template_headers = String[], by_member = Set{String}())
     defined = Set{String}(String(get(s, "mangled", "")) for s in symbols if s isa AbstractDict)
     forced = Dict{String,Any}[]
     skipped = Dict{String,Any}[]
@@ -581,7 +583,7 @@ function _inline_method_plan(struct_defs::AbstractDict, record_abi::AbstractDict
                                 "cannot be named in C++ (a member template, or a qualifier the unit does not spell)")
                 continue
             end
-            if occursin('<', spelled.type)
+            if occursin('<', spelled.type) && !(name in by_member)
                 skip(name, sym, _TEMPLATE_MEMBER_SKIP)
                 continue
             end

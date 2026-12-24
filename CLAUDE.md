@@ -1676,6 +1676,20 @@ the test named when you touch the area.
     and the dedup kept its `C2`.
   (`test_instantiate.jl`, devtests `test_instantiate_live.jl`,
   `test_overload_template_live.jl`, `test_member_gaps_live.jl`.)
+- **A `[types] templates` entry with a member that is an error for its
+  arguments is compiled member by member** (2026-12-23,
+  `_ill_formed_instances`; Eigen's `Matrix`, `simdjson_result`,
+  Boost.Multiprecision's `number`). `template class T;` compiles every member,
+  so one `static_assert` stopped the build. Only when the bare unit does not
+  compile is each entry asked by itself: one whose class is fine is used
+  (`replibuild_force::whole<T>`) and left to the forced unit
+  (`_inline_method_plan`'s `by_member`), which drops the bad member with the
+  compiler's message; `build` names each. One of the standard library's, whose
+  members the forced unit never compiles, keeps the odr-use statements that
+  compile. The unit is then compiled with `-fno-use-ctor-homing`, since it
+  emits no constructor of the class. A project whose unit compiles is written
+  and compiled as before. (`test_inline_methods.jl`, devtests
+  `test_partial_templates_live.jl`.)
 - **A graph library gets the units a single library gets, from the same
   function** (2026-12-10, `Compiler.run_generated_units!`): steps 4b (the
   forced unit), 4d (ownership) and 4c (thread-local accessors), each planned

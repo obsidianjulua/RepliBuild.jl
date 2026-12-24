@@ -477,6 +477,11 @@ const TESTS = TestFile[
       [:build, :dwarf, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits,
        :DwarfDump, :Metadata],
       locks = ["member_gaps_test"], toolchain = true),
+    # A [types] templates entry with a member that is an error for its arguments (Eigen's Matrix, simdjson_result).
+    T("test_partial_templates_live.jl", :dev,
+      [:build, :dwarf, :cpp, :CompileIR, :Symbols, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits,
+       :DwarfDump, :Metadata, :Project],
+      locks = ["partial_template_test"], toolchain = true),
     T("test_header_sources_live.jl", :dev, [:build, :c, :cpp, :Symbols, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump],
       locks = ["header_sources_test"]),
     T("test_sret_in_caller_buffer.jl", :dev, [:dialect, :cpp, PARSER...], locks = ["sret_inplace_test"], toolchain = true),

@@ -525,6 +525,17 @@ const IM_DUMP = read(joinpath(@__DIR__, "fixtures", "inline_ctor.readelf.txt"), 
         @test shadowed == Set(["_ZNO2rq1P4takeEv", "_ZNO2rq1P5valueEv"])
     end
 
+    # `[types] templates` lists it, and `template class T;` does not compile.
+    @testset "a listed specialization's members are forced one at a time" begin
+        tsd = Dict{String,Any}("Num<double>" => def(scope = "pt"), "Other<double>" => def(scope = "pt"))
+        tra = Dict{String,Any}("Num<double>" => Dict{String,Any}("methods" => [row("_ZNK2pt3NumIdE3getEv")]),
+                               "Other<double>" => Dict{String,Any}("methods" => [row("_ZNK2pt5OtherIdE3getEv")]))
+        p = _IM._inline_method_plan(tsd, tra, Any[], String[]; by_member = Set(["Num<double>"]))
+        @test [r["symbol"] for r in p["forced"]] == ["_ZNK2pt3NumIdE3getEv"]
+        @test [r["symbol"] for r in p["skipped"]] == ["_ZNK2pt5OtherIdE3getEv"]
+        @test startswith(p["skipped"][1]["reason"], "a member of a class template's specialization")
+    end
+
     @testset "a member with no body names its header and what to do" begin
         r = _IM._no_body_reason(["/y/node/node.h", "/y/node/impl.h"], Set(["/y/node/impl.h"]))
         @test r == "declared in `/y/node/node.h` with no body there; if another header of the library defines it, " *

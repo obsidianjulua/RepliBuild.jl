@@ -547,6 +547,9 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   declared by no header the build can find on its own: name its headers in
   `template_headers`, and it gets its constructors and its `Managed` type as
   well.
+- A member function that is not valid for the arguments you list (an operation
+  for integers only, in an instance for `double`) is left out, and `build`
+  names it with the compiler's reason. The other members are there.
 - A function template cannot be listed here: it goes in
   [`[types] instantiate`](#C-functions-only-the-headers-define).
 

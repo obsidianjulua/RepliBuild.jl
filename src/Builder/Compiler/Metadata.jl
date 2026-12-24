@@ -203,6 +203,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     # the ones the in-process demangler refuses are read here in one batch
     # (`_warm_demangler!`), never one process each.
     config.wrap.language == :cpp && _warm_demangler!(record_abi)
+    # The classes of `[types] templates` compiled one member at a time, for
+    # the plans below.
+    by_member = Set{String}()
+    config.wrap.language == :cpp && (by_member = _member_by_member_records!(config, struct_defs))
     if config.wrap.language == :cpp
         _mark_abstract_records!(record_abi, struct_defs)
         vplan = _vtable_only_plan(struct_defs, record_abi, symbols, dwarf_return_types)
@@ -241,7 +245,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         p
     elseif config.wrap.language == :cpp
         _inline_method_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
-                            template_headers = config.types.template_headers)
+                            template_headers = config.types.template_headers, by_member = by_member)
     else
         Dict{String,Any}("forced" => Any[], "skipped" => Any[])
     end
