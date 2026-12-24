@@ -3445,39 +3445,6 @@ function _report_arrays(plans::AbstractDict, refusals::AbstractDict, not_arrays,
 end
 
 """
-    _within_call(raw, held, ends; checked, written) -> nothing | Function
-
-Where a return that is an address into C++ memory is read, for a call the
-wrapper builds something for. The address may be of an argument
-(`const std::string& pick(const std::string& a, …)` returns `a`), and an
-argument made from a Julia string or vector is a C++ object that ends with the
-call: read after that, the result was freed memory, with no error. So the read
-belongs inside the `try` whose `finally` ends them.
-
-`raw` is the call, `held` the locals it was built from (what a `GC.@preserve`
-keeps), `ends` the statements that end them. `checked` writes what goes around
-the call alone (a Julia error a callback kept is thrown), `written` what goes
-around the finished read (an array is written back). The answer takes `block`,
-which writes the read around the call's text (`_reference_block`,
-`_cstring_block`), and gives the whole expression: a kept Julia error is thrown
-before anything is read, the read is done before an array is written back, and
-all of it before anything is ended. `nothing` where the call has nothing of its
-own: such a body reads its return after the call, as it always did.
-
-Every return the wrapper reads through an address goes through this one, a new
-one too: the read is never written after a `_with_strings` call.
-"""
-function _within_call(raw::AbstractString, held::Vector{String}, ends::Vector{String};
-                      checked = identity, written = identity)::Union{Nothing,Function}
-    isempty(held) && return nothing
-    call = checked(String(raw))
-    return function (block)
-        read = written("GC.@preserve $(join(held, " ")) $(block(call))")
-        return isempty(ends) ? "($read)" : "(try $read finally $(join(ends, "; ")) end)"
-    end
-end
-
-"""
     _reference_body(head, call, null_error, value, within) -> String
 
 The body of a function that reads what the reference it is given names: the
@@ -3497,11 +3464,6 @@ function _reference_body(head::AbstractString, call::AbstractString, null_error:
             $value
         end""")
 end
-
-# What the docstring of an address (`<name>_ptr`) says where the call builds
-# its arguments: the address may be of one of them.
-_temporary_address_doc(within) = within === nothing ? "" :
-    "\nAn argument made from a Julia value ends with the call: an address into one is\nnot good after it."
 
 """
     _string_ref_return_plan(c_ret, record_abi) -> nothing | StdStrings.Reader
@@ -9087,10 +9049,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # branch above and with the C generator — see _cstring_wrapper_pair.
             cstring_free_sym = get(config.wrap.cstring_owned, func_name, "")
             _cs_call = "ccall((:$mangled, LIBRARY_PATH), Cstring, $ccall_types, $ccall_args)"
+            # The characters may be a string argument's: read inside the call
+            # (`_text_arguments`).
+            _cs_within = _within_call(_cs_call, _text_arguments(ccall_param_names, param_types), String[])
             func_def = _cstring_wrapper_pair(julia_name, param_sig,
                 "$conversion_code    ptr = $_cs_call",
                 "$conversion_code    return $_cs_call",
-                cstring_free_sym; doc_comment=doc_comment)
+                cstring_free_sym; doc_comment=doc_comment, head="$conversion_code    ", within=_cs_within)
             push!(exports, "$(julia_name)_ptr")
         elseif !isempty(conversion_code)
             # Has parameter conversions

@@ -2649,6 +2649,31 @@ the test named when you touch the area.
   and its copy rooted, and Base roots a `Vector`'s memory across any `ccall`,
   so neither is safe at a function that longjmps. (`test_cstring_arg_roots.jl`,
   devtests `test_longjmp_wrappers_live.jl`.)
+- **A text argument is held until a returned `char*` is a Julia `String`, and
+  that costs no GC frame** (2026-12-24, `_text_arguments`, on the plain
+  `ccall` path of both generators and on the varargs path). `strchr`,
+  `strstr`, `strcpy` return a pointer into an argument, and `unsafe_string`
+  allocates before it copies: read after the call, the argument (the copy
+  `cstring_arg` made of a `SubString`, or a `String` the caller has no more
+  use for) was freed under it, a segfault with a large string (5.0.0). The
+  body is `GC.@preserve <args> begin ptr = ccall(…); … unsafe_string(ptr) end`,
+  through `_within_call`, as a thunk's is.
+  - **This and the rule above pull against each other, and the next change
+    keeps both.** `GC.@preserve` satisfies both because it holds exactly what
+    the `ccall` roots already: the same values, a little longer. A wrapper's
+    own argument is its caller's to root, and an inlined wrapper adds no slot
+    its caller did not have. Hold nothing the call itself does not take, and
+    make no object to hold it in (a `Ref`, a tuple, a closure).
+  - What is held is every argument passed at a byte pointer
+    (`_is_byte_pointer`: a typedef of `char` and `unsigned char*` take a string
+    too), a `char*` buffer included, and a variadic tail's string, which
+    is converted to a named copy first (`va_1_c`).
+  - A function with no such argument keeps its text, and `<name>_ptr` returns
+    the address and holds nothing.
+
+  Reaches a package on a re-wrap. (`test_cstring_arg_roots.jl`, devtests
+  `test_cstring_return_live.jl`, `test_longjmp_wrappers_live.jl`'s
+  `returns_text`.)
 - **A `String` holding a NUL is refused at every `const char*`, one that
   travels with a length included** (John, 2026-11-21: "Keep refusing").
   `mpack_write_str(w, "a\0b", 3)` and `lua_pushlstring(L, "a\0b\0c", 5)`
@@ -5350,16 +5375,15 @@ Where the time goes was measured on Jolt, the largest Hub package
   Dropping them in C++ means moving `_c_padding_fields_dropped` and its two
   helpers to `Wrapper/Utils/` and asking them in GeneratorCpp's field loop. It
   changes C++ struct field lists, so it is John's call.
-- **A `char*` that points into a string argument is read with that argument no
-  longer rooted, on the plain-call path of both generators** (found
-  2026-12-24, not fixed). `ptr = ccall(…, s_c)` and then `unsafe_string(ptr)`:
-  `unsafe_string` allocates before it copies, and a collection there may free
-  `s_c`: the copy `cstring_arg` made of a `SubString`, or a `String` nothing
-  else holds once the wrapper is inlined. The emitted lines over libc's
-  `strchr` with a 3 MB string segfault either way. The fix is a
-  `GC.@preserve` over the read, which must not give a wrapper called with a
-  `String` a GC frame (the `longjmp` rule), so it is its own change, measured
-  on lua.
+- **A `char*` that points into an argument that is not text is read with that
+  argument no longer rooted, on the plain-call path** (narrowed 2026-12-24 to
+  what `_text_arguments` leaves out). `const char *name(const struct rec *)`
+  given `Ref(r)`, or a byte vector at a `void*`: nothing holds it between the
+  call and `unsafe_string`. By reading: 3 million calls with a 64-byte record
+  gave no wrong answer, since Julia does not write over a small freed object at
+  once. Text arguments are held (the Generators invariant). Holding these too is
+  the same `held` list, and moves the text of every `char*` getter that takes a
+  pointer.
 - **Over-aligned records, what the C sret and byval fixes do not cover**
   (2026-10-18, narrowed 2026-10-25, 2026-11-10 and 2026-12-10: storage and
   addresses at 16 and above are `AlignedRecords`', the Generators invariant). GeneratorCpp's own ccall
