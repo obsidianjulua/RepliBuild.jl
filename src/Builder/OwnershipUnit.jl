@@ -254,6 +254,9 @@ in each row's facts and `RepliBuild.CxxStreams` serves the numbers it knows
 """
 const STREAM_VERSION = 1
 
+"The string streams' own classes, which a `stream` row can also describe (`STRING_STREAM_PREAMBLE`)."
+const STRING_STREAMS = ("std::ostringstream", "std::istringstream")
+
 "The functions a `stream` row compiles, in place of the ones every other row has."
 const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend")
 
@@ -1096,7 +1099,11 @@ function _stream_spelling(t::AbstractString)::String
     m = match(r"^std::(?:__\w+::)?basic_([io])stream<char(?:, ?std::(?:__\w+::)?char_traits<char> ?)?>$", s)
     m !== nothing && return "std::$(m.captures[1])stream"
     m = match(r"^std::__\w+::([io]stream)$", s)
-    return m === nothing ? s : "std::$(m.captures[1])"
+    m !== nothing && return "std::$(m.captures[1])"
+    # ...and the string streams, whose third argument is the allocator.
+    c = raw"std::(?:__\w+::)?"
+    m = match(Regex("^$(c)(?:basic_([io])stringstream<char(?:, ?$(c)char_traits<char> ?(?:, ?$(c)allocator<char> ?)?)?>|([io])stringstream)\$"), s)
+    return m === nothing ? s : "std::$(something(m.captures[1], m.captures[2]))stringstream"
 end
 
 """
@@ -1110,10 +1117,11 @@ two agree on the positions.
 
 A name nominates, and nothing more: a parameter by a reference that is not
 `const` to a `basic_…stream<…>`, in any namespace. `asked` is whether the
-build puts the type to its compiler: `basic_ostream` and `basic_istream`, whose
-answer is the `streams` entry, or the reason in `not_streams`. Any other
-`basic_…stream` (`std::ofstream&`: a stream of a derived class, which a
-string stream is not) is never asked and never taken.
+build puts the type to its compiler: `basic_ostream` and `basic_istream`, and
+the string streams' own classes, which are what a wrapper makes (those by a
+`const` reference too), whose answer is the `streams` entry, or the reason in
+`not_streams`. Any other `basic_…stream` (`std::ofstream&`: a stream of a
+derived class, which a string stream is not) is never asked and never taken.
 
 The key is how the function's demangled name spells the type, `std::ostream`,
 `std::basic_ostream<wchar_t, std::char_traits<wchar_t> >`,
@@ -1131,11 +1139,15 @@ function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::
         c = String(strip(String(get(p, "c_type", ""))))
         (endswith(c, "&") && !endswith(c, "&&") && occursin("stream", c)) || continue
         c = String(strip(chop(c)))
-        (occursin(r"^const\s|\sconst$", c) || occursin(r"[*&(\[]", FG._outside_template_args(c))) && continue
+        occursin(r"[*&(\[]", FG._outside_template_args(c)) && continue
+        by_const = occursin(r"^const\s|\sconst$", c)
+        c = _without_const(c)
         for cand in FG._scope_suffixes(c)
-            m = match(r"^(?:basic_(\w*)stream(?:<|$)|std::([io])stream$)", cand)
+            m = match(r"^(?:basic_(\w*)stream(?:<|$)|std::([io](?:string)?)stream$)", cand)
             m === nothing && continue
-            asked = m.captures[2] !== nothing || m.captures[1] in ("o", "i")
+            asked = m.captures[2] !== nothing || m.captures[1] in ("o", "i", "ostring", "istring")
+            # (`const` on any other stream is no position a wrapper fills.)
+            by_const && !(asked && endswith(something(m.captures...), "string")) && break
             push!(hits, (i, String(cand), c, asked))
             break
         end
@@ -1151,7 +1163,7 @@ function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::
         name = nothing
         if spelled !== nothing && k !== nothing && length(spelled) == length(written)
             d = String(strip(spelled[k]))
-            endswith(d, "&") && !endswith(d, "&&") && (name = String(strip(chop(d))))
+            endswith(d, "&") && !endswith(d, "&&") && (name = _without_const(String(strip(chop(d)))))
         end
         if name === nothing
             own = own_name(cand, c, structs, record_abi)
@@ -1161,6 +1173,8 @@ function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::
     end
     return out
 end
+
+_without_const(t::AbstractString) = String(strip(replace(String(t), r"^const\s+|\s*\bconst$" => "")))
 
 # The parameters of `func` as its demangled name spells them, or `nothing`.
 function _demangled_parameters(func, demangle)
@@ -1177,12 +1191,12 @@ function _demangled_parameters(func, demangle)
 end
 
 "Why a parameter that is some other `basic_…stream` takes no Julia `IO`."
-const NOT_ASKED_STREAM = "it is not `std::ostream` or `std::istream` itself: a function that takes this class needs " *
+const NOT_ASKED_STREAM = "it is not `std::ostream` or `std::istream` itself, nor a string stream: a function that takes this class needs " *
                          "an object of it, which a stream made for a Julia `IO` is not"
 
 "Why a type the build asked about is no stream a Julia `IO` is taken for (`checked!`)."
-const NOT_A_STREAM = "the build's compiler says it is neither `std::ostream` nor `std::istream` (the standard " *
-                     "library's streams of `char`)"
+const NOT_A_STREAM = "the build's compiler says it is none of the standard library's streams of `char` a string " *
+                     "stream passes for (`std::ostream`, `std::istream`, `std::ostringstream`, `std::istringstream`)"
 
 # One `stream` row per type the functions name (`stream_keys`), after every
 # other row, in key order; a type never asked about is skipped with why. Both
@@ -1206,7 +1220,7 @@ function _add_stream_rows!(candidates, skipped, functions, structs, record_abi, 
             end
         end
     end
-    if haskey(asked, "std::ostream") || haskey(asked, "std::istream")
+    if any(name -> haskey(asked, name), ("std::ostream", "std::istream", STRING_STREAMS...))
         for name in ("std::istream", "std::ostream")
             get!(asked, name, (String[], "the maker of a stream that lasts"))
         end
@@ -1316,6 +1330,28 @@ template <unsigned long long N, unsigned long long Version, unsigned long long F
 """
 
 """
+The C++ a unit adds after `STREAM_PREAMBLE` where a `stream` row is for a string
+stream's own class (`STRING_STREAMS`), and only such a unit: `strm<T>` for the
+two, whose object is the one the base class's row makes and whose `base` is the
+string stream itself. Every other function is the base class's, so a stream made
+by either row is one object to both, and the convention is the same.
+"""
+const STRING_STREAM_PREAMBLE = raw"""
+// The string stream itself, where C++ takes a std::ostringstream& or
+// std::istringstream& (see OwnershipUnit.STRING_STREAM_PREAMBLE).
+namespace replibuild_force {
+
+template <> struct strm<std::ostringstream> : strm<std::ostream> {
+    static void* base(void* s) { return &static_cast<strm_out*>(s)->s; }
+};
+template <> struct strm<std::istringstream> : strm<std::istream> {
+    static void* base(void* s) { return static_cast<std::istringstream*>(s); }
+};
+
+}  // namespace replibuild_force
+"""
+
+"""
     strm_facts(ir_path) -> Dict{Int,NamedTuple}
 
 What the compiled unit states per `stream` row id: `(version, flags)`, read off
@@ -1335,8 +1371,8 @@ function strm_facts(ir_path::AbstractString)
 end
 
 # What a `stream` row's flags say (`strm<T>::flags` in `STREAM_PREAMBLE`).
-const STREAM_OUT = 0x01   # the row's type is std::ostream
-const STREAM_IN  = 0x02   # the row's type is std::istream
+const STREAM_OUT = 0x01   # the row's type is std::ostream, or std::ostringstream
+const STREAM_IN  = 0x02   # the row's type is std::istream, or std::istringstream
 
 # Why a `stream` row is refused, or `nothing` with its answer on the row.
 function _stream_refusal!(r::AbstractDict, stated, defined)::Union{Nothing,String}
@@ -2610,6 +2646,8 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
     if any(r -> row_kind(r) === :stream, rows)
         print(io, STREAM_PREAMBLE)
         println(io)
+        any(r -> row_kind(r) === :stream && String(r["expr"]) in STRING_STREAMS, rows) &&
+            (print(io, STRING_STREAM_PREAMBLE); println(io))
     end
     seen_ptr(r) = row_kind(r) === :pointer && get(r, "member_only", false) == true
     if any(r -> row_kind(r) in (:cell, :seen) || row_sets(r) !== nothing || seen_ptr(r), rows)

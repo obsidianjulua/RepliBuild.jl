@@ -864,6 +864,10 @@ Nothing goes into the TOML for this.
 - Where C++ has an overload that takes text (`parse(std::string_view)` beside
   `parse(std::istream&)`), a `String` and a byte vector go to that one, as
   they did, and an `IO` goes to the stream.
+- A function that takes the string stream itself (`std::ostringstream&`,
+  `std::istringstream&`) takes an `IO` the same way. Where another overload
+  takes the `IO` already, or could, as `f(std::ostream&)` does beside
+  `f(std::ostringstream&)`, it goes to that one alone.
 - Where C++ has one overload that reads and one that writes
   (`f(std::istream&)` beside `f(std::ostream&)`), an `IO` could be either, and
   the call is a `MethodError` that says it is ambiguous. Pass a stream made as
@@ -898,11 +902,14 @@ M.st_Reader_next(r), M.st_Reader_next(r) # (10, 20)
   RepliBuild cannot tell from the declaration that it does, takes your `IO`,
   and the library then uses freed memory.
 - Both exist in every module with a function that takes a `std::ostream&` or a
-  `std::istream&`. They are not exported: call them as `M.std_ostringstream`.
+  `std::istream&`, or a string stream. They are not exported: call them as `M.std_ostringstream`.
 - Each is freed when Julia collects it, or at once with
   `RepliBuild.release!(s)`, after which using it is an `ArgumentError`.
-- They also pass where a function takes a pointer to a stream
-  (`std::ostream*`).
+- They also pass where a function takes the string stream itself, by
+  reference or by pointer (`const std::ostringstream&`, `std::istringstream*`),
+  and where it takes a pointer to a stream (`std::ostream*`). A
+  `const std::ostringstream&` takes no `IO`: the function reads what was
+  written to it.
 
 A library built by an earlier RepliBuild gets all of this on a rebuild, not on
 a re-wrap.
@@ -1689,9 +1696,11 @@ GC.@preserve s M.sp_Second_second_value(M.Box_as_Second(p))   # a second base: 7
 ```
 
 The address is valid while `s` holds the object: keep `s` reachable while
-you use it (`GC.@preserve s`). Pass `pointee(s)` where a parameter takes only
-the class itself (a `Box&` whose overloads take other types), and to reach a
-base that is not at the start of the object, as above. A smart pointer that
+you use it (`GC.@preserve s`). Pass `pointee(s)` where the call is a
+`MethodError`: at a `Box&` beside an overload that a smart pointer could be
+meant for (`f(const Other&)` where the library hands out a
+`std::shared_ptr<Other>` too, `f(const Box*)`, `f(void*)`). Pass it, too, to
+reach a base that is not at the start of the object, as above. A smart pointer that
 holds no object is an `ArgumentError` wherever the object is wanted. A
 library's own handle class whose `operator->` or `get()` returns a pointer to
 an object works the same way: RepliBuild asks the compiler which types those

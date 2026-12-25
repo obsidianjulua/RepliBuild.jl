@@ -13,7 +13,8 @@ const _STREAMS = "RepliBuild.CxxStreams"
     _stream_plan(name, entry) -> NamedTuple | String
 
 What a wrapper does with the standard stream `name` the metadata describes:
-its row's `id`, whether it is `input`, and its functions' names. A `String` is
+its row's `id`, whether it is `input`, its functions' names, and `lasting`, `false` here: whether
+a position takes only a stream that lasts (`_string_stream_positions`). A `String` is
 why it takes no Julia `IO`: a library built with a convention this runtime
 does not serve (`CxxStreams.SERVED`). The position then stays what it was.
 """
@@ -25,7 +26,7 @@ function _stream_plan(name::AbstractString, entry)
                "Run RepliBuild.build again"
     return (id = Int(entry["id"]), name = String(name), input = get(entry, "input", false) == true, version = version,
             symbols = String[String(entry[k]) for k in ("new_symbol", "base_symbol", "data_symbol", "clear_symbol",
-                                                        "end_symbol")])
+                                                        "end_symbol")], lasting = false)
 end
 
 """
@@ -53,17 +54,54 @@ end
 The parameters that take a Julia `IO`, by the function's symbol and the
 parameter's place in its metadata: the ones `OwnershipUnit.stream_keys` names
 whose type has a plan. The routing, the overload prediction and the function
-loop read this one table.
+loop read this one table. The string streams' own classes are not in it until
+the overloads beside them are known (`_string_stream_positions`).
 """
 function _stream_positions(functions, plans::AbstractDict, structs, record_abi)
     out = Dict{Tuple{String,Int},NamedTuple}()
     isempty(plans) && return out
     for f in functions
         for (i, name, _) in OwnershipUnit.stream_keys(f, structs, record_abi)
+            name in OwnershipUnit.STRING_STREAMS && continue
             p = get(plans, name, nothing)
             p === nothing || (out[(String(get(f, "mangled", "")), i)] = p)
         end
     end
+    return out
+end
+
+"""
+    _string_stream_positions(functions, plans, structs, record_abi, spellings) -> Dict{Tuple{String,Int},NamedTuple}
+
+The parameters that refer to a string stream's own class (`std::ostringstream&`,
+`std::istringstream&`, `const` or not) and take what a stream position takes: a
+stream that lasts, and a Julia `IO`, as `_stream_positions` answers. Asked of
+the overloads beside each (`_positions_taking_more`, with `spellings`), since
+such a position was a plain reference: where an `IO` would be ambiguous it takes
+only the stream that lasts, and where that would move a call it stays what it
+was. A `const std::ostringstream&` takes only one that lasts, too: the function
+reads what was written, and one made for an `IO` is empty.
+"""
+function _string_stream_positions(functions, plans::AbstractDict, structs, record_abi, spellings)
+    out = Dict{Tuple{String,Int},NamedTuple}()
+    any(in(OwnershipUnit.STRING_STREAMS), keys(plans)) || return out
+    found = Dict{Tuple{String,Int},Tuple{String,Any,Bool}}()        # position => (type, plan, only one that lasts)
+    for f in functions
+        m = String(get(f, "mangled", ""))
+        haskey(spellings, m) || continue
+        for (i, name, _) in OwnershipUnit.stream_keys(f, structs, record_abi)
+            (name in OwnershipUnit.STRING_STREAMS && haskey(plans, name)) || continue
+            c = JLCSIRGenerator.FunctionGen._outside_template_args(String(get(f["parameters"][i], "c_type", "")))
+            found[(m, i)] = (name, plans[name], !plans[name].input && occursin(r"\bconst\b", c))
+        end
+    end
+    lasts(plan) = "$(_STREAMS).$(plan.input ? "InStream" : "OutStream")"
+    ask(positions, forms) = _positions_taking_more(spellings, Dict{Tuple{String,Int},_Wanted}(
+        k => (id = found[k][1], forms = forms(found[k])) for k in positions))
+    any_io = ask(keys(found), ((_, plan, only),) -> only ? [lasts(plan)] : [lasts(plan), "Base.IO"])
+    foreach(k -> out[k] = merge(found[k][2], (lasting = found[k][3],)), any_io)
+    left = setdiff(keys(found), any_io)
+    foreach(k -> out[k] = merge(found[k][2], (lasting = true,)), ask(left, ((_, plan, _),) -> [lasts(plan)]))
     return out
 end
 
@@ -106,7 +144,7 @@ function _stream_text_positions(functions, positions::AbstractDict, struct_types
         m = String(get(f, "mangled", ""))
         for i in eachindex(get(f, "parameters", Any[]))
             p = get(positions, (m, i), nothing)
-            (p === nothing || !p.input) && continue
+            (p === nothing || !p.input || p.lasting) && continue
             beside = any(members) do (g, gshift)
                 String(get(g, "mangled", "")) == m && return false
                 j = i + shift - gshift
@@ -123,7 +161,8 @@ end
 The Julia type a position takes once it also takes a Julia `IO` for a standard
 stream: what it took, an `IO`, and a stream that lasts (`CxxStreams.OutStream`,
 `InStream`); with `text`, a string and a byte vector too
-(`_stream_text_positions`). `Any` stays `Any`. The function loop and the
+(`_stream_text_positions`), and with `plan.lasting` neither the `IO` nor those.
+`Any` stays `Any`. The function loop and the
 overload prediction both spell it through this.
 
 It is a `Union` and not `::Any` because the position never was: a reference to
@@ -134,7 +173,7 @@ spelled strictly and lose arguments it took.
 """
 _stream_param_spelling(spelled::AbstractString, plan, text::Bool) =
     spelled == "Any" ? "Any" :
-    "Union{Base.IO, $(_STREAMS).$(plan.input ? "InStream" : "OutStream"), " *
+    "Union{" * (plan.lasting ? "" : "Base.IO, ") * "$(_STREAMS).$(plan.input ? "InStream" : "OutStream"), " *
     (plan.input && text ? "AbstractString, AbstractVector{UInt8}, " : "") * "$(spelled)}"
 
 "The wrapper's constant for a standard stream (`_stream_kind_chunk` defines the ones its text names)."
@@ -159,7 +198,7 @@ function _stream_setup_text(stream_params, param_names, pointer_types)
         sym = "_rb_i$(i)"
         push!(syms, sym)
         was = something(pointer_types[i], "Ptr{RepliBuild.JITManager.Opaque}")
-        setup *= "$sym = $(_STREAMS).stream_arg($(_stream_const(plan)), $was, $(param_names[i]))\n    "
+        setup *= "$sym = $(_STREAMS).$(plan.lasting ? "lasting_arg" : "stream_arg")($(_stream_const(plan)), $was, $(param_names[i]))\n    "
         push!(addresses, i => "$sym.ptr")
     end
     return (setup, syms, addresses)
@@ -283,7 +322,8 @@ function _stream_maker_chunks(plans::AbstractDict, positions::AbstractDict, make
 end
 
 "A docstring's line on a parameter that takes a Julia `IO` (`_stream_positions`)."
-_stream_param_doc(name::AbstractString, plan, text::Bool, constructor::Bool = false) = constructor ?
+_stream_param_doc(name::AbstractString, plan, text::Bool, constructor::Bool = false) = (plan.lasting && !constructor) ?
+    "- `$name`: a stream from this module's `$(plan.input ? "std_istringstream" : "std_ostringstream")`" : constructor ?
     "- `$name`: a stream from this module's `$(plan.input ? "std_istringstream" : "std_ostringstream")`, kept for as long " *
     "as the object. A Julia `IO`$(plan.input ? ", a string or bytes are" : " is") refused: the object would keep a stream that " *
     "ends with this call" : plan.input ?
@@ -301,7 +341,7 @@ standard stream the build described that the wrapper does not carry, with why,
 and the types named like one that take no `IO`. Silent for a library with none.
 """
 function _report_streams(positions::AbstractDict, refusals::AbstractDict, not_streams, constructors)
-    symbols = Set{String}(first.(keys(positions)))
+    symbols = Set{String}(m for ((m, _), p) in positions if !p.lasting || m in constructors)
     kept = count(in(constructors), symbols)
     n = length(symbols) - kept
     n > 0 && println("  wrap: $n function(s) take a Julia IO where C++ takes a std::ostream& or a std::istream&")
