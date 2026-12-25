@@ -268,9 +268,9 @@ if requires("vectors, live", :libJLCS, :clangxx)
         for f in ("vec_Poly_points_writable", "vec_Poly_points_address")
             @test returns(f) == "" && !occursin("CxxArrays", body(f))
         end
-        # What is no array is the object, as before, with no sibling.
-        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", body("vec_bits"))
-        @test !occursin("\nfunction vec_bits_held(", code)
+        # Bits are no array, and come back by their values, with the object under `_held`.
+        @test returns("vec_bits") == "Vector{Bool}" && !occursin("CxxArrays", body("vec_bits"))
+        @test occursin("return RepliBuild.CxxObjects.born!(_rb_ret)", body("vec_bits_held"))
         # An enum's elements are the enum; a class's are held copies, and the
         # object is under `_held`.
         @test returns("vec_colors") == "Vector{Color}"
