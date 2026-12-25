@@ -157,7 +157,7 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
     # From nothing: IR files left by an earlier run would answer for this one.
     rm(build_dir; recursive = true, force = true)
     RepliBuild.build(toml_path)
-    lib = joinpath(RepliBuild.ConfigurationManager.get_output_path(cfg),
+    lib = joinpath(built_output(toml_path),
                    RepliBuild.ConfigurationManager.get_library_name(cfg))
     @test isfile(lib)
     meta_path = joinpath(dirname(lib), "compilation_metadata.json")
@@ -287,7 +287,8 @@ if requires("emission determinism fixture", :libJLCS, :clangxx)
     end
 
     @testset "wrapper: the same text when the metadata's keys come in another order" begin
-        open(meta_path, "w") do io
+        # Wrapped by now, so the metadata is in the output directory.
+        open(joinpath(built_output(toml_path), "compilation_metadata.json"), "w") do io
             _dt_write_reversed(io, meta)
         end
         RepliBuild.wrap(toml_path)

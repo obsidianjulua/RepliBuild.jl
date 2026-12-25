@@ -36,7 +36,7 @@ const TN_ENTRIES = [
 if requires("templates constrained with enable_if, live", :libJLCS, :clangxx, :llvm_cxxfilt)
 @testset "templates constrained with enable_if, live" begin
     toml_path = joinpath(TN_DIR, "replibuild.toml")
-    md_path = joinpath(TN_DIR, "julia", "compilation_metadata.json")
+    md_path() = joinpath(built_output(toml_path), "compilation_metadata.json")
     wrapper = joinpath(TN_DIR, "julia", "TnTemplate.jl")
     # Regenerated per build: it holds absolute, machine-local paths.
     write(toml_path, """
@@ -69,7 +69,7 @@ if requires("templates constrained with enable_if, live", :libJLCS, :clangxx, :l
     redirect_stdout(devnull) do
         RepliBuild.build(toml_path)
     end
-    md = RepliBuild._read_json(md_path)
+    md = RepliBuild._read_json(md_path())
     tn_rows = [f for f in md["functions"] if occursin("Tn", String(f["mangled"]))]
     # Every listed instance is a `Tn` symbol on this compiler, or the test
     # proves nothing.

@@ -401,8 +401,14 @@ function is_project_cache_valid(config::RepliBuildConfig;
     stored_hash = strip(read(hash_file, String))
     current_hash = hash === nothing ? compute_project_hash(config) : hash
 
-    return stored_hash == current_hash
+    # A set that waits for `wrap` is marked as one, so its marker never vouches
+    # for the library in the output directory, nor the other way round.
+    return stored_hash == strip(_project_marker(config, current_hash))
 end
+
+# What the marker of a build of `hash` says, by where `config` writes its set.
+_project_marker(config::RepliBuildConfig, hash::AbstractString) =
+    OutputSets.is_next(get_output_path(config)) ? hash * OutputSets.WAITING : String(hash)
 
 """
     save_project_hash(config; hash = compute_project_hash(config))
@@ -414,7 +420,7 @@ the files as they were then.
 function save_project_hash(config::RepliBuildConfig;
                            hash::AbstractString=compute_project_hash(config))
     mkpath(get_cache_path(config))
-    write(_project_hash_path(config), hash)
+    write(_project_hash_path(config), _project_marker(config, hash))
 end
 
 """

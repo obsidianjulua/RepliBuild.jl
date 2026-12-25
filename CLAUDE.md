@@ -123,16 +123,16 @@ skill drives adding a package.
   package it saves `julia/`, rebuilds, checks, and runs every
   `test_deep*.jl`; the table is `<out>/summary.md`. What it does for you, and
   why:
-  - **It saves every package's `julia/` folder first** and puts it back when
-    a rebuild leaves no wrapper. A rebuild cleans first, so a build that then
-    fails left the package with nothing (fmt, clipper2 and oneDNN on the
-    4.6.0 sweep).
+  - **A package keeps its wrapper while it is rebuilt**, and after a rebuild
+    that fails (`OutputSets`, the rule under Key modules). The saved copy of
+    `julia/` is the fallback for what still writes in place (a graph or a Rust
+    package) and what `--restore` puts back.
   - **It checks the compiled thunks library.** A wrap that cannot compile its
     thunks still succeeds, as a JIT wrapper: llama.cpp lost its library on
     the 4.6.0 sweep, one invalid thunk having failed the module, and only its
     deep test showed that anything was wrong.
-  - **It is the one thing that rebuilds**: `clean(toml; deps = false)`,
-    `build`, `wrap`, from the sources already there. It then looks at every
+  - **It is the one thing that rebuilds**: `build(toml; clean = true)`,
+    `wrap`, from the sources already there. It then looks at every
     dependency checkout: one cloned or fetched again under an unchanged pin
     fails its package (`sweep_sources`: a clone has a new `.git`, a fetch
     rewrites `FETCH_HEAD`).
@@ -153,7 +153,7 @@ skill drives adding a package.
     deletes; in a script, a test or a child process nobody is asked and the
     sources stay (`_clean_deletes_sources`). `deps = true` deletes without
     asking, `deps = false` keeps without asking, and `build(toml; clean =
-    true)` always keeps. Up to 4.6.0 a bare `clean(toml)` deleted
+    true)` always keeps, the working wrapper included. Up to 4.6.0 a bare `clean(toml)` deleted
     `.replibuild_cache/` with the checkout in it, and the next build cloned
     again. Code that cleans passes `deps` explicitly: a new caller of
     `clean_internal` that leaves it out deletes sources.
@@ -458,6 +458,36 @@ If you are asked to work on it:
 - `Builder/ConfigurationManager.jl` — TOML → immutable `RepliBuildConfig`.
   `test_config_surface.jl` requires every field to be consumed or listed in
   `RESERVED_UNUSED` with a reason.
+- `Builder/OutputSets.jl` — **a rebuild never leaves a package without a
+  loadable wrapper** (2026-12-25). Where the output directory has the
+  project's wrapper, `build` writes library and metadata into
+  `.replibuild_cache/julia.next/`, `wrap` adds the rest there and publishes the
+  set as its last act: one rename per file, the wrapper last. A failure leaves
+  `julia/` as it was. An explicit `clean(toml)` still deletes.
+  - **Whatever records an output path asks `OutputSets.published`**, since
+    `get_output_path` is the waiting set during such a build. Text a wrapper
+    holds is respelled in `_write_wrapper`; metadata and link arguments are
+    not, so a new one that names the output directory asks itself.
+  - **After `build` alone the new library is not in `julia/`**, though `build`
+    returns that path; `build` and `info` print where it is. A test that reads
+    a build before it wraps asks `TestSupport.built_output(toml)`, never
+    `julia/`: with an earlier run's wrapper there it reads that run's files,
+    and can pass on them. `REPLIBUILD_REBUILD=inplace` is the hatch for a
+    script; the suite runs without it.
+  - **Renames do not cover a process that is loading the old wrapper**: it has
+    the old text and opens the library seconds later. The wrapper's
+    `LIBRARY_PATH` asks `OutputSets.directory` with its own key, and while its
+    set is being replaced gets hard links to it (`julia.loading/<key>/`, kept
+    for ten minutes and then until the next rebuild). A file a wrapper reads
+    at load is found from `dirname(LIBRARY_PATH)`, never `@__DIR__`, or it is
+    the other build's. Not covered: a consumer package being precompiled at
+    that moment, a wrapper written before this, `slices/`.
+  - A new file `build` or `wrap` leaves in the output directory goes into
+    `_set_names`, or a stale one stays beside a set that has none.
+  - Single C and C++ libraries only, not on Windows. Graph (its run tree of
+    hard links, one wrapper after another), Rust and ingest write in place.
+
+  (`test_output_sets.jl`, devtests `test_rebuild_keeps_live.jl`.)
 - `Builder/Discovery.jl` — scanning, include graph, TOML generation,
   `PRESERVED_TOML_KEYS`.
 - `Builder/DependencyResolver.jl` — git/local deps (drift markers, option-injection
@@ -4937,7 +4967,9 @@ the test named when you touch the area.
 **A marker names what was built.** `compile_project` hashes the project once,
 before anything reads it, and saves that value. On a fast-path miss it removes
 the marker before building, so a build that fails after its link leaves no
-marker. A compile counts only on exit 0 with its output present, and the old
+marker. A build that waits for its `wrap` has a marker that says so
+(`OutputSets.WAITING`), which never vouches for the library in `julia/`.
+A compile counts only on exit 0 with its output present, and the old
 IR and `.key` go first (`compile_single_to_ir`, `GraphBuild._compile_one`): a
 compiler that never started deletes nothing. A new build path keeps all three
 (`test_project_hash.jl`, `test_compile_never_ran.jl`,

@@ -5,6 +5,7 @@ module ThunkBuilder
 
 import .._read_json
 import ..ConfigurationManager
+import ..OutputSets
 import ..BuildBridge
 import ..Compiler
 import ..DWARFParser
@@ -110,7 +111,7 @@ function build_aot_thunks(config, library_path;
         # AOT thunks are the ones that actually ship next to the library, so this
         # path needs it more than the JIT one does.
         mod = MLIRNative.parse_module(ctx, ir_source;
-                                      debug_base = MLIRNative.debug_dir_for(library_path))
+                                      debug_base = MLIRNative.debug_dir_for(OutputSets.published(abspath(library_path))))
         if mod == C_NULL
             error("Failed to parse generated MLIR for AOT.")
         end
@@ -162,7 +163,7 @@ function build_aot_thunks(config, library_path;
             # comment above. Meaningless on PE (DLL search is the loading
             # module's directory, then PATH); sibling DLLs in julia/ still
             # resolve, which is the vendoring rule `$ORIGIN` provides on ELF.
-            push!(link_args, "-Wl,-rpath,\$ORIGIN", "-Wl,-rpath,$lib_dir")
+            push!(link_args, "-Wl,-rpath,\$ORIGIN", "-Wl,-rpath,$(OutputSets.published(lib_dir))")
             isfile(jlcs) && push!(link_args, "-Wl,-rpath," * dirname(jlcs))
         end
         (output, exitcode) = BuildBridge.execute(linker, link_args)

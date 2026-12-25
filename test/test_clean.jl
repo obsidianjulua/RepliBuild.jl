@@ -159,7 +159,7 @@ end
         # suite's graph test run the real thing.)
         src = read(joinpath(pkgdir(RepliBuild), "src", "RepliBuild.jl"), String)
         body = src[findfirst("function build(toml_path::String", src).start:findfirst("function wrap(", src).start]
-        @test occursin("clean_internal(project_dir; deps=false)", body)
+        @test occursin("clean_internal(project_dir; deps=false,", body)
         @test !occursin("clean_internal(project_dir)", body)
         @test !occursin("_clean_deletes_sources", body)
     end

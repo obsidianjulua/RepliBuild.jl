@@ -15,11 +15,13 @@
 # `replibuild.toml` is a package, indexed or not. Per package, in order:
 #
 #   save      `julia/` is copied to `<out>/before/<pkg>/julia` before anything
-#             touches it. A rebuild cleans first, so a build that then fails
-#             leaves a package with no wrapper; the copy is what puts it back.
-#   rebuild   `clean(toml; deps = false)`, `build`, `wrap`: from the sources
-#             already there. Never `discover`: Hub recipes are hand-written.
-#             A rebuild that fails gets its saved `julia/` back, and the
+#             touches it.
+#   rebuild   `build(toml; clean = true)`, `wrap`: from the sources already
+#             there. Never `discover`: Hub recipes are hand-written. The
+#             package keeps its wrapper all the while: the new set replaces the
+#             old one when `wrap` has written it, and a rebuild that fails
+#             leaves the old one in place. A graph or a Rust project writes in
+#             place, so there a failure gets the saved `julia/` back, and the
 #             failed state is kept under `<out>/failed/<pkg>/`.
 #   verify    every `test_deep*.jl`, then `test.jl`.
 #   check     the wrapper says it was written by this RepliBuild
@@ -83,16 +85,7 @@ say("replibuild", string(RepliBuild.VERSION, " at ", pkgdir(RepliBuild)))
 say("julia", VERSION)
 t0 = time()
 if mode == "rebuild"
-    try
-        RepliBuild.clean(toml; deps = false)
-        say("clean", "ok")
-    catch e
-        say("clean", "FAILED " * first(split(sprint(showerror, e), '\n')))
-        # Without a clean, at least force the metadata to be extracted again.
-        ph = joinpath(dirname(toml), ".replibuild_cache", "project_hash")
-        isfile(ph) && rm(ph)
-    end
-    lib = RepliBuild.build(toml)
+    lib = RepliBuild.build(toml; clean = true)
     say("build_s", round(time() - t0; digits = 1))
     say("lib", lib)
 end
@@ -308,12 +301,16 @@ function sweep_generators(julia_dir::AbstractString)::Vector{String}
     return sort!(unique!(found))
 end
 
-"A digest of every wrapper under `julia_dir`: it moves when one is written again."
-function sweep_wrapper_digest(julia_dir::AbstractString)::String
+"""
+A digest of the files under `julia_dir` that `keep` picks, the wrappers by
+default: it moves when one is written again.
+"""
+function sweep_wrapper_digest(julia_dir::AbstractString; keep = f -> endswith(f, ".jl"))::String
     ctx = SHA.SHA256_CTX()
-    for w in sweep_wrappers(julia_dir)
+    for w in sweep_files(julia_dir, keep)
+        isfile(w) || continue                          # a link to nothing
         SHA.update!(ctx, codeunits(relpath(w, julia_dir)))
-        SHA.update!(ctx, read(w))
+        SHA.update!(ctx, open(SHA.sha256, w))
     end
     return bytes2hex(SHA.digest!(ctx))
 end
@@ -353,6 +350,12 @@ function sweep_restore!(pkgdir::AbstractString, save::AbstractString, aside::Abs
         mv(dst, kept)
     end
     cp(src, dst; follow_symlinks = false)
+    # The caches speak of what was moved away: a build would find nothing to do,
+    # and a set still to be published would go over the restored one.
+    cache = joinpath(pkgdir, ".replibuild_cache")
+    for f in ("project_hash", "julia.next.state", "julia.next")
+        rm(joinpath(cache, f); recursive = true, force = true)
+    end
     return true
 end
 
@@ -464,7 +467,7 @@ mutable struct SweepResult
     thunks::String                      # "", "yes", "MISSING"
     sources::String                     # "", "kept", "fetched (new)", "new pin", "PULLED"
     problems::Vector{String}
-    restored::Bool
+    restored::Bool                      # what is there is what was there before
 end
 
 sweep_ok(r::SweepResult) = isempty(r.problems)
@@ -513,9 +516,16 @@ function sweep_package(o::SweepOptions, pkg::String, record)::SweepResult
 
     if plan.rebuild != ""
         sweep_backup!(pkgdir, save)
-        step!(plan.rebuild, `$(sweep_julia()) -e $SWEEP_CHILD -- replibuild.toml $(plan.rebuild)`)
-        if isempty(sweep_wrappers(julia_dir))
-            # The build took the wrapper and gave none back.
+        had_wrapper = !isempty(sweep_wrappers(julia_dir))
+        all_files() = sweep_wrapper_digest(julia_dir; keep = _ -> true)
+        before = all_files()
+        status = step!(plan.rebuild, `$(sweep_julia()) -e $SWEEP_CHILD -- replibuild.toml $(plan.rebuild)`)
+        if status != 0 && had_wrapper && all_files() == before
+            # The old set never left. There is nothing new to verify.
+            r.restored = true
+            push!(r.problems, "the package keeps the wrapper it had")
+        elseif status != 0 || isempty(sweep_wrappers(julia_dir))
+            # A build in place took the wrapper and gave none back, or not all.
             r.restored = sweep_restore!(pkgdir, save, joinpath(o.out, "failed", pkg))
             push!(r.problems, "no wrapper after the rebuild" *
                               (r.restored ? "; the saved `julia/` is back" : "; nothing was saved to put back"))

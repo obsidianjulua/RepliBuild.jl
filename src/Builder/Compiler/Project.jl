@@ -8,8 +8,11 @@
 """
 Complete compilation workflow: discover sources, compile, link, create binary.
 This is the main entry point for building a project.
+
+With `staged`, a build that has work to do writes its set beside the output
+directory (`OutputSets.start!`, `clean` as there), and `wrap` publishes it.
 """
-function compile_project(config::RepliBuildConfig)
+function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bool=false)
     # Everything below takes any language that is not C for C++. A Rust
     # project never gets here: `RustBuild.build_rust_project` builds it.
     config.rust === nothing ||
@@ -43,6 +46,8 @@ function compile_project(config::RepliBuildConfig)
     # those inputs, the old hash matched, and the fast path returned the failed
     # build's library.
     rm(_project_hash_path(config); force=true)
+
+    staged && (config = OutputSets.start!(config; clean=clean))
 
     # Get source files (from config or discovery)
     cpp_files = get_source_files(config)
@@ -142,7 +147,9 @@ function compile_project(config::RepliBuildConfig)
     verify_wrap_surface(config, binary_path, metadata_path)
 
     # Step 5: Save project hash for future cache hits: the one taken before the
-    # build, which is what it compiled.
+    # build, which is what it compiled. A staged set is recorded as complete
+    # first: a marker must not name one nobody would publish.
+    staged && OutputSets.built!(config)
     save_project_hash(config; hash=project_hash)
 
     # Timed HERE, not before step 4. DWARF extraction is part of the build and on

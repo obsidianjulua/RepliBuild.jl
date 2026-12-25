@@ -48,6 +48,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | `Library not found: …/julia/lib….so` | Run `build` before `wrap`. |
 | `No compilation_metadata.json next to …` | The same: run `build`. |
 | An edit to a source file is not picked up | The file's timestamp is older than the cached result, which happens when the clock was set back. `build(toml; clean = true)`. |
+| `build` succeeded, and `julia/` still has the old library | It waits for `wrap(toml)`, which puts the new library and the new module there together ([Day to day](guide.md#Day-to-day)). |
 | A setting has no effect | The key is misspelled or in the wrong section. Misspelled keys are ignored silently: check [Every key](config.md). |
 | Windows: `failed to write output '….dll': Permission denied` | A Julia session has the library loaded. Close it and build again. |
 | Windows: `clean` fails because a file is in use | The same. |
@@ -123,7 +124,7 @@ changed, so an upgrade alone does not rebuild it. `wrap(toml)` regenerates the
 module with the new version. To also redo the build:
 
 ```julia
-RepliBuild.build(toml; clean = true)      # from nothing; fetches sources again
+RepliBuild.build(toml; clean = true)      # from nothing; keeps the downloaded sources
 RepliBuild.wrap(toml)
 ```
 
