@@ -113,6 +113,8 @@ a bug: a build that succeeds is not a complete wrapper.
 | A wrapper warns that an older RepliBuild generated it | Run `wrap(toml)` again. If a changelog entry says the fix needs a rebuild, `build(toml; clean = true)` first. |
 | `register` warns that it could not add the package to an environment | The message says why. `use` still loads the wrapper. Pass `env = …` with another environment, or `env = nothing`. |
 | Windows: `unregister` could not delete a folder | A session still has that build loaded. Delete the folder after the session ends. |
+| A wrapper warns that it `was wrapped for dialect 3` and this RepliBuild speaks another | Its calls work, but its compiled stubs are from an older RepliBuild and are compiled again at each load. Run the `RepliBuild.wrap(…)` in the warning. |
+| `AOT thunks library was linked against another libJLCS` | The same, for a wrapper with no `compilation_metadata.json` beside its library, which compiling at load needs. Run `wrap(toml)` again. |
 
 ## After upgrading RepliBuild
 

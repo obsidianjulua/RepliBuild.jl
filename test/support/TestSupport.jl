@@ -18,7 +18,7 @@ using Test
 import Libdl
 import RepliBuild
 
-export have, requires, run_isolated, probe_verdicts, pe_link_times, compiler_source
+export have, requires, run_isolated, probe_verdicts, restamp_thunks!, pe_link_times, compiler_source
 
 const REPO_ROOT = dirname(dirname(@__DIR__))
 
@@ -144,6 +144,28 @@ function run_isolated(args::Cmd; timeout::Real = 600, project::AbstractString = 
                 "timed out=$timedout): $cmd\n", output)
     end
     return (; ok, exitcode = proc.exitcode, signal = proc.termsignal, timedout, output)
+end
+
+"""
+    restamp_thunks!(thunks) -> String
+
+Make the thunks library at `thunks` one linked against another dialect's
+libJLCS, as every compiled one on disk is after the dialect's ABI changes: the
+soname it imports, `libJLCS.so.<ABI>`, is rewritten in place to another number
+of as many digits. Returns the soname it now needs.
+"""
+function restamp_thunks!(thunks::AbstractString)
+    abi = string(RepliBuild.JLCSLibrary.ABI_VERSION)
+    own = "libJLCS.so." * abi
+    other = "libJLCS.so." * abi[1:end-1] * (abi[end] == '3' ? '2' : '3')
+    bytes = read(thunks)
+    at = findall(codeunits("\0" * own * "\0"), bytes)
+    isempty(at) && error("restamp_thunks!: $thunks does not name $own")
+    foreach(r -> bytes[first(r)+1:last(r)-1] = codeunits(other), at)
+    # A new file: this process may have the old one open.
+    rm(thunks)
+    write(thunks, bytes)
+    return other
 end
 
 """

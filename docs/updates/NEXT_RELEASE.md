@@ -11,10 +11,13 @@
       (2026-12-23): four C API functions, and no change to an op, an attribute
       or a thunk's convention. Until it is published an install with no local
       build of the dialect refuses the 3.0.2 it would download.
-- [ ] Say in the release notes that every package with compiled thunks
-      (`aot_thunks = true`) is wrapped again: the library's soname is
-      `libJLCS.so.4`, and a thunks library linked against `libJLCS.so.3` is
-      refused at load with that message.
+- [ ] Say in the release notes what happens to a package with compiled
+      thunks (`aot_thunks = true`): it keeps working. The library's soname is
+      `libJLCS.so.4`, so a thunks library linked against `libJLCS.so.3` is
+      not used; the wrapper compiles its thunks each time it loads and warns
+      once. Wrap it again to make loading fast. One without
+      `compilation_metadata.json` beside its library still refuses to load
+      until it is wrapped again.
 
 ## 5.0.0
 

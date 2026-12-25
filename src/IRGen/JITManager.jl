@@ -9,6 +9,7 @@ import ..MLIRNative: CXX_PERSONALITY
 using ..JLCSIRGenerator
 using ..DWARFParser
 import ..Compiler
+import ..JLCSLibrary
 using Libdl
 import .._read_json
 import ..AlignedRecords
@@ -320,6 +321,13 @@ end
 # Fast function pointer lookup with lock-free read path
 # =============================================================================
 
+# `name` in one library's engine, or `C_NULL`. Under `GLOBAL_JIT.lock`.
+function _engine_lookup(eng::LibraryEngine, name::String)::Ptr{Cvoid}
+    eng.jit_engine === nothing && return C_NULL
+    p = MLIRNative.lookup(eng.jit_engine, name)
+    return p == C_NULL ? MLIRNative.lookup(eng.jit_engine, "_" * name) : p
+end
+
 """
     _lookup_cached(func_name::String) -> Ptr{Cvoid}
 
@@ -353,10 +361,7 @@ Slow path: JIT engine lookup + copy-on-write Dict swap under lock.
         # unique across libraries, so the first hit is the right one.
         for eng in GLOBAL_JIT.engines
             eng.jit_engine === nothing && continue
-            ptr = MLIRNative.lookup(eng.jit_engine, func_name)
-            if ptr == C_NULL
-                ptr = MLIRNative.lookup(eng.jit_engine, "_" * func_name)
-            end
+            ptr = _engine_lookup(eng, func_name)
             ptr != C_NULL && break
         end
         if ptr == C_NULL && endswith(func_name, "_thunk")
@@ -1425,7 +1430,7 @@ function _lookup_aot(handle::Ptr{Cvoid}, name::String)
         "to use the JIT.")
     lock(_AOT_SYMBOL_LOCK) do
         get!(_AOT_SYMBOLS, (handle, name)) do
-            p = Libdl.dlsym(handle, name; throw_error = false)
+            p = _thunk_address(handle, name)
             p === nothing && error(
                 "AOT thunk `$name` is missing from the thunks library. It is " *
                 "generated from the same MLIR the JIT would build, so a gap " *
@@ -1547,8 +1552,14 @@ version, `libJLCS.so.23.1`, before the dialect had its own). When the libJLCS
 in use has another, the already-loaded one does not satisfy the import and the
 loader goes looking by RUNPATH: it finds the old file where it still is (an
 older artifact, a build directory that was built again) and loads it as a
-second copy, with no error. That is the two-buffer case above, so it is an
-error here that says to wrap again ([`_foreign_jlcs`](@ref)).
+second copy, with no error. That is the two-buffer case above.
+
+So the file is asked first which libJLCS it needs ([`_other_jlcs_needed`](@ref)),
+and one linked against another is never opened where the JIT can serve its
+thunks: the handle returned is then the wrapped library's own, and
+[`resolve_thunk!`](@ref) finds each thunk in that library's engine
+([`_serve_by_jit`](@ref)). Where the JIT cannot, the open is tried, and a second
+copy it brought is an error that says to wrap again ([`_foreign_jlcs`](@ref)).
 """
 function open_thunks_library(thunks_path::AbstractString)
     jlcs = MLIRNative.libJLCS_path()
@@ -1561,6 +1572,15 @@ function open_thunks_library(thunks_path::AbstractString)
         catch e
             "present but would not open: " * sprint(showerror, e)
         end
+    end
+
+    # Linked against another libJLCS: its thunks are compiled here instead.
+    other = _other_jlcs_needed(thunks_path)
+    if other !== nothing
+        served = jlcs_state == "loaded" ? _serve_by_jit(thunks_path, other) : "libJLCS is not loaded"
+        served isa Ptr{Cvoid} && return served
+        @warn "$(basename(thunks_path)) was linked against $other, and its thunks could not be compiled " *
+              "at load instead: $served"
     end
 
     # What was loaded before is not this library's doing.
@@ -1630,6 +1650,147 @@ function _second_jlcs_message(thunks_path::AbstractString, jlcs::AbstractString,
     its thunks against the libJLCS above."""
 end
 
+# ── Thunks compiled for another dialect: served by the JIT ──────────────────
+#
+# After a change of the dialect's ABI every thunks library on disk names a
+# libJLCS of the old soname. Opening one would bring the old library in, so the
+# wrapper gets the same thunks from the JIT, as a wrapper with no thunks
+# library does. The wrapper's text does not change: `__init__` passes the
+# handle `open_thunks_library` returned back to `resolve_thunk!`, slot by slot.
+
+# The handles that stand for a JIT engine: the wrapped library's own `dlopen`
+# handle, so a `dlsym` on one is still valid and finds no thunk. Under
+# `GLOBAL_JIT.lock`, like the engines.
+const _JIT_SERVED = Dict{Ptr{Cvoid}, LibraryEngine}()
+const _JIT_SERVED_WARNED = Set{String}()
+
+# Where `handle`'s thunk `name` is, or `nothing`.
+function _thunk_address(handle::Ptr{Cvoid}, name::AbstractString)::Union{Ptr{Cvoid}, Nothing}
+    isempty(_JIT_SERVED) && return Libdl.dlsym(handle, name; throw_error = false)
+    return lock(GLOBAL_JIT.lock) do
+        eng = get(_JIT_SERVED, handle, nothing)
+        eng === nothing && return Libdl.dlsym(handle, name; throw_error = false)
+        p = _engine_lookup(eng, String(name))
+        return p == C_NULL ? nothing : p
+    end
+end
+
+"""
+    _other_jlcs_needed(thunks_path; own, needed) -> Union{String,Nothing}
+
+The soname of the libJLCS the thunks library at `thunks_path` was linked
+against, when it is not `own` (this dialect's); `nothing` when it is, when the
+file names no libJLCS, or when it cannot be read. The file is read, never
+opened as a library. A library linked against `own` holds that name in its
+string table, so the usual answer costs one read of the file and no process;
+only a file without it is asked for its `DT_NEEDED` entries. ELF only: a DLL
+imports libJLCS by one name whatever its dialect.
+"""
+function _other_jlcs_needed(thunks_path::AbstractString;
+                            own::AbstractString = "libJLCS.so.$(JLCSLibrary.ABI_VERSION)",
+                            needed = Compiler._needed_libraries)::Union{String, Nothing}
+    (Sys.islinux() && isfile(thunks_path)) || return nothing
+    _file_holds(thunks_path, "\0" * own * "\0") && return nothing
+    names = filter(_is_jlcs_file, needed(thunks_path))
+    return (isempty(names) || own in names) ? nothing : String(first(names))
+end
+
+function _file_holds(path::AbstractString, text::String)::Bool
+    bytes = read(path)
+    return ccall(:memmem, Ptr{Cvoid}, (Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t),
+                 bytes, sizeof(bytes), text, sizeof(text)) != C_NULL
+end
+
+# The wrapper that opens `thunks_path`, as `(file, text, baked)`: the `.jl`
+# beside it whose `THUNKS_LIBRARY_PATH` names it, and the path `wrap` wrote
+# there. `nothing` when no file beside it does.
+function _wrapper_of(thunks_path::AbstractString)
+    dir = dirname(abspath(thunks_path))
+    for f in sort!(filter(endswith(".jl"), readdir(dir; join = true)))
+        text = read(f, String)
+        m = match(r"^const THUNKS_LIBRARY_PATH = let baked = (\"(?:[^\"\\]|\\.)+\")"m, text)
+        m === nothing && continue
+        baked = Meta.parse(m.captures[1]; raise = false)
+        baked isa String && basename(baked) == basename(thunks_path) && return (file = f, text = text, baked = baked)
+    end
+    return nothing
+end
+
+# The `replibuild.toml` that wrote to the directory of `baked`, or `nothing`.
+function _toml_of(baked::AbstractString)
+    dir = dirname(baked)
+    for _ in 1:4
+        isfile(joinpath(dir, "replibuild.toml")) && return joinpath(dir, "replibuild.toml")
+        dir = dirname(dir)
+    end
+    return nothing
+end
+
+# "dialect 3" for `libJLCS.so.3`. Before the dialect had a soname of its own
+# it was LLVM's version (`libJLCS.so.23.1`), which is no dialect number.
+function _dialect_of(soname::AbstractString)
+    m = match(r"^libJLCS\.so\.(\d+)$", soname)
+    return m === nothing ? "an older dialect ($soname)" : "dialect $(m.captures[1])"
+end
+
+"""
+    _serve_by_jit(thunks_path, other) -> Union{Ptr{Cvoid},String}
+
+Compile the thunks of the library `thunks_path` belongs to in this process, and
+return the handle that stands for them, warning once per library; or the reason
+the JIT cannot serve them. `other` is the libJLCS the file was linked against.
+"""
+function _serve_by_jit(thunks_path::AbstractString, other::AbstractString)::Union{Ptr{Cvoid}, String}
+    dir = dirname(abspath(thunks_path))
+    library = joinpath(dir, replace(basename(thunks_path), "_thunks." => "."))
+    (library != abspath(thunks_path) && isfile(library)) || return "the wrapped library is not beside it"
+    isfile(joinpath(dir, "compilation_metadata.json")) ||
+        return "compilation_metadata.json, which describes the functions, is not beside it"
+    wrapper = _wrapper_of(thunks_path)
+    # A call that names the thunks library itself opens it, whatever is
+    # returned here. No wrapper has been written so since 2026-07-17.
+    wrapper !== nothing && occursin(r"ccall\(\(:\w+, THUNKS_LIBRARY_PATH\)", wrapper.text) &&
+        return "the wrapper calls into it by its path"
+
+    started = time()
+    initialize_global_jit(library)
+    real = realpath(library)
+    served = lock(GLOBAL_JIT.lock) do
+        i = findfirst(e -> e.binary_path == real, GLOBAL_JIT.engines)
+        i === nothing && return "no JIT engine was made for it"
+        eng = GLOBAL_JIT.engines[i]
+        eng.init_error === nothing || return "the JIT failed to initialize: " * sprint(showerror, eng.init_error)
+        # The engine compiles the whole module at its first lookup, so the time
+        # the warning states is the time the load took. One thunk that is not
+        # there is `resolve_thunk!`'s to report; none at all is no service.
+        slots = wrapper === nothing ? String[] :
+                String[m.captures[1] for m in eachmatch(r"\(_FPTR_\w+, \"(\w+)\"\)", wrapper.text)]
+        (isempty(slots) || any(s -> _engine_lookup(eng, s) != C_NULL, slots)) ||
+            return "the JIT's module has none of the thunks the wrapper calls"
+        handle = Libdl.dlopen(real, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+        _JIT_SERVED[handle] = eng
+        return handle
+    end
+    if served isa Ptr{Cvoid} && !(realpath(thunks_path) in _JIT_SERVED_WARNED)
+        push!(_JIT_SERVED_WARNED, realpath(thunks_path))
+        @warn _served_by_jit_message(thunks_path, other, wrapper, time() - started)
+    end
+    return served
+end
+
+function _served_by_jit_message(thunks_path::AbstractString, other::AbstractString, wrapper, seconds::Real)
+    file = wrapper === nothing ? abspath(thunks_path) : wrapper.file
+    toml = wrapper === nothing ? nothing : _toml_of(wrapper.baked)
+    copied = toml !== nothing && dirname(wrapper.baked) != dirname(abspath(thunks_path))
+    return """
+    $file
+    was wrapped for $(_dialect_of(other)); this RepliBuild speaks dialect $(JLCSLibrary.ABI_VERSION). Its calls work: \
+    the call stubs in $(basename(thunks_path)) were not used, and are compiled each time it loads \
+    ($(round(seconds; digits = 1)) s now). To make loading fast again, wrap it again:
+      RepliBuild.wrap($(toml === nothing ? "\"path/to/its/replibuild.toml\"" : repr(toml)))""" *
+        (copied ? "\nand copy the files it writes in $(dirname(wrapper.baked)) here." : "")
+end
+
 """
     resolve_thunk!(slot, handle, name, missing) -> Ptr{Cvoid}
 
@@ -1652,10 +1813,9 @@ function resolve_thunk!(slot::Base.RefValue{Ptr{Cvoid}}, handle::Ptr{Cvoid},
         push!(missing, String(name))
         return C_NULL
     end
-    p = Libdl.dlsym(handle, name; throw_error = false)
+    p = _thunk_address(handle, name)
     if p === nothing
-        stale = endswith(name, "_thunk") &&
-                Libdl.dlsym(handle, name * "_inplace"; throw_error = false) !== nothing
+        stale = endswith(name, "_thunk") && _thunk_address(handle, name * "_inplace") !== nothing
         push!(missing, stale ? _stale_inplace_message(name) : String(name))
         return C_NULL
     end
@@ -2195,6 +2355,7 @@ function cleanup()
             end
         end
         empty!(GLOBAL_JIT.engines)
+        empty!(_JIT_SERVED)
 
         # Legacy mirrors reference the first engine's handles, destroyed above.
         GLOBAL_JIT.jit_engine = nothing
