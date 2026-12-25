@@ -178,9 +178,11 @@ if requires("vectors, live", :libJLCS, :clangxx)
         # A function C++ declares noexcept takes one the same way: one body.
         @test occursin("JITManager.invoke(", body("vec_mean"))
         # Told apart by what the vector holds, where an overload set disagrees.
-        @test sort!([first(split(s, ",")) for s in sigs("vec_kind_of")]) ==
+        # (`arg…`: the refusals of what says nothing of which vector it is.)
+        takes(f) = sort!([first(split(s, ",")) for s in sigs(f) if !startswith(s, "arg1::")])
+        @test takes("vec_kind_of") ==
               ["v::Union{AbstractVector{Cdouble}", "v::Union{AbstractVector{Int32}"]
-        @test sort!([first(split(s, ",")) for s in sigs("vec_scale")]) ==
+        @test takes("vec_scale") ==
               ["v::Union{AbstractVector{Int32}", "v::Union{AbstractVector{Int64}"]
         # A pointer beside an array of the same elements: the vector is the
         # pointer's, as it was, and the array takes none.

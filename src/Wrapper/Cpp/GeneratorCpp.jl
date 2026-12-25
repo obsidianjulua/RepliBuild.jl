@@ -3681,6 +3681,16 @@ function _array_strict(plan, pointer_type::AbstractString; integers::Bool = true
 end
 
 """
+What an array's position takes where the Julia vector goes to another overload (a pointer
+to the same elements) and a container beside it takes values of its own: `_array_strict`
+without the vector, so its own objects reach it and nothing else does.
+"""
+function _array_objects(plan, pointer_type::AbstractString)
+    s = _array_strict(plan, pointer_type; integers = false)
+    return replace(s, "Union{$(plan.vector), " => "Union{"; count = 1)
+end
+
+"""
     _array_overload_positions(functions, ccall_param_type, vector_at) -> Dict{String,Set{Int}}
 
 For each mangled symbol, the positions in `func["parameters"]` where another
@@ -8061,7 +8071,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # ...and any other container (`_container_plan`): a plan with the fields the
     # code below reads of an array's, `container` marking it as one.
     containers = _ContainerContext(own_containers, own_parts, own_types, own_skipped, dwarf_structs, _value_struct, _enum_name,
-                                   array_plans, Dict{Int,Any}())
+                                   array_plans, Dict{Int,Any}(), _sig_owners)
     container_refusals = Dict{String,String}()
     container_returns = Dict{String,String}()
     _array_of(c) = begin
@@ -8362,6 +8372,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                               object_address = JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi))
         _pointer_vector_types(P)
     end
+    # An array's position by its C type, whether or not it takes a Julia vector there.
+    _array_at(c) = (ap = something(_array_reads(c), _array_writes(c), Some(nothing));
+                    (ap isa NamedTuple && !_is_container(ap)) ? ap : nothing)
+    beside_containers = Dict{String,Set{Int}}()
     container_overloads = isempty(own_containers) ? Dict{String,Dict{Int,Symbol}}() :
         _container_overload_positions(dispatch_functions, struct_types,
             p -> (c = String(get(p, "c_type", ""));
@@ -8370,7 +8384,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _string_param_plan(String(get(p, "c_type", "")), record_abi; own_types, own_skipped) isa Tuple ? _STD_STRING_PARAM :
                 _strict_param_spelling(_ct_of(p); bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum),
                 _list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ||
-                _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ? :any : _vector_types_at(p)))
+                _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ? :any : _vector_types_at(p),
+                _array_at(String(get(p, "c_type", "")))); others = beside_containers)
+    # An array whose vector goes to a pointer, beside a container (`_array_objects`).
+    _array_objects_at(mangled, raw_i, c) =
+        (raw_i in get(beside_containers, String(mangled), _NO_POSITIONS) &&
+         raw_i in get(array_overloads, String(mangled), _NO_POSITIONS)) ?
+        (ap = _array_at(c); ap === nothing ? nothing : _array_objects(ap, _array_pointer_type(ap))) : nothing
     _container_strict_at(mangled, raw_i, c, ap, was) = _container_strict(ap, _container_how(mangled, raw_i), was, _array_pointer_type(ap),
                                                                         something(_container_how_passed(c, ap), ("", ""))[2])
     list_overloads = isempty(own_lists) ? Dict{String,Dict{Int,typeof(_LIST_TAKES_ALL)}}() :
@@ -8444,7 +8464,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     fp === nothing ? nothing : _std_function_strict(_function_pointer_type(fp), fp.kind.size)),
         view_param = (m, i, ct, c) -> _function_param(c) === nothing && _view_plan(m, i, c, ct) !== nothing,
         array_param = (m, i, c) -> (ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing));
-                                    ap === nothing ? nothing :
+                                    ap === nothing ? (s = _array_objects_at(m, i, c);
+                                                      s === nothing ? nothing :
+                                                      (strict = was -> was == "Any" ? s : was, relaxed = identity)) :
                                     _is_container(ap) ? (strict = was -> _container_strict_at(m, i, c, ap, was),
                                                          relaxed = k -> _container_param_spelling(k, ap, _container_how(m, i))) :
                                     _array_strict_at(m, i, ap)),
@@ -8472,6 +8494,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # ...and with an enum this module emits: `Color*` and `Color&` are `Ptr{Color}`.
     union!(typed_return_names, _pending_enum_type_names(enum_chunks))
 
+    # What a function takes at an argument that is a container or an array, by symbol.
+    argument_kinds = Dict{String,Dict{Int,_ArgumentKind}}()
     for func in functions
         func_name = func["name"]
         mangled = func["mangled"]
@@ -8902,7 +8926,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                           _object_param_spelling(sig_c_type, strict, is_receiver, cref; bound = _sig_type_bound,
                                                  owners = _sig_owners, is_enum = _sig_is_enum,
                                                  derived = _sig_derived, ref_derived = _sig_ref_derived)
+                if aplan === nothing && strict && spelled == "Any"
+                    spelled = something(_array_objects_at(mangled, raw_i, String(get(param, "c_type", ""))), spelled)
+                end
                 push!(container_took, spelled)
+                # What this argument is, for the refusals (`_container_overlap_stubs`).
+                let c = String(get(param, "c_type", "")), kp = something(_array_reads(c), _array_writes(c), Some(nothing))
+                    kp isa NamedTuple && (get!(() -> Dict{Int,_ArgumentKind}(), argument_kinds, mangled)[i] = _argument_kind(kp))
+                end
                 final = vplan !== nothing ? _view_param_spelling(spelled) :
                         (aplan !== nothing && !strict) ? (_is_container(aplan) ?
                             _container_param_spelling(spelled, aplan, _container_how(mangled, raw_i)) : _array_param_spelling(spelled)) :
@@ -10751,7 +10782,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             describe, refuse = receiver_refused)
         # What two overloads told apart by their containers' Julia values
         # both take still calls neither.
-        append!(func_chunks, _container_overlap_stubs(func_chunks, describe))
+        append!(func_chunks, _container_overlap_stubs(func_chunks, describe; kinds = argument_kinds))
     end
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,

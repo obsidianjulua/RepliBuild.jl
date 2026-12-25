@@ -381,6 +381,8 @@ const TESTS = TestFile[
     T("test_derived_refs_live.jl", :dev, [:build, :cpp], locks = ["derived_refs_test"]),
     T("test_foreign_objects_live.jl", :dev, [:cpp, :dialect], locks = ["foreign_ref_test"]),
     T("test_overload_dispatch_live.jl", :dev, [:build, :cpp], locks = ["overload_dispatch_test"]),
+    # Overloads told apart by what their containers hold (tinygltf::Value's shape).
+    T("test_container_overloads_live.jl", :dev, [:build, :cpp], locks = ["container_overloads_test"]),
     T("test_underscore_names_live.jl", :dev, [:build, :cpp], locks = ["underscore_names_test"]),
     T("test_base_same_name_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["base_same_name_test"]),
     T("test_scoped_names_live.jl", :dev, [:dwarf, :cpp, :ParseDwarfDump, :DwarfRecords],
