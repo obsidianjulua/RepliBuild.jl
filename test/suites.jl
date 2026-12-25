@@ -269,6 +269,7 @@ const TESTS = TestFile[
     T("test_member_static.jl", :unit, [:cpp]),
     T("test_member_receivers.jl", :unit, [:cpp]),
     T("test_derived_refs.jl", :unit, [:cpp]),
+    T("test_taken_refs.jl", :unit, [:build, :cpp, :Demangle]),
     T("test_foreign_objects.jl", :unit, [:cpp, :dialect]),
     T("test_overload_dispatch.jl", :unit, [:cpp]),
     T("test_string_beside_char_pointer.jl", :unit, [:cpp]),
@@ -384,6 +385,8 @@ const TESTS = TestFile[
     T("test_member_static_live.jl", :dev, [:build, :cpp], locks = ["member_static_test"]),
     T("test_member_receivers_live.jl", :dev, [:build, :cpp], locks = ["member_receivers_test"]),
     T("test_derived_refs_live.jl", :dev, [:build, :cpp], locks = ["derived_refs_test"]),
+    # A held smart pointer at `T&`, and a string stream at its own class.
+    T("test_taken_refs_live.jl", :dev, [:build, :cpp, :dialect, :GeneratedUnits], locks = ["taken_refs_test"]),
     T("test_foreign_objects_live.jl", :dev, [:cpp, :dialect], locks = ["foreign_ref_test"]),
     T("test_overload_dispatch_live.jl", :dev, [:build, :cpp], locks = ["overload_dispatch_test"]),
     # Overloads told apart by what their containers hold (tinygltf::Value's shape).
