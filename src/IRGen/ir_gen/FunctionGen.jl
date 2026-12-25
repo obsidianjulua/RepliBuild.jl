@@ -1356,6 +1356,16 @@ unheld_float_note(types) =
 _unheld_param_phrase(t::AbstractString, name::AbstractString, i::Integer) =
     isempty(name) ? "takes `$t` by value as parameter $i" : "takes `$t` $name by value"
 
+# What kept the build from laying out the record `c_type` names, whose definition
+# is in the DWARF (`Compiler._promote_toolchain_records!`), or `nothing`.
+function _layout_stopped(c_type::AbstractString, record_abi)
+    for c in _scope_suffixes(_strip_top_cv(c_type))
+        facts = get(record_abi, c, nothing)
+        facts isa AbstractDict && return get(facts, "layout_stopped", nothing)
+    end
+    return nothing
+end
+
 """
     thunk_crossings(func, structs, record_abi) -> NamedTuple
 
@@ -1373,7 +1383,9 @@ record returned in st0), or when a bare SIMD vector crosses by value
 `long double` or binary128 scalar crosses by value (`UNHELD_FLOAT_SCALARS`, and
 `scalar_types` which ones), which no call path carries and no flag changes;
 `layout_trap` holds the reasons it has always explained as a layout missing
-from DWARF, which a build flag can recover; `abi_trap` the convention's own
+from DWARF, which a build flag can recover; `unlaid_trap` the records whose
+definition is there and whose layout the build could not assemble, each with
+what stopped it (`record_abi`'s `layout_stopped`); `abi_trap` the convention's own
 refusals, which a shim taking a pointer or returning a `double` gets around;
 and `conflict_trap` the names several types share, which no flag can. `abi`
 is the convention asked (`host_record_abi()` unless a test asks for another).
@@ -1391,6 +1403,11 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
     ret = by_value_crossing(ret_c, structs, record_abi; abi, ret = true)
     reasons = String[]
     abi_reasons = String[]
+    unlaid = String[]
+    # A record without a layout: its definition is missing, or the build says
+    # what kept it from being laid out.
+    no_layout(phrase, c) = (why = _layout_stopped(c, record_abi);
+                            why === nothing ? push!(reasons, phrase) : push!(unlaid, "$phrase, and $why"))
     # A `long double` or binary128 scalar by value, by position: it is no
     # record, and its reason is its own (`unheld_float_note`).
     scalars = String[]
@@ -1404,7 +1421,7 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
         if k === :opaque
             s = unheld_float_scalar(get(p, "c_type", ""))
             if s === nothing
-                push!(reasons, "takes `$(get(p, "c_type", "?"))` by value")
+                no_layout("takes `$(get(p, "c_type", "?"))` by value", String(get(p, "c_type", "")))
             else
                 push!(scalars, _unheld_param_phrase(s, String(get(p, "name", "")), i))
                 push!(scalar_types, s)
@@ -1425,7 +1442,7 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
         push!(abi_reasons, "returns `$ret_c` by value, $(_WIN64_INT128_PHRASE)")
     if ret[1] === :opaque
         s = unheld_float_scalar(ret_c)
-        s === nothing ? push!(reasons, "returns `$ret_c` by value") :
+        s === nothing ? no_layout("returns `$ret_c` by value", ret_c) :
                         (push!(scalars, "returns `$s` by value"); push!(scalar_types, s))
     end
     if ret[1] === :layout && !by_ref(ret_c, ret[2])
@@ -1437,17 +1454,18 @@ function thunk_crossings(func, structs, record_abi; abi::Symbol = host_record_ab
     # A `std::function` whose size the DWARF gave is built in the caller's
     # buffer (`returned_std_function_bytes`); any other such return has no
     # buffer the thunk could pass.
-    (ret[1] === :indirect && returned_std_function_bytes(ret_c, record_abi) == 0) && push!(reasons,
-        "returns `$ret_c` by value, which C++ returns through a hidden pointer the thunk does not pass")
+    (ret[1] === :indirect && returned_std_function_bytes(ret_c, record_abi) == 0) && no_layout(
+        "returns `$ret_c` by value, which C++ returns through a hidden pointer the thunk does not pass", ret_c)
     conflicts = conflict_crossings(func, structs)
     unique!(scalar_types)
     scalar_trap = isempty(scalars) ? nothing : join(scalars, " and ")
     all_reasons = vcat(scalar_trap === nothing ? String[] : ["$scalar_trap: $(unheld_float_note(scalar_types))"],
-                       reasons, abi_reasons, conflicts)
+                       reasons, unlaid, abi_reasons, conflicts)
     return (params = params, ret = ret,
             trap = isempty(all_reasons) ? nothing : join(all_reasons, "; "),
             scalar_trap = scalar_trap, scalar_types = scalar_types,
             layout_trap = isempty(reasons) ? nothing : join(reasons, "; "),
+            unlaid_trap = isempty(unlaid) ? nothing : join(unlaid, "; "),
             abi_trap = isempty(abi_reasons) ? nothing : join(abi_reasons, "; "),
             conflict_trap = isempty(conflicts) ? nothing : join(conflicts, "; "))
 end

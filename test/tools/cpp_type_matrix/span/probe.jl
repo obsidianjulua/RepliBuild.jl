@@ -36,8 +36,8 @@ end
 
 const F = "std::span<const int, 3> (fixed extent)"
 case(F, "pass by value") do
-    r = M.span_fixed(M.span_const_int_3UL())
-    "ERROR the call was made with an empty struct and answered $(repr(r))"
+    e = try M.span_fixed([1, 2]); nothing catch err; err end
+    works((M.span_fixed([1, 2, 3]), e isa ArgumentError), (6, true), "a Vector of exactly 3; one of 2 is an ArgumentError")
 end
 case(S, "pass by reference") do
     works((M.span_sum_ref([5, 6, 7]), M.span_sum(1:4)), (18, 10), "a Vector{Int} and a range, converted for the call")
