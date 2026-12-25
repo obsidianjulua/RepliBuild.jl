@@ -40,8 +40,8 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
     toml_path = joinpath(INSTANTIATE_DIR, "replibuild.toml")
     src = joinpath(INSTANTIATE_DIR, "src", "inst.cpp")
     inc = joinpath(INSTANTIATE_DIR, "include")
-    md_path = joinpath(INSTANTIATE_DIR, "julia", "compilation_metadata.json")
-    lib_path = joinpath(INSTANTIATE_DIR, "julia", "libinstantiate." * Base.Libc.Libdl.dlext)
+    md_path() = joinpath(built_output(toml_path), "compilation_metadata.json")
+    lib_path() = joinpath(built_output(toml_path), "libinstantiate." * Base.Libc.Libdl.dlext)
     wrapper = joinpath(INSTANTIATE_DIR, "julia", "Instantiate.jl")
     unit = joinpath(INSTANTIATE_DIR, ".replibuild_cache", "replibuild_instantiate.cpp")
     sidecar = joinpath(INSTANTIATE_DIR, ".replibuild_cache", "replibuild_instantiate.json")
@@ -88,7 +88,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
             read(path, String)
         end
     end
-    exported() = RepliBuild.Compiler._runtime_defined_names(lib_path)
+    exported() = RepliBuild.Compiler._runtime_defined_names(lib_path())
     mangled_of(md) = Set(String(f["mangled"]) for f in md["functions"])
 
     @testset "not listed: the library has none of the header's functions, as before" begin
@@ -99,7 +99,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
         dyn = exported()
         @test dyn !== nothing && "_ZN4inst7versionEv" in dyn
         @test dyn !== nothing && !any(in(dyn), symbols)
-        @test !any(in(mangled_of(RepliBuild._read_json(md_path))), symbols)
+        @test !any(in(mangled_of(RepliBuild._read_json(md_path()))), symbols)
     end
 
     @testset "listed: each function emitted, exported under hidden visibility, wrapped and callable" begin
@@ -122,7 +122,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
             end
             @test "_ZN4inst7versionEv" in dyn
         end
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         have = mangled_of(md)
         for s in symbols
             @test (s, s in have) == (s, true)
@@ -155,7 +155,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
         write_toml(vcat(first.(INSTANTIATE_ENTRIES), text_entries); headers = ["inst/inst.hpp", "inst/text.hpp"])
         log = build_logged()
         @test occursin("instantiate: $(length(symbols) + length(text_entries)) function(s) [types] instantiate names", log)
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         for n in ("inst::text_length(", "inst::label<int>(", "inst::Tag::text")
             @test (n, any(f -> occursin(n, String(get(f, "demangled", ""))), md["functions"])) == (n, true)
         end
@@ -188,7 +188,7 @@ if requires("[types] instantiate, live", :libJLCS, :clangxx)
         end
         @test occursin("instantiate: $(1 + length(std_entries)) function(s) [types] instantiate names", log)
         @test !any(l -> occursin("[types] instantiate", string(l.message)), logs)
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         demangled = [String(get(f, "demangled", "")) for f in md["functions"]]
         for n in ("std::make_shared<inst::Widget, int>(", "std::numeric_limits<inst::Q>::max()",
                   "std::numeric_limits<inst::Q>::lowest()", "std::numeric_limits<long double>::max()")

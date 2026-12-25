@@ -52,7 +52,7 @@ if requires("a class declared in the library's source, live", :libJLCS, :clangxx
         """)
     quiet(f) = redirect_stdout(f, devnull)
     function forced_and_skipped()
-        md = RepliBuild._read_json(joinpath(dir, "julia", "compilation_metadata.json"))
+        md = RepliBuild._read_json(joinpath(built_output(toml_path), "compilation_metadata.json"))
         plans = (md["inline_constructors"], md["inline_methods"])
         (Set(String(r["symbol"]) for p in plans for r in p["forced"]),
          Dict(String(r["symbol"]) => String(r["reason"]) for p in plans for r in p["skipped"]))

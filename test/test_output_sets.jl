@@ -54,7 +54,7 @@ _os_read(dir) = Dict(n => read(joinpath(dir, n), String) for n in readdir(dir) i
 _os_key(dir) = _OS._key_of(joinpath(dir, "Demo.jl"))
 
 if !Sys.iswindows()       # a rebuild writes in place there (`stageable`)
-# TestSupport asks for rebuilds in place, for the files that read a build.
+# Whatever the caller's environment says: this file is about the default.
 withenv("REPLIBUILD_REBUILD" => nothing) do
 @testset "OutputSets: a rebuild's set replaces the one in place" begin
 
@@ -98,6 +98,11 @@ withenv("REPLIBUILD_REBUILD" => nothing) do
         _OS.built!(next)
         @test _OS.pending(config) && _OS.pending(next)
         @test _os_read(out) == old
+        # `info` (and `build`, through the same function) names where the new files are.
+        said = tempname()
+        open(io -> redirect_stdout(() -> RepliBuild.info(joinpath(dir, "replibuild.toml")), io), said, "w")
+        @test occursin(_OS.next_dir(out), read(said, String))
+        @test isfile(joinpath(_OS.next_dir(out), "compilation_metadata.json"))
         _OS.publish!(next)
         new = _os_read(out)
         @test new["libdemo.so"] == "libdemo.so 2" && occursin("const V = 2", new["Demo.jl"])

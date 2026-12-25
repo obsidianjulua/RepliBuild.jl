@@ -18,15 +18,9 @@ using Test
 import Libdl
 import RepliBuild
 
-export have, requires, run_isolated, probe_verdicts, pe_link_times, compiler_source
+export have, requires, run_isolated, probe_verdicts, pe_link_times, compiler_source, built_output
 
 const REPO_ROOT = dirname(dirname(@__DIR__))
-
-# A test file reads what `build` wrote, in `julia/`, before or without a `wrap`.
-# Where an earlier run left a wrapper there, a rebuild would write beside it
-# (`OutputSets`) and the file would read that earlier run's metadata. The two
-# files about keeping the old outputs take this out again.
-get!(ENV, "REPLIBUILD_REBUILD", "inplace")
 
 # ── Prerequisites ────────────────────────────────────────────────────────────
 
@@ -110,6 +104,23 @@ function requires(what::AbstractString, needs::Symbol...)
         @test_skip false
     end
     return false
+end
+
+# ── What a build wrote ───────────────────────────────────────────────────────
+
+"""
+    built_output(toml_path) -> String
+
+The directory that holds what the last `build` of this project wrote: the
+output directory, or, where that held a wrapper already (an earlier run's, or
+an earlier `wrap` of the same file), the set that waits for the next `wrap`
+(`OutputSets`). A test that reads the library or its metadata before it wraps
+asks this, each time; `julia/` is the wrapped set's until then.
+"""
+function built_output(toml_path::AbstractString)
+    config = RepliBuild.ConfigurationManager.load_config(String(toml_path))
+    out = RepliBuild.OutputSets.output_dir(config)
+    return RepliBuild.OutputSets.pending(config) ? RepliBuild.OutputSets.next_dir(out) : out
 end
 
 # ── Isolated processes ───────────────────────────────────────────────────────

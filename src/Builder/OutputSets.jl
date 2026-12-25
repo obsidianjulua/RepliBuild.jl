@@ -142,6 +142,11 @@ function pending(config::RepliBuildConfig)::Bool
     return _read_state(out).state === :built && isfile(joinpath(next_dir(out), get_library_name(config)))
 end
 
+"What `build` and `info` say of a set that waits: where the new files are, and where the old."
+waiting_notice(output::AbstractString) =
+    "the new library and compilation_metadata.json wait for wrap() in $(next_dir(output)); " *
+    "until then $output keeps the previous ones"
+
 "`config` with the waiting set as its output directory."
 at_next(config::RepliBuildConfig) = _at(config, next_dir(output_dir(config)))
 

@@ -292,8 +292,8 @@ library and module until `wrap` has written the new ones, and then all of its
 files change together. A program that starts in the meantime loads the old
 version, complete; one that already loaded it goes on with it. If the build or
 the wrap fails, `julia/` is as it was. So between `build` and `wrap` the new
-library is not in `julia/` yet: call `wrap` to put it there. `clean(toml)` is the
-exception, since deleting is what it is for. Graph, Rust and ingest projects,
+library is not in `julia/` yet (`build` prints where it is): call `wrap` to put
+it there. `clean(toml)` is the exception, since deleting is what it is for. Graph, Rust and ingest projects,
 and Windows, still write in place: there the package is unusable until `wrap`
 has finished.
 

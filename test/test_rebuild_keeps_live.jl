@@ -188,7 +188,7 @@ function _rk_judge(what, loads, span, old, new)
 end
 
 if !Sys.iswindows() && requires("a package in use while it is rebuilt", :libJLCS, :clangxx)
-withenv("REPLIBUILD_REBUILD" => nothing) do          # TestSupport asks for rebuilds in place
+withenv("REPLIBUILD_REBUILD" => nothing) do          # whatever the caller asked for
 @testset "a package stays loadable while it is rebuilt" begin
     quiet(f) = redirect_stdout(f, devnull)
     hub = mktempdir()
@@ -213,15 +213,17 @@ withenv("REPLIBUILD_REBUILD" => nothing) do          # TestSupport asks for rebu
 
         _rk_write(dir, 2)
         between = Ref{Any}(nothing)
+        notice = tempname()
         before = _rk_tree(julia_dir)
         (loads, span) = _rk_with_readers(wrapper) do
             quiet() do
-                lib = RepliBuild.build(toml; clean = true)
+                lib = open(io -> redirect_stdout(() -> RepliBuild.build(toml; clean = true), io), notice, "w")
                 between[] = (lib, _rk_tree(julia_dir))
                 RepliBuild.wrap(toml)
             end
         end
         @test between[] == (joinpath(julia_dir, "libkeep.so"), before)   # built, and nothing moved yet
+        @test occursin(RepliBuild.OutputSets.next_dir(julia_dir), read(notice, String))   # where the new one was
         sha2 = _rk_sha(julia_dir)
         @test sha2 != sha1
         _rk_judge("build and wrap", loads, span, (sha1, 1), (sha2, 2))

@@ -1094,7 +1094,7 @@ function build(toml_path::String="replibuild.toml"; clean::Bool=false)
         end
 
         if OutputSets.pending(config)
-            println("  waiting for wrap: $(basename(final))/ keeps the previous library and wrapper until then")
+            println("  waiting: ", OutputSets.waiting_notice(final))
             library_path = OutputSets.published(library_path)
         end
 
@@ -1540,7 +1540,7 @@ function info(toml_path::String="replibuild.toml")
         println("  not built yet")
     end
     OutputSets._read_state(julia_dir).state === :built &&
-        println("  a newer build waits for wrap()")
+        println("  waiting: ", OutputSets.waiting_notice(julia_dir))
 
 end
 

@@ -469,8 +469,11 @@ If you are asked to work on it:
     holds is respelled in `_write_wrapper`; metadata and link arguments are
     not, so a new one that names the output directory asks itself.
   - **After `build` alone the new library is not in `julia/`**, though `build`
-    returns that path: a tool that reads a build before `wrap` sets
-    `REPLIBUILD_REBUILD=inplace` (`TestSupport` does, for every test file).
+    returns that path; `build` and `info` print where it is. A test that reads
+    a build before it wraps asks `TestSupport.built_output(toml)`, never
+    `julia/`: with an earlier run's wrapper there it reads that run's files,
+    and can pass on them. `REPLIBUILD_REBUILD=inplace` is the hatch for a
+    script; the suite runs without it.
   - **Renames do not cover a process that is loading the old wrapper**: it has
     the old text and opens the library seconds later. The wrapper's
     `LIBRARY_PATH` asks `OutputSets.directory` with its own key, and while its
