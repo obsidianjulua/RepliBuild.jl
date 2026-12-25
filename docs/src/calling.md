@@ -1444,8 +1444,10 @@ same elements, a number beside an `int` where this one takes a `std::optional<in
 
 - A class of the library's with `begin()` and `end()` that cannot be built from
   its elements: it is more than they are, and stays the object it is.
-- A container whose elements C++ cannot copy (`std::unique_ptr`), or that
-  hands out no address for one (`std::vector<bool>`).
+- A container whose elements C++ cannot copy (`std::vector<std::unique_ptr<T>>`).
+  You hold the C++ container itself, Julia ends it once, and
+  [`RepliBuild.elements(x)`](@ref "Reading a container where it is") reads it.
+- One that hands out no address for an element (`std::vector<bool>`).
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
   visit their elements; `std::any`. A view (`std::span`) has
   [rules of its own](@ref "std::span and other views of elements").
@@ -1744,7 +1746,7 @@ M.own_sum(v)                 # ERROR: this C++ `vector<int, …>` was moved into
 ```
 
 A type C++ cannot copy (`std::unique_ptr`, a class with a deleted copy
-constructor) is always moved, with or without `move`:
+constructor, a `std::vector` of either and a class that holds one) is always moved, with or without `move`:
 
 ```julia
 b = M.own_Shape_boxed(shape, 77)      # std::unique_ptr<Tracked>

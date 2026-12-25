@@ -68,14 +68,16 @@ const _INTEGER_BYTES = Dict("Int8" => 1, "UInt8" => 1, "Int16" => 2, "UInt16" =>
 # A part: what the wrapper names it by (`jtype`), the value it is (`rtype`), the
 # type of exactly it (`exact`), what the `Shape` has for it (`expr`), and the kinds
 # and shapes that names. A `String` is why there is none.
-_part(jtype, rtype, exact, expr; builds = true, kinds = Any[], shape = nothing) =
+# `uncopied`: why no Julia value is made of it (C++ cannot copy it), and it is read
+# where it is alone; empty for any other.
+_part(jtype, rtype, exact, expr; builds = true, kinds = Any[], shape = nothing, uncopied = "") =
     (jtype = String(jtype), rtype = String(rtype), exact = String(exact), expr = String(expr), builds = builds,
-     kinds = kinds, shape = shape)
+     kinds = kinds, shape = shape, uncopied = String(uncopied))
 
 # `AbstractVector{X}` of what is exactly `x`: a type of its own, or any subtype.
 _of(x::AbstractString) = occursin(r"^(?:Union|Abstract|Pair|Tuple)", x) ? "<:$x" : String(x)
 
-function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; variant::Bool = false)
+function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; variant::Bool = false, in_place::Bool = false)
     (class, size, align, kind) = (Int(get(p, "class", 0)), Int(get(p, "size", 0)), Int(get(p, "align", 0)), Int(get(p, "kind", 15)))
     type = get(p, "type", nothing)
     shown = _shown_type(type)
@@ -114,14 +116,17 @@ function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; varian
         why = ap
     elseif haskey(entry, "form")
         node = type in seen ? "it holds $shown, a container of itself" : _container_node(String(type), entry, ctx, seen)
-        node isa NamedTuple &&
+        node isa NamedTuple && (isempty(node.uncopied) || !(node.form in _CTR_VALUES)) &&
             return _part(node.jtype, node.rtype, node.exact, _container_const(node.kind); builds = node.builds,
-                         kinds = node.kinds, shape = node)
-        why = node
+                         kinds = node.kinds, shape = node, uncopied = node.uncopied)
+        # (An optional or a pair is read as the value it is; one that cannot be copied is
+        # an object like any other, at its address.)
+        why = node isa NamedTuple ? node.uncopied : node
     end
     # Any other class, and a container the wrapper makes no value of: a held copy.
-    get(entry, "copy", false) == true ||
-        return "it holds $shown, which C++ cannot copy" * (why === nothing ? "" : "; and $why")
+    copies = get(entry, "copy", false) == true
+    uncopied = copies ? "" : "it holds $shown, which C++ cannot copy" * (why === nothing ? "" : "; and $why")
+    (copies || in_place) || return uncopied
     # The type's own kind, where a function returns or takes it by value: one
     # name and one struct for it, wherever the wrapper got it.
     kind_of = nothing
@@ -130,7 +135,7 @@ function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; varian
         for k in sort!(String[String(k) for k in keys(ctx.types) if _same_type_spelling(k) == want])
             f = ctx.types[k]
             (f isa AbstractDict && Int(get(f, "size", 0)) == size && Int(get(f, "align", 0)) == align &&
-             get(f, "ends", false) == get(entry, "ends", false) && get(f, "copy", false) == true) || continue
+             get(f, "ends", false) == get(entry, "ends", false) && get(f, "copy", false) == copies) || continue
             kind_of = _kind_from_facts(k, f)
             break
         end
@@ -150,10 +155,16 @@ function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; varian
     end
     exact = unique(vcat([held, "$(_MOVED){$T}"], found isa Tuple ? [T] : String[], owning))
     return _part(held, held, "Union{$(join(exact, ", "))}",
-                 "$(_CTR).Held($(_ownership_const(kind_of)))"; kinds = Any[kind_of])
+                 "$(_CTR).Held($(_ownership_const(kind_of)))"; builds = copies, kinds = Any[kind_of], uncopied)
 end
 
-# A container and all inside it, from its entry; a `String` says why there is none.
+_first_uncopied(parts) = (i = findfirst(p -> !isempty(p.uncopied), parts); i === nothing ? "" : parts[i].uncopied)
+# The forms read as the value they are, never visited (`CxxElements._VALUES`).
+const _CTR_VALUES = ("optional", "variant", "pair", "tuple")
+
+# A container and all inside it, from its entry; a `String` says why there is none. One
+# with something in it that C++ cannot copy (`uncopied`) is read in place, and no Julia
+# value is made of it (`_container_plan`).
 function _container_node(name::AbstractString, entry::AbstractDict, ctx::_ContainerContext, seen::Vector{String} = String[])
     kind = _kind_from_facts(name, entry)
     kind === nothing && return "the build did not describe it"
@@ -174,7 +185,7 @@ function _container_node(name::AbstractString, entry::AbstractDict, ctx::_Contai
     inner = vcat(seen, [own])
     parts = Any[]
     for p in get(entry, "parts", Any[])
-        x = _container_part(p, ctx, inner; variant = form == "variant")
+        x = _container_part(p, ctx, inner; variant = form == "variant", in_place = get(entry, "in_place", false) == true)
         x isa String && return x
         push!(parts, x)
     end
@@ -198,7 +209,7 @@ function _container_node(name::AbstractString, entry::AbstractDict, ctx::_Contai
     foreach(p -> append!(kinds, p.kinds), parts)
     node = (kind = kind, name = String(own), form = form, jtype = jtype, rtype = rtype, exact = exact,
             takes = form == "optional" ? X[1:1] : form == "variant" ? unique(X) : String[exact],
-            builds = builds && all(p -> p.builds, parts), parts = parts, kinds = kinds, version = version,
+            builds = builds && all(p -> p.builds, parts), uncopied = _first_uncopied(parts), parts = parts, kinds = kinds, version = version,
             where_symbol = String(get(entry, "where_symbol", "")), make_symbol = String(get(entry, "make_symbol", "")),
             assign_symbol = String(get(entry, "assign_symbol", "")), data_symbol = String(get(entry, "data_symbol", "")),
             find_symbol = get(entry, "finds", false) == true ? String(get(entry, "find_symbol", "")) : "",
@@ -223,8 +234,24 @@ function _container_plan(key::AbstractString, ctx::_ContainerContext)
     entry = get(ctx.containers, key, nothing)
     entry isa AbstractDict || return nothing
     node = _container_node(key, entry, ctx)
-    node isa String && return "C++ `$(replace(String(key), r"[\r\n]" => " "))` takes no Julia value and is not read into one: $node"
+    why = node isa String ? node : node.uncopied
+    isempty(why) || return "C++ `$(replace(String(key), r"[\r\n]" => " "))` takes no Julia value and is not read into one: $why" *
+                           (node isa NamedTuple && !(node.form in _CTR_VALUES) ? ". `RepliBuild.elements(x)` reads the elements of one where they are" : "")
     return _container_plan_of(key, node)
+end
+
+"""
+    _in_place_plan(key, ctx) -> nothing | NamedTuple
+
+The plan of a container that `_container_plan` refuses because C++ cannot copy what it
+holds, for what reads one where it is (`RepliBuild.elements`) and nothing else: no
+position and no return makes a Julia value of it.
+"""
+function _in_place_plan(key::AbstractString, ctx::_ContainerContext)
+    entry = get(ctx.containers, key, nothing)
+    node = entry isa AbstractDict ? _container_node(key, entry, ctx) : nothing
+    plan = node isa NamedTuple && !isempty(node.uncopied) ? _container_plan_of(key, node) : nothing
+    return _has_elements(plan) ? plan : nothing
 end
 _container_plan_of(key, node) = node isa NamedTuple ?
     (container = true, key = String(key), kind = node.kind, jtype = node.jtype, rtype = node.rtype, vector = node.exact,

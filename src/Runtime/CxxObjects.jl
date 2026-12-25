@@ -796,7 +796,7 @@ copy and `x` stays yours.
 move(o::Owned) = Moved(_alive(o))
 
 @noinline _refuse_copy(k::Kind) =
-    throw(ArgumentError("a C++ `$(k.name)` cannot be copied (C++ deletes its copy constructor). " *
+    throw(ArgumentError("a C++ `$(k.name)` cannot be copied (its copy constructor is deleted, or does not compile). " *
                         "Pass `RepliBuild.move(x)` to give it to the call."))
 @noinline _copy_failed(k::Kind, rc) =
     error(rc == 2 ? "a C++ `$(k.name)` cannot be copied or moved that way" :
