@@ -1159,11 +1159,13 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # loaded at all. A path is data; it has to be escaped for the language it is
     # being written into, not concatenated into it.
     const LIBRARY_PATH = let baked = $(repr(abspath(lib_path)))
-        sibling = Base.joinpath(@__DIR__, Base.basename(baked))
+        # `directory` is this directory, unless a rebuild is replacing the set
+        # while this file is being loaded.
+        sibling = Base.joinpath($(OutputSets.LOOKUP), Base.basename(baked))
         Base.isfile(sibling) ? sibling : baked
     end
     const THUNKS_LIBRARY_PATH = let baked = $(repr(thunks_lib_path))
-        sibling = Base.isempty(baked) ? \"\" : Base.joinpath(@__DIR__, Base.basename(baked))
+        sibling = Base.isempty(baked) ? \"\" : Base.joinpath(Base.dirname(LIBRARY_PATH), Base.basename(baked))
         !Base.isempty(sibling) && Base.isfile(sibling) ? sibling : baked
     end
 

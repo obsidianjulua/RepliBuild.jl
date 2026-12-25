@@ -48,6 +48,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | `Library not found: …/julia/lib….so` | Run `build` before `wrap`. |
 | `No compilation_metadata.json next to …` | The same: run `build`. |
 | An edit to a source file is not picked up | The file's timestamp is older than the cached result, which happens when the clock was set back. `build(toml; clean = true)`. |
+| `build` succeeded, and `julia/` still has the old library | It waits for `wrap(toml)`, which puts the new library and the new module there together ([Day to day](guide.md#Day-to-day)). |
 | A setting has no effect | The key is misspelled or in the wrong section. Misspelled keys are ignored silently: check [Every key](config.md). |
 | Windows: `failed to write output '….dll': Permission denied` | A Julia session has the library loaded. Close it and build again. |
 | Windows: `clean` fails because a file is in use | The same. |
@@ -113,6 +114,8 @@ a bug: a build that succeeds is not a complete wrapper.
 | A wrapper warns that an older RepliBuild generated it | Run `wrap(toml)` again. If a changelog entry says the fix needs a rebuild, `build(toml; clean = true)` first. |
 | `register` warns that it could not add the package to an environment | The message says why. `use` still loads the wrapper. Pass `env = …` with another environment, or `env = nothing`. |
 | Windows: `unregister` could not delete a folder | A session still has that build loaded. Delete the folder after the session ends. |
+| A wrapper warns that it `was wrapped for dialect 3` and this RepliBuild speaks another | Its calls work, but its compiled stubs are from an older RepliBuild and are compiled again at each load. Run the `RepliBuild.wrap(…)` in the warning. |
+| `AOT thunks library was linked against another libJLCS` | The same, for a wrapper with no `compilation_metadata.json` beside its library, which compiling at load needs. Run `wrap(toml)` again. |
 
 ## After upgrading RepliBuild
 
@@ -121,7 +124,7 @@ changed, so an upgrade alone does not rebuild it. `wrap(toml)` regenerates the
 module with the new version. To also redo the build:
 
 ```julia
-RepliBuild.build(toml; clean = true)      # from nothing; fetches sources again
+RepliBuild.build(toml; clean = true)      # from nothing; keeps the downloaded sources
 RepliBuild.wrap(toml)
 ```
 

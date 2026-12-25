@@ -61,7 +61,7 @@ if requires("a fragment header in the forced unit, live", :libJLCS, :clangxx)
     redirect_stdout(devnull) do
         RepliBuild.build(toml_path)
     end
-    md = RepliBuild._read_json(joinpath(FRAGMENT_HEADER_DIR, "julia", "compilation_metadata.json"))
+    md = RepliBuild._read_json(joinpath(built_output(toml_path), "compilation_metadata.json"))
     ctors = md["inline_constructors"]
     meths = md["inline_methods"]
 

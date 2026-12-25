@@ -123,16 +123,16 @@ skill drives adding a package.
   package it saves `julia/`, rebuilds, checks, and runs every
   `test_deep*.jl`; the table is `<out>/summary.md`. What it does for you, and
   why:
-  - **It saves every package's `julia/` folder first** and puts it back when
-    a rebuild leaves no wrapper. A rebuild cleans first, so a build that then
-    fails left the package with nothing (fmt, clipper2 and oneDNN on the
-    4.6.0 sweep).
+  - **A package keeps its wrapper while it is rebuilt**, and after a rebuild
+    that fails (`OutputSets`, the rule under Key modules). The saved copy of
+    `julia/` is the fallback for what still writes in place (a graph or a Rust
+    package) and what `--restore` puts back.
   - **It checks the compiled thunks library.** A wrap that cannot compile its
     thunks still succeeds, as a JIT wrapper: llama.cpp lost its library on
     the 4.6.0 sweep, one invalid thunk having failed the module, and only its
     deep test showed that anything was wrong.
-  - **It is the one thing that rebuilds**: `clean(toml; deps = false)`,
-    `build`, `wrap`, from the sources already there. It then looks at every
+  - **It is the one thing that rebuilds**: `build(toml; clean = true)`,
+    `wrap`, from the sources already there. It then looks at every
     dependency checkout: one cloned or fetched again under an unchanged pin
     fails its package (`sweep_sources`: a clone has a new `.git`, a fetch
     rewrites `FETCH_HEAD`).
@@ -153,7 +153,7 @@ skill drives adding a package.
     deletes; in a script, a test or a child process nobody is asked and the
     sources stay (`_clean_deletes_sources`). `deps = true` deletes without
     asking, `deps = false` keeps without asking, and `build(toml; clean =
-    true)` always keeps. Up to 4.6.0 a bare `clean(toml)` deleted
+    true)` always keeps, the working wrapper included. Up to 4.6.0 a bare `clean(toml)` deleted
     `.replibuild_cache/` with the checkout in it, and the next build cloned
     again. Code that cleans passes `deps` explicitly: a new caller of
     `clean_internal` that leaves it out deletes sources.
@@ -458,6 +458,36 @@ If you are asked to work on it:
 - `Builder/ConfigurationManager.jl` — TOML → immutable `RepliBuildConfig`.
   `test_config_surface.jl` requires every field to be consumed or listed in
   `RESERVED_UNUSED` with a reason.
+- `Builder/OutputSets.jl` — **a rebuild never leaves a package without a
+  loadable wrapper** (2026-12-25). Where the output directory has the
+  project's wrapper, `build` writes library and metadata into
+  `.replibuild_cache/julia.next/`, `wrap` adds the rest there and publishes the
+  set as its last act: one rename per file, the wrapper last. A failure leaves
+  `julia/` as it was. An explicit `clean(toml)` still deletes.
+  - **Whatever records an output path asks `OutputSets.published`**, since
+    `get_output_path` is the waiting set during such a build. Text a wrapper
+    holds is respelled in `_write_wrapper`; metadata and link arguments are
+    not, so a new one that names the output directory asks itself.
+  - **After `build` alone the new library is not in `julia/`**, though `build`
+    returns that path; `build` and `info` print where it is. A test that reads
+    a build before it wraps asks `TestSupport.built_output(toml)`, never
+    `julia/`: with an earlier run's wrapper there it reads that run's files,
+    and can pass on them. `REPLIBUILD_REBUILD=inplace` is the hatch for a
+    script; the suite runs without it.
+  - **Renames do not cover a process that is loading the old wrapper**: it has
+    the old text and opens the library seconds later. The wrapper's
+    `LIBRARY_PATH` asks `OutputSets.directory` with its own key, and while its
+    set is being replaced gets hard links to it (`julia.loading/<key>/`, kept
+    for ten minutes and then until the next rebuild). A file a wrapper reads
+    at load is found from `dirname(LIBRARY_PATH)`, never `@__DIR__`, or it is
+    the other build's. Not covered: a consumer package being precompiled at
+    that moment, a wrapper written before this, `slices/`.
+  - A new file `build` or `wrap` leaves in the output directory goes into
+    `_set_names`, or a stale one stays beside a set that has none.
+  - Single C and C++ libraries only, not on Windows. Graph (its run tree of
+    hard links, one wrapper after another), Rust and ingest write in place.
+
+  (`test_output_sets.jl`, devtests `test_rebuild_keeps_live.jl`.)
 - `Builder/Discovery.jl` — scanning, include graph, TOML generation,
   `PRESERVED_TOML_KEYS`.
 - `Builder/DependencyResolver.jl` — git/local deps (drift markers, option-injection
@@ -598,11 +628,25 @@ If you are asked to work on it:
   no error, which is the two-exception-buffer case.
   `JITManager.open_thunks_library` refuses a thunks library that brought
   another libJLCS into the process (`_foreign_jlcs`, compared as files) and
-  says to wrap again. So a libJLCS rebuilt across a soname change (an ABI
-  bump; `build.sh` on a checkout whose library was built before this) means
-  every AOT package is wrapped again (`hub_sweep.jl --rewrap`), and until
-  then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
-  `test_jlcs_soname_live.jl`.)
+  says to wrap again.
+  **A thunks library linked against another soname is never opened where the
+  JIT can serve its thunks** (2026-12-25): the file is asked which libJLCS it
+  needs first (`_other_jlcs_needed`), the library's engine is made as for a
+  JIT wrapper, and `resolve_thunk!` fills the wrapper's slots from it
+  (`_serve_by_jit`), with one warning per library. All of it is in the
+  runtime, so a wrapper already on disk needs no new text: keep it so, and
+  keep `open_thunks_library(path)` and `resolve_thunk!(slot, handle, name,
+  missing)` as they are called there. So an ABI bump makes AOT packages load
+  slowly until they are wrapped again (`hub_sweep.jl --rewrap`), and refuses
+  only one the JIT cannot serve (no `compilation_metadata.json` beside it, an
+  engine that fails). **Only a dialect in `JITManager.SERVED_DIALECTS` is
+  served**: a wrapper's text is as old as its thunks, and the thunks compiled
+  at load are today's. The change that moves `ABI_VERSION` adds the number it
+  leaves only if it changed no thunk's convention under an unchanged name (4
+  changed libJLCS's C API alone, so 3 is listed); a number left out is
+  refused as before, which is the safe default. The usual load reads the file
+  once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
+  `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
@@ -4395,6 +4439,18 @@ the test named when you touch the area.
     beside a sibling it takes its own form alone (`CxxContainers.formed`): any
     iterable would be converted for whichever overload dispatch left it to.
     `test_containers.jl` asks Julia for every kind of argument, before and after.
+  - **Between two sequences the element types pick, an array (`CxxArrays`) and a
+    container alike** (2026-12-24, `_types_meet`, `:apart`): a sequence gives way to a
+    `std::vector` only where one value may be of both. An array whose vector goes to
+    a pointer takes its own objects alone there (`_array_objects`). A type that owns
+    an object (`Managed<X>`) is an element wherever a held one is
+    (`_ContainerContext.owners`).
+  - **What does not say which overload it is for calls neither**
+    (`_container_overlap_stubs`, `_undecided_vectors`; one refusal naming them): an
+    untyped pointer beside an array or a container, bare bytes of a size both have, a
+    vector whose element type could hold either's elements (`Any[]`). An object Julia
+    holds does say: `CxxObjects.overload` reads the C++ type it was built as and the
+    stub calls that one. A new position of either kind files its `_ArgumentKind`.
   - **A position that is `::Any` now and named its type before refuses what it had no
     method for** (`CxxContainers.given`, the type it took as `took`).
     `JITManager.pointer_arg` takes a `Ref` of any plain data, and `Ref(5)` read as a
@@ -4425,7 +4481,7 @@ the test named when you touch the area.
 
   (`test_containers.jl`, devtests `test_containers_live.jl` on `test/containers_test`,
   whose `Table`, `IdSet` and `Maybe` are the library's own, and `NoEnd`, `Once` and
-  `Scene` only look like one.)
+  `Scene` only look like one; `test_container_overloads_live.jl`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -4930,7 +4986,9 @@ the test named when you touch the area.
 **A marker names what was built.** `compile_project` hashes the project once,
 before anything reads it, and saves that value. On a fast-path miss it removes
 the marker before building, so a build that fails after its link leaves no
-marker. A compile counts only on exit 0 with its output present, and the old
+marker. A build that waits for its `wrap` has a marker that says so
+(`OutputSets.WAITING`), which never vouches for the library in `julia/`.
+A compile counts only on exit 0 with its output present, and the old
 IR and `.key` go first (`compile_single_to_ir`, `GraphBuild._compile_one`): a
 compiler that never started deletes nothing. A new build path keeps all three
 (`test_project_hash.jl`, `test_compile_never_ran.jl`,
@@ -6454,9 +6512,6 @@ DWARF-resolved destructors — **is** built.)
     `vector<…>`) is two rows and two constants; every call is right. Function
     rows are merged by the type the compiler states (`fn_type`); array rows
     are not.
-  - At a position an overload set tells apart by the vector's element type,
-    a held object or a pointer matches both methods and is an ambiguity
-    error, where before one of the two C++ functions was unreachable.
   - An ingested library has no step 4d. Not run: Windows
     (the two functions' PE export), libc++ (the unit reads no layout, but
     only libstdc++ is measured), AArch64.

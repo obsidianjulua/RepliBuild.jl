@@ -27,7 +27,7 @@ if requires("[types] records, live", :libJLCS, :clangxx)
     toml_path = joinpath(VISIBLE_RECORD_DIR, "replibuild.toml")
     src = joinpath(VISIBLE_RECORD_DIR, "src", "visible_record.cpp")
     inc = joinpath(VISIBLE_RECORD_DIR, "include")
-    md_path = joinpath(VISIBLE_RECORD_DIR, "julia", "compilation_metadata.json")
+    md_path() = joinpath(built_output(toml_path), "compilation_metadata.json")
     wrapper = joinpath(VISIBLE_RECORD_DIR, "julia", "Visiblerecord.jl")
 
     # Regenerated per build: it holds absolute, machine-local paths.
@@ -78,7 +78,7 @@ if requires("[types] records, live", :libJLCS, :clangxx)
         rm(unit; force = true)
         write_toml(debug = "-fstandalone-debug", records = String[])
         log = build_logged()
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         @test haskey(md["struct_definitions"], "Used")
         @test !haskey(md["struct_definitions"], "Unused") && !haskey(md["struct_definitions"], "Inner")
         @test !occursin("ctors:", log)
@@ -92,7 +92,7 @@ if requires("[types] records, live", :libJLCS, :clangxx)
         text = read(unit, String)
         @test occursin("#include \"visible_record.h\"", text)
         @test occursin("template void replibuild_force::record<vr::Unused>(vr::Unused*);", text)
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         @test haskey(md["struct_definitions"], "Unused") && haskey(md["struct_definitions"], "Inner")
         # The inline-constructor pass sees the records the unit made visible.
         @test occursin(r"ctors: 2 inline constructor\(s\) of 2 class\(es\)", log)
@@ -132,7 +132,7 @@ if requires("[types] records, live", :libJLCS, :clangxx)
             end
         end
         @test !any(l -> occursin("[types] records", string(l.message)), logs)
-        sd = RepliBuild._read_json(md_path)["struct_definitions"]
+        sd = RepliBuild._read_json(md_path())["struct_definitions"]
         # The keys the debug information gives them: none is the entry's text.
         for k in ("Box<int>", "Wrap<vr::Box<int> >", "Wrap<int>", "vr::alpha::Parser", "vr::beta::Parser")
             @test (k, haskey(sd, k)) == (k, true)
@@ -154,7 +154,7 @@ if requires("[types] records, live", :libJLCS, :clangxx)
                 RepliBuild.build(toml_path)
             end
         end
-        sd = RepliBuild._read_json(md_path)["struct_definitions"]
+        sd = RepliBuild._read_json(md_path())["struct_definitions"]
         @test !haskey(sd, "Unused")
         @test haskey(sd, "Box<int>")
     end

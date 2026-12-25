@@ -465,6 +465,13 @@ probe("overloads") do p
     check(p, "by value, longs", M.vec_scale([1, 2]), 16)
     # No conversion picks between them: another element type is no method.
     check(p, "neither", raised(() -> M.vec_kind_of(Float32[1])) isa MethodError, true)
+    # What says nothing of which one it is for calls neither, and a vector Julia
+    # holds goes to the one that takes its type.
+    for x in (C_NULL, Any[], Real[1])
+        e = raised(() -> M.vec_kind_of(x))
+        check(p, "a $(typeof(x)) names both", e isa ErrorException && occursin("None of them is called", e.msg), true)
+    end
+    check(p, "a held vector", M.vec_kind_of(M.std_vector_double([1.0])), 201)
     # A pointer beside an array of the same elements: the vector is the
     # pointer's, as it was.
     check(p, "the pointer's", M.vec_pick(Cint[7, 8]), 17)

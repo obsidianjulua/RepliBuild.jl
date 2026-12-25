@@ -35,6 +35,7 @@ import Libdl
 import ..CxxObjects
 import ..CxxObjects: Kind, Owned, Moved, Passed, Lent
 import ..CxxArrays
+import ..CxxClasses
 import ..JITManager
 
 """
@@ -593,7 +594,11 @@ _fit(::Type{E}, ::Plain, x) where {E} =
     E <: Ptr ? (x isa Ptr ? 2 : 0) : 0
 _fit(::Type, ::Text, x) = x isa AbstractString ? 3 : 0
 _fit(::Type{Owned{T}}, p::Held, x) where {T} =
-    x isa Union{Owned,Moved} ? (CxxObjects._kind(x isa Moved ? x.object : x).name == p.kind.name ? 3 : 0) : x isa T ? 2 : 0
+    x isa Union{Owned,Moved} ? (CxxObjects._kind(x isa Moved ? x.object : x).name == p.kind.name ? 3 : 0) : x isa T ? 2 :
+    _owns(x, p.kind) ? 3 : 0
+# Whether `x` is an object that owns one of the class (`Managed<X>`, a factory's struct).
+_owns(x, k::Kind) = ismutable(x) && hasfield(typeof(x), :handle) &&
+    (C = CxxClasses.class_of(JITManager.held_class(typeof(x))); C !== nothing && CxxClasses.same_name(C.name, Symbol(k.name)))
 _fit(::Type{E}, p::CxxArrays.Shape, x) where {E} = x isa E ? 3 : CxxArrays._elements(x) ? 2 : 0
 function _fit(::Type{E}, p::Shape, x) where {E}
     x isa Union{Owned,Moved} && _same_kind(p, x) && return 3

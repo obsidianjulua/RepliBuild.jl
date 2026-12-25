@@ -891,6 +891,8 @@ function _byvalue(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T}
     c = _copy_from(T, k, pointer_from_objref(o), o)
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
 end
+# (A `Ref` of one passes the object, as at a reference: never the `Ref`'s own word.)
+_byvalue(::Type{T}, k::Kind, r::Base.RefValue{<:Owned}) where {T} = _byvalue(T, k, r[])
 function _byvalue(::Type{T}, k::Kind, x) where {T}
     if k.takes !== nothing
         p = k.takes(T, k, x)
@@ -945,6 +947,22 @@ _copy_source(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T} = _refuse_kind
 function _copy_source(::Type{T}, k::Kind, x) where {T}
     a = JITManager.named_value(Symbol(k.name), T, x)
     return (a.ptr, a, nothing)
+end
+
+"""
+    overload(args, takes) -> Int
+
+Which of several C++ functions the held objects among `args` are for: `takes[i]` is the
+C++ types function `i` takes at those arguments. The one function every argument is an
+object for, by the type it was built as, or `0`: where an argument is no object Julia
+holds (an address, bytes) nothing says, and where two functions fit neither is chosen.
+"""
+function overload(args::Tuple, takes::Tuple)
+    held(x) = x isa Owned ? x : x isa Moved ? x.object : (x isa Base.RefValue{<:Owned} && isassigned(x)) ? x[] : nothing
+    objects = map(held, args)
+    any(isnothing, objects) && return 0
+    fits = findall(names -> all(((o, n),) -> CxxClasses.same_name(Symbol(_kind(o).name), Symbol(n)), zip(objects, names)), collect(takes))
+    return length(fits) == 1 ? only(fits) : 0
 end
 
 """
