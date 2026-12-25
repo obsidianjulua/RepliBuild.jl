@@ -92,8 +92,9 @@ end
 
 For each mangled symbol, the positions that are an array of `std::complex` (`plan_at(p)`, an
 array's plan with `numbers`) where another overload already takes a vector of Julia's
-complex numbers as something else: a `void*`, whose memory it is, or a `double _Complex*`
-(`vector_at(p)`, `_pointer_vector_types`). Such a vector goes on going there.
+complex numbers as something else: a `void*`, whose memory it is, a `double _Complex*`,
+or a `std::list` of them. `vector_at(p, symbol, position)` answers which vectors a position
+takes, as `_pointer_vector_types` does. Such a vector goes on going there.
 """
 function _number_overload_positions(functions, struct_types, plan_at, vector_at)
     out = Dict{String,Set{Int}}()
@@ -102,7 +103,7 @@ function _number_overload_positions(functions, struct_types, plan_at, vector_at)
         plan === nothing && continue
         number = _concrete_sig_type(plan.numbers)
         any(m -> m[1] != mangled && plan_at(m[3][j]) === nothing &&
-                 (v = vector_at(m[3][j]); v === :any || (v !== nothing && any(t -> number == "AbstractVector{$t}", v))), members) &&
+                 (v = vector_at(m[3][j], m[1], j - m[2]); v === :any || (v !== nothing && any(t -> number == "AbstractVector{$t}", v))), members) &&
             push!(get!(() -> Set{Int}(), out, mangled), j - skip)
     end
     return out

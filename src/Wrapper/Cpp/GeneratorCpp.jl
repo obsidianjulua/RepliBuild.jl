@@ -8435,14 +8435,6 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                               object_address = JLCSIRGenerator.FunctionGen.takes_object_address(c, dwarf_structs, record_abi))
         _pointer_vector_types(P)
     end
-    # ...and an array of `std::complex` takes none of Julia's numbers where another
-    # overload already takes a vector of them (`_number_overload_positions`).
-    number_overloads = isempty(own_arrays) ? Dict{String,Set{Int}}() :
-        _number_overload_positions(dispatch_functions, struct_types,
-            p -> (c = String(get(p, "c_type", "")); ap = something(_array_reads(c), _array_writes(c), Some(nothing));
-                  ap === nothing || _is_container(ap) || ap.numbers === nothing ? nothing : ap),
-            # (Two arrays are told apart by what they hold.)
-            p -> JLCSIRGenerator.FunctionGen.array_key(String(get(p, "c_type", ""))) === nothing ? _vector_types_at(p) : nothing)
     # An array's position by its C type, whether or not it takes a Julia vector there.
     _array_at(c) = (ap = something(_array_reads(c), _array_writes(c), Some(nothing));
                     (ap isa NamedTuple && !_is_container(ap)) ? ap : nothing)
@@ -8457,6 +8449,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ||
                 _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ? :any : _vector_types_at(p),
                 _array_at(String(get(p, "c_type", "")))); others = beside_containers)
+    # ...and an array of `std::complex` takes none of Julia's numbers where another
+    # overload already takes a vector of them (`_number_overload_positions`): the
+    # memory of a pointer, or a container told apart from the array by its elements.
+    number_overloads = isempty(own_arrays) ? Dict{String,Set{Int}}() :
+        _number_overload_positions(dispatch_functions, struct_types,
+            p -> (ap = _array_at(String(get(p, "c_type", ""))); ap === nothing || ap.numbers === nothing ? nothing : ap),
+            (p, mangled, raw_i) -> begin
+                c = String(get(p, "c_type", ""))
+                # (Two arrays are told apart by what they hold.)
+                JLCSIRGenerator.FunctionGen.array_key(c) === nothing || return nothing
+                cp = something(_array_reads(c), _array_writes(c), Some(nothing))
+                _is_container(cp) || return _vector_types_at(p)
+                e = _container_how(mangled, raw_i) === :none ? nothing : _argument_kind(cp).element
+                e === nothing ? nothing : [_concrete_sig_type(e)]
+            end)
     # An array whose vector goes to a pointer, beside a container (`_array_objects`).
     _array_objects_at(mangled, raw_i, c) =
         (raw_i in get(beside_containers, String(mangled), _NO_POSITIONS) &&

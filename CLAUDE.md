@@ -4288,8 +4288,9 @@ the test named when you touch the area.
   - A scalar one goes through the fixed array's path (`_fixed_param`), and takes
     a number only where no sibling could: `_complex_overload_positions` answers
     `:none` beside anything but a real number or another `std::complex`. A
-    vector of them goes on going to a `void*` or a `double _Complex*` beside it
-    (`_number_overload_positions`).
+    vector of them goes on going to a `void*`, a `double _Complex*` or a
+    `std::list` of them beside it (`_number_overload_positions`, asked once
+    `container_overloads` is known).
   - A `std::array` only a member names is a row of facts (`:fixed`,
     `member_only`: `RB_OWN_SEEN_ROW` and the facts on one line), filed in
     `ownership.members.types` and never in `fixed_arrays`. One the module has

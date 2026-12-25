@@ -307,6 +307,11 @@ end
     params = Dict(_cm_sym(n, i, ps) => ps for (n, ms) in _CM_SETS for (i, ps) in enumerate(ms))
     @test sort!(collect(keys(asigs))) == sort!(collect(keys(params)))            # no overload is lost
     @test keys(bsigs) == keys(asigs)
+    # The refusals written for arguments two overloads share are the same ones: none takes a
+    # vector of numbers from the function it reaches (`_container_overlap_stubs`).
+    # (A `std::complex` argument beside the shared one takes the number in them too.)
+    stubs(code) = Set(replace(m.match, "Union{Base.Complex, complex_double}" => "complex_double") for m in eachmatch(r"\nfunction \w+\(arg1::[^\n]*", code))
+    @test !isempty(stubs(before_code)) && stubs(before_code) == stubs(after_code)
     @test !any(s -> occursin("Base.Complex,", s), values(bsigs))
     (vb, va) = (_cm_values(before), _cm_values(after))
     taken = Dict((m, p, made, i) => _cm_takes(mod, p, vs[i].second, m === :after, made)
@@ -363,7 +368,7 @@ end
             ("vp", "Vector of the struct", 2, 2), ("sd", "Vector{ComplexF64}", 0, 1), ("sd", "Vector{Cdouble}", 2, 2), ("sd", "Vector of the struct", 1, 1),
             ("sp", "Vector of the struct", 2, 2), ("sl", "Vector{ComplexF64}", 2, 2), ("ll", "Vector{ComplexF64}", 1, 1),
             ("second", "ComplexF64, 3", 0, 1), ("crossed", "2.5, ComplexF64", 0, 2), ("other", "ComplexF64, Ref{Pt}", 0, 0),
-            ("vany", "Vector{ComplexF64}", 2, 2), ("vL", "Vector{ComplexF64}", 2, 1),
+            ("vany", "Vector{ComplexF64}", 2, 2), ("vL", "Vector{ComplexF64}", 2, 2), ("vL", "Vector of the struct", 1, 1),
             ("vsecond", "Vector{ComplexF64}, ComplexF64", 0, 1), ("vsecond", "Vector{Cdouble}, Complex{Int}", 0, 2))
         at(i) = i == 0 ? :NONE : tag(name, i)
         @test (name, what, table[(name, what)]) == (name, what, (at(was), at(to)))
