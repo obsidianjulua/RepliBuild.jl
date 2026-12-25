@@ -174,6 +174,15 @@ _shown(::InStream) = "std::istringstream"
 address(s::Stream) = (s.ptr == C_NULL && _refuse_ended(s); s.address)
 
 isalive(s::Stream) = s.ptr != C_NULL
+# ...where C++ takes the stream type of `k`: the part the stream was made for,
+# or the string stream itself, whose address the build's compiler gives.
+function _address_as(k::Kind, s::Stream)
+    k.name == s.kind.name && return address(s)
+    address(s)                                     # (an ended one is refused)
+    resolve!(k)
+    return GC.@preserve s ccall(k.base, Ptr{Cvoid}, (Ptr{Cvoid},), s.ptr)
+end
+
 CxxObjects.isalive(s::Stream) = isalive(s)
 CxxObjects.release!(s::Stream) = _end!(s)
 
@@ -182,6 +191,11 @@ CxxClasses.object_names(::Type{InStream}) = (Symbol("basic_istream<char>"), Symb
 
 # Where C++ takes a pointer (`std::ostream*`): the stream's address too.
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, s::Stream) = address(s)
+# ...and at a plain call's typed pointer, checked as a thunk's is.
+function Base.unsafe_convert(::Type{Ptr{T}}, s::Stream) where {T}
+    JITManager._position(Ptr{T}) === nothing && throw(MethodError(Base.unsafe_convert, (Ptr{T}, s)))
+    return Ptr{T}(JITManager.pointer_arg(Ptr{T}, s).ptr)
+end
 
 Base.show(io::IO, s::Stream) = print(io, _shown(s), isalive(s) ? "()" : "(<released>)")
 
@@ -253,13 +267,26 @@ What a wrapper passes where C++ takes the stream `kind`, for the Julia value
 function stream_arg(k::Kind, ::Type{P}, x) where {P}
     if x isa Stream
         (x isa InStream) == k.input || _refuse_direction(x, k)
-        return StreamArg(address(x), x, nothing, x)
+        return StreamArg(_address_as(k, x), x, nothing, x)
     end
     if k.input
         x isa Union{IO, AbstractString, AbstractVector{UInt8}} && return _temporary(input(k, x), x)
     else
         x isa IO && return _temporary(output(k), x)
     end
+    a = JITManager.pointer_arg(P, x)
+    return StreamArg(a.ptr, a.keep, nothing, x)
+end
+
+"""
+    lasting_arg(kind, P, x) -> StreamArg
+
+`stream_arg` at a position that makes no stream for the call (a `const
+std::ostringstream&`, or one beside an overload an `IO` could be meant for): a
+stream that lasts, or what the position took before.
+"""
+function lasting_arg(k::Kind, ::Type{P}, x) where {P}
+    x isa Stream && return stream_arg(k, P, x)
     a = JITManager.pointer_arg(P, x)
     return StreamArg(a.ptr, a.keep, nothing, x)
 end

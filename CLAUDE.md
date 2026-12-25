@@ -3428,16 +3428,30 @@ the test named when you touch the area.
     `_primary_bases`), since the `Kind` constants sit ahead of them. The
     wrapper never reads a smart pointer's layout.
   - `RepliBuild.pointee(x)` is the user's way to the address (`Ptr{X}`).
-    A strictly typed reference position (an overload set's `Union`) does not
-    take the smart pointer itself: `pointee(x)` passes there.
+  - **It passes at `T&` too, where that moves no other call**
+    (`_smart_ref_wants`, `_smart_ref_forms`; `Wrapper/Cpp/TakenBeside.jl`). A
+    reference spelled `Ref{T}` gets the held forms of every smart pointer to
+    `T`, or to a class with a static `T` part, through `_by_address_ctype`
+    (`smart_forms`), in the loop and the prediction. A held smart pointer is
+    bytes to Julia, so two classes' smart pointers at one position are one
+    type, and neither position takes it: `pointee(x)` passes there.
+  - **`_positions_taking_more` is the question for any position that is a
+    method of its own and is to take one more kind of value.** It asks every
+    sibling's FINAL spelling (`_integer_width_overloads`' `spellings`, asked
+    before the change), and refuses beside `::Any`, a receiver, a sibling that
+    takes or would take the value, and one that already overlaps the
+    position without being narrower (`T&&`, a strict `T*`): widened, the
+    position is no longer the more specific of the two. Functions with the
+    same C++ type there decide together.
   - A smart pointer whose class has no struct here, or one the name screen
     renamed (the compiler's name does not find the key), gets `points_at!`
     with no type: `pointee(x)` is a `Ptr{Cvoid}`, and a laid-out position
     refuses the smart pointer. Needs a rebuild; a wrapper without the lines
     refuses as above.
 
-  (`test_cxx_objects.jl`, `test_ownership_unit.jl`, devtests
-  `test_smart_pointee_live.jl` on `test/smart_pointee_test`.)
+  (`test_cxx_objects.jl`, `test_ownership_unit.jl`, `test_taken_refs.jl`,
+  devtests `test_smart_pointee_live.jl` on `test/smart_pointee_test`,
+  `test_taken_refs_live.jl`.)
 - **A `std::function` is made, called and described by the build's compiler**
   (2026-12-02, `CxxFunctions`, `OwnershipUnit.FN_PREAMBLE`). A wrapped
   function that takes one by value, `const&` or `&&` takes a Julia function;
@@ -4329,9 +4343,20 @@ the test named when you touch the area.
     for. The signature does not move. Any OTHER function that keeps the stream
     is still given a temporary; the docstring and the manual say to pass
     `std_ostringstream()` / `std_istringstream(x)`.
+  - **A string stream's own class** (`std::ostringstream&`,
+    `std::istringstream&`, `const` too) is a row of its own (`STRING_STREAMS`,
+    `STRING_STREAM_PREAMBLE`, in a unit with such a row only): the same five
+    functions and convention, with `base` the string stream itself, so the
+    compiler gives its address and a stream made by either row passes at both
+    (`CxxStreams._address_as`). Its positions are decided after the overloads
+    beside them are known (`_string_stream_positions`, `_positions_taking_more`):
+    an `IO` and the lasting stream, the lasting stream alone (`lasting`,
+    `lasting_arg`), or what it was. A `const std::ostringstream&` is always the
+    second.
   - Metadata without `ownership.streams` wraps as it did: a rebuild.
 
-  (`test_streams.jl`, devtests `test_streams_live.jl` on `test/streams_test`.)
+  (`test_streams.jl`, `test_taken_refs.jl`, devtests `test_streams_live.jl` on
+  `test/streams_test`, `test_taken_refs_live.jl` on `test/taken_refs_test`.)
 - **Any other container is known by what it has, and is a Julia collection**
   (2026-12-23, `Builder/OwnershipContainers.jl`, `Runtime/CxxContainers.jl`,
   `Wrapper/Cpp/ContainersCpp.jl`; the design is `docs/updates/CONTAINER_MAPPING.md`).
@@ -6058,19 +6083,12 @@ case is in `docs/updates/CPP_TYPE_MATRIX.md`). Open:
   not compile should still get its end function.
 - **The same type as a member is no container to `RepliBuild.elements`**
   ("no container the build described"), probably for the same reason.
-- **A smart pointer does not pass at `const T&` of the class it points at**
-  unless other classes derive from `T` (`sn_value_ref(sp_make(5))` is a
-  `MethodError`; `pointee(s)` passes, and so does the smart pointer at
-  `const T*`). The manual says it passes at both.
 - **A `std::array` member has no conversion to its tuple**: the `convert`
   methods are written only for arrays a function takes or returns.
 - **A `Vector{ComplexF64}` is not taken at `const
   std::vector<std::complex<double>>&`** (a `Vector` of the wrapper's
   `complex_double` is, and so is the same Julia vector at an
   `initializer_list` of complex).
-- **A lasting string stream passes only where the base class is taken**:
-  `std_ostringstream()` at `const std::ostringstream&` and
-  `std_istringstream(x)` at `std::istringstream&` are not taken.
 - **The manual says more than is built** (`docs/src/calling.md`): a maker
   "for every container type" (optional and variant have none), and
   `RepliBuild.member` reading a tuple, a pair, a `std::complex` or a
