@@ -628,11 +628,25 @@ If you are asked to work on it:
   no error, which is the two-exception-buffer case.
   `JITManager.open_thunks_library` refuses a thunks library that brought
   another libJLCS into the process (`_foreign_jlcs`, compared as files) and
-  says to wrap again. So a libJLCS rebuilt across a soname change (an ABI
-  bump; `build.sh` on a checkout whose library was built before this) means
-  every AOT package is wrapped again (`hub_sweep.jl --rewrap`), and until
-  then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
-  `test_jlcs_soname_live.jl`.)
+  says to wrap again.
+  **A thunks library linked against another soname is never opened where the
+  JIT can serve its thunks** (2026-12-25): the file is asked which libJLCS it
+  needs first (`_other_jlcs_needed`), the library's engine is made as for a
+  JIT wrapper, and `resolve_thunk!` fills the wrapper's slots from it
+  (`_serve_by_jit`), with one warning per library. All of it is in the
+  runtime, so a wrapper already on disk needs no new text: keep it so, and
+  keep `open_thunks_library(path)` and `resolve_thunk!(slot, handle, name,
+  missing)` as they are called there. So an ABI bump makes AOT packages load
+  slowly until they are wrapped again (`hub_sweep.jl --rewrap`), and refuses
+  only one the JIT cannot serve (no `compilation_metadata.json` beside it, an
+  engine that fails). **Only a dialect in `JITManager.SERVED_DIALECTS` is
+  served**: a wrapper's text is as old as its thunks, and the thunks compiled
+  at load are today's. The change that moves `ABI_VERSION` adds the number it
+  leaves only if it changed no thunk's convention under an unchanged name (4
+  changed libJLCS's C API alone, so 3 is listed); a number left out is
+  refused as before, which is the safe default. The usual load reads the file
+  once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
+  `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
@@ -4406,6 +4420,18 @@ the test named when you touch the area.
     beside a sibling it takes its own form alone (`CxxContainers.formed`): any
     iterable would be converted for whichever overload dispatch left it to.
     `test_containers.jl` asks Julia for every kind of argument, before and after.
+  - **Between two sequences the element types pick, an array (`CxxArrays`) and a
+    container alike** (2026-12-24, `_types_meet`, `:apart`): a sequence gives way to a
+    `std::vector` only where one value may be of both. An array whose vector goes to
+    a pointer takes its own objects alone there (`_array_objects`). A type that owns
+    an object (`Managed<X>`) is an element wherever a held one is
+    (`_ContainerContext.owners`).
+  - **What does not say which overload it is for calls neither**
+    (`_container_overlap_stubs`, `_undecided_vectors`; one refusal naming them): an
+    untyped pointer beside an array or a container, bare bytes of a size both have, a
+    vector whose element type could hold either's elements (`Any[]`). An object Julia
+    holds does say: `CxxObjects.overload` reads the C++ type it was built as and the
+    stub calls that one. A new position of either kind files its `_ArgumentKind`.
   - **A position that is `::Any` now and named its type before refuses what it had no
     method for** (`CxxContainers.given`, the type it took as `took`).
     `JITManager.pointer_arg` takes a `Ref` of any plain data, and `Ref(5)` read as a
@@ -4436,7 +4462,7 @@ the test named when you touch the area.
 
   (`test_containers.jl`, devtests `test_containers_live.jl` on `test/containers_test`,
   whose `Table`, `IdSet` and `Maybe` are the library's own, and `NoEnd`, `Once` and
-  `Scene` only look like one.)
+  `Scene` only look like one; `test_container_overloads_live.jl`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -6434,9 +6460,6 @@ DWARF-resolved destructors — **is** built.)
     `vector<…>`) is two rows and two constants; every call is right. Function
     rows are merged by the type the compiler states (`fn_type`); array rows
     are not.
-  - At a position an overload set tells apart by the vector's element type,
-    a held object or a pointer matches both methods and is an ambiguity
-    error, where before one of the two C++ functions was unreachable.
   - An ingested library has no step 4d. Not run: Windows
     (the two functions' PE export), libc++ (the unit reads no layout, but
     only libstdc++ is measured), AArch64.

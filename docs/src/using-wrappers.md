@@ -102,6 +102,11 @@ aot_thunks = true
 Ship it with the rest. Loading is many times faster and calls are faster. [Make it fast](performance.md)
 has the measurements, and how to go further with a system image.
 
+Ship `compilation_metadata.json` and `thunk_manifest.json` too. A new RepliBuild
+may not be able to use stubs an older one compiled; with these files the wrapper
+then compiles its own when it loads and warns, instead of refusing to load, and
+wrapping it again makes loading fast again.
+
 ## A package that builds the library
 
 ```julia

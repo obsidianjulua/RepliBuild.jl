@@ -21,7 +21,8 @@ What planning a container asks, for one wrapper: the metadata's `containers`,
 `parts`, `types` and `skipped`, the records, which names this module emits as plain
 structs (`value_struct`) and enums (`enum_name(type, size)`, or `nothing`), and what
 it fills: `arrays`, the plan of each array inside a container by kind id, for the
-arrays' constants, and `nodes`, each container's by kind id.
+arrays' constants, and `nodes`, each container's by kind id. `owners(name)` answers the
+types that own an object of the module's class `name` (`Managed<X>`, a factory's struct).
 """
 struct _ContainerContext
     containers::AbstractDict
@@ -33,7 +34,10 @@ struct _ContainerContext
     enum_name::Any
     arrays::Dict{Int,Any}
     nodes::Dict{Int,Any}
+    owners::Any
 end
+_ContainerContext(containers, parts, types, skipped, structs, value_struct, enum_name, arrays, nodes) =
+    _ContainerContext(containers, parts, types, skipped, structs, value_struct, enum_name, arrays, nodes, _ -> String[])
 
 _shown_type(t) = t isa AbstractString ? "`$(replace(String(t), r"[\r\n`]" => " "))`" : "an element type"
 
@@ -137,7 +141,15 @@ function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; varian
     found = _array_leaf_struct(type, size, ctx.structs, ctx.value_struct)
     T = found isa Tuple ? found[1] : "NTuple{$size, UInt8}"
     held = "$(_OWNED){$T}"
-    return _part(held, held, "Union{$held, $(_MOVED){$T}$(found isa Tuple ? ", $T" : "")}",
+    # ...and the types that own an object of the class: one goes in by a copy, as a
+    # held object does.
+    owning = String[]
+    for cand in JLCSIRGenerator.FunctionGen._scope_suffixes(String(type))
+        owning = String[o for o in ctx.owners(String(_sanitize_cpp_type_name(cand))) if !startswith(o, _OWNED)]
+        isempty(owning) || break
+    end
+    exact = unique(vcat([held, "$(_MOVED){$T}"], found isa Tuple ? [T] : String[], owning))
+    return _part(held, held, "Union{$(join(exact, ", "))}",
                  "$(_CTR).Held($(_ownership_const(kind_of)))"; kinds = Any[kind_of])
 end
 
@@ -286,12 +298,12 @@ The Julia type a parameter that is a container (`_container_plan`) takes: anythi
 (`Any`) where no other C++ function has its Julia name and as many arguments
 (`how === :free`), so that any iterable goes there; else what it took (`spelled`) or
 a value of the container: any of its form (`:same`, the other functions take the same
-type there), or of exactly its types (`:beside`, `:exact`). `Any` stays `Any`. The function loop
+type there), or of exactly its types (`:beside`, `:exact`, `:apart`). `Any` stays `Any`. The function loop
 and the overload prediction both spell it through this.
 """
 function _container_param_spelling(spelled::AbstractString, plan, how::Symbol)
     (how === :free || spelled == "Any") && return "Any"
-    how in (:exact, :beside) && return "Union{$(join(_container_takes(plan), ", ")), $spelled}"
+    how in (:exact, :apart, :beside) && return "Union{$(join(_container_takes(plan), ", ")), $spelled}"
     wide = plan.form == "map" ? "AbstractDict" : plan.form == "set" ? "AbstractSet" :
            plan.form in ("optional", "variant") ? join(_container_takes(plan), ", ") : "AbstractVector"
     return "Union{$wide, $spelled}"
@@ -308,11 +320,12 @@ the more specific ones, and every call that reached this one still does. Beside
 another container (`how === :exact`), whose position was `Any` too and neither of
 which any call reached, it is a value of exactly its types, a pointer to the type
 (`pointer_type`), and the forms the wrapper holds one as (`_array_strict`), with its
-own struct where it has one. A position that named its type takes that and a value
-of exactly its types.
+own struct where it has one. Beside an array of other elements (`:apart`) it is that
+too, and any pointer, as it was: only an untyped one could be either's. A position that
+named its type takes that and a value of exactly its types.
 """
 function _container_strict(plan, how::Symbol, was::AbstractString, pointer_type::AbstractString, struct_name::AbstractString)
-    was == "Any" && how !== :exact && return "Any"
+    was == "Any" && !(how in (:exact, :apart)) && return "Any"
     forms = String[_container_takes(plan)...]
     if was != "Any"
         push!(forms, was)
@@ -322,16 +335,17 @@ function _container_strict(plan, how::Symbol, was::AbstractString, pointer_type:
     for b in unique(isempty(struct_name) ? ["NTuple{$(plan.kind.size), UInt8}"] : ["NTuple{$(plan.kind.size), UInt8}", struct_name])
         append!(forms, [b, "Base.RefValue{$b}", "$(_OWNED){$b}", "$(_MOVED){$b}", "Base.RefValue{$(_OWNED){$b}}"])
     end
+    how === :apart && push!(forms, "Ptr")
     return "Union{$(join(unique(forms), ", "))}"
 end
 
 """
-    _container_overload_positions(functions, struct_types, plan_at, beside) -> Dict{String,Dict{Int,Symbol}}
+    _container_overload_positions(functions, struct_types, plan_at, beside; others) -> Dict{String,Dict{Int,Symbol}}
 
 For each mangled symbol, how a position of `func["parameters"]` that is a container
 (`plan_at(p)`, a `_container_plan`) takes a Julia value, where another C++ function has
 its Julia name and as many arguments (a receiver counted): `:same`, `:exact`,
-`:beside` or `:none`, not at all. A position with no entry is `:free`.
+`:beside`, `:apart` or `:none`, not at all. A position with no entry is `:free`.
 
 No call that reached a function before may be taken from it, and none may have two
 methods to choose from. So by what each other function takes at the position:
@@ -339,10 +353,17 @@ methods to choose from. So by what each other function takes at the position:
   * the same type: nothing is told apart there (`:same`);
   * another container: each takes a value of exactly its own types (`:exact`), and
     neither takes one where some value is both's;
-  * anything else (`beside(plan, p)`: whether a value the container would take is one
-    that position took): `:none` where so, else `:beside`.
+  * a `std::vector` of plain data or text (`beside(plan, p)` answers `:array`), beside a
+    sequence of other elements: the element types pick, so each takes a vector of exactly
+    its own (`:apart`, or `:exact` where another such sequence is there);
+  * anything else (`beside`: whether a value the container would take is one that
+    position took): `:none` where so, else `:beside`.
+
+`others` is given the positions of the functions with no container where a container
+takes Julia values in another: an array that takes no vector there still takes its own
+objects alone (`_array_objects`), not anything.
 """
-function _container_overload_positions(functions, struct_types, plan_at, beside)
+function _container_overload_positions(functions, struct_types, plan_at, beside; others = Dict{String,Set{Int}}())
     groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Any}}}}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
@@ -361,18 +382,33 @@ function _container_overload_positions(functions, struct_types, plan_at, beside)
         length(unique(first.(members))) >= 2 || continue
         for j in 1:gkey[2]
             plans = Any[plan_at(m[3][j]) for m in members]
+            hows = Symbol[:none for _ in members]
             for (a, (mangled, skip, _)) in enumerate(members)
                 plan = plans[a]
                 plan === nothing && continue
-                how = :same
+                (how, array) = (:same, false)
                 for (b, (other, _, ps)) in enumerate(members)
                     (other == mangled || how === :none) && continue
                     q = plans[b]
                     q !== nothing && q.key == plan.key && continue
-                    clash = q !== nothing ? _values_meet(plan, q) : beside(plan, ps[j])
-                    how = clash ? :none : (q !== nothing || how === :exact) ? :exact : :beside
+                    how = if q !== nothing
+                        _values_meet(plan, q) ? :none : :exact
+                    else
+                        told = beside(plan, ps[j])
+                        array |= told === :array
+                        told === true ? :none : (told === :array || how === :exact) ? :exact : :beside
+                    end
                 end
-                get!(() -> Dict{Int,Symbol}(), out, mangled)[j - skip] = how
+                hows[a] = how === :exact && array ? :apart : how
+            end
+            # (Of two sequences beside an array, no pointer is one's more than the other's.)
+            count(==(:apart), hows) > 1 && replace!(hows, :apart => :exact)
+            for (a, (mangled, skip, _)) in enumerate(members)
+                if plans[a] !== nothing
+                    get!(() -> Dict{Int,Symbol}(), out, mangled)[j - skip] = hows[a]
+                elseif any(!=(:none), hows)
+                    push!(get!(() -> Set{Int}(), others, mangled), j - skip)
+                end
             end
         end
     end
@@ -380,7 +416,58 @@ function _container_overload_positions(functions, struct_types, plan_at, beside)
 end
 
 """
-    _container_overlap_stubs(chunks, describe) -> Vector{String}
+What a function takes at an argument that is a container or an array: its C++ `type`, the
+`size` of an object of it, for a sequence the type of an `element` as a vector of exactly
+it is spelled, and whether a Julia vector may be a value of it without being a sequence
+(`loose`: an optional, a variant).
+"""
+const _ArgumentKind = @NamedTuple{type::String, size::Int, element::Union{Nothing,String}, loose::Bool}
+function _argument_kind(plan)::_ArgumentKind
+    m = match(r"^AbstractVector\{(?:<:)?(.*)\}$"s, plan.vector)
+    return (type = plan.kind.key, size = plan.kind.size, element = m === nothing ? nothing : String(m.captures[1]),
+            loose = _is_container(plan) && plan.form in ("optional", "variant"))
+end
+
+"""
+    _undecided_vectors(name, defs, kind_at) -> Vector{Tuple{String,Vector{String}}}
+
+The signatures of a vector whose element type picks no overload, with the functions it
+might be for: where two or more of `defs` (symbol, _, argument types) that are otherwise
+alike take sequences of different elements at one argument, a vector whose element type
+could hold the elements of each (`Any[]`, a `Vector{Real}` for two of numbers) or of none
+(`Union{}[]`). None where one function takes any vector there.
+"""
+function _undecided_vectors(name::AbstractString, defs, kind_at)
+    out = Tuple{String,Vector{String}}[]
+    number(t) = occursin(r"^(?:U?Int\d+|Float\d+|Bool)$", _concrete_sig_type(t))
+    n = isempty(defs) ? 0 : length(defs[1][3])
+    for k in 1:n, rest in unique(Any[deleteat!(copy(d[3]), k) for d in defs])
+        alike = [d for d in defs if deleteat!(copy(d[3]), k) == rest]
+        any(alike) do (sym, _, types)
+            kd = kind_at(sym, k)
+            kd === nothing ? (types[k] == "Any" || occursin(r"\bAbstractVector(?!\{)", types[k])) : kd.loose
+        end && continue
+        found = Tuple{String,String}[]
+        for (sym, _, _) in alike
+            kd = kind_at(sym, k)
+            (kd === nothing || kd.element === nothing) && continue
+            push!(found, (sym, kd.element))
+        end
+        # (Two whose elements one value may be of both of count as one.)
+        told = String[]
+        foreach(f -> any(t -> _types_meet(t, f[2]), told) || push!(told, f[2]), found)
+        length(told) >= 2 || continue
+        with(t) = "$name($(join(vcat(rest[1:k-1], [t], rest[k:end]), ",")))"
+        above(of) = with("AbstractVector{>:Union{$(join(sort(of), ", "))}}")
+        push!(out, (above(told), first.(found)), (with("AbstractVector{Union{}}"), first.(found)))
+        numbers = filter(number, told)
+        2 <= length(numbers) < length(told) && push!(out, (above(numbers), String[f[1] for f in found if f[2] in numbers]))
+    end
+    return out
+end
+
+"""
+    _container_overlap_stubs(chunks, describe; kinds) -> Vector{String}
 
 A refusal for each argument two overloads would both take where a container is told
 from another by the Julia value alone (`_container_overload_positions`, `:exact`). A
@@ -393,13 +480,23 @@ error.
 
 Read off the final text, after the dedup: two definitions of one name and as many
 arguments, of two C++ functions, one of which takes a container (its body names
-`CxxContainers`), whose types are equal at every position but some, and at each of
+`CxxContainers`) or both of which take an array where they differ, whose types are equal at every position but some, and at each of
 those are `Union`s with members in common. The stub (`_overload_refusal_stub`) takes
 exactly those members, so it is more specific than both and takes no other call from
 either. None where the members in common are all that one of the two takes (it is
-the more specific one), nor where a definition has that signature already.
+the more specific one; an array that takes its objects alone aside), nor where a
+definition has that signature already. A container whose position takes anything (a map
+beside an array) shares an address with the other, and bytes or an object of its size.
+A vector whose element type picks neither of two sequences has the same refusal
+(`_undecided_vectors`).
+
+An object the wrapper holds does say what it is: not by its Julia type, which is its
+bytes, but by the C++ type it was built as. `kinds[symbol][position]` says what a
+function takes at an argument that is a container or an array (`_ArgumentKind`); where every function has
+one at each position they differ in, the stub asks the argument
+(`CxxObjects.overload`) and calls the one function that takes it, by its own signature.
 """
-function _container_overlap_stubs(chunks::Vector{String}, describe)
+function _container_overlap_stubs(chunks::Vector{String}, describe; kinds = Dict{String,Dict{Int,_ArgumentKind}}())
     members(t) = (m = match(r"^Union\{(.*)\}$"s, t);
                   m === nothing ? nothing : String[strip(x) for x in _split_toplevel_commas(m.captures[1])])
     groups = Dict{Tuple{String,Int},Vector{Tuple{String,Bool,Vector{String}}}}()
@@ -416,28 +513,81 @@ function _container_overlap_stubs(chunks::Vector{String}, describe)
         end
     end
     stubs = Dict{String,Set{String}}()           # signature => the symbols that share it
+    differ = Dict{String,Set{Int}}()             # ...and the positions they differ in
+    own = Dict{Tuple{String,String,Int},Vector{String}}()    # (name, symbol, arity) => its types
+    kind_at(s, k) = get(get(kinds, s, Dict{Int,_ArgumentKind}()), k, nothing)
+    # What a function whose container goes there as anything shares with one that says
+    # what it takes: an address, and an object or bytes of the container's size.
+    either(ms, kd) = filter(m -> m == "Ptr{Cvoid}" || occursin("NTuple{$(kd.size), UInt8}", m), ms)
     for (name, n) in sort!(collect(keys(groups)))
         defs = groups[(name, n)]
         for i in eachindex(defs), j in i+1:length(defs)
             ((sa, ca, ta), (sb, cb, tb)) = (defs[i], defs[j])
-            ((ca || cb) && sa != sb) || continue
+            sa != sb || continue
+            ks = Int[k for k in 1:n if ta[k] != tb[k]]
+            (ca || cb || all(k -> kind_at(sa, k) !== nothing && kind_at(sb, k) !== nothing, ks)) || continue
             types = String[]
             (within_a, within_b) = (true, true)      # whether all one takes is taken by the other
             for k in 1:n
                 ta[k] == tb[k] && (push!(types, ta[k]); continue)
                 (ma, mb) = (members(ta[k]), members(tb[k]))
-                shared = (ma === nothing || mb === nothing) ? String[] : filter(in(mb), ma)
+                (qa, qb) = (kind_at(sa, k), kind_at(sb, k))
+                shared = ma !== nothing && mb !== nothing ? filter(in(mb), ma) :
+                         (qa === nothing || qb === nothing) ? String[] :
+                         (ta[k] == "Any" && mb !== nothing) ? either(mb, qa) :
+                         (tb[k] == "Any" && ma !== nothing) ? either(ma, qb) : String[]
                 isempty(shared) && break
-                within_a &= length(shared) == length(ma)
-                within_b &= length(shared) == length(mb)
+                within_a &= ma !== nothing && length(shared) == length(ma)
+                within_b &= mb !== nothing && length(shared) == length(mb)
                 push!(types, length(shared) == 1 ? shared[1] : "Union{" * join(sort!(shared), ", ") * "}")
             end
-            (length(types) == n && !within_a && !within_b) || continue
-            key = "$name($(join(types, ",")))"
-            key in taken || union!(get!(() -> Set{String}(), stubs, key), (sa, sb))
+            length(types) == n || continue
+            shapes = [types]
+            if within_a || within_b
+                # An array that takes its objects alone (`_array_objects`): all it takes, a
+                # sequence beside it takes. Asked in two parts, each less than either's.
+                objects(t) = (ms = members(t); ms !== nothing && any(startswith("$(_OWNED){"), ms) && !any(startswith("Abstract"), ms))
+                (length(ks) == 1 && kind_at(sa, ks[1]) !== nothing && kind_at(sb, ks[1]) !== nothing &&
+                 objects((within_a ? ta : tb)[ks[1]])) || continue
+                k = ks[1]
+                shared = something(members(types[k]), [types[k]])
+                part(ms) = (length(ms) == 1 ? ms[1] : "Union{" * join(ms, ", ") * "}")
+                shapes = [vcat(types[1:k-1], [part(ms)], types[k+1:end])
+                          for ms in (filter(==("Ptr{Cvoid}"), shared), filter(!=("Ptr{Cvoid}"), shared)) if !isempty(ms)]
+            end
+            keys_of = filter(!in(taken), ["$name($(join(ts, ",")))" for ts in shapes])
+            isempty(keys_of) && continue
+            for key in keys_of
+                union!(get!(() -> Set{String}(), stubs, key), (sa, sb))
+                union!(get!(() -> Set{Int}(), differ, key), ks)
+            end
+            own[(name, sa, n)] = ta
+            own[(name, sb, n)] = tb
+        end
+        for (key, syms) in _undecided_vectors(name, defs, kind_at)
+            key in taken || union!(get!(() -> Set{String}(), stubs, key), syms)
         end
     end
-    return String[_overload_refusal_stub(key, sort!([String(describe(s)) for s in stubs[key]]), sort!(collect(stubs[key])))
+    function first_asked(key)
+        m = match(r"^([^(]+)\((.*)\)$"s, key)
+        (name, n) = (String(m.captures[1]), length(_split_toplevel_commas(m.captures[2])))
+        (syms, at) = (sort!(collect(stubs[key])), sort!(collect(get(differ, key, Int[]))))
+        isempty(at) && return ""
+        all(s -> all(k -> kind_at(s, k) !== nothing, at), syms) || return ""
+        occursin("$(_OWNED){", key) || return ""
+        one(xs) = "(" * join(xs, ", ") * ",)"
+        io = IOBuffer()
+        println(io, "    # An object held here says which C++ type it was built as.")
+        println(io, "    _rb_to = RepliBuild.CxxObjects.overload(", one("arg$k" for k in at), ", ",
+                one(one(repr(kind_at(s, k).type) for k in at) for s in syms), ")")
+        for (i, s) in enumerate(syms)
+            println(io, "    _rb_to == $i && return Base.invoke($name, Core.Tuple{", join(own[(name, s, n)], ", "), "}, ",
+                    join(("arg$k" for k in 1:n), ", "), ")")
+        end
+        return String(take!(io))
+    end
+    return String[_overload_refusal_stub(key, sort!([String(describe(s)) for s in stubs[key]]), sort!(collect(stubs[key]));
+                                         before = first_asked(key))
                   for key in sort!(collect(keys(stubs)))]
 end
 
@@ -448,18 +598,40 @@ end
 _values_meet(p, q) = any(t -> any(u -> _concrete_sig_type(t) == _concrete_sig_type(u), q.takes), p.takes)
 
 """
-    _container_beside(plan, spelled, vectors) -> Bool
+    _types_meet(a, b) -> Bool
+
+Whether some Julia value may be of both types, each spelled as a container's or an
+array's position spells the values of exactly it: a member of a `Union` by itself, and a
+collection by its elements, at every depth.
+"""
+function _types_meet(a::AbstractString, b::AbstractString)::Bool
+    (a, b) = (_concrete_sig_type(replace(String(strip(t)), r"^<:" => "")) for t in (a, b))
+    a == b && return true
+    parts(t) = (m = match(r"^([\w.]+)\{(.*)\}$"s, t);
+                m === nothing ? (t, String[]) : (String(m.captures[1]), String[strip(x) for x in _split_toplevel_commas(m.captures[2])]))
+    ((ha, pa), (hb, pb)) = (parts(a), parts(b))
+    ha == "Union" && return any(x -> _types_meet(x, b), pa)
+    hb == "Union" && return any(x -> _types_meet(a, x), pb)
+    return ha == hb && length(pa) == length(pb) && !isempty(pa) && ha in ("AbstractVector", "AbstractSet", "AbstractDict", "Pair", "Tuple") &&
+           all(((x, y),) -> _types_meet(x, y), zip(pa, pb))
+end
+
+"""
+    _container_beside(plan, spelled, vectors, array = nothing) -> Bool | :array
 
 Whether a value a container position takes is one that another function's position
 took: that one is spelled `spelled` where a set disagrees on it, and takes the Julia
-vectors `vectors` says (`:any`, the element types, or `nothing`).
+vectors `vectors` says (`:any`, the element types, or `nothing`). `:array` where that one
+is an array (`array`, its `_array_plan`) and the container a sequence of other elements.
 """
-function _container_beside(plan, spelled::AbstractString, vectors)::Bool
+function _container_beside(plan, spelled::AbstractString, vectors, array = nothing)::Union{Bool,Symbol}
     if plan.form in ("range", "multiset", "multimap")
+        array === nothing ||
+            return any(v -> v !== nothing && _types_meet(plan.vector, v), (array.vector, array.integers)) ? true : :array
         vectors === nothing && return occursin("AbstractVector", spelled)
         vectors === :any && return true
         m = match(r"^AbstractVector\{(.*)\}$", plan.vector)
-        return m === nothing || startswith(m.captures[1], "<:") || _concrete_sig_type(String(m.captures[1])) in vectors
+        return m === nothing || any(v -> _types_meet(m.captures[1], v), vectors)
     end
     plan.form in ("map", "set") && return false
     # An optional or a variant takes the values themselves.

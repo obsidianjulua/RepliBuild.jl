@@ -5,7 +5,9 @@
 # its what() (Poco::Exception, toml::parse_error, simdjson_error). Until this,
 # only the what() text crossed. exception_object_test is built and wrapped, and
 # its wrapper is called from Julia in a child, once with its thunks compiled by
-# the JIT and once with a compiled thunks library:
+# the JIT and once with a compiled thunks library
+# (and once more with that library linked against another dialect's libJLCS,
+# which the wrapper serves through the JIT: `JITManager.open_thunks_library`)
 #
 #   * the Julia exception names the object's class, whatever was thrown;
 #   * the object is seen as its class or a base of it, at the address C++ gives
@@ -79,14 +81,17 @@ if requires("C++ exception objects, live", :libJLCS, :clangxx)
             @test count("RepliBuild.CxxExceptions.class_row(", code) == 9
         end
 
-        @testset "called from Julia (aot_thunks = $aot)" begin
+        stale = aot && Sys.islinux() ? (false, true) : (false,)
+        @testset "called from Julia (aot_thunks = $aot, another dialect's = $other)" for other in stale
+            other && restamp_thunks!(joinpath(dirname(wrapper), "libeolib_thunks.so"))
             @test occursin("invoke_aot", code) == aot
             r = run_isolated(`-t 4 $(joinpath(dir, "probe.jl")) $wrapper`; timeout = 900)
             v = probe_verdicts(r.output)
             for line in eachline(IOBuffer(r.output))
-                startswith(line, "LEAK") && @info "exception objects (aot_thunks = $aot): $line"
+                startswith(line, "LEAK") && @info "exception objects (aot_thunks = $aot, another dialect's = $other): $line"
             end
             @test r.ok
+            @test occursin("this RepliBuild speaks dialect", r.output) == other
             @test haskey(v, "PROBE_DONE")
             names = [m.captures[1] for m in eachmatch(r"^probe\(\"(\w+)\"\)"m, read(joinpath(dir, "probe.jl"), String))]
             @test length(names) == 13
