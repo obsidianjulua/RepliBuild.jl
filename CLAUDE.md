@@ -2156,6 +2156,27 @@ the test named when you touch the area.
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
   `test/member_static_test`, `test_overload_dispatch_live.jl` on
   `test/overload_dispatch_test`.)
+- **A C++ `double` or `float` takes any real number no overload beside it takes**
+  (2026-12-25, `RealsCpp.jl`, `_real_levels`): `::Base.Real`, converted in the
+  body as an integer is (`_integer_arg_conversion`).
+  - Beside an integer, a `bool` or a strict enum it takes any but integers. So
+    the two share no value at that argument, and no other argument can make a
+    call ambiguous. Never `Base.Real` there because `::Integer` is more specific:
+    `f(::Integer, ::Any)` beside `f(::Base.Real, <a string>)` is an ambiguity.
+  - It keeps the C type beside the other floating type (`long double` included)
+    and beside a position that takes numbers as something else: an enum at
+    `::Any`, an optional. What a position takes is `_real_kind`'s answer, on the
+    spelling the overload prediction gives.
+  - **A new kind of position that takes a Julia number says so there**
+    (the `anything` of the `_real_param_levels` call, for one spelled `Any`), or
+    a `double` beside it takes the calls it has.
+  - The method proxies and a factory class's constructors ask the same function;
+    each converts before it calls on, so it reaches the raw function it always did.
+  - `const double&` and a union member's setter keep the C type.
+
+  Reaches a package on a re-wrap. (`test_real_params.jl`, which calls every
+  overload set with every kind of argument before and after, devtests
+  `test_real_params_live.jl`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
@@ -6091,7 +6112,7 @@ struct. Still open:
   `conf_`, or a global `conf` beside a function `conf_ptr(void)`. The
   duplicate-method guard refuses the wrap; `_function_alternative` checks
   Julia's names only.
-- **Factory constructors take the strict C type**: `Animal(4)` is a
+- **Factory constructors take the strict C type of an integer**: `Animal(4)` is a
   `MethodError` (`Animal(legs::Cint)`) while `make_animal(4)` takes any
   `Integer`. Relaxing it changes every factory class's text and makes
   collisions more frequent; `_factory_ctor_plan` must then key on the relaxed

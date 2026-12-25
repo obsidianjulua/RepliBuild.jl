@@ -143,6 +143,7 @@ const _INTEGER_CTYPES = ("Cint", "Cuint", "Clong", "Culong", "Cshort", "Cushort"
                          "Clonglong", "Culonglong", "Csize_t", "Cssize_t", "Cchar")
 const _NO_FORMS = String[]
 const _NO_POSITIONS = Set{Int}()
+const _NO_LEVELS = Dict{Int,Symbol}()
 
 """
     _tier2_invoke_args(names, ctypes, needs_conversion, enum_base) -> Vector{String}
@@ -154,9 +155,10 @@ holds one byte, and an `int` parameter reads three more past it (pugixml's
 `as_int(attr, Int8(-1))` answered a different number on every call,
 2026-11-03). `ccall` converts to the declared C type itself; a thunk cannot,
 so the emitted body does — `Cint(def)` for a parameter in `_INTEGER_CTYPES`
-(the ones declared `::Integer`), and the `@enum`'s base type for an emitted
+(the ones declared `::Integer`) and for a `double` or `float` that takes more
+than its C type (`_real_levels`), and the `@enum`'s base type for an emitted
 enum, which the enum value and any Integer both convert to. `Bool`, floats
-(declared at their exact type) and records by value cross as they are.
+declared at their exact type and records by value cross as they are.
 
 A pointer position (`pointer_types[i]`, from `_pointer_arg_type`: a pointer, a
 reference, a `this`, a `char*`, a container the thunk takes by address) is
@@ -4480,7 +4482,7 @@ end
 const _IDIOMATIC_ADOPT = "Base.Val(:_rb_adopt)"
 
 """
-    _factory_ctor_plan(factories, julia_name) -> Vector{NamedTuple}
+    _factory_ctor_plan(factories, julia_name; is_enum) -> Vector{NamedTuple}
 
 The constructors a factory class (the idiomatic wrapper) gets, one per
 factory function, in the factories' order: `factory` (the function's Julia
@@ -4503,10 +4505,13 @@ signature several factories share is none of theirs: each is `tagged`, and
 its constructor takes `::Base.Val{:<factory>}` first, so the caller names the
 factory and the bare call is a `MethodError` listing them. A factory listed
 twice (one function, two DWARF entries) is one entry, the first.
+
+`call_args` are the arguments' names, `passed` what the body gives the factory
+for each: a `double` that takes any real number is converted first.
 """
-function _factory_ctor_plan(factories, julia_name::Function)
-    entries = NamedTuple{(:factory, :sig_parts, :call_args, :key),
-                         Tuple{String,Vector{String},Vector{String},String}}[]
+function _factory_ctor_plan(factories, julia_name::Function; is_enum = _ -> false)
+    entries = NamedTuple{(:factory, :sig_parts, :call_args, :key, :types),
+                         Tuple{String,Vector{String},Vector{String},String,Vector{String}}}[]
     seen = Set{Tuple{String,String}}()
     for fac_func in factories
         fac_jl = julia_name(String(fac_func["name"]), String(get(fac_func, "mangled", "")))
@@ -4529,14 +4534,28 @@ function _factory_ctor_plan(factories, julia_name::Function)
         key = join(types, ",")
         (fac_jl, key) in seen && continue
         push!(seen, (fac_jl, key))
-        push!(entries, (factory = fac_jl, sig_parts = sig_parts, call_args = call_args, key = key))
+        push!(entries, (factory = fac_jl, sig_parts = sig_parts, call_args = call_args, key = key, types = types))
     end
     sharers = Dict{String,Int}()
     for e in entries
         sharers[e.key] = get(sharers, e.key, 0) + 1
     end
-    return [(factory = e.factory, sig_parts = e.sig_parts, call_args = e.call_args,
-             tagged = sharers[e.key] > 1) for e in entries]
+    # A `double` or `float` takes any real number no factory beside it takes there
+    # (`_real_levels`). A tagged one stands beside those of its own name alone; a plain
+    # one beside every factory, so arguments that several share stay a `MethodError`.
+    beside(e, o) = length(o.types) == length(e.types) && (sharers[e.key] == 1 || (sharers[o.key] > 1 && o.factory == e.factory))
+    kinds(e) = Symbol[_real_kind(t; is_enum) for t in e.types]
+    return [begin
+        levels = _real_levels([kinds(o) for o in entries if beside(e, o)])
+        relaxed = [levels[i] !== nothing && _real_kind(e.types[i]) in (:Float32, :Float64) for i in eachindex(e.types)]
+        ctype(i) = String(last(split(e.sig_parts[i], "::"; limit = 2)))
+        (factory = e.factory,
+         sig_parts = String[relaxed[i] ? "$(e.call_args[i])::$(_real_param_spelling(ctype(i), levels[i]))" : e.sig_parts[i]
+                            for i in eachindex(e.types)],
+         call_args = e.call_args,
+         passed = String[relaxed[i] ? _integer_arg_conversion(ctype(i), e.call_args[i]) : e.call_args[i] for i in eachindex(e.types)],
+         tagged = sharers[e.key] > 1)
+    end for e in entries]
 end
 
 """
@@ -7536,7 +7555,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # several factories share is no factory's positional constructor:
             # each of them is called by name (`_factory_ctor_plan`).
             ctor_blocks = String[]
-            plan = _factory_ctor_plan(factories, _sanitize_julia_fn)
+            plan = _factory_ctor_plan(factories, _sanitize_julia_fn; is_enum = t -> haskey(emitted_enum_base, String(t)))
             let shared = sort!(unique!([e.factory for e in plan if e.tagged]))
                 if !isempty(shared)
                     println("  wrap: class $cls_nm has factories sharing a constructor signature, ",
@@ -7550,7 +7569,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 # The early type's own constructor takes this tag (`_IDIOMATIC_ADOPT`).
                 e.tagged && fac_jl == "_rb_adopt" &&
                     Base.error("factory `_rb_adopt` of $cls_nm: the name is the factory class's own constructor tag")
-                call_sig = join(e.call_args, ", ")
+                call_sig = join(e.passed, ", ")
                 # A shared signature takes the factory's name first, as a `Val`.
                 param_sig = e.tagged ?
                     join(["::Base.Val{:$(fac_jl)}"; e.sig_parts], ", ") :
@@ -7643,7 +7662,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # prediction makes strict takes the owning object, never its untyped
     # handle; the proxies are patched once the prediction has run.
     proxy_slots = Tuple{Int,String,Set{String}}[]
+    # What every proxy and every function takes of Julia's real numbers (`_real_levels`):
+    # a proxy is a method beside the functions of its name.
+    proxy_kinds = Tuple{String,Vector{Symbol}}[]
     if !isempty(idiomatic_classes)
+        proxy_name(meth) = _julia_function_name(meth["name"]; rename = false,
+                                                keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
+        proxied_enum(t) = haskey(emitted_enum_base, String(t))
+        free_kinds = _free_real_kinds(functions, struct_types, proxied_enum)
         for cls_nm in sort(collect(keys(idiomatic_classes)))
             methods = get(class_methods, cls_nm, Any[])
             isempty(methods) && continue
@@ -7662,6 +7688,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             proxies = Tuple{String,String,String,String}[]   # (key, raw_jl, text, proxy_nm)
             proxy_symbols = Dict{String,Set{String}}()          # key => the C++ members behind it
             seen_proxy_sigs = Set{String}()
+            class_kinds = _proxy_real_kinds(methods, proxy_name, proxied_enum)
+            append!(proxy_kinds, class_kinds)
+            beside_proxies = vcat(class_kinds, free_kinds)
 
             for meth in methods
                 meth_name = meth["name"]
@@ -7674,14 +7703,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 # Julia types). Not a binding of the symbol, so no rename applies.
                 # Its underscores are kept where the raw wrapper's are
                 # (`_function_name_plan`): `flush` and `flush_` stay two proxies.
-                proxy_nm = _julia_function_name(meth_name; rename = false,
-                                                keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
+                proxy_nm = proxy_name(meth)
 
                 # Build parameter list, skipping the implicit 'this' pointer
                 meth_params = get(meth, "parameters", Any[])
                 sig_parts   = String[]
                 call_args   = String["obj.handle"]  # pass the raw C pointer, not the Julia wrapper
                 used_names  = Set{String}()
+                n_args = 1 + count(p -> lowercase(String(get(p, "name", ""))) != "this", meth_params)
+                real_at = _real_levels([k for (n, k) in beside_proxies if n == proxy_nm && length(k) == n_args])
 
                 for (i, p) in enumerate(meth_params)
                     p_nm_raw = get(p, "name", "arg$(i)")
@@ -7697,8 +7727,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # (`Ref{Ptr{X}}`) is what refuses anything else.
                     dispatch_t = (startswith(p_jt, "Ptr{") || _is_pointer_reference(String(get(p, "c_type", "")))) ?
                                  "Any" : p_jt
-                    push!(sig_parts, "$p_nm::$dispatch_t")
-                    push!(call_args, p_nm)
+                    # A `double` or `float` takes any real number no method beside this one takes.
+                    level = _real_kind(dispatch_t) in (:Float32, :Float64) ? real_at[length(sig_parts)+2] : nothing
+                    push!(sig_parts, "$p_nm::$(_real_param_spelling(dispatch_t, level))")
+                    push!(call_args, level === nothing ? p_nm : _integer_arg_conversion(p_jt, p_nm))
                 end
 
                 other_sig    = join(sig_parts, ", ")
@@ -8644,7 +8676,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`_is_stream_keeping_constructor`).
     stream_constructors = isempty(stream_positions) ? Set{String}() :
         Set{String}(String(get(f, "mangled", "")) for f in functions if _is_stream_keeping_constructor(f))
-    (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(nothing))
+    (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(empty!(spellings)))
+    # What a `double` or `float` position takes of Julia's real numbers, asked of every
+    # function of the name as the loop spells it (`_real_levels`).
+    real_levels = _real_param_levels(dispatch_functions, struct_types, (f, i) -> begin
+        p = f["parameters"][i]
+        (m, c, ct) = (String(get(f, "mangled", "")), String(get(p, "c_type", "")), _ct_of(p))
+        s = get(spellings, m, nothing)          # (a variadic function has none: its C type)
+        ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing))
+        # What `::Any` stands for: a pointer or a reference, an array and a function take no
+        # number; an enum, an optional and what nothing describes may.
+        anything = ap !== nothing ? (_is_container(ap) && ap.form in ("optional", "variant") ? :number : :none) :
+                   (_function_param(c) !== nothing || startswith(ct, r"Ptr\{|Ref\{") || ct == "Cstring") ? :none : :number
+        _real_kind(s === nothing ? ct : s.types[i+s.shift], ct; is_enum = _sig_is_enum, anything)
+    end, proxy_kinds)
     # A method proxy hands the raw function `obj.handle`, an untyped pointer,
     # which a strict receiver does not take: there it hands over `obj`, the
     # owning object, which the receiver's spelling names (`_sig_owners`).
@@ -8915,8 +8960,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # spelling there (`Ptr{TVectorT<double>}`: the receiver of a
             # variadic member of a class template) is spelled as the plain
             # path's `ccall` spells it. Any other spelling is left as it was.
-            va_params = map(params) do p
+            va_params = map(enumerate(params)) do (pi, p)
                 jt = String(get(p, "julia_type", "Any"))
+                real_level = get(get(real_levels, mangled, _NO_LEVELS), pi - (this_injected ? 1 : 0), nothing)
+                real_level === nothing || return merge(p, Dict{String,Any}("real_type" => _real_param_spelling(jt, real_level)))
                 (get(p, "name", "") == "varargs..." || !occursin(r"::|[<>]", jt)) && return p
                 q = copy(p)
                 q["julia_type"] = _resolve_forward_ptr(_ccall_param_type(jt, String(get(p, "c_type", ""))),
@@ -9121,7 +9168,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 raw_i in get(receiver_facing, mangled, _NO_POSITIONS) && (final = _untyped_pointer_dropped(final))
                 push!(julia_param_types, final)
             end
-            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES)
+            # A `double` or `float` takes any real number no sibling takes (`_real_levels`),
+            # converted in the body as an integer is.
+            real_level = get(get(real_levels, mangled, _NO_LEVELS), raw_i, nothing)
+            real_level === nothing || (julia_param_types[end] = _real_param_spelling(actual_c_type, real_level))
+            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES || real_level !== nothing)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
             # What the Tier 2 body converts a pointer argument to. A `std::string`
             # the wrapper builds is passed by the address `string_arg` gives.
