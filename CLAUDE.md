@@ -4341,6 +4341,18 @@ the test named when you touch the area.
     beside a sibling it takes its own form alone (`CxxContainers.formed`): any
     iterable would be converted for whichever overload dispatch left it to.
     `test_containers.jl` asks Julia for every kind of argument, before and after.
+  - **Between two sequences the element types pick, an array (`CxxArrays`) and a
+    container alike** (2026-12-24, `_types_meet`, `:apart`): a sequence gives way to a
+    `std::vector` only where one value may be of both. An array whose vector goes to
+    a pointer takes its own objects alone there (`_array_objects`). A type that owns
+    an object (`Managed<X>`) is an element wherever a held one is
+    (`_ContainerContext.owners`).
+  - **What does not say which overload it is for calls neither**
+    (`_container_overlap_stubs`, `_undecided_vectors`; one refusal naming them): an
+    untyped pointer beside an array or a container, bare bytes of a size both have, a
+    vector whose element type could hold either's elements (`Any[]`). An object Julia
+    holds does say: `CxxObjects.overload` reads the C++ type it was built as and the
+    stub calls that one. A new position of either kind files its `_ArgumentKind`.
   - **A position that is `::Any` now and named its type before refuses what it had no
     method for** (`CxxContainers.given`, the type it took as `took`).
     `JITManager.pointer_arg` takes a `Ref` of any plain data, and `Ref(5)` read as a
@@ -4371,7 +4383,7 @@ the test named when you touch the area.
 
   (`test_containers.jl`, devtests `test_containers_live.jl` on `test/containers_test`,
   whose `Table`, `IdSet` and `Maybe` are the library's own, and `NoEnd`, `Once` and
-  `Scene` only look like one.)
+  `Scene` only look like one; `test_container_overloads_live.jl`.)
 - **One struct-ABI rule set per convention, chosen by the host, in two places
   that must agree.** `RepliBuild.host_record_abi()` (`:sysv`, `:win64`,
   `:aapcs64`) is the one place Julia reads the host; every classifier takes it
@@ -6367,9 +6379,6 @@ DWARF-resolved destructors — **is** built.)
     `vector<…>`) is two rows and two constants; every call is right. Function
     rows are merged by the type the compiler states (`fn_type`); array rows
     are not.
-  - At a position an overload set tells apart by the vector's element type,
-    a held object or a pointer matches both methods and is an ambiguity
-    error, where before one of the two C++ functions was unreachable.
   - An ingested library has no step 4d. Not run: Windows
     (the two functions' PE export), libc++ (the unit reads no layout, but
     only libstdc++ is measured), AArch64.
