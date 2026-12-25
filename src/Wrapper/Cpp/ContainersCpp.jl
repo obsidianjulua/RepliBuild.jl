@@ -83,9 +83,8 @@ function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; varian
             variant && return plain("Nothing")
             return "it holds $shown, an empty class"
         elseif kind == 12
-            m = type isa AbstractString ? match(r"^std::(?:\w+::)*complex<(double|float)>$", type) : nothing
-            m !== nothing && size == (m.captures[1] == "double" ? 16 : 8) &&
-                return plain(m.captures[1] == "double" ? "Base.ComplexF64" : "Base.ComplexF32")
+            number = _complex_julia_type(type, size)
+            number === nothing || return plain(number)
             found = _array_leaf_struct(type, size, ctx.structs, ctx.value_struct)
             return found isa Tuple ? plain(found[1]) : "of what it holds, " * found
         elseif kind == 5

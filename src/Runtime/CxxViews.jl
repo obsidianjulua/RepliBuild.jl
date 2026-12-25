@@ -38,8 +38,8 @@ _block(::Type, ::Bool, x) = false
 
 @noinline _refuse_writes(::Type{E}, @nospecialize(x)) where {E} =
     throw(ArgumentError("a `$(typeof(x))` was given where C++ takes a view it writes its elements through. The function " *
-                        "writes into the vector it is given, so that has to be a `Vector{$E}`, or a contiguous view " *
-                        "of one. Pass `v = Vector{$E}(x)` and read the result from `v`."))
+                        "writes into the vector it is given, so that has to be a `Vector{$(CxxArrays.twin(E))}`, or a contiguous view " *
+                        "of one. Pass `v = Vector{$(CxxArrays.twin(E))}(x)` and read the result from `v`."))
 @noinline _refuse_extent(s::Shape, n, extent) =
     throw(ArgumentError("a vector of $n element(s) was given where C++ takes a view of exactly $extent (`$(s.kind.name)`)."))
 @noinline _failed(s::Shape, rc, n) =
@@ -52,7 +52,8 @@ _block(::Type, ::Bool, x) = false
 What a wrapper makes of `x` where C++ takes a view of elements by value, by `const&` or
 by `&&`. A Julia vector becomes a `ViewArg`:
 
-  * a `Vector{E}`, or a contiguous view of one, is viewed where it is;
+  * a `Vector{E}`, or a contiguous view of one, is viewed where it is, and so is one of the
+    Julia type whose bytes `E` is (`CxxArrays.twin`: `ComplexF64`);
   * any other vector is converted to a `Vector{E}` for the call, element by element as an
     array's is (an integer that does not fit is an `InexactError`), except where the
     library writes through the view (`writes`): what it wrote would be lost, so that is an
@@ -68,7 +69,7 @@ into memory Julia may free.
 view_arg(::Type{<:Vector}, s::Shape, writes::Bool, chars::Bool, extent::Int, x) = x
 function view_arg(::Type{Vector{E}}, s::Shape, writes::Bool, chars::Bool, extent::Int, x::AbstractVector) where {E}
     CxxArrays._checked(Vector{E}, s)
-    v = _block(E, chars, x) || (chars && !writes && x isa Base.CodeUnits{UInt8,String}) ? x :
+    v = _block(E, chars, x) || _block(CxxArrays.twin(E), false, x) || (chars && !writes && x isa Base.CodeUnits{UInt8,String}) ? x :
         writes ? _refuse_writes(E, x) : CxxArrays._converted(E, x)
     n = length(v)
     (extent < 0 || n == extent) || _refuse_extent(s, n, extent)

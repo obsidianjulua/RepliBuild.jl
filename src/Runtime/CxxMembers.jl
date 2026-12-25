@@ -59,6 +59,12 @@ end
 
 "Plain data of type `F`: its bytes are the value. A record held by value is one a path goes on through."
 struct Field{F} end
+"""
+Plain data whose C++ type the wrapper has no struct for, so that it reads as its bytes, `F`,
+and which the build's compiler says is a `J`: a `std::array` (a tuple) or a `std::complex`
+(a number). It is written from a `J`, or from the bytes as before.
+"""
+struct Bytes{J,F} end
 "`Field{F}` for a member C++ does not copy as its bytes, or of a type the wrapper cannot name: it reads as its field does, and is not written, for `why`."
 struct Object{F}
     why::String
@@ -108,6 +114,8 @@ record_type(::Object{F}) where {F} = F <: Tuple ? nothing : F
 record_type(::Characters{F}) where {F} = F === Cvoid ? nothing : F
 record_type(a::ReadOnly) = record_type(a.access)
 held_type(::Field{F}) where {F} = F
+record_type(::Bytes) = nothing
+held_type(::Bytes{J,F}) where {J,F} = F
 held_type(::Object{F}) where {F} = F
 held_type(::Characters{F}) where {F} = F
 held_type(::Cell{E}) where {E} = Cvoid
@@ -127,6 +135,7 @@ function _load(::Type{F}, p::Ptr{Cvoid}) where {F}
     return F(unsafe_load(Ptr{B}(p)))
 end
 read_member(::Field{F}, p::Ptr{Cvoid}) where {F} = _load(F, p)
+read_member(::Bytes{J,F}, p::Ptr{Cvoid}) where {J,F} = _load(F, p)
 read_member(::Object{F}, p::Ptr{Cvoid}) where {F} = _load(F, p)
 read_member(a::Text, p::Ptr{Cvoid}) = StdStrings.read_string(p, a.reader)
 read_member(a::Elements{J}, p::Ptr{Cvoid}) where {J} = CxxArrays.read(J, a.shape, p)
@@ -202,6 +211,8 @@ function write_member!(a::Cell{E}, p::Ptr{Cvoid}, x, T, name::Symbol) where {E}
     return
 end
 write_member!(::Field{F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {F} = _store!(F, p, x, T, name)
+write_member!(::Bytes{J,F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {J,F} =
+    x isa F ? _store!(F, p, x, T, name) : _store!(J, p, x, T, name)
 
 function _store!(::Type{F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {F}
     if isbitstype(F)
@@ -221,6 +232,9 @@ function _value(::Type{F}, x, T, name::Symbol) where {F}
     x isa F && return x
     x isa CxxObjects.Owned{F} && return x[]
     F <: Ptr && return x isa Ptr ? F(x) : _refuse_value(T, name, x, "a pointer (`$F`; `C_NULL` for none)")
+    # The wrapper's struct of a `std::array` or a `std::complex`: from the tuple or the number it is.
+    J = CxxArrays.twin(F)
+    J === F || return reinterpret(F, _value(J, x, T, name))
     if F <: Tuple
         (x isa Union{Tuple,AbstractVector} && length(x) == fieldcount(F)) || _refuse_value(T, name, x, "$(fieldcount(F)) values (`$F`)")
         y = Tuple(x)

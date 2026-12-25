@@ -993,6 +993,9 @@ M.vec_grid(2, 1)                         # 2-element Vector{Vector{Pt}}
   (`M.vec_sum([2^40])` is an `InexactError`), as for a number.
 - An enum's elements come back as values of the wrapper's enum, and go in as
   those or as integers.
+- A `std::vector<std::complex<double>>` takes a `Vector{ComplexF64}`, and one a
+  function returns is a `Vector` of the wrapper's struct:
+  [std::complex](@ref "std::complex").
 
 ### A vector the function fills or changes
 
@@ -1309,7 +1312,20 @@ declared `std::vector<std::array<T, N>>&`) gets back what the function wrote,
 as structs. Read
 it through `convert`, not through its one field: the field is named by the
 C++ standard library the library was built against, and that name differs
-between them. A struct member declared `std::array<T, N>` is that struct.
+between them.
+
+A struct member declared `std::array<T, N>` is that struct too: `convert` reads it,
+and [`RepliBuild.setmember!`](@ref "Members of an object") takes the tuple.
+
+```julia
+d = RepliBuild.member(frame, :dims)                 # std::array<int, 3> dims
+convert(NTuple{3, Cint}, d)                         # (1, 2, 3)
+RepliBuild.setmember!(frame, :dims, (4, 5, 6))
+```
+
+A library built without `-fstandalone-debug` in `[compile] flags` may leave the
+wrapper with no struct for such a member. It then reads as bytes, and
+`reinterpret(NTuple{3, Cint}, d)` gives the tuple; writing is the same.
 
 ### What is not a tuple
 
@@ -1324,6 +1340,46 @@ between them. A struct member declared `std::array<T, N>` is that struct.
 `wrap` lists the array types it converts, and those it does not, with the
 reason. A library built by an earlier RepliBuild gets all of this on a
 rebuild, not on a re-wrap.
+
+## std::complex
+
+A `std::complex<double>` takes a `ComplexF64`, and a `std::complex<float>` a
+`ComplexF32`. No TOML entry is needed.
+
+```julia
+M.cm_abs_value(3.0 + 4.0im)              # 5.0    (double abs_value(std::complex<double>))
+M.cm_abs_ref(3 + 4im)                    # 5.0    (double abs_ref(const std::complex<double>&))
+
+r = Ref(1.0 + 2.0im)
+M.cm_rotate(r)                           # void rotate(std::complex<double>&)
+r[]                                      # -2.0 + 1.0im
+
+M.cm_sum_im([1.0 + 2.0im, 3.0 + 0.0im])  # double sum_im(const std::vector<std::complex<double>>&)
+v = [1.0 + 2.0im]
+M.cm_conj_all(v)                         # void conj_all(std::vector<std::complex<double>>&): writes v
+M.cm_span_scale(v, 2.0)                  # void span_scale(std::span<std::complex<double>>, double): writes v
+
+z = M.cm_twice(1.0 + 2.0im)              # complex_double: std::complex<double> twice(std::complex<double>)
+convert(ComplexF64, z)                   # 2.0 + 4.0im
+convert.(ComplexF64, M.cm_ramp(3))       # std::vector<std::complex<double>> ramp(int)
+```
+
+- Any Julia complex number is converted to the type C++ takes. A real number is not
+  one: write `complex(3.0)`. In a vector, a list or a container real numbers pass too.
+- A parameter the function writes takes a `Ref` of exactly the type,
+  `Ref{ComplexF64}`. A number there is an `ArgumentError` that says so.
+- **What a function returns is the wrapper's struct**, `complex_double` or
+  `complex_float`, alone and in a vector. `convert` gives the Julia number, and the
+  struct goes wherever the number is taken. Read it through `convert`, not through
+  its field, whose name is the C++ standard library's.
+- Beside another function of the same name, a number goes where it went before.
+  Between `std::complex<double>` and `std::complex<float>` the type picks, and has to
+  match exactly. Beside a function that takes something else there than a number, pass
+  the struct: `convert(M.complex_double, z)`.
+- Not converted: a pointer to one (`std::complex<double>*`), which takes a `Vector` or
+  a `Ref` of the struct, and a `std::complex<long double>`.
+
+Vectors, numbers and complex members get this on a re-wrap.
 
 ## Maps, sets, lists and optionals
 
@@ -1472,6 +1528,10 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 | `std::atomic<T>`, or a class with `load()` and `store(v)` | the value, loaded | a value, stored |
 | `std::shared_ptr<X>`, `std::unique_ptr<X>`, a library's own | a `Ptr{X}`, or `nothing` when empty | no |
 | a number, an enum, a pointer, an array, a struct of plain data | its value | a value of its type |
+| `std::array<T, N>` | the wrapper's struct; `convert(NTuple{N, T}, x)` is the tuple | a tuple, a vector of `N`, or the struct |
+| `std::complex<T>` | the wrapper's struct; `convert(ComplexF64, x)` is the number | a complex number, or the struct |
+| `std::pair<A, B>` | the wrapper's struct, with fields `first` and `second` | that struct, when both are plain data |
+| `std::tuple<…>` | the wrapper's struct | that struct, when all are plain data |
 
 - **What you read is a copy**, as the member is now. Changing it changes nothing in
   C++ until you write it back. A pointer read from a smart pointer is good for as
@@ -1487,6 +1547,12 @@ or a pointer the library gave you. A name after a name goes into a struct held b
   would point at a Julia string's memory after the call is over), a struct that has one of the
   first two, or a member of a class C++ does not copy as plain bytes. For the last,
   write that object's own members, by a longer path.
+- **A `std::pair` member is not a Julia `Pair`**, to read or to write. Read and write its
+  halves by name, which works whatever they are:
+  `RepliBuild.member(r, :pr, :first)`, `RepliBuild.setmember!(r, :pr, :second, 2.5)`.
+- **A `std::tuple` member has no names for its elements**: C++ gives none. Neither a
+  Julia tuple goes in, nor does one come out. To read or change one, call a
+  function of the library with the object, or with `RepliBuild.memberptr(r, :tup)`.
 - **A struct you copied out of C++ has no members to read this way**
   (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
   That is an `ArgumentError` too. Use the object or the pointer.
@@ -1580,7 +1646,7 @@ reads them.
 
 A Julia vector you pass becomes a C++ one for the length of the call. A function that
 keeps the address of what it is given needs one that lasts. The module has a function
-that makes one for every container type its functions and structs use:
+that makes one for every vector, list, set and map type its functions and structs use:
 
 ```julia
 x = M.std_vector_int([1, 2, 3])             # a std::vector<int> holding a copy
@@ -1600,6 +1666,8 @@ bag = M.make_Bag(1:3)                       # a container class of the library's
 - The name is the C++ type's, without the allocator, the comparator and the hash the
   standard library fills in: `std_vector_std_string`, `std_unordered_map_int_double`. For a
   class of the library's it is `make_` and the class. With no argument the container is empty.
+- A `std::optional`, a `std::variant`, a pair and a tuple have none: pass the value, or
+  `nothing` for an empty optional.
 - None is exported. Where two C++ types would have the same name, neither has a maker, and
   `wrap` says so.
 - Where two functions of one name differ only in what their vector holds, a held object
@@ -2043,7 +2111,7 @@ struct for it:
 | `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second` |
 | `std::array<double, 2>` | `array_double_2UL` |
 | `std::tuple<…>` | A struct of its contents |
-| `std::complex<double>` | `complex_double`, holding one `ComplexF64` |
+| `std::complex<double>` | `complex_double`; a parameter takes a `ComplexF64` ([std::complex](@ref "std::complex")) |
 | `std::string_view` | A `String`, both ways ([std::string_view](@ref "std::string_view")) |
 
 ```julia

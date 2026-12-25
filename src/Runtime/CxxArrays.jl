@@ -180,10 +180,20 @@ function _converted(::Type{E}, x) where {E}
     return v
 end
 
+"""
+    twin(T) -> Type
+
+The Julia type whose bytes a wrapper's struct `T` also is, where the build's compiler
+says so: `ComplexF64` for a `std::complex<double>`, the tuple for a `std::array`. A
+wrapper has a method for each such struct, beside the conversions both ways. `T`
+itself for any other type.
+"""
+twin(::Type{T}) where {T} = T
+
 # What the builder is given for `x`, as elements of `J`: where they are and
 # how many. Everything the pointer leads to is pushed to `keep`, which the
 # caller preserves across the call. A leaf vector of the right element type is
-# passed where it is; any other is converted first, element by element
+# passed where it is, and so is one of its `twin`; any other is converted first, element by element
 # (`_element`: an element that does not fit is the conversion's error).
 function _lower!(keep::Vector{Any}, ::Type{Vector{E}}, x) where {E}
     x isa AbstractVector || _refuse_elements(Vector{E}, x)
@@ -199,7 +209,7 @@ function _lower!(keep::Vector{Any}, ::Type{Vector{E}}, x) where {E}
         push!(keep, ins)
         return (Ptr{Cvoid}(pointer(ins)), n)
     end
-    v = x isa Vector{E} ? x : _converted(E, x)
+    v = x isa Union{Vector{E},Vector{twin(E)}} ? x : _converted(E, x)
     push!(keep, v)
     return (Ptr{Cvoid}(pointer(v)), length(v))
 end
@@ -401,6 +411,13 @@ end
 # bytes, by reference the address of a copy, and where the function writes it,
 # the address of a `Ref` of exactly that tuple type, which it writes in place.
 # Nothing is built and nothing is ended.
+#
+# A `std::complex<double>` is the same case with a number for the tuple: `T` below is
+# then `ComplexF64`.
+
+const _Fixed = Union{Tuple,Complex}
+_family(::Type{<:Tuple}) = Tuple
+_family(::Type{<:Complex}) = Complex
 
 @noinline _refuse_count(@nospecialize(T), @nospecialize(x)) =
     throw(ArgumentError("a tuple of $(length(x)) element(s) was given where C++ takes a fixed array of " *
@@ -421,7 +438,7 @@ function fixed_tuple(::Type{NTuple{N,E}}, x::Tuple) where {N,E}
     length(x) == N || _refuse_count(NTuple{N,E}, x)
     return ntuple(i -> _element(E, x[i]), Val(N))::NTuple{N,E}
 end
-fixed_tuple(::Type{T}, x) where {T<:Tuple} = convert(T, x)::T
+fixed_tuple(::Type{T}, x) where {T<:_Fixed} = convert(T, x)::T
 
 """
     fixed_value(T, x)
@@ -433,7 +450,8 @@ of the array).
 """
 fixed_value(::Type{T}, x::Tuple) where {T<:Tuple} = fixed_tuple(T, x)
 fixed_value(::Type{T}, x::Base.RefValue{<:Tuple}) where {T<:Tuple} = fixed_tuple(T, x[])
-fixed_value(::Type{T}, x) where {T<:Tuple} = x
+fixed_value(::Type{T}, x::Complex) where {T<:Complex} = fixed_tuple(T, x)
+fixed_value(::Type{T}, x) where {T<:_Fixed} = x
 
 """
     fixed_arg(T, P, x) -> JITManager.PointerArg
@@ -444,9 +462,10 @@ the call, by its address; a `Ref` of exactly `T` by its own address; a `Ref`
 of another tuple, converted, by the address of the copy; anything else as the
 position took it before (`JITManager.pointer_arg(P, x)`).
 """
-function fixed_arg(::Type{T}, ::Type{P}, x) where {T<:Tuple,P}
-    if x isa Tuple || (x isa Base.RefValue{<:Tuple} && !(x isa Base.RefValue{T}))
-        r = Ref{T}(fixed_tuple(T, x isa Tuple ? x : x[]))
+function fixed_arg(::Type{T}, ::Type{P}, x) where {T<:_Fixed,P}
+    F = _family(T)
+    if x isa F || (x isa Base.RefValue{<:F} && !(x isa Base.RefValue{T}))
+        r = Ref{T}(fixed_tuple(T, x isa F ? x : x[]))
         return JITManager.PointerArg(Base.unsafe_convert(Ptr{Cvoid}, r), r)
     end
     x isa Base.RefValue{T} && return JITManager.PointerArg(Base.unsafe_convert(Ptr{Cvoid}, x), x)
@@ -457,6 +476,9 @@ end
     throw(ArgumentError("a `$(typeof(x))` was given where C++ takes a fixed array it writes (a reference that is " *
                         "not `const`). It writes the elements where they are, so pass a `Ref{$T}`, which holds " *
                         "exactly them, and read it after the call: `r = Ref{$T}(…); f(r); r[]`."))
+@noinline _refuse_fixed_out(@nospecialize(T::Type{<:Complex}), @nospecialize(x)) =
+    throw(ArgumentError("a `$(typeof(x))` was given where C++ takes a complex number it writes (a reference that is " *
+                        "not `const`). Pass a `Ref{$T}`, and read it after the call: `r = Ref{$T}(…); f(r); r[]`."))
 
 """
     fixed_out(T, P, x) -> JITManager.PointerArg
@@ -468,9 +490,10 @@ so that what the function writes is in it when the call returns. A tuple, or a
 tuple cannot be written, and the function would write another type's bytes.
 Anything else as the position took it before (`JITManager.pointer_arg(P, x)`).
 """
-function fixed_out(::Type{T}, ::Type{P}, x) where {T<:Tuple,P}
+function fixed_out(::Type{T}, ::Type{P}, x) where {T<:_Fixed,P}
     x isa Base.RefValue{T} && return JITManager.PointerArg(Base.unsafe_convert(Ptr{Cvoid}, x), x)
-    (x isa Tuple || x isa Base.RefValue{<:Tuple}) && _refuse_fixed_out(T, x)
+    F = _family(T)
+    (x isa F || x isa Base.RefValue{<:F}) && _refuse_fixed_out(T, x)
     return JITManager.pointer_arg(P, x)
 end
 
