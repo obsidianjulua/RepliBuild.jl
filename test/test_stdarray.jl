@@ -465,6 +465,7 @@ end
     # back what it wrote: `CxxArrays._write_back!` reads the result as tuples
     # and converts it to the vector's own type.
     conv_module(chunk) = (mod = Module(:SAConv);
+                          Core.eval(mod, :(const RepliBuild = $RepliBuild));
                           Core.eval(mod, :(struct array_double_2UL; _M_elems::NTuple{2, Cdouble}; end));
                           Base.include_string(mod, chunk); mod)
     struct_text = "\nstruct array_double_2UL\n"

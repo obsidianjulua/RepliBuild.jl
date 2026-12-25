@@ -49,9 +49,10 @@ const _C_ALIAS_CONCRETE = Dict{String,String}(
 "The concrete type name a C alias stands for on this host; any other name as is."
 _concrete_ctype(t::AbstractString) = get(_C_ALIAS_CONCRETE, String(t), String(t))
 
-"A signature type with every C alias in it spelled concretely (`Ptr{Csize_t}` → `Ptr{UInt64}`)."
+"A signature type with every C alias in it spelled concretely (`Ptr{Csize_t}` → `Ptr{UInt64}`), and `Base.ComplexF64` as `ComplexF64`."
 _concrete_sig_type(t::AbstractString) =
-    replace(String(t), r"\b[A-Z][A-Za-z0-9_]*\b" => s -> get(_C_ALIAS_CONCRETE, s, s))
+    replace(replace(String(t), r"\bBase\.(?=ComplexF(?:32|64)\b)" => ""),
+            r"\b[A-Z][A-Za-z0-9_]*\b" => s -> get(_C_ALIAS_CONCRETE, s, s))
 
 """
     _C_INTEGER_PARAM

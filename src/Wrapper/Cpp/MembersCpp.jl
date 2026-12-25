@@ -169,9 +169,12 @@ by there.
 A type also gets a `RepliBuild.CxxObjects.member_classes(::Type{T})` method, for
 `RepliBuild.memberptr`, naming the members whose field does not say their class: one
 held as bytes of a class the module has a name for (`class_name(key)`), and a reference.
+
+A `std::array` (described among `own_members`, or in `own_fixed` where a function names it) or a `std::complex` the module has no
+struct for is held as bytes, and is written from its tuple or number (`CxxMembers.Bytes`).
 """
 function _members_section(records::AbstractDict, own_members::AbstractDict, ctx::_ContainerContext, record_abi;
-                          pointee_struct, resolve, class_name = _ -> nothing)
+                          pointee_struct, resolve, class_name = _ -> nothing, own_fixed = Dict{String,Any}())
     types = get(own_members, "types", Dict{String,Any}())
     version = Int(get(own_members, "version", CxxMembers.CONVENTION))
     served = version in CxxMembers.SERVED
@@ -189,7 +192,8 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
         # (Metadata from before members were asked about says nothing of any.)
         (nontrivial || asked) || return nothing
         k = get!(() -> OwnershipUnit.member_kind(c, record_abi; nontrivial), memo, (c, nontrivial))
-        k === nothing && return nothing
+        # (A fixed array's field is the wrapper's struct of it, and says it all.)
+        (k === nothing || k[1] === :fixed) && return nothing
         key = k[2]
         entry = get(types, key, nothing)
         # What C++ copies as its bytes is them, where it is no cell.
@@ -210,6 +214,21 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
             append!(kinds, ks)
             return Symbol("_RB_MEM_", id)
         end
+    end
+    # The tuple or the number a member held as bytes is, or `nothing`.
+    function bytes_are(m, size)
+        c = JLCSIRGenerator.FunctionGen._strip_top_cv(String(get(m, "c_type", "")))
+        k = JLCSIRGenerator.FunctionGen.fixed_array_key(c)
+        if k !== nothing
+            entry = get(own_fixed, k, get(types, k, nothing))
+            (get(m, "nontrivial", false) != true && entry isa AbstractDict && get(entry, "size", -1) == size) || return nothing
+            sc = get(entry, "scope", nothing)
+            (sc === nothing || sc == get(m, "type_scope", sc)) || return nothing
+            plan = _fixed_type_plan(k, Dict{String,Any}(k => entry), ctx.structs; value_struct = ctx.value_struct)
+            return plan isa NamedTuple ? plan.jtype : nothing
+        end
+        scope = get(m, "type_scope", nothing)
+        return scope isa AbstractString ? _complex_julia_type(startswith(c, "std::") ? c : "$scope::$c", size) : nothing
     end
     # A record of the standard library's (a pair, what an optional is made of) has what
     # the build described, and nothing is said of the rest of it.
@@ -252,6 +271,9 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
                    _member_record_key(replace(String(get(m, "c_type", "")), r"(?:\[\d*\])+$" => ""), ctx.structs) in unassigned
                 said = true
                 "$(_MEM).Object{$F}($(repr(_WHY_NO_ASSIGN)))"
+            elseif F == "NTuple{$size, UInt8}" && (J = bytes_are(m, size)) !== nothing && J != F
+                said = true
+                "$(_MEM).Bytes{$J, $F}()"
             elseif !named
                 "$(_MEM).Object{$F}($(repr("the wrapper has no type for a C++ `$(get(m, "c_type", ""))`")))"
             elseif startswith(name, "_vptr") || (rec.form === :fields && readonly === nothing && !occursin(r"^NTuple\{\d+, UInt8\}$", F))

@@ -24,9 +24,9 @@ refusals) and what is a view's own: `writes`, whether its elements are written t
 `chars`, whether they are plain `char`s; `extent`, the one length a `span<T, N>` takes, or -1;
 `size`, the object's. A `String` is why the wrapper does not carry it.
 """
-function _elem_view_plan(key::AbstractString, entry, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing)
+function _elem_view_plan(key::AbstractString, entry, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing, given::Bool = false)
     (entry isa AbstractDict && get(entry, "view", false) == true) || return nothing
-    p = _array_plan_of(key, merge(entry, Dict{String,Any}("view" => false)), structs; value_struct, enum_name)
+    p = _array_plan_of(key, merge(entry, Dict{String,Any}("view" => false)), structs; value_struct, enum_name, given)
     p isa NamedTuple || return p
     leaf = entry["leaf"]
     return merge(p, (writes = get(entry, "writes", false) == true, chars = !p.text && Int(get(leaf, "kind", 15)) == 13,

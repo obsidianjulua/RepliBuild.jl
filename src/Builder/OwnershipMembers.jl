@@ -49,7 +49,9 @@ writes as a Julia value and not as bytes: `:text` (a `std::basic_string<char, â€
 layout the build recorded), `:view` (a view of characters, `FunctionGen.text_view_key`,
 which is read and not written), `:array` (`FunctionGen.array_key`), `:cell` (an `atomic<â€¦>`
 by name, or a class that declares `load` and `store`), `:container`
-(`FunctionGen.container_key`) or `:pointer` (`may_point`); and the key its answers are
+(`FunctionGen.container_key`), `:pointer` (`may_point`) or, for one C++ copies as its bytes, `:fixed`
+(`FunctionGen.fixed_array_key`: a `std::array`, whose field is the wrapper's struct of it; the
+build says which tuple that struct is); and the key its answers are
 filed under in `ownership.members`: its spelling with the cv-qualifiers cut. `nothing`
 for anything else, a pointer, a reference and an array of one included. The build asks
 it which types to put to the compiler and GeneratorCpp which members have an answer.
@@ -72,6 +74,7 @@ function member_kind(c_type::AbstractString, record_abi; nontrivial::Bool = true
     # (A view owns nothing, so C++ copies it as its bytes.)
     nontrivial || FG.text_view_key(t, _NO_STRUCTS, record_abi) === nothing || return (:view, String(t))
     FG.array_key(t) === nothing || return (:array, String(t))
+    nontrivial || FG.fixed_array_key(t) === nothing || return (:fixed, String(t))
     any(c -> startswith(c, "atomic<") || _declares_cell(get(record_abi, c, nothing)), cands) && return (:cell, String(t))
     if may_point(t, record_abi; demangle)
         owns = any(c -> occursin(SMART_POINTER_NAME, c), cands) || (nontrivial && !any(c -> _declares_step(get(record_abi, c, nothing)), cands))
@@ -190,6 +193,9 @@ function _add_member_rows!(candidates, skipped, structs, record_abi, demangle, h
             r["container_key"] = r["key"]
         elseif e["kind"] === :view
             r["view"] = r["view_only"] = true
+        elseif e["kind"] === :fixed
+            r["fixed"] = r["fixed_only"] = true
+            r["fixed_key"] = r["key"]
         elseif e["kind"] === :text
             r["seen"] = r["member_text"] = true
         else
@@ -218,6 +224,7 @@ function _rows_of_type(candidates, kind::Symbol, key::AbstractString, scope::Abs
     return Any[r for r in candidates if get(r, "member_only", false) != true &&
                (kind === :array ? row_kind(r) === :array && get(r, "array_key", nothing) == key :
                 kind === :container ? row_kind(r) === :container && get(r, "container_key", nothing) == key :
+                kind === :fixed ? row_kind(r) === :fixed && get(r, "fixed_key", nothing) == key :
                 kind === :pointer ? row_kind(r) === :pointer && String(r["key"]) in names :
                 kind === :view ? row_kind(r) === :view && String(r["key"]) in names :
                 kind === :text ? row_kind(r) in (:string, :plain) && String(r["key"]) in names : false)]
@@ -396,9 +403,9 @@ end
     file_member!(types, r, id, flags, arrays) -> Bool
 
 Put what the unit answered for a member's row into the metadata's `members.types`,
-under the type's own key: `how` (`text`, `view`, `array`, `container`, `cell`, `pointer`), the
+under the type's own key: `how` (`text`, `view`, `array`, `container`, `cell`, `pointer`, `fixed`), the
 `scope` the type was read in, the entry a parameter of the type would have (`arrays`,
-`containers`, the smart pointer's `pointee`), and the function that writes one
+`containers`, `fixed_arrays`, the smart pointer's `pointee`), and the function that writes one
 (`set_symbol`). Answers whether the row was only a member's, and is filed nowhere else.
 """
 function file_member!(types::AbstractDict, r, id::Int, flags::Int, arrays::AbstractDict)::Bool
@@ -416,6 +423,8 @@ function file_member!(types::AbstractDict, r, id::Int, flags::Int, arrays::Abstr
     elseif haskey(r, "cell_desc")
         (how, e) = ("cell", Dict{String,Any}("value" => deepcopy(r["cell_desc"]), "load_symbol" => helper("cellload", id),
                                              "set_symbol" => helper("cellstore", id)))
+    elseif only && row_kind(r) === :fixed && haskey(r, "fixed_desc")
+        (how, e) = ("fixed", merge!(Dict{String,Any}("version" => FIXED_VERSION), deepcopy(r["fixed_desc"])))
     elseif haskey(r, "ptr")
         (how, e) = ("pointer", _pointee!(Dict{String,Any}(), r, id))
     elseif get(r, "view_is", false) == true

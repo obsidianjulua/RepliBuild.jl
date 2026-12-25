@@ -4305,6 +4305,34 @@ the test named when you touch the area.
 
   (`test_element_views.jl`, devtests `test_element_views_live.jl` on
   `test/element_views_test`, whose `Owner` and `Inline4` only look like a view.)
+- **Which C++ type is a `std::complex` has one answer, `_complex_julia_type`**
+  (2026-12-25, `Wrapper/Cpp/ComplexCpp.jl`): the full name the compiler states
+  for an element, or a record's own scope and name in the DWARF, and the size of
+  two reals, whose layout the C++ standard fixes. Lists, arrays, views,
+  containers, parameters and members ask it; no second rule.
+  - **A wrapper's struct that is a Julia type's bytes says so with
+    `CxxArrays.twin`**, beside its `convert`s: `ComplexF64` for a
+    `std::complex`, the tuple for a `std::array`. `setmember!`, a writable view
+    and an array's elements read it. A new such struct gets the three lines.
+  - **What a function returns stays the struct.** Where the module has no struct
+    for the element (`f(const std::vector<std::complex<double>>&)` alone), the
+    array's plan is `given_only`: parameters take Julia's numbers, and every
+    reader of a RETURN asks `_array_read`, never `_array_of`.
+  - A scalar one goes through the fixed array's path (`_fixed_param`), and takes
+    a number only where no sibling could: `_complex_overload_positions` answers
+    `:none` beside anything but a real number or another `std::complex`. A
+    vector of them goes on going to a `void*`, a `double _Complex*` or a
+    `std::list` of them beside it (`_number_overload_positions`, asked once
+    `container_overloads` is known).
+  - A `std::array` only a member names is a row of facts (`:fixed`,
+    `member_only`: `RB_OWN_SEEN_ROW` and the facts on one line), filed in
+    `ownership.members.types` and never in `fixed_arrays`. One the module has
+    no struct for reads as bytes and is written from its tuple
+    (`CxxMembers.Bytes`).
+  - The members need a rebuild; the rest is a re-wrap.
+
+  (`test_complex_members.jl`, devtests `test_complex_members_live.jl` on
+  `test/complex_members_test`.)
 - **A list of initial values is known by what it has, and the object says
   which of its two words is which** (2026-12-23, `OwnershipUnit.LIST_PREAMBLE`,
   `CxxArrays.list_arg`). A `std::initializer_list<T>` taken by value, by
@@ -6160,17 +6188,6 @@ case is in `docs/updates/CPP_TYPE_MATRIX.md`). Open:
   not compile should still get its end function.
 - **The same type as a member is no container to `RepliBuild.elements`**
   ("no container the build described"), probably for the same reason.
-- **A `std::array` member has no conversion to its tuple**: the `convert`
-  methods are written only for arrays a function takes or returns.
-- **A `Vector{ComplexF64}` is not taken at `const
-  std::vector<std::complex<double>>&`** (a `Vector` of the wrapper's
-  `complex_double` is, and so is the same Julia vector at an
-  `initializer_list` of complex).
-- **The manual says more than is built** (`docs/src/calling.md`): a maker
-  "for every container type" (optional and variant have none), and
-  `RepliBuild.member` reading a tuple, a pair, a `std::complex` or a
-  `std::array` member as a Julia value (each is the wrapper's struct, and
-  `setmember!` refuses the Julia value there).
 
 ## Not Yet Built (roadmap, not bugs)
 
@@ -6475,6 +6492,9 @@ DWARF-resolved destructors — **is** built.)
     was called through `ClipperD` and `ClipperOffset`; of llama.cpp's three
     such functions `gguf_write_to_buf` was called and the two
     `llama_model_loader` constructors were not.
+  - **Complex numbers, what is left** (2026-12-25): one returned, alone or in a
+    vector, is the wrapper's struct (`convert(ComplexF64, z)`), and a
+    `std::complex<double>*` takes no `Vector{ComplexF64}`.
   - **Views, what is left** (2026-12-23): one by a reference that is not `const`;
     one returned by `const&`; a `std::span<T, N>` by value (no layout: an empty member);
     a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
