@@ -22,9 +22,13 @@ Not measured: thunks compiled ahead of time, libc++, AArch64, Windows. First
 measured 2026-11-23; what each measurement found and has since been fixed is at
 the end of this section.
 
-**No case is wrong and none kills the process.** 392 cases: 323 work, 19 are
-handles, 18 take no plain Julia value, 8 are refused, 19 have nothing to pass
-or cannot be used, 5 are errors (explained below). The record before this one
+**No case is wrong and none kills the process.** 392 cases: 334 work, 18 are
+handles, 12 take no plain Julia value, 7 are refused, 18 have nothing to pass
+or cannot be used, 3 are errors (explained below). This is the second
+measurement of the day: the first, with the same 392 cases, had 323, 19, 18, 8,
+19 and 5, and the eleven cases that moved between the two are the six gaps it
+found, closed since (they are at the end of the list below). The record before
+that
 had 223 cases, 157 of them working (2026-12-07, with the `array` family measured
 again on 2026-12-09); registered 5.0.0 with its own probes gives the same
 counts. Of those 223, 23 that did not work now do, and none stopped working. The
@@ -46,6 +50,20 @@ them in a new family, `members`. What moved, by family:
   output stream is made from Julia (no way for either).
 - **`shared_ptr`** and **`unique_ptr`**: the object one owns is read through
   `RepliBuild.pointee` (its bytes had to be taken apart by hand).
+
+- **`unique_ptr`** and **`members`**, second measurement: a returned
+  `std::vector<std::unique_ptr<T>>` is held and ended once and read in place
+  with `RepliBuild.elements`, as a member too (it leaked, and was refused).
+- **`shared_ptr`**, second measurement: a smart pointer goes where its object is
+  taken by `const&` (an error).
+- **`stream`**, second measurement: `M.std_ostringstream()` and
+  `M.std_istringstream(x)` go where their own class is taken by reference, and
+  an `IO` goes there too (not taken).
+- **`complex`** and **`members`**, second measurement: a Julia complex number
+  goes where C++ takes a `std::complex` by value or by reference, and a
+  `Vector{ComplexF64}` where it takes a vector of them (not taken); a
+  `std::array` member converts to its tuple and takes one, and a `std::complex`
+  member takes a Julia complex number (an error, and not taken).
 
 Eight old cases were changed to say this: they read a type as the handle or the
 struct it used to be, or said that nothing makes one.
@@ -129,15 +147,18 @@ pairs, of tuples, of `shared_ptr`s and of objects with a destructor were tried.
 - **A `std::span` takes a vector**, and the library writes into it where the
   elements are not `const`. A returned span is a `Vector`.
 - **A `std::ostream&` takes any `IO`; a `std::istream&` takes an `IO`, a string or
-  bytes.** A constructor that keeps the stream takes `M.std_ostringstream()`.
+  bytes.** So do `std::ostringstream&` and `std::istringstream&`. A constructor
+  that keeps the stream takes `M.std_ostringstream()`, which also goes where its
+  own class is taken by reference.
 - **One that lasts** is made with `M.std_vector_int([1, 2, 3])`,
   `M.std_map_std_string_int(Dict(…))`, `M.make_Ring(1:3)` or `M.std_string("…")`,
   for a function that keeps the address. An optional and a variant have no such
   maker.
 - **`RepliBuild.elements` reads a held one in place**, with no copy.
-- **A `Vector{ComplexF64}` is not taken for a
-  `std::vector<std::complex<double>>`**, though a `std::initializer_list` of them
-  takes one. The vector's elements have to be the wrapper's struct.
+- **A Julia complex number goes where C++ takes a `std::complex`**: by value, by
+  `const&`, through a `Ref` where the function writes it, and as the element of
+  a vector, a list or a span (`Vector{ComplexF64}`). What a function returns is
+  still the wrapper's struct, which `convert(ComplexF64, x)` reads.
 - **A `Vector{String}` is not taken for a `std::vector<std::string_view>`**, and
   one returned is a vector of pointers and lengths.
 
@@ -183,12 +204,15 @@ library, not by reading it back.
 - **Read, and refused when written**, with the reason: a `std::string_view`, a
   smart pointer, a `const` member.
 - **A `std::pair`, a `std::tuple`, a `std::complex` and a `std::array` are the
-  wrapper's struct here**, not a `Pair`, a `Tuple` or a `ComplexF64`, and none of
-  those is taken. A tuple's elements read one at a time, by the C++ library's
-  internal field names.
+  wrapper's struct here.** The array's struct converts to its tuple, and
+  `setmember!` takes a tuple for an array and a Julia complex number for a
+  `std::complex`. A `Pair` is not taken at a pair member; its halves are read
+  and written by name (`member(r, :pr, :first)`). A tuple's elements read one
+  at a time, by the C++ library's internal field names.
 - **Bytes**: a `std::function`, a `std::wstring`, a `std::vector<bool>`.
-- **A `std::vector<std::unique_ptr<T>>` member cannot be read in place**: the
-  build describes no container whose elements C++ cannot copy.
+- **A `std::vector<std::unique_ptr<T>>` member is read in place** with
+  `RepliBuild.elements(x, :name)`: each object's address. It is not copied out
+  and not written, since C++ cannot copy it.
 
 ### Works as a struct with fields
 
@@ -200,9 +224,10 @@ by hand from a pointer and a length, is still taken.) (`std::array` is a Julia t
 taken, returned, and written through a `Ref` of one; its struct is still
 taken and is returned under `<name>_struct`.)
 
-- **No Julia value converts.** A `ComplexF64` or a `Tuple` is a `MethodError`:
-  the struct has to be built. (Inside a container a `std::pair` is a `Pair` and
-  a `std::tuple` a tuple.)
+- **A Julia complex number goes where a `std::complex` is taken; a `Tuple` or a
+  `Pair` is a `MethodError`** at a `std::tuple` or a `std::pair`: the struct has
+  to be built. (Inside a container a `std::pair` is a `Pair` and a `std::tuple`
+  a tuple.)
 - **A tuple's fields have the C++ library's names**, last element first:
   `_M_head_impl`, `_M_head_impl_1`, `_M_head_impl_2`.
 
@@ -259,11 +284,11 @@ it in, and Julia runs its destructor when it collects the object or at
   that is why these cells say OPAQUE and not WORKS. A record's fields do read,
   where it has them: a `std::weak_ptr`'s object pointer, a `std::pair`'s `second`.
 
-**A returned `std::vector<std::unique_ptr<T>>` is not held.** It comes back as a
-copy of its 24 bytes, and its objects are never deleted: 3 of 3 are alive after a
-collection. The build could not compile its functions for the type, since C++
-cannot copy it, and `wrap` says so. A `std::unique_ptr` by itself is held and
-ended.
+**A returned `std::vector<std::unique_ptr<T>>` is held and ended once**, like any
+type C++ can move and not copy: its objects are deleted when Julia lets go of
+it, and `RepliBuild.elements` reads it in place. It is not converted to a Julia
+value. (In the first measurement of 2026-12-25 it came back as its bytes and
+its objects were never deleted.)
 
 **Where it does not reach.** The build asks its compiler about each type in
 a unit of its own, and that unit has to be able to name the type. A class
@@ -276,12 +301,9 @@ a library does, for that reason.
 
 - **A `std::ostream&` does not take a `std::ostringstream*`** until the pointer
   is converted by hand.
-- **`M.std_ostringstream()` is not taken at a `std::ostringstream&`**, nor
-  `M.std_istringstream(x)` at a `std::istringstream&`: each goes only where the
-  base class (`std::ostream&`, `std::istream&`) is taken.
 
 (`std::variant` and `std::istream` by reference were here, and take Julia values
-since.)
+since; so were the lasting string streams at a reference to their own class.)
 
 ### Refused
 
@@ -290,7 +312,7 @@ both take Julia values). The refusal is correct. Its advice is not: it names `-f
 libraries are built with. The other refusals are of members (above), and of
 `RepliBuild.exception_object` for a class only a source file declares.
 
-### The five errors
+### The three errors
 
 None is a wrong call: each is a `MethodError` or an `ArgumentError` raised in
 Julia before or after C++ ran, and each is a gap listed above.
@@ -304,12 +326,8 @@ Julia before or after C++ ran, and each is a gap listed above.
 - **An empty `create_std_basic_string_char()` read back** is an
   `ArgumentError`: it is zeroed memory, not a constructed string ("Works
   through a container object").
-- **A `std::shared_ptr<SNode>` at a `const SNode&`** is a `MethodError`. The manual
-  says a smart pointer passes at a pointer or a reference to its object. At the
-  pointer it does; at the reference `RepliBuild.pointee(s)` does.
-- **A `std::array<int, 3>` member read as a tuple**: the manual says to read the
-  struct through `convert`, and the wrapper has no such `convert`, because no
-  function of the library takes or returns that array.
+(A smart pointer at a `const&` to its object, and a `std::array` member read as
+a tuple, were errors in the first measurement of 2026-12-25 and work since.)
 
 ### Exceptions
 
@@ -371,7 +389,7 @@ Fixed on 2026-12-02:
 
 Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-392 cases: 323 works, 19 opaque, 18 not taken, 8 refused, 19 no way, 5 error.
+392 cases: 334 works, 18 opaque, 12 not taken, 7 refused, 18 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -384,9 +402,9 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `std::chrono::milliseconds` | WORKS | WORKS | WORKS | WORKS |  |  |
 | `std::chrono::duration<double>` | WORKS |  |  |  |  |  |
 | `std::chrono::system_clock::time_point` | WORKS | WORKS |  | WORKS |  |  |
-| `std::complex<double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Complex: NOT TAKEN; a double parameter takes an Integer: NOT TAKEN |
+| `std::complex<double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Complex: WORKS; a double parameter takes an Integer: NOT TAKEN |
 | `std::complex<float>` | WORKS |  |  | WORKS |  |  |
-| `std::vector<std::complex<double>>` |  |  | WORKS | WORKS |  | takes a Julia Vector: NOT TAKEN |
+| `std::vector<std::complex<double>>` |  |  | WORKS | WORKS |  | takes a Julia Vector: WORKS |
 | `std::runtime_error` |  |  |  |  |  | thrown: WORKS; the next call after a throw: WORKS |
 | `std::out_of_range` |  |  |  |  |  | thrown: WORKS; the class and the message: WORKS |
 | `a class derived from std::exception` |  |  |  |  |  | thrown: WORKS; the thrown object: REFUSED |
@@ -428,8 +446,8 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `a std::deque<int> member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::optional<std::string> member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::variant<int, std::string> member` |  |  |  |  |  | read: WORKS; written: WORKS |
-| `a std::array<int, 3> member` |  |  |  |  |  | read: ERROR; written: WORKS; takes a Julia Tuple: NOT TAKEN |
-| `a std::complex<double> member` |  |  |  |  |  | read: WORKS; written: WORKS; takes a Julia Complex: NOT TAKEN |
+| `a std::array<int, 3> member` |  |  |  |  |  | read: WORKS; written: WORKS; takes a Julia Tuple: WORKS |
+| `a std::complex<double> member` |  |  |  |  |  | read: WORKS; written: WORKS; takes a Julia Complex: WORKS |
 | `a std::pair<int, double> member` |  |  |  |  |  | written: WORKS; takes a Julia Pair: NOT TAKEN; read: WORKS |
 | `a std::pair<std::string, int> member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::tuple<int, std::string> member` |  |  |  |  |  | read: WORKS |
@@ -440,7 +458,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `a struct member, and what is in it` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::atomic<int> member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::unique_ptr<Part> member` |  |  |  |  |  | read: WORKS |
-| `a std::vector<std::unique_ptr<Part>> member` |  |  |  |  |  | read in place: REFUSED |
+| `a std::vector<std::unique_ptr<Part>> member` |  |  |  |  |  | read in place: WORKS |
 | `a std::mutex member` |  |  |  |  |  | its address: WORKS |
 | `a const int member` |  |  |  |  |  | read: WORKS; written: REFUSED |
 | `a Part& member` |  |  |  |  |  | its address: WORKS |
@@ -461,17 +479,17 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `std::stack<int>` | NO WAY |  | WORKS | OPAQUE |  |  |
 | `a sequence class of the library's own (Ring)` | WORKS |  | WORKS | WORKS |  |  |
 | `std::bitset<8>` | WORKS | WORKS |  | WORKS |  |  |
-| `std::shared_ptr<SNode>` | NO WAY | WORKS | WORKS | WORKS |  | use count after a by-value pass: WORKS; copied and ended by Julia: WORKS; pass where the object is taken: WORKS; pass where the object is taken by reference: ERROR; pass where the object is taken by reference: WORKS; an empty one: WORKS |
+| `std::shared_ptr<SNode>` | NO WAY | WORKS | WORKS | WORKS |  | use count after a by-value pass: WORKS; copied and ended by Julia: WORKS; pass where the object is taken: WORKS; pass where the object is taken by reference: WORKS; an empty one: WORKS |
 | `std::weak_ptr<SNode>` |  |  | WORKS | WORKS |  |  |
 | `std::vector<std::shared_ptr<SNode>>` |  |  | WORKS | WORKS |  |  |
 | `std::shared_ptr<SShape> (a class with virtual functions)` | WORKS |  | WORKS |  |  |  |
 | `std::span<const int>` | WORKS | WORKS | WORKS |  |  | takes a Julia Vector: WORKS |
 | `std::span<int>` |  | WORKS |  | WORKS |  | takes a Julia Vector: WORKS |
 | `std::span<const int, 3> (fixed extent)` |  | REFUSED | WORKS |  |  |  |
-| `std::ostringstream` | WORKS |  | WORKS, NOT TAKEN |  | OPAQUE |  |
+| `std::ostringstream` | WORKS |  | WORKS |  | OPAQUE |  |
 | `std::ostream` |  |  | ERROR, WORKS |  | OPAQUE, WORKS | takes a Julia IO: WORKS; kept by the library, called later: WORKS |
 | `std::istream` | WORKS |  | WORKS |  |  |  |
-| `std::istringstream` |  |  | NOT TAKEN |  |  |  |
+| `std::istringstream` |  |  | WORKS |  |  |  |
 | `std::string` | WORKS | WORKS | WORKS | WORKS | WORKS, OPAQUE | kept by the library, called later: WORKS |
 | `std::string& (written by the function)` | WORKS | WORKS | WORKS |  |  | an empty CppString reads back as "": ERROR; takes a Julia String: NOT TAKEN |
 | `a record with a std::string member` |  |  |  | OPAQUE | WORKS | written from Julia: WORKS |
@@ -481,7 +499,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `std::unique_ptr<UCounted> (counts live objects)` | NO WAY |  |  |  |  | ended by Julia: WORKS; ended by release!: WORKS; ended by a by-value pass: WORKS |
 | `std::unique_ptr<int[]>` |  |  |  | OPAQUE |  |  |
 | `std::unique_ptr<UShape> (a class with virtual functions)` | WORKS |  |  |  |  |  |
-| `std::vector<std::unique_ptr<UCounted>>` |  |  |  | OPAQUE |  | ended by Julia: NO WAY |
+| `std::vector<std::unique_ptr<UCounted>>` |  |  |  | WORKS |  | ended by Julia: WORKS |
 | `std::variant<int, double>` | NO WAY | REFUSED | WORKS | REFUSED |  |  |
 | `std::variant<int, std::string>` |  | WORKS | WORKS | WORKS |  | make (one that lasts): NO WAY |
 | `std::vector<int>` | WORKS | WORKS | WORKS | WORKS | WORKS, OPAQUE | takes a Julia Vector: WORKS; kept by the library, called later: WORKS; read in place: WORKS |
@@ -561,14 +579,14 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 ### complex
 
 - `std::complex<double>`, make: **WORKS** — the struct, from a ComplexF64
-- `std::complex<double>`, takes a Julia Complex: **NOT TAKEN** — a ComplexF64: no method cx_abs(::ComplexF64)
+- `std::complex<double>`, takes a Julia Complex: **WORKS** — a ComplexF64
 - `std::complex<double>`, pass by value: **WORKS**
 - `std::complex<double>`, pass by reference: **WORKS**
 - `std::complex<double>`, return by value: **WORKS** — a ComplexF64 in the field `_M_value`
 - `std::complex<double>`, a double parameter takes an Integer: **NOT TAKEN** — an Int where C++ takes a double: no method cx_make(::Int64, ::Int64)
 - `std::complex<float>`, make: **WORKS**
 - `std::complex<float>`, return by value: **WORKS**
-- `std::vector<std::complex<double>>`, takes a Julia Vector: **NOT TAKEN** — a Vector{ComplexF64}: no method convert(::DataType, ::ComplexF64)
+- `std::vector<std::complex<double>>`, takes a Julia Vector: **WORKS** — a Vector{ComplexF64}
 - `std::vector<std::complex<double>>`, pass by reference: **WORKS** — a Vector of the wrapper's struct
 - `std::vector<std::complex<double>>`, return by value: **WORKS** — a Vector{complex_double}; each number in the struct's field `_M_value`
 
@@ -694,12 +712,12 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `a std::optional<std::string> member`, written: **WORKS** — `nothing`
 - `a std::variant<int, std::string> member`, read: **WORKS** — the value it holds
 - `a std::variant<int, std::string> member`, written: **WORKS**
-- `a std::array<int, 3> member`, read: **ERROR** — MethodError: no method convert(::DataType, ::array_int_3UL)
+- `a std::array<int, 3> member`, read: **WORKS** — a array_int_3UL, read through `convert(NTuple{3,Cint}, x)`
 - `a std::array<int, 3> member`, written: **WORKS** — a array_int_3UL
-- `a std::array<int, 3> member`, takes a Julia Tuple: **NOT TAKEN** — a Tuple{Int32, Int32, Int32}: ArgumentError: a `Tuple{Int32, Int32, Int32}` was given for `dims` of a C++ `Main.TmMembers.Record`, which takes a `Main.TmMembers.array_int_3UL`. The member is as it was.
+- `a std::array<int, 3> member`, takes a Julia Tuple: **WORKS** — a Tuple{Int32, Int32, Int32}
 - `a std::complex<double> member`, read: **WORKS** — a complex_double
 - `a std::complex<double> member`, written: **WORKS** — the wrapper's struct, from a ComplexF64
-- `a std::complex<double> member`, takes a Julia Complex: **NOT TAKEN** — a ComplexF64: ArgumentError: a `ComplexF64` was given for `z` of a C++ `Main.TmMembers.Record`, which takes a `Main.TmMembers.complex_double`. The member is as it was.
+- `a std::complex<double> member`, takes a Julia Complex: **WORKS** — a ComplexF64
 - `a std::pair<int, double> member`, written: **WORKS** — the wrapper's struct
 - `a std::pair<int, double> member`, takes a Julia Pair: **NOT TAKEN** — a Pair{Int32, Float64}: ArgumentError: a `Pair{Int32, Float64}` was given for `pr` of a C++ `Main.TmMembers.Record`, which takes a `Main.TmMembers.pair_int_double`. The member is as it was.
 - `a std::pair<int, double> member`, read: **WORKS** — a pair_int_double
@@ -722,7 +740,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `a std::atomic<int> member`, read: **WORKS** — the value, loaded
 - `a std::atomic<int> member`, written: **WORKS** — stored
 - `a std::unique_ptr<Part> member`, read: **WORKS** — a Ptr{Part}, or `nothing` when empty
-- `a std::vector<std::unique_ptr<Part>> member`, read in place: **REFUSED** — ArgumentError: `many` of a C++ `Main.TmMembers.Job` cannot be read here: it is no container the build described, so it has no elements (`RepliBuild.member` reads it)
+- `a std::vector<std::unique_ptr<Part>> member`, read in place: **WORKS** — `RepliBuild.elements(j, :many)`: a pointer to each object
 - `a std::mutex member`, its address: **WORKS** — a Ptr{mutex}, at a std::mutex&
 - `a const int member`, read: **WORKS**
 - `a const int member`, written: **REFUSED** — ArgumentError: `fixed` of a C++ `Main.TmMembers.Job` cannot be written: C++ declares it `const`.
@@ -813,7 +831,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::weak_ptr<SNode>`, return by value: **WORKS** — the C++ object, a RepliBuild.CxxObjects.Owned{weak_ptr_SNode}; the object pointer reads as a field
 - `std::weak_ptr<SNode>`, pass by reference: **WORKS** — the returned object, and Ref of it
 - `std::shared_ptr<SNode>`, pass where the object is taken: **WORKS** — the shared_ptr itself, at a const SNode*
-- `std::shared_ptr<SNode>`, pass where the object is taken by reference: **ERROR** — MethodError: no method sn_value_ref(::RepliBuild.CxxObjects.Owned{NTuple{16, UInt8}})
+- `std::shared_ptr<SNode>`, pass where the object is taken by reference: **WORKS** — the shared_ptr itself, at a const SNode&
 - `std::shared_ptr<SNode>`, pass where the object is taken by reference: **WORKS** — `RepliBuild.pointee(r)`, at a const SNode&
 - `std::shared_ptr<SNode>`, an empty one: **WORKS** — passes as a shared_ptr, and is an ArgumentError where the object is wanted
 - `std::vector<std::shared_ptr<SNode>>`, return by value: **WORKS** — a Vector of shared_ptrs, each a second owner until the C++ vector is gone
@@ -840,7 +858,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::ostringstream`, make: **WORKS** — `M.std_ostringstream()`: one that lasts, passed at a std::ostream& and read with `take!`
 - `std::ostringstream`, return by reference: **OPAQUE** — a pointer, a Ptr{basic_ostringstream_char_std_char_traits_char_std_allocator_char}; its text is read through the library, as a Julia String
 - `std::ostringstream`, pass by reference: **WORKS** — const std::ostringstream&, the pointer
-- `std::ostringstream`, pass by reference: **NOT TAKEN** — the stream `M.std_ostringstream` made: no method oss_text(::RepliBuild.CxxStreams.OutStream)
+- `std::ostringstream`, pass by reference: **WORKS** — the stream `M.std_ostringstream` made
 - `std::ostream`, pass by reference: **ERROR** — MethodError: no method os_write(::Ptr{basic_ostringstream_char_std_char_traits_char_std_allocator_char}, ::Int64)
 - `std::ostream`, pass by reference: **WORKS** — the pointer converted by hand: Ptr{basic_ostream_char_std_char_traits_char}(o)
 - `std::ostream`, return by reference: **OPAQUE** — std::cout comes back as a Ptr{basic_ostream_char_std_char_traits_char}
@@ -850,7 +868,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::ostream`, takes a Julia IO: **WORKS** — an open file
 - `std::ostream`, return by reference: **WORKS** — a function that returns the stream it was given returns the caller's IO
 - `std::ostream`, kept by the library, called later: **WORKS** — a constructor that keeps the stream takes `M.std_ostringstream()`, and refuses an IO
-- `std::istringstream`, pass by reference: **NOT TAKEN** — the stream `M.std_istringstream` made: no method iss_rest(::RepliBuild.CxxStreams.InStream)
+- `std::istringstream`, pass by reference: **WORKS** — the stream `M.std_istringstream` made
 
 ### string
 
@@ -902,8 +920,8 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::unique_ptr<UNode>`, pass where the object is taken: **WORKS** — the unique_ptr itself, at a const UNode*
 - `std::unique_ptr<UCounted> (counts live objects)`, make: **NO WAY** — no maker, and an object made with `M.ManagedUCounted(5)` is not taken: ArgumentError: a `Main.TmUniquePtr.ManagedUCounted` cannot be given to a C++ `unique_ptr<UCounted, std::default_delete<UCounted> >` taken by value: the library has no function that would make one owning its object. Pass a smart pointer the library returned.
 - `std::unique_ptr<UShape> (a class with virtual functions)`, make: **WORKS** — `M.ManagedUShape(sides = f)`, implemented in Julia, given to a by-value unique_ptr
-- `std::vector<std::unique_ptr<UCounted>>`, return by value: **OPAQUE** — a NTuple{24, UInt8}; its elements cannot be copied, and nothing reads them
-- `std::vector<std::unique_ptr<UCounted>>`, ended by Julia: **NO WAY** — 3 of 3 objects are still alive after GC: the vector comes back as a copy of its bytes, which nothing ends
+- `std::vector<std::unique_ptr<UCounted>>`, return by value: **WORKS** — a RepliBuild.CxxObjects.Owned{NTuple{24, UInt8}}, held where C++ built it; `RepliBuild.elements(v)`: a pointer to each object
+- `std::vector<std::unique_ptr<UCounted>>`, ended by Julia: **WORKS** — the three objects were deleted when Julia collected the vector
 
 ### variant
 
