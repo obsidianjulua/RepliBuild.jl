@@ -305,6 +305,7 @@ for a normal setup.
 | `MSYS2_ROOT` | Windows: where MSYS2 is installed, when not `C:\msys64`. |
 | `REPLIBUILD_C_SYSROOT` | Windows: the directory holding the C headers and libraries, when not MSYS2's `clang64`. |
 | `REPLIBUILD_OBJDUMP` | Windows: the path of a GNU `objdump`, when not MSYS2's. |
+| `REPLIBUILD_REBUILD` | `inplace` makes a rebuild write straight into `julia/`, for a script that reads the new library or its metadata there before calling `wrap`. The package is then unusable until `wrap` has finished. |
 | `REPLIBUILD_HOME` | Where registered builds are kept. Default `~/.replibuild`. See [Load it anywhere](use.md). |
 
 ## Machines that only run a wrapper

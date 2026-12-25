@@ -1094,7 +1094,14 @@ the Julia vector's element type picks one, and it has to match exactly:
 M.vec_kind_of(Cint[1, 2])                # int kind_of(const std::vector<int>&)
 M.vec_kind_of([1.0, 2.0])                # int kind_of(const std::vector<double>&)
 M.vec_kind_of(Float32[1])                # ERROR: MethodError
+M.vec_kind_of([])                        # ERROR: names both functions
 ```
+
+A vector whose element type could be either's (`Any[]`), and an untyped pointer
+(`Ptr{Cvoid}`, `C_NULL`), do not say which function they are for. Neither is
+called, and the error names both. Write the element type (`Cint[]`). A C++ vector
+that Julia holds, from a `_held` function or made with `std_vector_int([1, 2])`,
+goes to the function that takes its type.
 
 Where one overload takes a vector and another a pointer to the same element
 type (`f(const std::vector<int>&)` beside `f(const int*)`, or
@@ -1421,9 +1428,23 @@ Where other functions have the same name and as many arguments, each container
 takes a value of its own form only: a `Dict` for a map, a `Set` for a set, a
 `Vector` for a sequence. Between two maps, or two sequences, the element types
 pick, and have to match exactly (`Dict{String,Int32}` for
-`std::map<std::string, int>`). Where another function takes what you would pass,
-it goes there, as it always did: a vector beside a `std::vector` or a pointer,
-a number beside an `int` where this one takes a `std::optional<int>`. Pass the
+`std::map<std::string, int>`). Where the elements are objects of a class, a held
+object and a `Managed` one both count as that class. With tinygltf, whose `Value`
+is made from a `std::vector<Value>`, a `std::map<std::string, Value>` or a
+`std::vector<unsigned char>`, among others:
+
+```julia
+a = T.ManagedValue([T.ManagedValue(1), T.ManagedValue(2)])     # Value(const std::vector<Value>&)
+o = T.ManagedValue(Dict("n" => T.ManagedValue(1)))             # Value(const std::map<std::string, Value>&)
+T.ManagedValue(C_NULL)                                         # ERROR: names the functions it could be for
+```
+
+As between two vectors, `Any[]` and an untyped pointer call neither function, and
+the C++ object itself goes to the function that takes its type.
+
+Where another function takes what you would pass,
+it goes there, as it always did: a vector beside a `std::vector` or a pointer to the
+same elements, a number beside an `int` where this one takes a `std::optional<int>`. Pass the
 `_held` object to reach the other.
 
 ### What is not converted

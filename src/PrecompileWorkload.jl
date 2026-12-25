@@ -63,3 +63,5 @@ PrecompileTools.@setup_workload begin
     end
 end
 precompile(JITManager.initialize_global_jit, (String,))
+# The same for a wrapper whose thunks `wrap` compiled: opening their library.
+precompile(JITManager.open_thunks_library, (String,))

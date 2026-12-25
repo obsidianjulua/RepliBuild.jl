@@ -94,9 +94,8 @@ written again.
 For a project you build yourself:
 
 ```julia
-RepliBuild.clean("replibuild.toml"; deps=false)   # keeps downloaded dependencies
-RepliBuild.build("replibuild.toml")
-RepliBuild.wrap("replibuild.toml")
+RepliBuild.build("replibuild.toml"; clean=true)   # keeps downloaded dependencies
+RepliBuild.wrap("replibuild.toml")                # the old wrapper works until this is done
 ```
 
 For a registered package, `use` notices the new RepliBuild and wraps again by

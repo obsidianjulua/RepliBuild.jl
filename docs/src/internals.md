@@ -75,6 +75,7 @@ are modules of their own.
 | `Wrapper` | `src/Wrapper/Cpp/IdentifiersCpp.jl` | Namespace stripping, operator sanitization |
 | `Wrapper` | `src/Wrapper/Cpp/UtilsCpp.jl` | C++ formatting helpers |
 | `STLWrappers` | `src/Wrapper/Cpp/STLWrappers.jl` | STL container type detection and accessor generation |
+| `OutputSets` | `src/Builder/OutputSets.jl` | Where a rebuild writes, and how the finished library, thunks, metadata and wrapper replace the ones in place together, so the package stays loadable meanwhile |
 | `RustBuild` | `src/Builder/Rust/RustBuild.jl` | `build` for a `[rust]` project: cargo and rustc compile and link the crate, and the result is read back into `compilation_metadata.json` |
 | `RustABI` | `src/Builder/Rust/RustABI.jl` | How each Rust function is called, read from the `define` lines of rustc's IR and matched to its DWARF parameters; a function that does not match is refused |
 | `RustDWARF` | `src/Builder/Rust/RustDWARF.jl` | rustc's DWARF: records, enums that carry data, pointer kinds, methods |

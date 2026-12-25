@@ -890,6 +890,21 @@ _is_cxx_runtime_soname(soname::AbstractString) =
     occursin(r"^lib(?:stdc\+\+|c\+\+|c\+\+abi)\.so(?:\.|$)", soname)
 
 """
+    _needed_libraries(lib_path) -> Vector{String}
+
+The sonames an ELF library names as dependencies (`DT_NEEDED`), read from the
+file: nothing is loaded. Empty where the dynamic section cannot be read.
+"""
+function _needed_libraries(lib_path::AbstractString)
+    (out, code) = try
+        BuildBridge.execute("readelf", ["-d", String(lib_path)])
+    catch
+        return String[]
+    end
+    return code == 0 ? _needed_sonames(out) : String[]
+end
+
+"""
     _needed_cxx_runtimes(lib_path; abi = host_record_abi()) -> Vector{String}
 
 The C++ runtimes an ELF library names as dependencies, by soname. Empty under
@@ -897,13 +912,5 @@ The C++ runtimes an ELF library names as dependencies, by soname. Empty under
 `StdStrings.cxx_runtime_libraries` names its runtimes) and where the dynamic
 section cannot be read.
 """
-function _needed_cxx_runtimes(lib_path::AbstractString; abi::Symbol = host_record_abi())
-    abi === :win64 && return String[]
-    (out, code) = try
-        BuildBridge.execute("readelf", ["-d", String(lib_path)])
-    catch
-        return String[]
-    end
-    code == 0 || return String[]
-    return filter(_is_cxx_runtime_soname, _needed_sonames(out))
-end
+_needed_cxx_runtimes(lib_path::AbstractString; abi::Symbol = host_record_abi()) =
+    abi === :win64 ? String[] : filter(_is_cxx_runtime_soname, _needed_libraries(lib_path))

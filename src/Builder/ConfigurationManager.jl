@@ -2015,6 +2015,17 @@ function with_aot_thunks(config::RepliBuildConfig, enabled::Bool)::RepliBuildCon
     )
 end
 
+"""Update the output directory in config (creates new config): where a rebuild writes its set (`OutputSets`)."""
+function with_output_path(config::RepliBuildConfig, output::String)::RepliBuildConfig
+    p = config.paths
+    return RepliBuildConfig(
+        config.project, PathsConfig(p.source, p.include, output, p.build, p.cache), config.discovery,
+        config.compile, config.link, config.binary, config.wrap,
+        config.llvm, config.workflow, config.cache, config.dependencies, config.types,
+        config.ingest, config.graph, config.rust, config.config_file, config.loaded_at
+    )
+end
+
 """Update include directories in config (creates new config)."""
 function with_include_dirs(config::RepliBuildConfig, include_dirs::Vector{String})::RepliBuildConfig
     new_compile = CompileConfig(

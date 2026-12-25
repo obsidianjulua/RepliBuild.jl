@@ -114,6 +114,7 @@ generator said about it last time.
 """
 function _write_wrapper(output_file::AbstractString, wrapper_content::AbstractString,
                         module_name::AbstractString; imported::AbstractVector = String[])
+    wrapper_content = OutputSets.with_key(wrapper_content, output_file)
     _assert_wrapper_loadable(wrapper_content, module_name; imported = imported)
 
     if isfile(output_file)
