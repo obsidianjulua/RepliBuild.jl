@@ -216,7 +216,8 @@ probe("atomics_and_pointers") do p
     refused(p, "a unique_ptr", () -> setmember!(j, :owned, C_NULL), "it is a smart pointer")
     refused(p, "a shared_ptr", () -> setmember!(j, :shared, member(j, :owned)), "it is a smart pointer")
     refused(p, "a mutex", () -> setmember!(j, :lock, member(j, :lock)), "does not copy one as its bytes")
-    refused(p, "a vector of what is not copied", () -> setmember!(j, :many, []), "does not copy one as its bytes")
+    refused(p, "a vector of what is not copied", () -> setmember!(j, :many, []), "C++ cannot copy its elements")
+    check(p, "...read in place", RepliBuild.elements(j, :many) isa AbstractVector, true)
     refused(p, "a record that is no plain data", () -> setmember!(j, :record, lib("make_record")()), "longer path")
     refused(p, "a std::function", () -> setmember!(lib("make_record")(), :hook, x -> x), "does not copy one as its bytes")
 end
