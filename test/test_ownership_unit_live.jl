@@ -82,8 +82,8 @@ if requires("The ownership unit, live", :clangxx)
     # Regenerated each run: it holds absolute, machine-local paths.
     write(toml_path, _own_toml(OWN_DIR, [joinpath(OWN_DIR, "src", "own.cpp")]))
     lib = RepliBuild.build(toml_path)
-    @test isfile(lib)
-    md = RepliBuild._read_json(joinpath(dirname(lib), "compilation_metadata.json"))
+    @test isfile(joinpath(built_output(toml_path), basename(lib)))
+    md = RepliBuild._read_json(joinpath(built_output(toml_path), "compilation_metadata.json"))
     own = md["ownership"]
     types = own["types"]
 
@@ -148,7 +148,7 @@ if requires("The ownership unit, live", :clangxx)
                    keys(md["struct_definitions"]))
         @test !any(k -> occursin("replibuild", String(k)), keys(md["globals"]))
         # ...and every function a wrapper will call is one the loader binds.
-        runtime = RepliBuild.Compiler._runtime_defined_names(lib)
+        runtime = RepliBuild.Compiler._runtime_defined_names(joinpath(built_output(toml_path), basename(lib)))
         @test runtime !== nothing
         for (_, t) in types, k in ("end_symbol", "copy_symbol", "move_symbol")
             @test (t[k], t[k] in runtime) == (t[k], true)

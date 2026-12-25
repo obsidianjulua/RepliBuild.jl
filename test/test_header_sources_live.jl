@@ -26,8 +26,8 @@ if requires("[compile] header_sources, live", :libJLCS, :clangxx)
     toml_path = joinpath(HEADER_SOURCES_DIR, "replibuild.toml")
     src = joinpath(HEADER_SOURCES_DIR, "src", "lib.c")
     inc = joinpath(HEADER_SOURCES_DIR, "include")
-    md_path = joinpath(HEADER_SOURCES_DIR, "julia", "compilation_metadata.json")
-    lib_path = joinpath(HEADER_SOURCES_DIR, "julia", "libheadersources." * Base.Libc.Libdl.dlext)
+    md_path() = joinpath(built_output(toml_path), "compilation_metadata.json")
+    lib_path() = joinpath(built_output(toml_path), "libheadersources." * Base.Libc.Libdl.dlext)
     wrapper = joinpath(HEADER_SOURCES_DIR, "julia", "Headersources.jl")
     cache = joinpath(HEADER_SOURCES_DIR, ".replibuild_cache")
     api_functions = ["hu_sum", "hu_scaled"]
@@ -81,7 +81,7 @@ if requires("[compile] header_sources, live", :libJLCS, :clangxx)
             sprint(showerror, e)
         end
     end
-    exported() = RepliBuild.Compiler._runtime_defined_names(lib_path)
+    exported() = RepliBuild.Compiler._runtime_defined_names(lib_path())
     function probe(language)
         r = run_isolated(`$(joinpath(HEADER_SOURCES_DIR, "probe_header_sources.jl")) $wrapper $language`)
         v = probe_verdicts(r.output)
@@ -114,7 +114,7 @@ if requires("[compile] header_sources, live", :libJLCS, :clangxx)
         @test occursin("#include \"hu/point.h\"\n#include \"hu/api.h\"\n", read(unit, String))
         dyn = exported()
         @test dyn !== nothing && all(in(dyn), vcat(api_functions, ["hu_norm1"]))
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         @test issubset(api_functions, Set(String(f["mangled"]) for f in md["functions"]))
         RepliBuild.wrap(toml_path)
         probe("c")
@@ -127,7 +127,7 @@ if requires("[compile] header_sources, live", :libJLCS, :clangxx)
         @test isfile(joinpath(cache, "replibuild_header_sources.cpp"))
         @test !isfile(joinpath(cache, "replibuild_header_sources.c"))     # the C build's unit is gone
         @test !occursin("multiple definition", log)
-        md = RepliBuild._read_json(md_path)
+        md = RepliBuild._read_json(md_path())
         # HuBox is declared in the header source; its inline constructor is
         # declared and defined nowhere, and the unit that would define it may
         # not include the header. Known up front, with that reason, never

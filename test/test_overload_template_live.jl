@@ -54,7 +54,7 @@ if requires("a plain overload beside a function template, live", :libJLCS, :clan
     toml_path = joinpath(OVERLOAD_TEMPLATE_DIR, "replibuild.toml")
     src = joinpath(OVERLOAD_TEMPLATE_DIR, "src", "ot.cpp")
     inc = joinpath(OVERLOAD_TEMPLATE_DIR, "include")
-    md_path = joinpath(OVERLOAD_TEMPLATE_DIR, "julia", "compilation_metadata.json")
+    md_path() = joinpath(built_output(toml_path), "compilation_metadata.json")
     wrapper = joinpath(OVERLOAD_TEMPLATE_DIR, "julia", "Overloadtemplate.jl")
     cache = joinpath(OVERLOAD_TEMPLATE_DIR, ".replibuild_cache")
 
@@ -103,7 +103,7 @@ if requires("a plain overload beside a function template, live", :libJLCS, :clan
 
     write_toml(first.(OT_ENTRIES))
     log = build_logged()
-    md = RepliBuild._read_json(md_path)
+    md = RepliBuild._read_json(md_path())
     have = Set(String(f["mangled"]) for f in md["functions"])
 
     @testset "[types] instantiate names the plain overload, member or free" begin

@@ -15,8 +15,10 @@
 #             the sweep's check reports. And its `test.jl` calls `clean`:
 #             that script must not be run at all.
 #   broken    its source does not compile. It had a wrapper folder before
-#             (with a file only this test knows), the rebuild cleans it and
-#             the build fails: the saved folder must be back, byte for byte.
+#             (with a file only this test knows) and the build fails: the
+#             folder is as it was, byte for byte. Swept once more writing in
+#             place, as a graph or a Rust package does: the rebuild cleans it,
+#             and the saved folder must be back.
 #
 # And the rule the tool exists to hold (John, 2026-11-23): nothing pulls
 # sources that have not changed. `good` is built once before the sweep, so its
@@ -197,15 +199,22 @@ if requires("a sweep of a Hub made here", :clang, :git)
         @test occursin("test.jl calls `clean`: not run (a test script must not clean or pull)", verdict[5])
     end
 
-    @testset "broken: the build fails, the saved wrapper folder is back" begin
+    @testset "broken: the build fails, the wrapper folder never left" begin
         @test step("broken", "rebuild")[3] != "0"
         @test step("broken", "test_deep") === nothing              # nothing to verify
-        @test occursin("no wrapper after the rebuild; the saved `julia/` is back", step("broken", "verdict")[5])
+        @test occursin("the package keeps the wrapper it had", step("broken", "verdict")[5])
         @test read(joinpath(broken, "julia", "keepsake.bin"), String) == "only this test wrote me"
         @test read(joinpath(broken, "julia", "Broken.jl"), String) == read(joinpath(out, "before", "broken", "julia", "Broken.jl"), String)
         @test occursin("- **broken**: rebuild: exit", summary)
         # The compiler's own complaint is in the step's log.
         @test occursin("broken.c", read(joinpath(out, "logs", "broken.rebuild.log"), String))
+        # In place the clean takes the folder first, and the saved one is put back.
+        out2 = joinpath(mktempdir(), "inplace")
+        @test withenv("REPLIBUILD_REBUILD" => "inplace") do
+            redirect_stdout(() -> _HSL.sweep_main([hub, "--out", out2, "--only", "broken"]), devnull)
+        end == 1
+        @test occursin("no wrapper after the rebuild; the saved `julia/` is back", read(joinpath(out2, "summary.md"), String))
+        @test read(joinpath(broken, "julia", "keepsake.bin"), String) == "only this test wrote me"
     end
 
     @testset "what real git does to a checkout: local work keeps it, a fetch or a clone does not" begin

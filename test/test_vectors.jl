@@ -998,7 +998,11 @@ end
     end
 
     @testset "overloads" begin
-        ks = sort!(sig("kind_of"))
+        # What says nothing of which vector it is (bytes, an address, `Any[]`) calls
+        # neither: a refusal each.
+        refusals = filter(startswith("arg1::"), sig("kind_of"))
+        @test count(contains("Ptr{Cvoid}"), refusals) == 1 && count(contains("AbstractVector{>:Union{"), refusals) == 1
+        ks = sort!(filter(!in(refusals), sig("kind_of")))
         @test length(ks) == 2
         @test startswith(ks[1], "a::Union{AbstractVector{Cdouble}, ") && startswith(ks[2], "a::Union{AbstractVector{Int32}, ")
         # A pointer beside an array of the same elements: the vector is the pointer's.

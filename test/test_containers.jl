@@ -20,6 +20,9 @@
 # Negative checks (2026-12-23), each undone:
 #   * `_container_overload_positions` made to answer nothing (every position
 #     `:free`): "Julia's dispatch, before and after" fails in 15 places;
+#   * `_container_beside` made to answer `true` for an array beside a sequence,
+#     `_ContainerContext.owners` and `_undecided_vectors` to answer nothing, and
+#     `CxxObjects.overload` to answer 0: test_container_overloads_live.jl;
 #   * `_construct!` made not to end its blocks: "objects are ended once" fails.
 
 using Test
@@ -275,7 +278,14 @@ const _CT_SETS = [
     "void" => [[:deque], [:void]], "mapvoid" => [[:mapi], [:void]], "optint" => [[:opti], [:int]], "opttext" => [[:opts], [:text]],
     "optother" => [[:opti], [:text]], "opts" => [[:opti], [:optd]], "varint" => [[:var], [:int]], "second" => [[:mapi, :int], [:mapi, :double]],
     "stream" => [[:bytes], [:in]], "ustream" => [[:ubytes], [:in]], "streamopt" => [[:opts], [:in]], "streammap" => [[:mapi], [:in]],
-    "crossed" => [[:mapi, :vec], [:vec, :mapi]], "both" => [[:mapi, :intp], [:set, :intp]]]
+    "crossed" => [[:mapi, :vec], [:vec, :mapi]], "both" => [[:mapi, :intp], [:set, :intp]],
+    # A sequence beside a `std::vector` of other elements, alone, with a `const char*`
+    # that has the vector's bytes, and with a map; and two arrays.
+    "dvec" => [[:dequed], [:vec]], "dbytes" => [[:dequed], [:ubytes], [:text]], "dall" => [[:dequed], [:vec], [:ubytes], [:mapi], [:int]],
+    "arrays" => [[:vec], [:ubytes]]]
+# An address says nothing of which container it is of, and calls neither: beside a map, a
+# set or a deque it went to the array's function, whose position was the narrower one.
+const _CT_NOW_REFUSED = [("dvec", "Ptr{Cvoid}"), ("vector", "Ptr{Cvoid}"), ("setvec", "Ptr{Cvoid}")]
 
 function _ct_wrapper(containers::Bool)
     fns = Any[]
@@ -364,12 +374,20 @@ function _ct_values()
         "Set{Cint}" => Set(Cint[1]), "Set{Int}" => Set([1]), "Vector{Cint}" => Cint[1], "Vector{Int}" => [1], "Vector{Cdouble}" => [1.5],
         "Vector{UInt8}" => UInt8[1, 0], "a range" => 1:2, "a tuple" => (1, 2), "pairs" => ["a" => 1], "a string" => "abc", "Int" => 3, "Cint" => Cint(3),
         "Cdouble" => 2.5, "nothing" => nothing, "Ptr{Cvoid}" => Ptr{Cvoid}(8), "Ptr{Cint}" => Ptr{Cint}(8), "Ref{Cint}" => Ref(Cint(1)),
-        "a held map" => held(48), "a held deque" => held(80), "a held vector" => held(24), "a Ref of a held map" => Ref(held(48)), "an IO" => IOBuffer(), "Vector{Cchar}" => Cchar[1]]
+        "a held map" => held(48), "a held deque" => held(80), "a held vector" => held(24), "a Ref of a held map" => Ref(held(48)), "an IO" => IOBuffer(), "Vector{Cchar}" => Cchar[1],
+        "Any[]" => Any[], "Union{}[]" => Union{}[], "Vector{Real}" => Real[1]]
 end
 # Whether what a position did before took `x`, asked of the runtime itself.
 function _ct_took(p::Symbol, x)
     ok(f) = try f(); true catch; false end
     ptr(P) = ok(() -> RepliBuild.JITManager.pointer_arg(P, x))
+    if p === :dequed
+        # (As its body asks, which names the type: a number's `Ref` is none, and an
+        # object of another size is another type's.)
+        o = x isa Base.RefValue{<:_CT_CO.Owned} ? x[] : x
+        o isa _CT_CO.Owned && sizeof(typeof(o).parameters[1]) != 80 && return false
+        return ptr(Ptr{RepliBuild.JITManager.Declared{Symbol("deque<double>")}})
+    end
     return p === :ubytes ? (x isa AbstractVector ? ok(() -> _CT_CA._converted(UInt8, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
            p === :vec ? (x isa AbstractVector ? ok(() -> _CT_CA._converted(Cint, x)) : ptr(Ptr{RepliBuild.JITManager.Opaque})) :
            p === :intp ? ptr(Ptr{Cint}) : p === :void ? ptr(Ptr{Cvoid}) : p === :text ? ptr(Cstring) : p === :int ? x isa Integer :
@@ -397,6 +415,7 @@ end
             # A call that reached a function which took what it was given reaches the
             # same one, and never two.
             if haskey(params, String(b)) && haskey(bsigs, String(b)) && all(k -> _ct_took(params[String(b)][k], args[k]), 1:arity)
+                (name, what) in _CT_NOW_REFUSED && (@test a === :REFUSED; continue)
                 kept += 1
                 a === b || @test (name, what, b) == (name, what, a)
             end
@@ -431,10 +450,52 @@ end
             # and an object held as bytes of a size two of them have.
             ("maps", "Ptr{Cvoid}", :REFUSED), ("maps", "a held map", :REFUSED), ("maps", "a Ref of a held map", :REFUSED),
             ("forms", "Ptr{Cvoid}", :REFUSED), ("forms", "a held map", :REFUSED), ("forms", "a held deque", 3),
+            ("dvec", "Vector{Cdouble}", 1), ("dvec", "Vector{Cint}", 2), ("dvec", "Vector{Int}", :NONE), ("dvec", "Ptr{Cvoid}", :REFUSED),
+            ("dvec", "Ptr{Cint}", 1), ("dvec", "a held deque", 1), ("dvec", "a held vector", 2),
+            ("vector", "Ptr{Cvoid}", :REFUSED), ("setvec", "Ptr{Cvoid}", :REFUSED),
+            # An element type that picks neither of two sequences; with one there is nothing to pick.
+            ("dvec", "Any[]", :REFUSED), ("dvec", "Union{}[]", :REFUSED), ("dvec", "Vector{Real}", :REFUSED),
+            ("dbytes", "Any[]", :REFUSED), ("dall", "Any[]", :REFUSED), ("dall", "Vector{Real}", :REFUSED), ("arrays", "Any[]", :REFUSED),
+            ("seqs", "Any[]", :REFUSED), ("alone", "Any[]", 1), ("setvec", "Any[]", 1),
+            # (The bytes are the `const char*`'s, as they were; the array keeps its own objects.)
+            ("dbytes", "Vector{Cdouble}", 1), ("dbytes", "Vector{UInt8}", 3), ("dbytes", "a string", 3), ("dbytes", "a held vector", 2),
+            ("dbytes", "a held deque", 1), ("dbytes", "Ptr{Cvoid}", :REFUSED), ("dbytes", "Vector{Cint}", :NONE),
+            ("dall", "Vector{Cdouble}", 1), ("dall", "Vector{Cint}", 2), ("dall", "Vector{UInt8}", 3), ("dall", "Dict{String,Cint}", 4),
+            ("dall", "Int", 5), ("dall", "a held vector", :REFUSED), ("dall", "Ptr{Cvoid}", :REFUSED),
+            ("arrays", "Vector{Cint}", 1), ("arrays", "Vector{UInt8}", 2), ("arrays", "a held vector", :REFUSED), ("arrays", "Ptr{Cvoid}", :REFUSED),
             ("setvec", "a held vector", 2), ("seqs", "a held deque", :REFUSED),
-            ("crossed", "Ptr{Cvoid}, Ptr{Cvoid}", :AMBIGUOUS), ("both", "Ptr{Cvoid}, Ptr{Cint}", :REFUSED))
+            ("crossed", "Ptr{Cvoid}, Ptr{Cvoid}", :REFUSED), ("both", "Ptr{Cvoid}, Ptr{Cint}", :REFUSED))
         @test (name, what, table[(name, what)]) == (name, what, tag(name, to))
     end
+end
+
+@testset "whether a value may be of both types" begin
+    meet = _CT_W._types_meet
+    held = "RepliBuild.CxxObjects.Owned{Cell}"
+    for (a, b, want) in (("AbstractVector{Cint}", "AbstractVector{Int32}", true), ("AbstractVector{Int32}", "AbstractVector{UInt8}", false),
+                         ("AbstractVector{<:Union{$held, Cell}}", "AbstractVector{UInt8}", false),
+                         ("AbstractVector{<:Union{$held, Cell}}", "AbstractVector{Cell}", true),
+                         ("AbstractVector{<:Union{Nothing, Int32}}", "AbstractVector{Int32}", true),
+                         ("AbstractVector{<:AbstractVector{Int32}}", "AbstractVector{<:AbstractVector{Int32}}", true),
+                         ("AbstractVector{<:AbstractDict{<:AbstractString, Int32}}", "AbstractVector{<:AbstractDict{<:AbstractString, Float64}}", false),
+                         ("AbstractVector{<:AbstractString}", "AbstractVector{<:AbstractString}", true), ("AbstractSet{Int32}", "AbstractVector{Int32}", false))
+        @test (a, b, meet(a, b)) == (a, b, want) && meet(b, a) == want
+    end
+end
+
+@testset "a held object says which function it is for" begin
+    kind(n) = _CT_CO.Kind(n, 24, 8, false, true, true, "e", "c", "m")
+    held(n) = _CT_CO.born!(_CT_CO.Owned{NTuple{24,UInt8}}(kind(n)))
+    (ints, cells) = ("vector<int, std::allocator<int> >", "vector<co::Cell, std::allocator<co::Cell> >")
+    to(x, takes...) = _CT_CO.overload((x,), map(t -> (t,), takes))
+    @test (to(held(ints), cells, ints), to(held(cells), cells, ints)) == (2, 1)
+    @test to(held("std::vector<int>"), cells, ints) == 2                       # one type, spelled another way
+    @test (to(Ref(held(cells)), cells, ints), to(_CT_CO.move(held(cells)), cells, ints)) == (1, 1)
+    @test to(held("vector<double, std::allocator<double> >"), cells, ints) == 0
+    @test to(held(ints), ints, ints) == 0                                      # two it fits: neither
+    @test all(x -> to(x, cells, ints) == 0, (C_NULL, ntuple(_ -> 0x00, 24), Ref(ntuple(_ -> 0x00, 24)), [1]))
+    @test _CT_CO.overload((held(ints), held(cells)), ((ints, ints), (ints, cells))) == 2
+    @test _CT_CO.overload((held(ints), C_NULL), ((ints, ints), (ints, cells))) == 0
 end
 
 @testset "the wrapper's text" begin

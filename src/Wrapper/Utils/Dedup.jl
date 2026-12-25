@@ -263,15 +263,16 @@ function _dedup_method_chunks(chunks::Vector{String}; distinct = (_, _) -> false
 end
 
 """
-    _overload_refusal_stub(sig, spellings, symbols) -> String
+    _overload_refusal_stub(sig, spellings, symbols; before = "") -> String
 
 The method a signature `_dedup_method_chunks` binds to no function gets
 instead: it raises, naming the C++ functions that share it (`spellings`) and
 how to call each (`[wrap.rename]` on its symbol). Written from the signature
 key (`name(type,…)`), with arguments `arg1`, `arg2`, …. A trap stub
-(`_is_trap_chunk`): it calls nothing.
+(`_is_trap_chunk`): it calls nothing, unless `before`, the lines of its body ahead
+of the error, finds the function an argument is for (`_container_overlap_stubs`).
 """
-function _overload_refusal_stub(sig::AbstractString, spellings, symbols)
+function _overload_refusal_stub(sig::AbstractString, spellings, symbols; before::AbstractString = "")
     m = match(r"^([^(]+)\((.*)\)$", sig)
     name = String(m.captures[1])
     types = isempty(m.captures[2]) ? String[] : String[strip(t) for t in _split_toplevel_commas(m.captures[2])]
@@ -282,7 +283,7 @@ function _overload_refusal_stub(sig::AbstractString, spellings, symbols)
           "To call one, give it a name of its own with [wrap.rename] on its symbol (" * join(symbols, ", ") * ")."
     return "# The C++ functions of this signature read their arguments as different types: none is bound\n" *
            "# (`_dedup_method_chunks`).\n" *
-           "function $name($args)\n    Base.error($(repr(msg)))\nend\n\n"
+           "function $name($args)\n$(before)    Base.error($(repr(msg)))\nend\n\n"
 end
 
 # How much punctuation a qualified C++ name (no parameter list) took to become

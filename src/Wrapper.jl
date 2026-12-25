@@ -16,6 +16,7 @@ import ..ConfigurationManager: RepliBuildConfig, get_output_path, get_module_nam
 import ..Slicer
 import ..host_record_abi
 import ..ClangJLBridge
+import ..OutputSets
 import ..BuildBridge
 import ..Tools
 import ..MLIRNative
