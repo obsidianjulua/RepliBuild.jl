@@ -598,11 +598,25 @@ If you are asked to work on it:
   no error, which is the two-exception-buffer case.
   `JITManager.open_thunks_library` refuses a thunks library that brought
   another libJLCS into the process (`_foreign_jlcs`, compared as files) and
-  says to wrap again. So a libJLCS rebuilt across a soname change (an ABI
-  bump; `build.sh` on a checkout whose library was built before this) means
-  every AOT package is wrapped again (`hub_sweep.jl --rewrap`), and until
-  then it fails at load with that message. (`test_jlcs_soname.jl`, devtests
-  `test_jlcs_soname_live.jl`.)
+  says to wrap again.
+  **A thunks library linked against another soname is never opened where the
+  JIT can serve its thunks** (2026-12-25): the file is asked which libJLCS it
+  needs first (`_other_jlcs_needed`), the library's engine is made as for a
+  JIT wrapper, and `resolve_thunk!` fills the wrapper's slots from it
+  (`_serve_by_jit`), with one warning per library. All of it is in the
+  runtime, so a wrapper already on disk needs no new text: keep it so, and
+  keep `open_thunks_library(path)` and `resolve_thunk!(slot, handle, name,
+  missing)` as they are called there. So an ABI bump makes AOT packages load
+  slowly until they are wrapped again (`hub_sweep.jl --rewrap`), and refuses
+  only one the JIT cannot serve (no `compilation_metadata.json` beside it, an
+  engine that fails). **Only a dialect in `JITManager.SERVED_DIALECTS` is
+  served**: a wrapper's text is as old as its thunks, and the thunks compiled
+  at load are today's. The change that moves `ABI_VERSION` adds the number it
+  leaves only if it changed no thunk's convention under an unchanged name (4
+  changed libJLCS's C API alone, so 3 is listed); a number left out is
+  refused as before, which is the safe default. The usual load reads the file
+  once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
+  `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
