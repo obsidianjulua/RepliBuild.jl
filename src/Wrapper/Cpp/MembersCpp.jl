@@ -123,6 +123,11 @@ function _member_form(key::AbstractString, entry::AbstractDict, ctx::_ContainerC
     elseif how == "container"
         node = _container_node(key, entry, ctx)
         node isa NamedTuple || return (nothing, Any[], node)
+        # What C++ cannot copy is read where it is, by `RepliBuild.elements`.
+        isempty(node.uncopied) ||
+            return node.form in _CTR_VALUES ? (nothing, Any[], node.uncopied) :
+                   (writable("$(_MEM).Container{$(node.jtype)}($(_container_const(node.kind)))", false,
+                             "C++ cannot copy its elements"), copy(node.kinds), "")
         assigns = get(entry, "assigns", false) == true
         return (writable("$(_MEM).Container{$(node.jtype)}($(_container_const(node.kind)))", node.builds && assigns,
                          assigns ? "C++ gives no way to build one from its elements" : "C++ gives it no move assignment"),

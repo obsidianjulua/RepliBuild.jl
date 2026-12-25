@@ -89,6 +89,7 @@ mutable struct Shape
     const find_symbol::String
     const block::Bool
     const writes::Bool
+    const uncopied::String           # the C++ type inside it that C++ cannot copy, or empty: it is read in place alone
     finder::Ptr{Cvoid}
     maker::Ptr{Cvoid}
     assigner::Ptr{Cvoid}
@@ -103,10 +104,21 @@ mutable struct Shape
         at = form === :variant ? zeros(Int, length(ps)) : Int[sum(width[1:i-1]; init = 0) for i in eachindex(ps)]
         words = form === :variant ? maximum(width; init = 1) : sum(width; init = 0)
         new(kind, Int(version), form, ps, at, words, String(where_symbol), String(make_symbol), String(assign_symbol),
-            String(library), String(data_symbol), String(find_symbol), Bool(block), Bool(writes),
+            String(library), String(data_symbol), String(find_symbol), Bool(block), Bool(writes), _uncopied(ps),
             C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, UInt(0), nothing)
     end
 end
+
+function _uncopied(parts)::String
+    for p in parts
+        p isa Held && !p.kind.copies && return p.kind.name
+        p isa Shape && !isempty(p.uncopied) && return p.uncopied
+    end
+    return ""
+end
+@noinline _refuse_uncopied(s::Shape) =
+    throw(ArgumentError("a C++ `$(s.kind.name)` is not copied into a Julia value: it holds a `$(s.uncopied)`, which C++ cannot copy. " *
+                        "`RepliBuild.elements` reads its elements where they are."))
 
 const _LOCK = ReentrantLock()
 
@@ -341,6 +353,7 @@ return, a reference the library gave, a member of an object.
 """
 function read(::Type{J}, s::Shape, p::Ptr) where {J}
     p == C_NULL && throw(ArgumentError("a null pointer was given where a C++ `$(s.kind.name)` is read."))
+    isempty(s.uncopied) || _refuse_uncopied(s)
     _ready(J, s)
     return _read(J, s, Ptr{Cvoid}(p))::valuetype(J)
 end

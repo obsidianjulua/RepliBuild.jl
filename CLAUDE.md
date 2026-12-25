@@ -3359,6 +3359,19 @@ the test named when you touch the area.
     moves the unit's debug lines, so every library's bytes and every
     wrapper's `LIBRARY_SHA`. C++ that only some units need is a block of
     its own, written only into those (`STRING_PREAMBLE`, 2026-12-01).
+  - **A copy or a move that does not compile costs the row that function
+    alone** (`OwnershipLosses.jl`, `row_lost`). A type trait can be wrong:
+    `is_copy_constructible` says yes for a `std::vector<std::unique_ptr<T>>`
+    and for every class holding one, and compiling the copy is the error. The
+    line of `PREAMBLE` the diagnostics lead through says which function it is
+    (`_PART_LINES`, never a message's words): a change to those lines of
+    `own<T>` changes that table and `own_less`. The row is compiled again with
+    the lost helper answering 2 and its fact 0, so no convention moves. A row
+    whose KIND's functions do not compile is demoted to an object that is
+    copied and ended (`demote_containers!`, every kind). A clang error inside
+    one instance is printed once per file, so rows that share an uncopyable
+    type are asked apart (`blamed_alone`). What does not end cannot be held:
+    a failing `end` still costs the row.
   - **A return the facts say `ends` is a `CxxObjects.Owned{T}`**: the
     storage the call built into (`slot`, then `born!` once the call has
     returned, so a call that throws leaves nothing to end), whose finalizer
@@ -3400,7 +3413,8 @@ the test named when you touch the area.
     these rules on a rebuild, not a re-wrap.
 
   (`test_ownership_unit.jl`, `test_cxx_objects.jl`, devtests
-  `test_ownership_unit_live.jl`, `test_cxx_objects_live.jl`.)
+  `test_ownership_unit_live.jl`, `test_cxx_objects_live.jl`; `test_uncopyable.jl`,
+  devtests `test_uncopyable_live.jl` on `test/uncopyable_test`.)
 - **A held object passes at a pointer position only as what it is, and a
   smart pointer as the object it points at** (2026-12-12,
   `CxxObjects._position_address`). A held `std::shared_ptr<Box>` went to
@@ -3852,6 +3866,11 @@ the test named when you touch the area.
     described container with no struct here is `Ptr{_RB_AT_<id>{W}}`
     (`_returned_container_pointers`), and a strict position lists that type beside
     `Ptr{Cvoid}` (`_array_pointer_type`), or the pointer would stop passing there.
+  - **What C++ cannot copy is read in place and never converted** (`uncopied` on
+    a container's node; `_in_place_plan`): every call-site question goes through
+    `_container_plan`, which refuses it, and only `elements`' section, a member's
+    form and a returned pointer's type ask the other. Metadata without
+    `in_place` on the entry wraps as it did.
   - **Contiguous is asked of the object, each time** (`ctr_block`): `data()` alone
     can be the first of several blocks. No lookup by a linear scan: a type with no
     `find` is refused.

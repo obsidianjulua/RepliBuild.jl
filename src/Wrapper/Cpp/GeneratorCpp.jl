@@ -8079,6 +8079,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             cp
         end
     end
+    # ...and, for a pointer a function returns, one that is read in place alone
+    # (`_in_place_plan`).
+    _visited_of(c) = begin
+        ap = _array_of(c)
+        ap isa String || return ap
+        key = something(JLCSIRGenerator.FunctionGen.array_key(String(c)), JLCSIRGenerator.FunctionGen.container_key(String(c), record_abi))
+        return _in_place_plan(key, containers)
+    end
     # How a call takes a container's C type, and the struct it takes one as.
     _container_how_passed(c, ap) = _container_passing(String(c), ap.kind, dwarf_structs, record_abi;
                                                       class_raii, value_struct = _value_struct)
@@ -8341,7 +8349,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # The pointers to such a container that functions return, typed so that
     # `RepliBuild.elements` knows what they point at (`MakersCpp.jl`).
     container_pointers = isempty(own_arrays) && isempty(own_containers) ? Dict{String,Tuple{Int,String}}() :
-        _returned_container_pointers(functions, _typed_return_names(join(struct_chunks)), _sanitize_cpp_type_name, _array_of)
+        _returned_container_pointers(functions, _typed_return_names(join(struct_chunks)), _sanitize_cpp_type_name, _visited_of)
     container_pointer_ids = Set{Int}(first.(values(container_pointers)))
     # An array returned by value or by `const&` that is read into a Julia vector.
     _array_returned(c) = begin
@@ -10888,7 +10896,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_members(member_section, members_not_read)
     # What `RepliBuild.elements` reads in place, and the makers of a container that
     # lasts (`_held_containers_section`), for the calls' containers and the members'.
-    held_plans = _held_container_plans(array_plan_of, own_member_types, member_section, member_context)
+    held_plans = _held_container_plans(merge(array_plan_of, Dict{String,Any}(k => _in_place_plan(k, containers) for k in keys(container_refusals))),
+                                       own_member_types, member_section, member_context)
     foreach(p -> foreach(k -> ownership_kinds[k.id] = k, _is_container(p) ? p.node.kinds : (p.kind,)), held_plans)
     (makers, shared_makers) = _container_makers(held_plans;
         scope_of = k -> get(get(record_abi, k, Dict{String,Any}()), "scope", nothing),

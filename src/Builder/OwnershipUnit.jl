@@ -260,6 +260,7 @@ const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend
 include("OwnershipContainers.jl")
 include("OwnershipMembers.jl")
 include("OwnershipViews.jl")
+include("OwnershipLosses.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -2552,7 +2553,9 @@ a `list` row (after `LIST_PREAMBLE`, likewise), `RB_OWN_CTR_ROW` for a
 `container` row (after `CONTAINER_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
 `stream` row (after `STREAM_PREAMBLE`, likewise). A member's rows are written after
 `MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW`, `RB_OWN_PTR_SEEN_ROW`, and a
-line of its own for the function that writes one (`row_sets`). Every row is exactly one
+line of its own for the function that writes one (`row_sets`). A row that lost its copy
+or its move (`row_lost`) is written after all the others, by the same macros
+(`LOST_PREAMBLE`). Every row is exactly one
 line (two with that one, both with the row's number), which is how a compiler
 diagnostic is traced back to its row (`row_of_line`).
 """
@@ -2614,7 +2617,13 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         any(seen_ptr, rows) && print(io, MEMBER_PTR_ROW)
         println(io)
     end
-    for r in rows
+    whole = [r for r in rows if isempty(row_lost(r))]
+    less = [r for r in rows if !isempty(row_lost(r))]
+    for r in Iterators.flatten((whole, less))
+        if !isempty(less) && r === first(less)
+            print(io, "\n", LOST_PREAMBLE)
+            foreach(l -> println(io, _lost_line(l)), less)
+        end
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
@@ -3060,7 +3069,8 @@ another key's type spelled another way, which have no row of their own
 (`merged`).
 
 The unit is compiled whole. A row a diagnostic names is dropped and the unit
-compiled again; when no row is named, an include block that does not compile
+compiled again, unless the error is in its copy or its move, which it then loses
+(`lose_parts!`), or in what its kind adds (`demote_containers!`); when no row is named, an include block that does not compile
 is checked header by header (one that does not compile alone leaves the unit)
 and then each row is tried alone. A header that DEFINES functions with external linkage is an
 implementation file the library's own unit already includes: it leaves the
@@ -3170,6 +3180,18 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         return leave_out!(bad)
     end
 
+    # What every row left loses, each compiled apart (`blamed_alone`).
+    function lose_alone!()
+        hs = headers()
+        lose_parts!(rows, blamed_alone(rows) do some, round, k
+            p = joinpath(cache_dir, "replibuild_own_probe_l$(round)_$(k).cpp")
+            text = unit_text(hs, some)
+            (rok, rout) = Compiler._unit_probe(config, p, text)
+            rm(p; force = true)
+            rok ? nothing : blamed_parts(rout, p, text)
+        end)
+    end
+
     # The include block by itself first: a header that does not compile alone
     # puts its errors on the lines of rows that are fine.
     headers_checked = false
@@ -3180,8 +3202,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     ok = false
     msg = ""
     tried_alone = false
+    losses = 0
     for pass in 1:3
-        for _ in 1:12
+        tries = 0
+        while (tries += 1) <= 12
             isempty(rows) && break
             text = unit_text(headers(), rows)
             (ok, out) = Compiler._unit_probe(config, probe, text; ir = probe_ir)
@@ -3193,6 +3217,15 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             ids = row_of_line(text)
             named = Dict{Int,String}(ids[line] => reason for (line, reason) in bad if haskey(ids, line))
             if !isempty(named)
+                # An error in a row's copy or move says that C++ cannot do that, and
+                # the row is compiled again without it (`OwnershipLosses.jl`). Each row
+                # loses each once, so this is no try of its own; and where the compiler
+                # names them one at a time, the rows are asked apart.
+                if lose_parts!(rows, blamed_parts(out, probe, text))
+                    tries -= 1
+                    (losses += 1) % 3 == 0 && lose_alone!()
+                    continue
+                end
                 demote_containers!(rows, named) && continue
                 drop!((_, r) -> haskey(named, Int(r["id"])) ? "does not compile: $(named[Int(r["id"])])" : nothing)
             elseif !headers_checked && !block_compiles()
@@ -3236,6 +3269,11 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     # type cost the library the whole unit.
     if ok && provides !== nothing && isfile(probe_ir) && !isempty(rows)
         reach = Compiler._unit_reach(Compiler._ir_symbol_graph(probe_ir), provides)
+        # (One that only its copy or its move reaches is lost to that alone.)
+        for r in rows, part in LOSABLE
+            (unreached(reach, r) === nothing || reach(String[helper(part, Int(r["id"]))]) === nothing) ||
+                lose_parts!([r], Dict(Int(r["id"]) => Set([part])))
+        end
         drop!((_, r) -> unreached(reach, r))
     end
     # The type each `function` row named, before the IR that says so goes.
@@ -3258,6 +3296,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     # ...and one row per type: two keys the compiler says are one type are
     # two spellings of it, and the unit asks about it once.
     (rows, same) = merged(best, types)
+    for r in rows
+        haskey(r, "demoted") && println("  ownership unit: C++ `$(r["key"])` is held and ended, and no Julia value is made of it: the " *
+                                        "functions that would do not compile: $(r["demoted"])")
+    end
     if isempty(rows)
         rm(path; force = true)
         return done(cpp_files)
@@ -3279,7 +3321,7 @@ case: its row names a member defined nowhere, and the relink of the whole
 unit failed on that one symbol.
 """
 function unreached(reach, r::AbstractDict)::Union{Nothing,String}
-    x = reach(String[helper(k, Int(r["id"])) for k in row_helpers(r)])
+    x = reach(String[helper(k, Int(r["id"])) for k in row_helpers(r) if !(k in row_lost(r))])
     x === nothing && return nothing
     dm = Compiler._demangle(x)
     return "its C++ functions (ending, copying or moving one) need `$(dm === nothing ? x : dm)`, which nothing " *
