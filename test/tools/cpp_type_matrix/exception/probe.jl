@@ -1,5 +1,6 @@
 include(joinpath(@__DIR__, "probe_support.jl"))
 const M = load_wrapper()
+const RB = M.RepliBuild                 # what `using RepliBuild` gives a user
 
 # What Julia sees when the library throws: the exception's type and its text.
 function thrown(f)
@@ -30,6 +31,53 @@ end
 case("std::runtime_error", "the next call after a throw") do
     thrown(() -> M.ex_runtime(-1)); thrown(() -> M.ex_int(0))
     works((M.ex_runtime(3), M.ex_out_of_range(4)), (3, 4))
+end
+
+# What a user reads off the exception itself (`e.type`, `e.message`).
+function caught_error(f)
+    try
+        f()
+    catch e
+        return e
+    end
+    error("the call returned")
+end
+case("std::out_of_range", "the class and the message") do
+    e = caught_error(() -> M.ex_out_of_range(10))
+    works((e isa RB.JITManager.CxxException, e.type, e.message), (true, "std::out_of_range", "too large"), "`e.type` and `e.message`")
+end
+case("int (not a std::exception)", "the class and the message") do
+    e = caught_error(() -> M.ex_int(0))
+    works(e.type, "int", "`e.type`; the message: $(e.message)")
+end
+const X = "the library's own exception class"
+case(X, "thrown") do
+    e = caught_error(() -> M.ex_coded(0))
+    works((e.type, e.message), ("CodedError", "bad code"), "`e.type` and `e.message`")
+end
+case(X, "the thrown object") do
+    e = caught_error(() -> M.ex_coded(0))
+    x = RB.exception_object(e, M.CodedError)
+    works((x.code, fn(:CodedError_detail)(x)), (Cint(17), "bad code #17"), "`RepliBuild.exception_object(e, M.CodedError)`: a member and a method")
+end
+case(X, "the thrown object, caught as its base") do
+    e = caught_error(() -> M.ex_fine(0))
+    b = RB.exception_object(e, M.CodedError)
+    x = RB.exception_object(e, M.FineError)
+    c = caught_error(() -> M.ex_coded(0))
+    works((e.type, fn(:CodedError_detail)(b), x.column, RB.exception_object(c, M.FineError)),
+          ("FineError", "bad column #18", Cint(4), nothing), "a derived class's object as either class; `nothing` for a class it is not")
+end
+case("a class derived from std::exception", "the thrown object") do
+    # Declared in a source file, where the manual says there is none to have.
+    e = caught_error(() -> M.ex_custom(0))
+    try
+        x = RB.exception_object(e, M.MyError)
+        works(x !== nothing, true, "a $(describe(x))")
+    catch err
+        err isa ArgumentError || rethrow()
+        "REFUSED the class is declared in a source file: " * sprint(showerror, err)
+    end
 end
 
 const E = "std::error_code"

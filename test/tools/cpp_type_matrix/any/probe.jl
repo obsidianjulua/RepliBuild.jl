@@ -6,7 +6,7 @@ case(T, "make") do
     works(M.any_has(M.any()), 0, "an empty one: `M.any()`, all zero")
 end
 case(T, "make (holding a value)") do
-    nomake(r"any", "the struct is $(sizeof(M.any)) bytes with no field for a value; the library's `any_int` is the way")
+    nomake(r"^[a-z]+_(std_)?any$", "the struct is $(sizeof(M.any)) bytes with no field for a value; the library's `any_int` is the way")
 end
 case(T, "return by value") do
     a = M.any_int(5)

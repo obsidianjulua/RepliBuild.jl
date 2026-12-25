@@ -7,12 +7,12 @@ const SRef = M.shared_ptr_SNode
 asptr(r::Base.RefValue) = Ptr{SRef}(Base.unsafe_convert(Ptr{Cvoid}, r))
 
 case(S, "make") do
-    nomake(r"shared_ptr", "the library's `sp_make` is the way")
+    nomake(r"^[a-z]+_(std_)?shared_ptr", "the library's `sp_make` is the way")
 end
 case(S, "return by value") do
     r = M.sp_make(5)
-    p = Ptr{M.SNode}(reinterpret(UInt, collect(r[]))[1])
-    opaque(unsafe_load(p).v, 5, "comes back as the C++ object, a $(describe(r)), held where C++ built it; its bytes are the object pointer, then the control block's")
+    v = GC.@preserve r unsafe_load(RB.pointee(r)).v
+    works(v, 5, "the C++ object, a $(describe(r)), held where C++ built it; `RepliBuild.pointee(r)` is the object it owns, a $(describe(RB.pointee(r)))")
 end
 case(S, "pass by reference") do
     r = M.sp_make(5)
@@ -56,5 +56,42 @@ case(W, "pass by reference") do
     r = M.sp_make(5)
     w = M.wp_of(r)
     works((M.wp_alive(w), M.wp_alive(Ref(w))), (1, 1), "the returned object, and Ref of it")
+end
+case(S, "pass where the object is taken") do
+    r = M.sp_make(5)
+    works(M.sn_value(r), 5, "the shared_ptr itself, at a const SNode*")
+end
+case(S, "pass where the object is taken by reference") do
+    # The manual ("What a pointer argument accepts") takes it there too.
+    r = M.sp_make(5)
+    works(M.sn_value_ref(r), 5, "the shared_ptr itself, at a const SNode&")
+end
+case(S, "pass where the object is taken by reference") do
+    r = M.sp_make(5)
+    GC.@preserve r works(M.sn_value_ref(RB.pointee(r)), 5, "`RepliBuild.pointee(r)`, at a const SNode&")
+end
+case(S, "an empty one") do
+    r = M.sp_none()
+    e = try M.sn_value(r); nothing catch err; err end
+    works((M.sp_read(r), e isa ArgumentError), (-1, true), "passes as a shared_ptr, and is an ArgumentError where the object is wanted")
+end
+
+const V = "std::vector<std::shared_ptr<SNode>>"
+case(V, "return by value") do
+    v = M.spv_make(3)
+    works(([M.sp_read(p) for p in v], M.sp_count(v[1])), (Cint[0, 1, 2], 1), "a Vector of shared_ptrs, each a second owner until the C++ vector is gone")
+end
+case(V, "pass by reference") do
+    a = M.sp_make(5); b = M.sp_make(6)
+    works((M.spv_total([a, b]), M.sp_count(a)), (11, 1), "a Vector of the objects the library returned; the caller keeps its own")
+end
+
+const P = "std::shared_ptr<SShape> (a class with virtual functions)"
+case(P, "make") do
+    works(M.sps_sides(M.ManagedSShape(sides = () -> 3)), 3, "`M.ManagedSShape(sides = f)`, implemented in Julia, given to a by-value shared_ptr")
+end
+case(P, "pass by reference") do
+    s = RB.shared(M.ManagedSShape(sides = () -> 4))
+    works((M.sps_sides_ref(s), M.sps_sides(s), M.sps_sides_ref(s)), (4, 4, 4), "`RepliBuild.shared(object)`, passed by reference and by value")
 end
 done()

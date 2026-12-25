@@ -24,4 +24,16 @@ end
 case(S, "pass by reference") do
     works((M.vars_index(7), M.vars_index("text")), (0, 1), "an Int and a String")
 end
+case(S, "pass by reference") do
+    r = Ref{Union{Cint, String}}(Cint(3))
+    M.vars_swap(r); a = r[]
+    M.vars_swap(r)
+    works((a, r[]), ("was a number", Cint(-1)), "std::variant<int, std::string>& the library writes: a Ref{Union{Cint,String}}")
+end
+case(S, "pass by value") do
+    works((M.vars_take(7), M.vars_take("text")), (7, 4), "an Int and a String")
+end
+case(S, "make (one that lasts)") do
+    nomake(r"variant", "a Julia value goes in for the length of a call, and only the library's `vars_make_held` gives an object to keep")
+end
 done()

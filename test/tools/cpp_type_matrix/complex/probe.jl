@@ -33,4 +33,17 @@ end
 case(F, "return by value") do
     works(M.cxf_make(1.5f0, 2.0f0)._M_value, 1.5f0 + 2.0f0im)
 end
+const CV = "std::vector<std::complex<double>>"
+case(CV, "takes a Julia Vector") do
+    takes(4.0, "a Vector{ComplexF64}") do
+        M.cxv_sum_re([1.0 + 2.0im, 3.0 + 0.0im])
+    end
+end
+case(CV, "pass by reference") do
+    works(M.cxv_sum_re([M.complex_double(1.0 + 2.0im), M.complex_double(3.0 + 0.0im)]), 4.0, "a Vector of the wrapper's struct")
+end
+case(CV, "return by value") do
+    v = M.cxv_make(3)
+    works([z._M_value for z in v], [1.0 - 1.0im, 2.0 - 2.0im, 3.0 - 3.0im], "a $(describe(v)); each number in the struct's field `_M_value`")
+end
 done()

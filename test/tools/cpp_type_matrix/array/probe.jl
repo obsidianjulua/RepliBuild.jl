@@ -52,4 +52,16 @@ end
 case(D, "return by value") do
     works(M.arrd_make(1.5), (1.5, 3.0, 4.5), "a Julia tuple")
 end
+case(D, "return by reference") do
+    p = M.arrd_kept_ptr()
+    works((M.arrd_kept(), p isa Ptr), ((1.5, 2.5, 3.5), true), "const std::array<double, 3>& is a Julia tuple; `arrd_kept_ptr` is the address")
+end
+
+const AV = "std::vector<std::array<double, 2>>"
+case(AV, "pass by reference") do
+    works(M.arrv_sum([(1.0, 2.0), (3.0, 4.5)]), 10.5, "a Vector of tuples")
+end
+case(AV, "return by value") do
+    works(M.arrv_make(2), [(0.0, 0.5), (1.0, 1.5)], "a Vector of tuples")
+end
 done()

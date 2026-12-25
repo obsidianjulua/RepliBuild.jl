@@ -35,8 +35,9 @@
 #                   gives Julia no way to read or build what is inside: raw
 #                   bytes or a pointer, a handle
 #        NOT TAKEN  a plain Julia value of the natural type (a Vector for a
-#                   std::vector) is a MethodError there: the wrapper's own type
-#                   is needed
+#                   std::vector) is refused there for its type (a MethodError,
+#                   or an ArgumentError for a member): the wrapper's own type is
+#                   needed
 #        REFUSED    the wrapper refuses the call and says why (an ABI Safety Trap)
 #        NO WAY     the function is bound, and nothing a wrapper gives can be
 #                   passed to it, or what it returns cannot be used at all
@@ -72,7 +73,7 @@ const TM_VERDICTS = ["WORKS", "OPAQUE", "NOT TAKEN", "REFUSED", "NO WAY", "WRONG
 const TM_LEGEND = [
     "WORKS" => "called from Julia with what a wrapper's user has, and the answer is the library's",
     "OPAQUE" => "it crosses and the library reads it right, and the wrapper gives Julia no way to read or build what is inside: raw bytes or a pointer",
-    "NOT TAKEN" => "a plain Julia value of the natural type is a `MethodError` there; the wrapper's own type is needed",
+    "NOT TAKEN" => "a plain Julia value of the natural type is refused there for its type (a `MethodError`, or an `ArgumentError` for a member); the wrapper's own type is needed",
     "REFUSED" => "the wrapper refuses the call and says why",
     "NO WAY" => "the function is bound, and nothing a wrapper gives can be passed to it, or what it returns cannot be used",
     "WRONG" => "it ran and the answer is not the library's",
