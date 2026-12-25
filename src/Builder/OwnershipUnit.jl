@@ -181,7 +181,7 @@ helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
 _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :cell ? CELL_HELPERS :
-                 row_kind(r) === :seen ? () :
+                 row_kind(r) === :seen || _seen_fixed(r) ? () :
                  (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
                  get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
@@ -206,6 +206,9 @@ row_kind(r) = get(r, "exception", false) == true ? :exception :
               get(r, "cell", false) == true ? :cell :
               get(r, "seen", false) == true ? :seen :
               get(r, "pointer", false) == true ? :pointer : :plain
+
+# A fixed array only a member is: its row states facts and compiles no function.
+_seen_fixed(r) = row_kind(r) === :fixed && get(r, "member_only", false) == true
 
 "Whether a row states what the compiler says about a fixed array (`FIXED_PREAMBLE`): its own type's (a `fixed` row), or its leaf's (an `array` row whose elements may be one, `leaf_fixed`)."
 states_fixed(r) = row_kind(r) === :fixed || (row_kind(r) === :array && get(r, "leaf_fixed", false) == true)
@@ -2588,7 +2591,8 @@ for a `pointer` row (after `PTR_PREAMBLE`, likewise), `RB_OWN_LIST_ROW` for
 a `list` row (after `LIST_PREAMBLE`, likewise), `RB_OWN_CTR_ROW` for a
 `container` row (after `CONTAINER_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
 `stream` row (after `STREAM_PREAMBLE`, likewise). A member's rows are written after
-`MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW`, `RB_OWN_PTR_SEEN_ROW`, and a
+`MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW` (with a fixed array's facts on
+the same line, where the member is one), `RB_OWN_PTR_SEEN_ROW`, and a
 line of its own for the function that writes one (`row_sets`). A row that lost its copy
 or its move (`row_lost`) is written after all the others, by the same macros
 (`LOST_PREAMBLE`). Every row is exactly one
@@ -2650,7 +2654,7 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
             (print(io, STRING_STREAM_PREAMBLE); println(io))
     end
     seen_ptr(r) = row_kind(r) === :pointer && get(r, "member_only", false) == true
-    if any(r -> row_kind(r) in (:cell, :seen) || row_sets(r) !== nothing || seen_ptr(r), rows)
+    if any(r -> row_kind(r) in (:cell, :seen) || row_sets(r) !== nothing || seen_ptr(r) || _seen_fixed(r), rows)
         print(io, MEMBER_PREAMBLE)
         any(seen_ptr, rows) && print(io, MEMBER_PTR_ROW)
         println(io)
@@ -2672,6 +2676,11 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" :
               kind === :cell ? "RB_OWN_CELL_ROW" : kind === :seen ? "RB_OWN_SEEN_ROW" : seen_ptr(r) ? "RB_OWN_PTR_SEEN_ROW" :
               kind === :container ? "RB_OWN_CTR_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
+        if _seen_fixed(r)
+            println(io, "RB_OWN_SEEN_ROW($(Int(r["id"])), $(r["expr"])) ",
+                    "RB_OWN_FIXED_FACTS($(Int(r["id"])), replibuild_force::fixed_of<$(r["expr"])>::type)   // $from")
+            continue
+        end
         println(io, "$(row)($(Int(r["id"])), $(r["expr"]))   // $from")
         sets = row_sets(r)
         sets === nothing || println(io, "RB_OWN_SET$(sets === :text ? "TEXT" : "OBJ")_ROW($(Int(r["id"])), $(r["expr"]))")
@@ -3510,7 +3519,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                length(xf.codes) == xf.codes[1] + 4 && all(c -> c >= 1, xf.codes[2:end-1])
                 r["fixed_desc"] = fixed_described(xf.codes, get(fix_leaf, id, nothing))
             elseif row_kind(r) === :fixed
-                push!(not_fixed, Dict{String,Any}("key" => String(get(r, "fixed_key", r["key"])), "reason" => NOT_FIXED))
+                get(r, "member_only", false) == true || push!(not_fixed, Dict{String,Any}("key" => String(get(r, "fixed_key", r["key"])), "reason" => NOT_FIXED))
                 _only(r, "fixed_only") && return NOT_FIXED
             end
         end
@@ -3744,7 +3753,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
             states_fixed(r) && (arrays[String(get(r, "array_key", r["key"]))]["leaf"]["fixed"] = false)
         end
         xd = get(r, "fixed_desc", nothing)
-        if xd isa AbstractDict && row_kind(r) === :fixed
+        if xd isa AbstractDict && row_kind(r) === :fixed && !_seen_fixed(r)
             fixed_arrays[String(get(r, "fixed_key", r["key"]))] = merge!(Dict{String,Any}(
                 "version" => FIXED_VERSION, "size" => Int(r["size"]), "align" => Int(r["align"]),
                 "from" => String(r["from"])), deepcopy(xd))

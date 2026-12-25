@@ -2963,7 +2963,7 @@ _view_param_spelling(spelled::AbstractString) =
     spelled == "Any" ? "Any" : "Union{AbstractString, $(spelled)}"
 
 """
-    _array_plan(c_type, own_arrays, structs; value_struct) -> nothing | NamedTuple | String
+    _array_plan(c_type, own_arrays, structs; value_struct, given) -> nothing | NamedTuple | String
 
 What the build's compiler said about the array a parameter or return of C type
 `c_type` names by value or by reference (`FunctionGen.array_key`: a
@@ -2986,22 +2986,28 @@ convention this runtime does not serve.
 
 A class element is taken only as a struct of this module (`value_struct`)
 whose DWARF size is the size the compiler stated for the element: the Julia
-struct is the C layout, and a `Vector` of it is the elements' bytes.
+struct is the C layout, and a `Vector` of it is the elements' bytes. An element
+that is a `std::complex` (`_complex_julia_type`) also takes Julia's numbers
+(`numbers`, what `vector` is of them). Where the module has no struct for that
+element, a plan with `given = true` has the Julia type as the element itself, and
+says so (`given_only`): it is for what a function is given, and nothing is read into it.
 """
-function _array_plan(c_type::AbstractString, own_arrays, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing)
+function _array_plan(c_type::AbstractString, own_arrays, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing,
+                     given::Bool = false)
     isempty(own_arrays) && return nothing
     key = JLCSIRGenerator.FunctionGen.array_key(String(c_type))
     key === nothing && return nothing
     a = get(own_arrays, key, nothing)
     a isa AbstractDict || return nothing
-    return _array_plan_of(key, a, structs; value_struct, enum_name)
+    return _array_plan_of(key, a, structs; value_struct, enum_name, given)
 end
 
 # `_array_plan` of the entry `a`, filed under `key`: a parameter's or a return's,
 # or that of an array inside a container (`_container_part`). `enum_name(type, size)`
 # is the enum this module emits for an element that is one, whose value an element
 # then is; with none it is the enum's integer.
-function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing)
+function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_struct = _ -> false, enum_name = (_, _) -> nothing,
+                        given::Bool = false)
     kind = _kind_from_facts(key, a)
     kind === nothing && return nothing
     no(why) = "C++ `$(replace(key, r"[\r\n]" => " "))` takes no Julia vector and is not read into one: $why"
@@ -3026,6 +3032,8 @@ function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_str
         return no("its elements ($shown) are aligned to $lalign bytes, beyond what a Julia vector's memory is")
     text = get(a, "text", false) == true
     elem = nothing
+    number = lkind == 12 ? _complex_julia_type(ltype, lsize) : nothing
+    given_only = false
     if text
         depth >= 2 || return no("it is text, which has rules of its own")
         (lkind == 13 && lsize == 1) || return nothing
@@ -3044,8 +3052,9 @@ function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_str
         # same element would be a tuple after a rebuild.
         fold = !(ltype isa AbstractString && occursin(r"\barray<", ltype) && !haskey(leaf, "fixed"))
         found = _array_leaf_struct(ltype, lsize, structs, value_struct; fold)
-        found isa Tuple || return no(found)
-        elem = found[1]
+        given_only = !(found isa Tuple) && given && number !== nothing
+        (found isa Tuple || given_only) || return no(found)
+        elem = given_only ? number : found[1]
     elseif lkind == 5
         lsize == sizeof(Ptr{Cvoid}) || return nothing
         elem = "Ptr{Cvoid}"
@@ -3069,7 +3078,10 @@ function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_str
     # position took before (`_array_strict`).
     integer = lkind in (8, 9) ? CxxFunctions._scalar(lkind, lsize) : nothing
     integers = integer === nothing || integer == elem ? nothing : nested(String(integer))
-    return (key = String(key), kind = kind, jtype = jtype, vector = vector, integers = integers, elem = String(elem), depth = depth,
+    # ...and of Julia's complex numbers, where it is the wrapper's struct of one.
+    numbers = number === nothing || number == elem ? nothing : nested(number)
+    return (key = String(key), kind = kind, jtype = jtype, vector = vector, integers = integers, numbers = numbers,
+            given_only = given_only, elem = String(elem), depth = depth,
             strides = strides, text = text, leaf_size = lsize, builds = get(a, "builds", false) == true,
             version = version, make_symbol = String(get(a, "make_symbol", "")),
             data_symbol = String(get(a, "data_symbol", "")))
@@ -3218,9 +3230,11 @@ that two overloads that differ only there are one Julia signature, as they
 were. Where an overload set has another fixed array of as many elements at the
 position (`strict`, `_fixed_overload_positions`), the tuple and the `Ref` are
 of exactly the element type, which tells the two apart. `Any` stays `Any`. The
-function loop and the overload prediction both spell it through this.
+function loop and the overload prediction both spell it through this. A
+`std::complex` parameter goes the same way (`_complex_param_spelling`).
 """
 _fixed_param_spelling(spelled::AbstractString, plan, strict::Bool) =
+    hasproperty(plan, :complex) ? _complex_param_spelling(spelled, plan, strict) :
     strict ? "Union{$(plan.jtype), Base.RefValue{$(plan.jtype)}, $(spelled)}" :
     spelled == "Any" ? "Any" :
     "Union{NTuple{$(plan.count), Any}, Base.RefValue{<:NTuple{$(plan.count), Any}}, $(spelled)}"
@@ -3265,6 +3279,19 @@ function _fixed_overload_positions(functions, fixed_at)
     return out
 end
 
+# The fixed arrays the build described: those a function names (`fixed_arrays`) and those
+# only a member is (`members`, `how` is `fixed`), where the struct filed under the name
+# is the type the member was read as (the scope, where both state one).
+function _fixed_with_members(own_fixed, own_members, structs)
+    out = Dict{String,Any}(String(k) => v for (k, v) in own_fixed)
+    for (k, e) in get(own_members, "types", Dict{String,Any}())
+        (e isa AbstractDict && get(e, "how", "") == "fixed" && !haskey(out, k)) || continue
+        (a, b) = (get(e, "scope", nothing), get(get(structs, k, Dict{String,Any}()), "scope", nothing))
+        (a isa AbstractString && b isa AbstractString && a != b) || (out[String(k)] = e)
+    end
+    return out
+end
+
 """
     _fixed_convert_chunk(text, structs, own_fixed, value_struct) -> String
 
@@ -3277,13 +3304,14 @@ is the C layout). So a value of the struct (`<name>_struct`, a member) goes
 where the tuple is taken, as the element of a vector included, and a
 `Vector` of the struct a function rewrites takes back what it wrote, which
 the wrapper reads as tuples (`CxxArrays._write_back!` converts the result to
-the vector's own type). Empty where there is none, which leaves every other
-wrapper's text as it was.
+the vector's own type). A third line says which tuple the struct is
+(`CxxArrays.twin`), for a member written from one. Empty where there is none, which
+leaves every other wrapper's text as it was.
 """
 function _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_struct)
     isempty(own_fixed) && return ""
     by_spelling = Dict{String,String}()
-    for k in keys(own_fixed)
+    for k in sort!(collect(String, keys(own_fixed)))
         by_spelling[_same_type_spelling(k)] = String(k)
     end
     lines = String[]
@@ -3298,6 +3326,7 @@ function _fixed_convert_chunk(text::AbstractString, structs, own_fixed, value_st
             continue
         push!(lines, "Base.convert(::Type{$(plan.jtype)}, x::$(jn)) = Base.reinterpret($(plan.jtype), x)")
         push!(lines, "Base.convert(::Type{$(jn)}, x::$(plan.jtype)) = Base.reinterpret($(jn), x)")
+        push!(lines, "RepliBuild.CxxArrays.twin(::Type{$(jn)}) = $(plan.jtype)")
     end
     isempty(lines) && return ""
     return "\n# A C++ fixed array's struct is the bytes of a tuple (the build's compiler says so):\n" *
@@ -3467,10 +3496,9 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
         held = "Union{$(join(unique(forms), ", "))}"
         (vector, tuple) = ("AbstractVector{<:$held}", "Tuple{Vararg{$held}}")
     else
-        cm = etype isa AbstractString ? match(r"^std::(?:\w+::)*complex<(double|float)>$", etype) : nothing
-        if cm !== nothing && esize == (cm.captures[1] == "double" ? 16 : 8)
-            # Two of its reals, real part first, by the C++ standard: Julia's.
-            elem = cm.captures[1] == "double" ? "Base.ComplexF64" : "Base.ComplexF32"
+        number = _complex_julia_type(etype, esize)
+        if number !== nothing
+            elem = number
         elseif ekind == 12
             leaf = _array_leaf_struct(etype, esize, structs, value_struct)
             leaf isa Tuple || return no(leaf)
@@ -3505,14 +3533,17 @@ The Julia type a parameter that is a list of initial values (`_list_plan`)
 takes: what it took (`spelled`), a vector, or a tuple. `how.vector` and
 `how.tuple` say how each is spelled there (`_list_overload_positions`): `:any`,
 any vector or tuple, whose elements are converted; `:exact`, one of exactly the
-elements' type (`plan.vector`, `plan.tuple`); `:none`, not at all. `Any` stays
+elements' type (`plan.vector`, `plan.tuple`; a view of `std::complex` takes a
+vector of Julia's numbers there too, `plan.numbers`, unless it is `:alone`);
+`:none`, not at all. `Any` stays
 `Any`. The function loop and the overload prediction both spell it through
 this.
 """
 function _list_param_spelling(spelled::AbstractString, plan, how)
     spelled == "Any" && return "Any"
     parts = String[]
-    how.vector === :none || push!(parts, how.vector === :exact ? plan.vector : "AbstractVector")
+    how.vector === :none || push!(parts, how.vector in (:exact, :alone) ? plan.vector : "AbstractVector")
+    how.vector === :exact && hasproperty(plan, :numbers) && plan.numbers !== nothing && push!(parts, plan.numbers)
     how.tuple === :none || push!(parts, how.tuple === :exact ? plan.tuple : "Tuple")
     return isempty(parts) ? String(spelled) : "Union{$(join(parts, ", ")), $(spelled)}"
 end
@@ -3547,6 +3578,9 @@ position:
     which tells the two apart; where they are the same to Julia (`int` and an
     enum of `int`, two kinds of `std::shared_ptr`) neither takes any.
 
+A view whose elements also take Julia's complex numbers (`plan.numbers`) takes none
+of those where the other function does (`:alone`: a `double _Complex*`).
+
 The same list type in both is no difference: the position tells the two apart no
 more than it did.
 """
@@ -3575,19 +3609,23 @@ function _list_overload_positions(functions, struct_types, list_at, vector_at, t
                 plan === nothing && continue
                 mine = _concrete_sig_type(plan.elem)
                 (vector, tuple) = (:any, :any)
-                narrow(old, new) = (old === :none || new === :none) ? :none : :exact
+                narrow(old, new) = (old === :none || new === :none) ? :none : (old === :alone || new === :alone) ? :alone : :exact
+                numbers(p) = hasproperty(p, :numbers) && p.numbers !== nothing ? _concrete_sig_type(p.numbers) : ""
+                also = numbers(plan)
                 for (b, (other, _, ps)) in enumerate(members)
                     other == mangled && continue
                     if lists[b] !== nothing
                         lists[b].key == plan.key && continue
                         same = _concrete_sig_type(lists[b].vector) == _concrete_sig_type(plan.vector)
-                        vector = narrow(vector, same ? :none : :exact)
+                        vector = narrow(vector, same ? :none : !isempty(also) &&
+                                        also in (_concrete_sig_type(lists[b].vector), numbers(lists[b])) ? :alone : :exact)
                         tuple = narrow(tuple, same ? :none : :exact)
                         continue
                     end
                     v = vector_at(ps[j])
                     v === nothing ||
-                        (vector = narrow(vector, v === :any || mine in v ? :none : :exact))
+                        (vector = narrow(vector, v === :any || mine in v ? :none :
+                                         any(t -> also == "AbstractVector{$t}", v) ? :alone : :exact))
                     tuple_at(ps[j]) && (tuple = :none)
                 end
                 (vector, tuple) == (:any, :any) ||
@@ -3693,14 +3731,16 @@ disagrees on: a Julia vector of exactly the element type (`plan.vector`, so
 vector holds; a `CppVector` of that element type is one too), a pointer to the
 type (`pointer_type`, the wrapper's typed pointer where the type has a
 placeholder struct), and the forms the wrapper holds one as, by its bytes'
-size. An array of an enum also takes a vector of its integers (`plan.integers`)
-unless `integers` is false: another overload's array has those. Anywhere else the
+size. An array of an enum also takes a vector of its integers (`plan.integers`),
+and one of `std::complex` a vector of Julia's numbers (`plan.numbers`), unless
+`integers` is false: another overload takes those. Anywhere else the
 position is what it was (`_array_param_spelling`), and any vector passes and is
 converted.
 """
 function _array_strict(plan, pointer_type::AbstractString; integers::Bool = true)
     bytes = "NTuple{$(plan.kind.size), UInt8}"
-    also = integers && plan.integers !== nothing ? ", $(plan.integers)" : ""
+    second = something(plan.integers, plan.numbers, Some(nothing))
+    also = integers && second !== nothing ? ", $second" : ""
     return "Union{$(plan.vector)$(also), $(pointer_type), $(bytes), Base.RefValue{$(bytes)}, $(_OWNED){$(bytes)}, " *
            "$(_MOVED){$(bytes)}, Base.RefValue{$(_OWNED){$(bytes)}}}"
 end
@@ -8107,7 +8147,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         key = something(FG.array_key(String(c)), FG.container_key(String(c), record_abi), Some(nothing))
         key === nothing && return nothing
         get!(array_plan_of, key) do
-            ap = _array_plan(String(c), own_arrays, dwarf_structs; value_struct = _value_struct, enum_name = _enum_name)
+            ap = _array_plan(String(c), own_arrays, dwarf_structs; value_struct = _value_struct, enum_name = _enum_name, given = true)
             ap isa NamedTuple && (array_plans[ap.kind.id] = ap)
             ap isa String && (array_refusals[key] = ap)
             ap === nothing || return ap
@@ -8116,10 +8156,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             cp
         end
     end
+    # ...as a return is read into: not one whose plan is for what a function is given.
+    _array_read(c) = (ap = _array_of(c); ap isa NamedTuple && !_is_container(ap) && ap.given_only ? nothing : ap)
     # ...and, for a pointer a function returns, one that is read in place alone
     # (`_in_place_plan`).
     _visited_of(c) = begin
-        ap = _array_of(c)
+        ap = _array_read(c)
         ap isa String || return ap
         key = something(JLCSIRGenerator.FunctionGen.array_key(String(c)), JLCSIRGenerator.FunctionGen.container_key(String(c), record_abi))
         return _in_place_plan(key, containers)
@@ -8188,7 +8230,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         key === nothing && return nothing
         vp = get!(elem_view_plan_of, key) do
             p = _elem_view_plan(key, get(own_elem_views, key, nothing), dwarf_structs; value_struct = _value_struct,
-                                enum_name = _enum_name)
+                                enum_name = _enum_name, given = true)
             p isa NamedTuple && (elem_view_plans[p.kind.id] = p)
             p isa String && (elem_view_refusals[key] = p)
             p
@@ -8198,7 +8240,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     _elem_view_taken(c, ct) = (vp = _elem_view_of(c, ct, (:value, :const_ref, :rvalue_ref));
                                vp !== nothing && vp.builds ? vp : nothing)
-    _elem_view_returned(c, ct) = _elem_view_of(c, ct, (:value,))
+    _elem_view_returned(c, ct) = (vp = _elem_view_of(c, ct, (:value,)); vp !== nothing && !vp.given_only ? vp : nothing)
     # A view of characters a function returns, read into a `String`
     # (`_text_view_return_plan`).
     _text_view_returned(c, ct) = _text_view_return_plan(String(c), String(ct), dwarf_structs, record_abi; own_views,
@@ -8232,7 +8274,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
          _text_view_returned(c, _sanitize_cpp_type_name(JLCSIRGenerator.FunctionGen._strip_top_cv(String(c)))) isa NamedTuple) ||
         (JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
          _string_return_plan(String(c), record_abi; own_types) isa Tuple) ||
-        (ap = _array_of(c);
+        (ap = _array_read(c);
          ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref)) ||
         (JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref) &&
          (key = JLCSIRGenerator.FunctionGen.fixed_array_key(String(c));
@@ -8347,15 +8389,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                           _strict_param_spelling(ct; bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum))
                 m === nothing ? nothing : (_concrete_sig_type(String(m.match)), "pointer")
             end)
-    # The array of an enum whose integers another overload's array has: it takes
-    # vectors of the enum alone.
+    # The array of an enum whose integers another overload takes, as an array or
+    # as the memory of a pointer: it takes vectors of the enum alone.
     enum_overloads = isempty(own_arrays) ? Dict{String,Set{Int}}() :
         _array_overload_positions(dispatch_functions, _ccall_param_type,
-            (c, _) -> (ap = something(_array_reads(c), _array_writes(c), Some(nothing));
-                       (ap === nothing || _is_container(ap)) ? nothing :
-                       (_concrete_sig_type(something(ap.integers, ap.vector)), ap.key)))
+            (c, ct) -> begin
+                ap = something(_array_reads(c), _array_writes(c), Some(nothing))
+                _is_container(ap) && return nothing
+                ap === nothing || return (_concrete_sig_type(something(ap.integers, ap.vector)), ap.key)
+                m = match(r"AbstractVector\{[A-Za-z_][A-Za-z0-9_]*\}",
+                          _strict_param_spelling(ct; bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum))
+                m === nothing ? nothing : (_concrete_sig_type(String(m.match)), "pointer")
+            end)
     _array_strict_at(mangled, raw_i, ap) = _array_strict(ap, _array_pointer_type(ap);
-        integers = !(raw_i in get(enum_overloads, String(mangled), _NO_POSITIONS)))
+        integers = !(raw_i in get(enum_overloads, String(mangled), _NO_POSITIONS)) &&
+                   !(raw_i in get(number_overloads, String(mangled), _NO_POSITIONS)))
     # A container's position takes its Julia value as the other functions of the
     # name leave it (`_container_overload_positions`); `:none` is not at all.
     _container_how(mangled, raw_i) = get(get(container_overloads, String(mangled), _NO_HOW), raw_i, :free)
@@ -8368,8 +8416,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # exact tuple there (`_fixed_overload_positions`).
     fixed_overloads = isempty(own_fixed) ? Dict{String,Set{Int}}() :
         _fixed_overload_positions(dispatch_functions, c -> (xp = _fixed_at(c); xp === nothing ? nothing : (xp.count, xp.jtype)))
-    _fixed_param(mangled, raw_i, c) = (xp = _fixed_at(c);
-        xp === nothing ? nothing : (plan = xp, strict = raw_i in get(fixed_overloads, String(mangled), _NO_POSITIONS)))
+    # A `std::complex` a Julia complex number is taken for, the same way
+    # (`_complex_param_plan`), as the other overloads leave it
+    # (`_complex_overload_positions`).
+    _complex_at(c) = _complex_param_plan(String(c), dwarf_structs, _value_struct)
+    complex_overloads = any(k -> _complex_struct_type(String(k), dwarf_structs[k]) !== nothing, keys(dwarf_structs)) ?
+        _complex_overload_positions(dispatch_functions, struct_types, p -> _complex_at(get(p, "c_type", "")),
+                                    p -> (ct = _ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")));
+                                          ct in _INTEGER_CTYPES || ct in _REAL_CTYPES)) : Dict{String,Dict{Int,Symbol}}()
+    _fixed_param(mangled, raw_i, c) = begin
+        xp = _fixed_at(c)
+        xp === nothing || return (plan = xp, strict = raw_i in get(fixed_overloads, String(mangled), _NO_POSITIONS))
+        cp = _complex_at(c)
+        how = cp === nothing ? :none : get(get(complex_overloads, String(mangled), _NO_HOW), raw_i, :any)
+        how === :none ? nothing : (plan = cp, strict = how === :exact)
+    end
     # A fixed array returned by value or by `const&`, which comes back as its
     # tuple (`_fixed_return_wrapper_pair`).
     _fixed_returned(c) = begin
@@ -8390,7 +8451,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     container_pointer_ids = Set{Int}(first.(values(container_pointers)))
     # An array returned by value or by `const&` that is read into a Julia vector.
     _array_returned(c) = begin
-        ap = _array_of(c)
+        ap = _array_read(c)
         (ap isa NamedTuple && JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref)) ? ap : nothing
     end
     # Where another overload of the name takes a Julia vector or tuple at the
@@ -8421,6 +8482,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ||
                 _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ? :any : _vector_types_at(p),
                 _array_at(String(get(p, "c_type", "")))); others = beside_containers)
+    # ...and an array of `std::complex` takes none of Julia's numbers where another
+    # overload already takes a vector of them (`_number_overload_positions`): the
+    # memory of a pointer, or a container told apart from the array by its elements.
+    number_overloads = isempty(own_arrays) ? Dict{String,Set{Int}}() :
+        _number_overload_positions(dispatch_functions, struct_types,
+            p -> (ap = _array_at(String(get(p, "c_type", ""))); ap === nothing || ap.numbers === nothing ? nothing : ap),
+            (p, mangled, raw_i) -> begin
+                c = String(get(p, "c_type", ""))
+                # (Two arrays are told apart by what they hold.)
+                JLCSIRGenerator.FunctionGen.array_key(c) === nothing || return nothing
+                cp = something(_array_reads(c), _array_writes(c), Some(nothing))
+                _is_container(cp) || return _vector_types_at(p)
+                e = _container_how(mangled, raw_i) === :none ? nothing : _argument_kind(cp).element
+                e === nothing ? nothing : [_concrete_sig_type(e)]
+            end)
     # An array whose vector goes to a pointer, beside a container (`_array_objects`).
     _array_objects_at(mangled, raw_i, c) =
         (raw_i in get(beside_containers, String(mangled), _NO_POSITIONS) &&
@@ -9424,7 +9500,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # argument as the position took it (`CxxArrays.fixed_value`); by
             # reference, the address of a copy of a tuple, or of a `Ref` of
             # exactly that type, which the function may write
-            # (`fixed_arg`, `fixed_out`). Nothing is built or ended.
+            # (`fixed_arg`, `fixed_out`). Nothing is built or ended. A
+            # `std::complex` and a Julia number are the same case.
             fixed_syms = String[]
             for (xi, xp) in enumerate(fixed_params)
                 xp === nothing && continue
@@ -10972,7 +11049,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         ownership_kinds[id] = function_plans[id].kind
     end
     function_section = _std_function_chunk(function_plans, placeholder_struct_names) *
-                       _fixed_convert_chunk(_structs, dwarf_structs, own_fixed, _value_struct)
+                       _fixed_convert_chunk(_structs, dwarf_structs, _fixed_with_members(own_fixed, own_member_types, dwarf_structs),
+                                            _value_struct) *
+                       _complex_convert_chunk(_structs, dwarf_structs, _value_struct)
     _report_std_functions(function_plans, function_refusals,
                           _std_function_shared_names(function_plans, placeholder_struct_names))
     if !isempty(text_member_structs)
@@ -10991,6 +11070,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             haskey(emitted_enum_base, jn) || _value_struct(jn) || haskey(_byte_records, jn) ? jn : nothing)
     (member_section, member_kinds, members_not_read) =
         _members_section(member_records, own_member_types, member_context, record_abi;
+                         own_fixed,
                          pointee_struct = _pointee_struct, resolve = _member_type_name,
                          class_name = t -> (jn = String(_sanitize_cpp_type_name(String(t)));
                                             (jn in defined_struct_names || jn in placeholder_struct_names) &&
@@ -11041,6 +11121,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     function_section *= _exception_class_chunk(metadata, _layout_names, _sanitize_cpp_type_name)
     # ...and what each class is to C++ (`_class_table_chunk`).
     function_section *= _class_table_chunk(_classes_of(_structs))
+    # An array taken as Julia's numbers whose returns stay the C++ object: said where there is one.
+    for f in functions
+        c = String(get(get(f, "return_type", Dict()), "c_type", ""))
+        ap = _array_of(c)
+        (ap isa NamedTuple && !_is_container(ap) && ap.given_only && _array_read(c) === nothing) &&
+            (array_refusals[ap.key] = "C++ `$(ap.key)` takes a `$(ap.jtype)`, and one a function returns is not read into " *
+             "one: the wrapper has no struct for its element type")
+    end
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
