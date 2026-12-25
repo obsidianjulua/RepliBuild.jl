@@ -9,6 +9,7 @@ module STLWrappers
 
 import ..JITManager
 import ..CxxArrays
+import ..CxxClasses
 
 export CppVector, CppString, CppMap, CppUnorderedMap
 
@@ -385,6 +386,11 @@ function Base.show(io::IO, m::CppMap{K,V}) where {K,V}
 end
 
 Base.unsafe_convert(::Type{Ptr{Cvoid}}, x::Union{CppVector, CppString, CppMap}) = x.handle
+
+# What each is to C++, for the check of what a pointer or a reference takes.
+CxxClasses.object_names(::Type{CppString}) = (Symbol("basic_string<char>"),)
+CxxClasses.object_names(::Type{<:CppVector}) = (:vector,)
+CxxClasses.object_names(::Type{<:CppMap}) = (:map, :unordered_map)
 
 # A `CppVector` is an `AbstractVector` and is the C++ object itself: where a
 # wrapper takes a Julia vector for a `std::vector` it passes as that object,

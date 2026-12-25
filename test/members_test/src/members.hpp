@@ -149,6 +149,27 @@ int fixed_target();
 struct HoldsFixed { struct Pair { const int a; int b; } pair; int c; std::string s; };
 HoldsFixed* the_holds_fixed();
 
+// Objects held by value inside another, which C++ hands on by their address.
+struct Assembly {
+    int k;
+    Part main;
+    Part spares[2];
+    Part& chosen;                           // spares[1]
+    const Part& fixed;                      // main
+    int& counter;                           // k
+    std::string title;
+    std::vector<int> codes;
+    std::atomic<int> ticks;
+    int grid[2][3];
+    char tag[4];
+    Record record;
+};
+Assembly* the_assembly();
+int part_number(const Part* p);
+void append_to(std::string& s, const char* more);
+int text_length(const std::string& s);
+int tick(std::atomic<int>& t);
+
 // Not laid out as Julia fields.
 #pragma pack(push, 1)
 struct Packed { char c; int n; std::string s; Vec3 v; std::vector<int> ns; Mode m; };

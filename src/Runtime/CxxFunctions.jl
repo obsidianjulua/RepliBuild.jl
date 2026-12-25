@@ -574,7 +574,7 @@ function function_arg(::Type{T}, sig::Signature, ::Type{P}, by_value::Bool, keep
             p = CxxObjects.byvalue(T, sig.kind, sig.library, x)
             return FunctionArg{T}(p.ptr, p.keep, p.temp, p.spend, nothing)
         end
-        (x isa Base.CFunction || (x isa Ptr && !(x isa P) && P !== Ptr{JITManager.Opaque})) &&
+        (x isa Base.CFunction || (x isa Ptr && !(x isa P) && !(eltype(P) <: JITManager.Opaque))) &&
             JITManager._refuse_pointer_arg(P, x)
         # A held object of another type has another call: its address is not
         # this type's object (two `std::function` types share a size).

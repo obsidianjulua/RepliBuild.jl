@@ -132,7 +132,10 @@ probe("elements_of_every_kind") do p
     refused(p, "an inner array is not replaced", () -> rows[1] = Cint[9], "no plain data")
     check(p, "text", collect(elements(m, :words)), ["alpha", "", LONG])
     refused(p, "text is not written", () -> elements(m, :words)[1] = "x", "no plain data")
-    # Objects, where they are: none is made or ended.
+    # Objects, where they are: none is made or ended. The count is of the whole
+    # process, so what earlier cases left for the collector is ended first: a
+    # model of theirs finalized between the two readings is no copy of ours.
+    collected()
     before = live()
     ps = elements(m, :parts)
     check(p, "an object is a pointer", ps[2] isa Ptr{M.Part}, true)
@@ -280,6 +283,7 @@ probe("one_that_lasts") do p
 end
 
 probe("ended_once") do p
+    collected()          # the earlier cases' objects are ended before the count is taken
     before = live()
     make(n) = (for _ in 1:n; x = M.std_vector_held_Part([elements(PARTS[])[1]]); length(elements(x)); end)
     PARTS[] = M.held_parts_held(2)

@@ -29,6 +29,7 @@
 module CxxObjects
 
 import Libdl
+import ..CxxClasses
 import ..JITManager
 import ..StdStrings
 
@@ -403,6 +404,77 @@ function _path_and_value(args::Tuple)
     return (Base.front(args)::Tuple{Vararg{Symbol}}, last(args))
 end
 
+"""
+    member_classes(T) -> NamedTuple
+
+The class of each member of a wrapper's `T` whose field does not say it: the
+wrapper's struct for a member held as bytes, or [`Refers`](@ref) for a C++
+reference. A wrapper defines a method per type that has one.
+"""
+member_classes(::Type) = NamedTuple()
+
+"A member that is a C++ reference to a `P` (`Cvoid` where the wrapper has no type for it): what it holds is the address."
+struct Refers{P} end
+
+"The type a member's form says its field has, or `Cvoid` (`CxxMembers`)."
+held_type(access) = Cvoid
+
+"""
+    memberptr(x, path::Symbol...) -> Ptr
+
+The address of a member of the C++ object `x`: C++'s `&x.a.b` for
+`memberptr(x, :a, :b)`. `x` and the path are what [`member`](@ref) takes. The pointer
+is typed as the wrapper's struct for the member's class (`Ptr{Part}`) or as the plain
+data it is (`Ptr{Cint}`; an array's is its first element's), and is a `Ptr{Cvoid}`
+where the wrapper has no type for it, as for a `std::string`. A C++ reference gives
+the address of what it refers to.
+
+It is how an object held by value inside another is passed on: it goes where C++
+takes a pointer or a reference to the member's class, and as the object of its methods.
+
+    RepliBuild.memberptr(mesh, :extras)        # Ptr{Value}, the mesh's own
+
+The address is good while the object that holds the member lives where it is. Nothing
+about the pointer keeps it: hold `x` (`GC.@preserve x`) for as long as you use it.
+A bitfield has no address, and a struct value copied out of C++ holds no object.
+"""
+function memberptr(o::Owned{T}, path::Symbol...) where {T}
+    _alive(o)
+    return GC.@preserve o _member_address(T, Ptr{Cvoid}(pointer_from_objref(o)), path...)
+end
+function memberptr(p::Ptr{T}, path::Symbol...) where {T}
+    p == C_NULL && throw(ArgumentError("a null `Ptr{$T}` has no members to point at."))
+    return _member_address(T, Ptr{Cvoid}(p), path...)
+end
+memberptr(r::Base.RefValue{<:Owned}, path::Symbol...) = memberptr(r[], path...)
+function memberptr(x, path::Symbol...)
+    (T, p) = _object_of(x)
+    return GC.@preserve x _member_address(T, p, path...)
+end
+
+_member_address(::Type{T}, ::Ptr{Cvoid}) where {T} =
+    throw(ArgumentError("name the member to point at: `memberptr(x, :name)`."))
+function _member_address(::Type{T}, p::Ptr{Cvoid}, name::Symbol, rest::Symbol...) where {T}
+    d = _described(T, name)
+    (F, q) = d === nothing ? _field_at(T, p, name) : (held_type(d[2]), p + d[1])
+    classes = member_classes(T)
+    C = haskey(classes, name) ? classes[name] : nothing
+    if isempty(rest)
+        C === nothing && return Ptr{_pointed(F)}(q)
+        C <: Refers && return _referred(C, q)
+        return Ptr{C}(q)
+    end
+    H = C === nothing ? F : C
+    (H <: Refers || H === Cvoid || !isstructtype(H) || H <: Tuple) &&
+        _refuse_member(T, name, "a path goes on only through a record held by value, and it is none")
+    return _member_address(H, q, rest...)
+end
+_referred(::Type{Refers{P}}, q::Ptr{Cvoid}) where {P} = Ptr{P}(unsafe_load(Ptr{Ptr{Cvoid}}(q)))
+# What the address of a field held as `F` points at: an array's is its first
+# element's, and bytes say nothing of what they are.
+_pointed(::Type{F}) where {F} =
+    !(F <: Tuple) ? F : (fieldcount(F) == 0 || fieldtype(F, 1) === UInt8) ? Cvoid : fieldtype(F, 1)
+
 # The class and the address of the object an owning Julia object holds by a
 # `handle` (`Managed<X>`, a factory class's struct). A struct value holds no object.
 function _object_of(x)
@@ -462,7 +534,8 @@ function write_field! end
 function _field_at(::Type{T}, p::Ptr{Cvoid}, name::Symbol) where {T}
     (isstructtype(T) && hasfield(T, name)) ||
         _refuse_member(T, name, "the wrapper's `$T` has no field of that name" *
-                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" : ""))
+                                (isstructtype(T) && fieldcount(T) == 0 ? " (it stands for a type the wrapper does not lay out)" :
+                                 "; a bitfield is read by its own accessor and has no address"))
     i = Base.fieldindex(T, name)
     return (fieldtype(T, i), p + fieldoffset(T, i))
 end
@@ -606,7 +679,34 @@ function _position_address(::Type{X}, o::Owned{T}) where {X, T}
     X === T && return pointer_from_objref(o)
     _wants_pointee(_kind(o), X) && return _pointee_address(o)
     (_laid_out(X) && !_laid_out(T)) && _refuse_position(X, o)
-    return pointer_from_objref(o)
+    t = JITManager._position(Ptr{X})
+    t === nothing && return pointer_from_objref(o)
+    return _related_address(t, T, o)
+end
+
+# The same where the wrapper says which classes there are: the object of
+# another class is refused, and one of a derived class passes at its base part.
+@noinline function _related_address(@nospecialize(t::CxxClasses.Position), @nospecialize(T::Type), o::Owned)
+    k = _kind(o)
+    p = Ptr{Cvoid}(pointer_from_objref(o))
+    want = CxxClasses.position_name(t)
+    if want !== Symbol("") && k.pointee !== nothing && !isempty(k.pointee_name) &&
+       !CxxClasses.same_name(Symbol(k.name), want)
+        # A smart pointer to a class the position names, which has no struct here.
+        CxxClasses.same_name(Symbol(k.pointee_name), want) && return _pointee_address(o)
+        if k.pointee !== Cvoid
+            (how, at, _) = CxxClasses.relation(t, k.pointee)
+            (how === :derives && at isa Int) && return _pointee_address(o) + at
+        end
+    end
+    if CxxClasses.class_of(T) !== nothing
+        # (Held under its own name, whatever struct stands for its bytes.)
+        CxxClasses.named_relation(t, Symbol(k.name)) === :is && return p
+        return p + JITManager._object_at_position(t, T, o)
+    end
+    CxxClasses.named_relation(t, Symbol(k.name)) === :unrelated &&
+        CxxClasses.refuse(t, "a held C++ `$(k.name)`")
+    return p
 end
 
 # A thunk's pointer position. `Ref(x)` was how a returned container was
@@ -631,8 +731,12 @@ function JITManager._pointer_arg(::Type{P}, s::StdStrings.StdString) where {P}
     (P === Cstring || P === JITManager.CharBuffer || P === Ptr{UInt8} || P === Ptr{Int8}) &&
         return Base.invoke(JITManager._pointer_arg, Tuple{Type{P}, AbstractString}, P, s)
     P <: Ptr && P !== Ptr{JITManager.Code} || JITManager._refuse_pointer_arg(P, s)
+    JITManager._object_at(P, StdStrings.StdString, s)
     return JITManager.PointerArg(StdStrings.address(s), s)
 end
+
+# (Its characters are `char`, whatever its allocator: `StdStrings.Reader`.)
+CxxClasses.object_names(::Type{StdStrings.StdString}) = (Symbol("basic_string<char>"),)
 
 release!(s::StdStrings.StdString) = StdStrings._end_lasting!(s)
 isalive(s::StdStrings.StdString) = StdStrings.isalive(s)
@@ -795,7 +899,7 @@ function _byvalue(::Type{T}, k::Kind, x) where {T}
     # The owning type of an object of a class is no smart pointer: its address
     # would be read as one's bytes.
     (k.pointee === nothing || JITManager.held_class(typeof(x)) === typeof(x)) || _refuse_owner(k, x)
-    a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
+    a = JITManager.named_value(Symbol(k.name), T, x)
     (k.copies && a.ptr != C_NULL) || return Passed{T}(a.ptr, a.keep, nothing, nothing)
     c = _copy_from(T, k, a.ptr, a.keep)
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
@@ -839,7 +943,7 @@ end
 _copy_source(::Type{T}, k::Kind, m::Moved{T}) where {T} = (_copy_source(T, k, m.object)[1], m.object, m.object)
 _copy_source(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T} = _refuse_kind(k, x isa Moved ? x.object : x)
 function _copy_source(::Type{T}, k::Kind, x) where {T}
-    a = JITManager.pointer_arg(JITManager.ByValue{T}, x)
+    a = JITManager.named_value(Symbol(k.name), T, x)
     return (a.ptr, a, nothing)
 end
 

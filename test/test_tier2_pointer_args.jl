@@ -12,7 +12,7 @@
 # A Tier 2 body now converts every pointer argument itself, with
 # `JITManager.pointer_arg(<declared type>, x)`: the one derivation of what a
 # pointer position accepts. The generator names the declared type
-# (`_pointer_arg_type`: `Ptr{T}`, `Ptr{Cvoid}`, `Cstring`, `Ptr{Opaque}`,
+# (`_pointer_arg_type`: `Ptr{T}`, `Ptr{Cvoid}`, `Cstring`, `Ptr{Declared{…}}`,
 # `Ptr{Code}`, `ByValue{V}`) and spells the conversion (`_tier2_invoke_args`).
 # Three things rode on the same derivation:
 #
@@ -285,7 +285,7 @@ end
     @test pt("Ptr{Cint}", "int*") == "Ptr{Cint}"
     @test pt("Ptr{Kind}", "Kind*") == "Ptr{Kind}"
     # a name the wrapper does not bind is never spelled into a body
-    @test pt("Ptr{Unbound}", "Unbound*") == "Ptr{$jm.Opaque}"
+    @test pt("Ptr{Unbound}", "Unbound*") == "Ptr{$jm.Declared{:var\"Unbound\"}}"
     @test pt("Ptr{Ptr{Unbound}}", "Unbound**") == "Ptr{$jm.Opaque}"
     # char pointers: a C string only for a pointer to plain `char`, and a
     # buffer the function may write into when that `char` is not `const`
@@ -305,9 +305,10 @@ end
     @test pt("Ptr{Cvoid}", "const void*") == "Ptr{Cvoid}"
     @test pt("Ptr{Cvoid}", "long double&") == "Ptr{Cvoid}"
     @test pt("Ptr{Cvoid}", "function_ptr(int; int)*") == "Ptr{$jm.Code}"
-    @test pt("Ptr{Cvoid}", "const $vec&") == "Ptr{$jm.Opaque}"
-    @test pt("Ptr{Cvoid}", "basic_string<char, std::char_traits<char>, std::allocator<char> >*") == "Ptr{$jm.Opaque}"
-    @test pt("Ptr{Cvoid}", "Unknown*") == "Ptr{$jm.Opaque}"                 # a `this` of a class nothing emits
+    @test pt("Ptr{Cvoid}", "const $vec&") == "Ptr{$jm.Declared{:var\"$vec\"}}"
+    @test pt("Ptr{Cvoid}", "basic_string<char, std::char_traits<char>, std::allocator<char> >*") ==
+          "Ptr{$jm.Declared{:var\"basic_string<char, std::char_traits<char>, std::allocator<char> >\"}}"
+    @test pt("Ptr{Cvoid}", "Unknown*") == "Ptr{$jm.Declared{:var\"Unknown\"}}"                 # a `this` of a class nothing emits
     @test pt("Ptr{Cvoid}", "unknown") == "Ptr{$jm.Opaque}"
     # a container by value: the thunk takes its address
     @test pt("vector_int_std_allocator_int", vec) == "$jm.ByValue{NTuple{24, UInt8}}"
@@ -404,10 +405,10 @@ end
         @test occursin(pa("Cstring", "s"), body("name"))
         @test occursin(pa("Ptr{Cvoid}", "p"), body("user"))
         @test occursin(pa("Ptr{$jm.Code}", "f") * ", Cint(x)", body("cb"))
-        @test occursin(pa("Ptr{$jm.Opaque}", "v"), body("vsum"))
+        @test occursin(pa("Ptr{$jm.Declared{:var\"$vec\"}}", "v"), body("vsum"))
         @test occursin(pa("$jm.ByValue{NTuple{24, UInt8}}", "v"), body("vval"))
         @test occursin(pa("$jm.ByValue{NTuple{16, UInt8}}", "p"), body("spval"))
-        @test occursin(pa("Ptr{$jm.Opaque}", "u"), body("opaque"))
+        @test occursin(pa("Ptr{$jm.Declared{:var\"Unknown\"}}", "u"), body("opaque"))
         @test occursin(pa("Ptr{Ptr{Rec}}", "o"), body("out"))
         # a record by value and an integer cross as before
         @test occursin("thunk\", Cint, r, Cint(n))", body("byval"))

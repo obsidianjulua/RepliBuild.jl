@@ -285,6 +285,11 @@ end
     # The library's own `vector<int, …>`, one name with the standard one, is not read with its functions.
     @test startswith(model["mine"][2], "$F.Object{NTuple{24, UInt8}}(") && occursin("another C++ type of this library has the same name", model["mine"][2])
     @test !haskey(model, "id") && length(model) == 11
+    # What `memberptr` types a member by where its field does not say: the reference,
+    # and no class for the ones the module has no name for, nor for a string.
+    classes = match(r"^RepliBuild\.CxxObjects\.member_classes\(::Core\.Type\{Model\}\) = Core\.NamedTuple\{\((.*?),\)\}\(\((.*?),\)\)$"m, text)
+    @test classes !== nothing && (classes.captures[1], classes.captures[2]) == (":target", "RepliBuild.CxxObjects.Refers{Cint}")
+    @test !occursin("member_classes(::Core.Type{Plain})", text)
     @test lines("Pinned") == Dict("a" => (0, "$F.ReadOnly($F.Field{Cint}(), \"C++ declares it `const`\")"))
     # Plain data alone: nothing is said of it.
     @test lines("Plain") === nothing && lines("P3") === nothing && lines("X") === nothing
@@ -441,4 +446,50 @@ _MB_CO.members(::Type{_MBModel}) = _MB_FORMS[]
     setmember!(h, :name, "held"); setmember!(h, :count, 3)
     @test (h.name, h.count) == ("held", Cint(3)) && propertynames(h) == fieldnames(_MBModel)
     @test _MB_CO.members(Int) === NamedTuple()
+end
+
+# `RepliBuild.memberptr`: C++'s `&x.a.b`, typed by the field, or by what the wrapper
+# says of a member held as bytes.
+struct _MBCell; x::Cint; y::Cint; end
+struct _MBHolder
+    k::Cint
+    _pad_0::NTuple{4,UInt8}
+    cell::_MBCell
+    bytes::NTuple{8,UInt8}
+    refers::NTuple{8,UInt8}
+    grid::NTuple{3,Cint}
+    tag::NTuple{4,UInt8}
+end
+_MB_CO.member_classes(::Type{_MBHolder}) = (bytes = _MBCell, refers = _MB_CO.Refers{Cint})
+@testset "the address of a member" begin
+    memberptr = RepliBuild.memberptr
+    says(f, text) = (e = try f(); nothing catch e; e end; e isa ArgumentError && occursin(text, e.msg))
+    target = Ref(Cint(9))
+    GC.@preserve target begin
+        at = Base.unsafe_convert(Ptr{Cint}, target)
+        mem = Ref(_MBHolder(1, ntuple(_ -> 0x00, 4), _MBCell(2, 3), reinterpret(NTuple{8,UInt8}, _MBCell(4, 5)),
+                            reinterpret(NTuple{8,UInt8}, UInt(at)), (6, 7, 8), ntuple(_ -> 0x00, 4)))
+        GC.@preserve mem begin
+            p = Base.unsafe_convert(Ptr{_MBHolder}, mem)
+            off(n) = Ptr{Cvoid}(p) + fieldoffset(_MBHolder, Base.fieldindex(_MBHolder, n))
+            @test memberptr(p, :k) === Ptr{Cint}(off(:k)) && memberptr(p, :cell) === Ptr{_MBCell}(off(:cell))
+            @test memberptr(p, :cell, :y) === Ptr{Cint}(off(:cell) + 4)
+            @test memberptr(p, :bytes) === Ptr{_MBCell}(off(:bytes)) && unsafe_load(memberptr(p, :bytes, :y)) == 5
+            @test memberptr(p, :refers) === at                                    # what it refers to
+            @test memberptr(p, :grid) === Ptr{Cint}(off(:grid)) && memberptr(p, :tag) === Ptr{Cvoid}(off(:tag))
+            @test says(() -> memberptr(p, :refers, :x), "only through a record") && says(() -> memberptr(p, :grid, :x), "only through a record")
+            @test says(() -> memberptr(p, :low), "a bitfield") && says(() -> memberptr(p), "name the member")
+            @test says(() -> memberptr(mem[], :k), "is a copy") && says(() -> memberptr(mem, :k), "is a copy")
+            @test says(() -> memberptr(Ptr{_MBHolder}(0), :k), "null")
+        end
+    end
+    # A member with a form is where the form says, held or not as its class.
+    o = _MB_CO.born!(_MB_CO.Owned{_MBModel}(_MB_CO.Kind("Model", sizeof(_MBModel), 8, false, true, true, "e", "c", "m")))
+    GC.@preserve o begin
+        base = Ptr{Cvoid}(pointer_from_objref(o))
+        @test memberptr(o, :count) === Ptr{Cvoid}(base + fieldoffset(_MBModel, Base.fieldindex(_MBModel, :count)))
+        @test memberptr(Ref(o), :id) === Ptr{Cint}(base + fieldoffset(_MBModel, Base.fieldindex(_MBModel, :id)))
+    end
+    RepliBuild.release!(o)
+    @test says(() -> memberptr(o, :id), "was released")
 end
