@@ -2,8 +2,11 @@
 
 ## For the release after 5.0.0
 
-- [ ] Publish libJLCS 4.0.0: release `jlcs-v4.0.0` and its entries in
-      `Artifacts.toml` (the steps are in `deps/jlcs_jll/README.md`). The
+- [x] Publish libJLCS 4.0.0: release `jlcs-v4.0.0` and its entries in
+      `Artifacts.toml` (the steps are in `deps/jlcs_jll/README.md`).
+      **Published 2026-12-24** from `aa081af2`; the x86-64 build was run
+      through the artifact before upload (the pkg suite and five live
+      files), the AArch64 build was not run. The
       dialect's ABI is 4 since the change that keeps a caught C++ exception
       (2026-12-23): four C API functions, and no change to an op, an attribute
       or a thunk's convention. Until it is published an install with no local

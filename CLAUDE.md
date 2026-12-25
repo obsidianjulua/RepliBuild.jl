@@ -5282,19 +5282,16 @@ evidence for it is a run on plain calls.
   `RustBuild` takes the generator fingerprint from its caller.
 - **The dialect's ABI version is 4 (2 with `native_call`, 3 with its address
   form, 4 with the kept C++ exception, 2026-12-23), and the published
-  libJLCS is still 3.0.2, of number 3**: 4.0.0 is a box in
-  `NEXT_RELEASE.md`, and the pkg suite's Linux cells are red until it is
-  published (release
-  `jlcs-v3.0.2`, the one `Artifacts.toml` names; its two tarballs' hashes
-  are the file's; `JLCS_jll` 3.0.2+0 in General has the same two glibc
-  tarballs, and musl ones besides). 3.0.2 is 3.0.1 with the register-slot fix; the published
-  3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
-  `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay, and
-  `jlcs-v3.0.2` is what registered 5.0.0 downloads (2026-12-20) and must
-  stay too. The next
-  change to the dialect's ABI is slated for the next version: its release
-  is cut then, and until then its branch's Linux pkg cells are red
-  (`JLCSLibrary` above).
+  libJLCS is 4.0.0 at that number** (release `jlcs-v4.0.0`, 2026-12-24, the
+  one `Artifacts.toml` names; its two tarballs' hashes are the file's; soname
+  `libJLCS.so.4`, so every AOT thunks library is wrapped again). `JLCS_jll`
+  in General is 3.0.2+0, of number 3: an environment that has it is passed
+  over (`JLCSLibrary`). Release `jlcs-v3.0.0` is what registered 4.6.0
+  downloads and must stay, and `jlcs-v3.0.2` is what registered 5.0.0
+  downloads (2026-12-20) and must stay too; the published 3.0.1 and 3.0.0
+  both fail `test_register_slot_live.jl`. The next change to the dialect's
+  ABI is slated for the next version: its release is cut then, and until
+  then its branch's Linux pkg cells are red (`JLCSLibrary` above).
 - **`RustDWARF` builds a unit's DIE tree only when the unit names a wanted
   symbol**, and resolves after the tree is built, so DIE order cannot matter.
   Types are keyed by SCOPED name (`core::option::Option<i32>::Some`); two
