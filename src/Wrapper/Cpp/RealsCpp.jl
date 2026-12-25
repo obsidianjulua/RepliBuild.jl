@@ -88,9 +88,9 @@ end
 For each mangled symbol, the level of every position of `func["parameters"]` that is a
 `double` or `float` by value and takes more than its C type. `kind_at(func, i)` is
 `_real_kind` of parameter `i`. `others` are the wrapper's own methods beside the
-functions, `(name, what each argument takes)`: a class's method proxies.
+functions (`_by_name_and_count`): the factory classes' method proxies.
 """
-function _real_param_levels(functions, struct_types, kind_at, others = Tuple{String,Vector{Symbol}}[])
+function _real_param_levels(functions, struct_types, kind_at, others = Dict{Tuple{String,Int},Vector{Vector{Symbol}}}())
     groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Symbol}}}}()
     for func in functions
         (jname, listed, injected) = _overload_receiver(func, struct_types)
@@ -104,13 +104,21 @@ function _real_param_levels(functions, struct_types, kind_at, others = Tuple{Str
     out = Dict{String,Dict{Int,Symbol}}()
     for ((jname, n), members) in groups
         any(m -> any(in((:Float32, :Float64)), m[3]), members) || continue
-        levels = _real_levels(vcat([m[3] for m in members], [k for (name, k) in others if name == jname && length(k) == n]))
+        levels = _real_levels(vcat([m[3] for m in members], get(others, (jname, n), Vector{Symbol}[])))
         for (mangled, skip, kinds) in members, j in 1:n
             (levels[j] === nothing || !(kinds[j] in (:Float32, :Float64))) && continue
             get!(() -> Dict{Int,Symbol}(), out, mangled)[j - skip] = levels[j]
         end
     end
     return out
+end
+
+# Methods, each `(name, what every argument takes)`, by name and number of arguments.
+function _by_name_and_count(methods, into = Dict{Tuple{String,Int},Vector{Vector{Symbol}}}())
+    for (name, kinds) in methods
+        push!(get!(() -> Vector{Symbol}[], into, (name, length(kinds))), kinds)
+    end
+    return into
 end
 
 """

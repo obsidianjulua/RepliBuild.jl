@@ -769,7 +769,7 @@ end
 
         # Bound, typed by the emitted record, not trapped.
         @test occursin("function mb_dsum(d::Derived)", code)
-        @test occursin("function mb_dmake(x::Cfloat)", code)
+        @test occursin("function mb_dmake(x::Base.Real)", code)
         @test occursin("function mb_pcall(p::P, a::Integer, b::Integer)", code)
         @test occursin("function mb_PolyKid_PolyKid(this::Any, v::Integer)", code)
         for f in ("mb_dsum", "mb_dmake", "mb_pcall", "mb_vb_first")

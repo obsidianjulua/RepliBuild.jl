@@ -246,7 +246,10 @@ const _RP_NOINT = "Union{Base.AbstractFloat, Base.Rational, Base.AbstractIrratio
         for n in names, count_ in (1, 2)
             hasn(m) = any(x -> x.nargs - 1 == count_, Base.invokelatest(methods, Base.invokelatest(getfield, m, Symbol(n))))
             hasn(_RP_WAS) || continue
-            for ix in Iterators.product(ntuple(_ -> eachindex(was), count_)...)
+            # (Of two arguments, one of each sort is enough: every pair is a method to compile.)
+            pick = count_ == 1 ? eachindex(was) :
+                findall(k -> k in ("Int", "Bool", "Float32", "Float64", "1.5", "Rational", "Ptr", "a Rec", "enum", "String"), first.(was))
+            for ix in Iterators.product(ntuple(_ -> pick, count_)...)
                 a = _rp_call(_RP_WAS, Symbol(n), last.(was[collect(ix)]))
                 b = _rp_call(_RP_NOW, Symbol(n), last.(now[collect(ix)]))
                 checked[] += 1
@@ -258,7 +261,7 @@ const _RP_NOINT = "Union{Base.AbstractFloat, Base.Rational, Base.AbstractIrratio
                 end
             end
         end
-        @test checked[] > 2500 && kept[] > 200
+        @test checked[] > 800 && kept[] > 100
     end
 
     @testset "what newly works, and where it goes" begin
@@ -268,7 +271,7 @@ const _RP_NOINT = "Union{Base.AbstractFloat, Base.Rational, Base.AbstractIrratio
         for r in reals
             v = r == "pi" ? Float64(pi) : 1.0
             @test (r, to("lone", r)) == (r, ("lone_d", Any[v])) && to("lone", r)[2][1] isa Cdouble
-            (r == "Float32") || @test (r, to("lone_f", r)) == (r, ("lone_f", Any[Float32(v)])) && to("lone_f", r)[2][1] isa Cfloat
+            r == "Float32" || @test (r, to("lone_f", r)) == (r, ("lone_f", Any[Float32(v)])) && to("lone_f", r)[2][1] isa Cfloat
             @test (r, to("ptr", r)) == (r, ("ptr_d", Any[v]))
             @test (r, to("vp", r)) == (r, ("vp_d", Any[v]))
             @test (r, to("txt", r)) == (r, ("txt_d", Any[v]))

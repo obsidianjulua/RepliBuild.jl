@@ -7664,12 +7664,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     proxy_slots = Tuple{Int,String,Set{String}}[]
     # What every proxy and every function takes of Julia's real numbers (`_real_levels`):
     # a proxy is a method beside the functions of its name.
-    proxy_kinds = Tuple{String,Vector{Symbol}}[]
+    proxy_kinds = _by_name_and_count(())
     if !isempty(idiomatic_classes)
         proxy_name(meth) = _julia_function_name(meth["name"]; rename = false,
                                                 keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
         proxied_enum(t) = haskey(emitted_enum_base, String(t))
-        free_kinds = _free_real_kinds(functions, struct_types, proxied_enum)
+        free_kinds = _by_name_and_count(_free_real_kinds(functions, struct_types, proxied_enum))
         for cls_nm in sort(collect(keys(idiomatic_classes)))
             methods = get(class_methods, cls_nm, Any[])
             isempty(methods) && continue
@@ -7689,8 +7689,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             proxy_symbols = Dict{String,Set{String}}()          # key => the C++ members behind it
             seen_proxy_sigs = Set{String}()
             class_kinds = _proxy_real_kinds(methods, proxy_name, proxied_enum)
-            append!(proxy_kinds, class_kinds)
-            beside_proxies = vcat(class_kinds, free_kinds)
+            _by_name_and_count(class_kinds, proxy_kinds)
+            class_kinds = _by_name_and_count(class_kinds)
 
             for meth in methods
                 meth_name = meth["name"]
@@ -7711,7 +7711,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 call_args   = String["obj.handle"]  # pass the raw C pointer, not the Julia wrapper
                 used_names  = Set{String}()
                 n_args = 1 + count(p -> lowercase(String(get(p, "name", ""))) != "this", meth_params)
-                real_at = _real_levels([k for (n, k) in beside_proxies if n == proxy_nm && length(k) == n_args])
+                real_at = _real_levels(vcat((get(of, (proxy_nm, n_args), Vector{Symbol}[]) for of in (class_kinds, free_kinds))...))
 
                 for (i, p) in enumerate(meth_params)
                     p_nm_raw = get(p, "name", "arg$(i)")
