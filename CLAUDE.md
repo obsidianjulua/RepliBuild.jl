@@ -609,8 +609,13 @@ If you are asked to work on it:
   missing)` as they are called there. So an ABI bump makes AOT packages load
   slowly until they are wrapped again (`hub_sweep.jl --rewrap`), and refuses
   only one the JIT cannot serve (no `compilation_metadata.json` beside it, an
-  engine that fails). The usual load reads the file once and starts no
-  process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
+  engine that fails). **Only a dialect in `JITManager.SERVED_DIALECTS` is
+  served**: a wrapper's text is as old as its thunks, and the thunks compiled
+  at load are today's. The change that moves `ABI_VERSION` adds the number it
+  leaves only if it changed no thunk's convention under an unchanged name (4
+  changed libJLCS's C API alone, so 3 is listed); a number left out is
+  refused as before, which is the safe default. The usual load reads the file
+  once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,

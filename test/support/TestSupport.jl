@@ -151,13 +151,17 @@ end
 
 Make the thunks library at `thunks` one linked against another dialect's
 libJLCS, as every compiled one on disk is after the dialect's ABI changes: the
-soname it imports, `libJLCS.so.<ABI>`, is rewritten in place to another number
-of as many digits. Returns the soname it now needs.
+soname it imports, `libJLCS.so.<ABI>`, is rewritten in place to that of a
+dialect the JIT serves (`JITManager.SERVED_DIALECTS`). Returns the soname it now
+needs.
 """
 function restamp_thunks!(thunks::AbstractString)
     abi = string(RepliBuild.JLCSLibrary.ABI_VERSION)
     own = "libJLCS.so." * abi
-    other = "libJLCS.so." * abi[1:end-1] * (abi[end] == '3' ? '2' : '3')
+    # A dialect the JIT serves, written in as many digits: the rewrite is in place.
+    served = [string(d) for d in RepliBuild.JITManager.SERVED_DIALECTS if ncodeunits(string(d)) == ncodeunits(abi)]
+    isempty(served) && error("restamp_thunks!: no dialect in JITManager.SERVED_DIALECTS has as many digits as $abi")
+    other = "libJLCS.so." * last(served)
     bytes = read(thunks)
     at = findall(codeunits("\0" * own * "\0"), bytes)
     isempty(at) && error("restamp_thunks!: $thunks does not name $own")

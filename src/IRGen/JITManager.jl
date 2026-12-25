@@ -1726,12 +1726,36 @@ function _toml_of(baked::AbstractString)
     return nothing
 end
 
-# "dialect 3" for `libJLCS.so.3`. Before the dialect had a soname of its own
-# it was LLVM's version (`libJLCS.so.23.1`), which is no dialect number.
-function _dialect_of(soname::AbstractString)
+# The dialect number of `libJLCS.so.3`, or `nothing`. Before the dialect had a
+# soname of its own it was LLVM's version (`libJLCS.so.23.1`), which is no
+# dialect number.
+function _dialect_number(soname::AbstractString)::Union{Int, Nothing}
     m = match(r"^libJLCS\.so\.(\d+)$", soname)
-    return m === nothing ? "an older dialect ($soname)" : "dialect $(m.captures[1])"
+    return m === nothing ? nothing : tryparse(Int, m.captures[1])
 end
+
+function _dialect_of(soname::AbstractString)
+    n = _dialect_number(soname)
+    return n === nothing ? "an older dialect ($soname)" : "dialect $n"
+end
+
+"""
+    SERVED_DIALECTS
+
+The dialect numbers other than this one whose wrappers the JIT may serve
+([`_serve_by_jit`](@ref)). A wrapper's text is as old as its thunks library,
+and the thunks compiled at load are today's: the two fit only while what a call
+site passes a thunk of a given name, and reads back from it, is what it was. So
+a number is listed here by a decision, never by default: the change that moves
+`src/mlir/ABI_VERSION` adds the number it leaves only if it changed no thunk's
+convention under an unchanged name. A dialect not listed (an older one, a newer
+one, a library from before the dialect had a soname) is refused as it always
+was, with the message that says to wrap again.
+
+4 changed what libJLCS keeps of a caught exception and its C API; the thunks of
+3 and 4 are generated alike.
+"""
+const SERVED_DIALECTS = (3,)
 
 """
     _serve_by_jit(thunks_path, other) -> Union{Ptr{Cvoid},String}
@@ -1741,6 +1765,8 @@ return the handle that stands for them, warning once per library; or the reason
 the JIT cannot serve them. `other` is the libJLCS the file was linked against.
 """
 function _serve_by_jit(thunks_path::AbstractString, other::AbstractString)::Union{Ptr{Cvoid}, String}
+    _dialect_number(other) in SERVED_DIALECTS ||
+        return "its wrapper's calls were written for $(_dialect_of(other)), and the stubs this RepliBuild compiles are not known to fit them"
     dir = dirname(abspath(thunks_path))
     library = joinpath(dir, replace(basename(thunks_path), "_thunks." => "."))
     (library != abspath(thunks_path) && isfile(library)) || return "the wrapped library is not beside it"

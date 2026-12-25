@@ -66,8 +66,18 @@ end
     mktempdir() do dir
         thunks = joinpath(dir, "libpkg_thunks.so")
         write(thunks, "thunks")
-        reason() = _TO_JM._serve_by_jit(thunks, "libJLCS.so.3")
+        served = "libJLCS.so.$(first(_TO_JM.SERVED_DIALECTS))"
+        reason() = _TO_JM._serve_by_jit(thunks, served)
         engines = length(_TO_JM.GLOBAL_JIT.engines)
+        # Only a dialect listed by a decision is served: never this one's
+        # neighbours by default, a newer one, or a library from before the
+        # dialect had a soname. Asked before anything else is looked at.
+        @test !(_TO_ABI in _TO_JM.SERVED_DIALECTS)
+        for unlisted in ("libJLCS.so.0", "libJLCS.so.$(_TO_ABI + 1)", "libJLCS.so.23.1", "libJLCS.so.23.1jl")
+            said = _TO_JM._serve_by_jit(thunks, unlisted)
+            @test said isa String && occursin("not known to fit", said)
+        end
+        @test occursin("dialect 0", _TO_JM._serve_by_jit(thunks, "libJLCS.so.0"))
         @test occursin("wrapped library is not beside it", reason())
         write(joinpath(dir, "libpkg.so"), "library")
         @test occursin("compilation_metadata.json", reason())
