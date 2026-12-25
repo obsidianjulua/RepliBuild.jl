@@ -767,6 +767,17 @@ function Base.unsafe_convert(::Type{Ptr{X}}, o::Owned) where {X}
     return Ptr{X}(_pointee_address(o))
 end
 
+"""
+    referred(Ref{T}, x)
+
+What a plain call passes at a `T&` (`Ref{T}`) that also takes a held smart
+pointer: for one, the object it points at (`_position_address`); anything else
+as it came, for `ccall` to convert as it always did.
+"""
+@inline referred(::Type{Ref{T}}, x) where {T} = x
+@inline referred(::Type{Ref{T}}, x::Union{Owned{T}, Base.RefValue{Owned{T}}}) where {T} = x
+@inline referred(::Type{Ref{T}}, x::Union{Owned, Base.RefValue{<:Owned}}) where {T} = JITManager.pointer_arg(Ptr{T}, x)
+
 function Base.show(io::IO, o::Owned{T}) where {T}
     s = _state(o)
     print(io, "Owned C++ ", _kind(o).name, " (", sizeof(T), " bytes, ",
@@ -796,7 +807,7 @@ copy and `x` stays yours.
 move(o::Owned) = Moved(_alive(o))
 
 @noinline _refuse_copy(k::Kind) =
-    throw(ArgumentError("a C++ `$(k.name)` cannot be copied (C++ deletes its copy constructor). " *
+    throw(ArgumentError("a C++ `$(k.name)` cannot be copied (its copy constructor is deleted, or does not compile). " *
                         "Pass `RepliBuild.move(x)` to give it to the call."))
 @noinline _copy_failed(k::Kind, rc) =
     error(rc == 2 ? "a C++ `$(k.name)` cannot be copied or moved that way" :

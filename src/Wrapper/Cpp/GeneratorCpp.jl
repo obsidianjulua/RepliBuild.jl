@@ -141,6 +141,7 @@ Must agree with `FunctionGen._has_receiver` on every input.
 """
 const _INTEGER_CTYPES = ("Cint", "Cuint", "Clong", "Culong", "Cshort", "Cushort",
                          "Clonglong", "Culonglong", "Csize_t", "Cssize_t", "Cchar")
+const _NO_FORMS = String[]
 const _NO_POSITIONS = Set{Int}()
 
 """
@@ -233,7 +234,8 @@ spell a position through this.
 """
 function _by_address_ctype(ctype::AbstractString, c_type::AbstractString; object_address::Bool = false,
                            value_ref_bytes::Int = 0, owned_value::Bool = false, owned_ref::Bool = false,
-                           owned_class_ref::Bool = false, managed_ref::Union{Nothing,AbstractString} = nothing)
+                           owned_class_ref::Bool = false, managed_ref::Union{Nothing,AbstractString} = nothing,
+                           smart_forms::Vector{String} = String[])
     (object_address || JLCSIRGenerator.FunctionGen._stl_by_value(c_type)) && return "Ptr{Cvoid}"
     # A reference to a container the wrapper returns as its bytes and has only
     # a placeholder struct for (`_value_ref_bytes`): the typed pointer, or a
@@ -254,8 +256,11 @@ function _by_address_ctype(ctype::AbstractString, c_type::AbstractString; object
     m = match(r"^Ref\{([A-Za-z_][A-Za-z0-9_]*)\}$", String(ctype))
     held = (owned_class_ref && m !== nothing) ? ", $(_OWNED){$(m.captures[1])}, Base.RefValue{$(_OWNED){$(m.captures[1])}}" : ""
     made = (managed_ref !== nothing && m !== nothing) ? ", $(managed_ref)" : ""
-    isempty(held) && isempty(made) && return String(ctype)
-    return "Union{$(ctype)$(held)$(made)}"
+    # A smart pointer to the class, held as an object (`smart_forms`,
+    # `_smart_ref_forms`): the object it points at.
+    smart = m === nothing ? "" : join(", " * f for f in smart_forms)
+    isempty(held) && isempty(made) && isempty(smart) && return String(ctype)
+    return "Union{$(ctype)$(held)$(made)$(smart)}"
 end
 
 const _OWNED = "RepliBuild.CxxObjects.Owned"
@@ -1454,6 +1459,11 @@ A reference to a class others derive from (`class_ref(symbol, position,
 c_type, ccall type, spelling)`, which answers its strict spelling or
 `nothing`) is `Any` in the relaxed key, as in the loop
 (`_object_param_spelling`), and that spelling where the set disagrees on it.
+
+`smart_ref(symbol, position)` is what a reference also takes for the class a
+smart pointer points at (`_smart_ref_forms`). `spellings`, a `Dict`, is filled
+with every function's arguments as the loop spells them, which
+`_positions_taking_more` reads.
 """
 function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   concrete = _concrete_ctype, bound = _ -> true,
@@ -1468,13 +1478,16 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   stream_param = (_, _) -> nothing,
                                   receiver_facing = Dict{String,Set{Int}}(),
                                   derived = _ -> String[], refused = nothing,
-                                  class_ref = (_, _, _, _, _) -> nothing)
+                                  class_ref = (_, _, _, _, _) -> nothing,
+                                  smart_ref = (_, _) -> String[], spellings = nothing)
     # name and relaxed signature => (symbol, each parameter's type, what a receiver points at)
     groups = Dict{String,Vector{Tuple{String,Vector{String},String}}}()
     # symbol => (its class, where its receiver is in `func["parameters"]`:
     # 1 when listed, 0 when the loop injects it, and its type as the loop
     # spells it), for every function with a receiver
     recv_of = Dict{String,Tuple{String,Int,String}}()
+    # symbol => its name, its arguments' relaxed types and its parameters' C ones (for `spellings`)
+    seen = Dict{String,Any}()
     for func in functions
         get(func, "is_vararg", false) == true && continue
         raw = get(func, "parameters", Any[])
@@ -1496,8 +1509,9 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                            owned_value = owned_value(ct, String(get(p, "c_type", ""))),
                                            owned_ref = owned_ref(String(get(p, "c_type", ""))),
                                            owned_class_ref = owned_class_ref(ct),
-                                           managed_ref = managed_ref(ct)))
-                        for p in raw]
+                                           managed_ref = managed_ref(ct),
+                                           smart_forms = smart_ref(mangled, i)))
+                        for (i, p) in enumerate(raw)]
         # A `std::string` parameter the wrapper builds from a Julia string
         # (`_string_param_plan`) is spelled `_STD_STRING_PARAM` here as in the
         # loop, so a `const char*` sibling is another kind and its own method.
@@ -1578,6 +1592,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         receiver = has_this ? ctypes[1] : ""
         has_this && (recv_of[mangled] = (_receiver_class(func), 1, receiver))
         has_this && (ctypes[1] = "this")
+        spellings === nothing || (seen[mangled] = (jname, has_this, injects, kinds, ctypes))
         push!(get!(() -> Tuple{String,Vector{String},String}[], groups, jname * "(" * join(kinds, ",") * ")"),
               (mangled, ctypes, receiver))
     end
@@ -1639,6 +1654,16 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
             for m in members
                 push!(get!(() -> Set{Int}(), strict, m[1]), i)
             end
+        end
+    end
+    # Every argument as the loop will spell it, for `_positions_taking_more`.
+    if spellings !== nothing
+        for (mangled, (jname, has_this, injects, kinds, ctypes)) in seen
+            shift = injects ? 1 : 0
+            at = get(strict, mangled, _NO_POSITIONS)
+            types = String[(i - shift in at && i > shift && ctypes[i-shift] != "this") ? spellat((mangled, ctypes), i - shift) : kinds[i]
+                           for i in eachindex(kinds)]
+            spellings[mangled] = (name = jname, shift = shift, receiver = has_this || injects, types = types)
         end
     end
     return strict
@@ -8133,6 +8158,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # ...as a return is read into: not one whose plan is for what a function is given.
     _array_read(c) = (ap = _array_of(c); ap isa NamedTuple && !_is_container(ap) && ap.given_only ? nothing : ap)
+    # ...and, for a pointer a function returns, one that is read in place alone
+    # (`_in_place_plan`).
+    _visited_of(c) = begin
+        ap = _array_read(c)
+        ap isa String || return ap
+        key = something(JLCSIRGenerator.FunctionGen.array_key(String(c)), JLCSIRGenerator.FunctionGen.container_key(String(c), record_abi))
+        return _in_place_plan(key, containers)
+    end
     # How a call takes a container's C type, and the struct it takes one as.
     _container_how_passed(c, ap) = _container_passing(String(c), ap.kind, dwarf_structs, record_abi;
                                                       class_raii, value_struct = _value_struct)
@@ -8414,7 +8447,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # The pointers to such a container that functions return, typed so that
     # `RepliBuild.elements` knows what they point at (`MakersCpp.jl`).
     container_pointers = isempty(own_arrays) && isempty(own_containers) ? Dict{String,Tuple{Int,String}}() :
-        _returned_container_pointers(functions, _typed_return_names(join(struct_chunks)), _sanitize_cpp_type_name, _array_read)
+        _returned_container_pointers(functions, _typed_return_names(join(struct_chunks)), _sanitize_cpp_type_name, _visited_of)
     container_pointer_ids = Set{Int}(first.(values(container_pointers)))
     # An array returned by value or by `const&` that is read into a Julia vector.
     _array_returned(c) = begin
@@ -8496,24 +8529,64 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         vector = get(get(elem_view_overloads, String(mangled), Dict{Int,typeof(_LIST_TAKES_ALL)}()), raw_i, _LIST_TAKES_ALL).vector
         vector === :none ? nothing : (plan = vp, how = (vector = vector, tuple = :none))
     end
+    # What a smart pointer points at in this module: its struct for the class the build's compiler
+    # named (`sp::Box`: a record of the debug information's, in that scope),
+    # and the structs of the bases it begins with.
+    _pointee_struct(name) = begin
+        FG = JLCSIRGenerator.FunctionGen
+        full = String(name)
+        for cand in FG._scope_suffixes(full)
+            key = haskey(dwarf_structs, cand) ? String(cand) : nothing
+            if key === nothing
+                want = _same_type_spelling(cand)
+                hits = sort!(String[String(k) for k in keys(dwarf_structs) if _same_type_spelling(k) == want])
+                isempty(hits) || (key = first(hits))
+            end
+            key === nothing && continue
+            def = dwarf_structs[key]
+            (def isa AbstractDict && get(def, "conflict", false) != true) || return nothing
+            # A bare key is the class only where its scope is the one named.
+            sc = get(def, "scope", nothing)
+            (cand != full && sc isa AbstractString && !isempty(sc) &&
+             sc != first(full, length(full) - length(cand) - 2)) && return nothing
+            jn = _sanitize_cpp_type_name(key)
+            jn in defined_struct_names || return nothing
+            return (jn, String[b for b in _primary_bases(key) if b in defined_struct_names])
+        end
+        return nothing
+    end
+    # Every smart pointer the build described, as the wrapper holds one, with
+    # the struct it points at and the bases that begins with.
+    _smart_pointers_held() = begin
+        out = Tuple{String,String,Vector{String}}[]
+        for key in sort!(collect(keys(own_types)))
+            facts = own_types[key]
+            kind = facts isa AbstractDict ? _kind_from_facts(key, facts) : nothing
+            (kind === nothing || kind.pointee === nothing || !kind.ends || kind.align > 16 || kind.size <= 0) && continue
+            to = _pointee_struct(kind.pointee.type)
+            to === nothing && continue
+            jn = _sanitize_cpp_type_name(kind.key)
+            held = !JLCSIRGenerator.FunctionGen._stl_by_value(kind.key) && _value_struct(jn) ? jn : "NTuple{$(kind.size), UInt8}"
+            push!(out, (held, to[1], to[2]))
+        end
+        return out
+    end
     # The parameters that take a Julia `IO` for a standard stream
     # (`_stream_positions`), and the input ones that also take text and bytes
     # (`_stream_text_positions`): asked by the routing, the prediction and the
     # loop by the function's symbol and the parameter's place in its metadata.
     stream_positions = _stream_positions(functions, stream_plans, dwarf_structs, record_abi)
-    stream_text = _stream_text_positions(dispatch_functions, stream_positions, struct_types, (g, j) -> begin
+    _stream_text(positions) = _stream_text_positions(dispatch_functions, positions, struct_types, (g, j) -> begin
         c = String(get(g["parameters"][j], "c_type", ""))
         # (...and a container beside it that a string or a vector may be a value of.)
         _container_takes_vectors_or_text(_array_of(c)) ||
         _takes_text_or_bytes(c, _ccall_param_type(String(get(g["parameters"][j], "julia_type", "Any")), c), dwarf_structs, record_abi)
     end)
+    stream_text = _stream_text(stream_positions)
     _stream_param(mangled, raw_i) = (sp = get(stream_positions, (String(mangled), raw_i), nothing);
         sp === nothing ? nothing : (plan = sp, text = (String(mangled), raw_i) in stream_text))
-    # The makers of a stream that lasts, and the constructors, which take no
-    # temporary at a stream position (`_is_stream_keeping_constructor`).
+    # The makers of a stream that lasts.
     stream_makers = _stream_maker_names(union(library_function_names, Set{String}(String.(defined_struct_names))))
-    stream_constructors = isempty(stream_positions) ? Set{String}() :
-        Set{String}(String(get(f, "mangled", "")) for f in functions if _is_stream_keeping_constructor(f))
     # Where another overload of a name takes its receiver, a parameter takes
     # no untyped pointer: that is the object (`_receiver_overload_positions`).
     receiver_facing = _receiver_overload_positions(dispatch_functions, struct_types)
@@ -8526,8 +8599,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # the strict spelling cannot tell apart are refused in the dedup, by
     # symbol, naming every member of the set.
     receiver_refused = Dict{String,Vector{String}}()
-    strict_int_positions = _integer_width_overloads(
-        dispatch_functions, struct_types, _ccall_param_type; receiver_facing,
+    # A reference to a class also takes a held smart pointer to it, as the
+    # object it points at, and a string stream's own class the module's lasting
+    # stream (and an `IO`), where that moves no call of an overload beside it
+    # (`_positions_taking_more`). So the overload question is asked twice where
+    # there is such a position: as the wrapper spells everything without them,
+    # which is what the calls of today reach, and with them.
+    smart_ref_forms = Dict{Tuple{String,Int},Vector{String}}()
+    _smart_ref(mangled, raw_i) = get(smart_ref_forms, (String(mangled), raw_i), _NO_FORMS)
+    _predict(spellings) = _integer_width_overloads(
+        dispatch_functions, struct_types, _ccall_param_type; receiver_facing, spellings, smart_ref = _smart_ref,
         derived = _sig_derived, refused = receiver_refused,
         class_ref = (m, i, c, ct, sig) -> (_class_ref_at(m, i, c, ct) === nothing ? nothing :
             _strict_param_spelling(sig; bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum,
@@ -8550,6 +8631,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     _array_strict_at(m, i, ap)),
         fixed_param = (m, i, c) -> _fixed_param(m, i, c),
         list_param = (m, i, ct, c) -> something(_list_param(m, i, c, ct), _elem_view_param(m, i, c, ct), Some(nothing)), stream_param = _stream_param)
+    spellings = Dict{String,Any}()
+    strict_int_positions = _predict(spellings)
+    smart_wants = _smart_ref_wants(dispatch_functions, spellings, _smart_pointers_held(), _ccall_param_type,
+                                   n -> _class_ref(n * "&", "Ref{$n}") === nothing ? String[] : _sig_ref_derived(n))
+    taking_more = _positions_taking_more(spellings, smart_wants)
+    foreach(k -> smart_ref_forms[k] = smart_wants[k].forms, taking_more)
+    own_streams = _string_stream_positions(functions, stream_plans, dwarf_structs, record_abi, spellings)
+    merge!(stream_positions, own_streams)
+    union!(stream_text, _stream_text(own_streams))
+    # The constructors, which take no temporary at a stream position
+    # (`_is_stream_keeping_constructor`).
+    stream_constructors = isempty(stream_positions) ? Set{String}() :
+        Set{String}(String(get(f, "mangled", "")) for f in functions if _is_stream_keeping_constructor(f))
+    (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(nothing))
     # A method proxy hands the raw function `obj.handle`, an untyped pointer,
     # which a strict receiver does not take: there it hands over `obj`, the
     # owning object, which the receiver's spelling names (`_sig_owners`).
@@ -8862,6 +8957,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         list_params = Any[]                       # per parameter: nothing, or the plan of a list of initial values a Julia vector or tuple is taken for (`_list_plan`)
         elem_view_params = Any[]                  # per parameter: nothing, or the plan of a view of elements a Julia vector is taken for (`_elem_view_plan`)
         stream_params = Any[]                     # per parameter: nothing, or the standard stream a Julia `IO` is taken for (`_stream_positions`)
+        smart_params = Bool[]                     # per parameter: a reference that also takes a held smart pointer to its class (`_smart_ref_forms`)
         class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
 
         # The types this module emits that the function's own signature
@@ -8987,13 +9083,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                            owned_value = _owned_value(actual_c_type, String(get(param, "c_type", ""))),
                                            owned_ref = value_ref_bytes > 0 && _owned_ref(String(get(param, "c_type", ""))),
                                            owned_class_ref = _owned_class_ref(actual_c_type),
-                                           managed_ref = _managed_ref(actual_c_type))
+                                           managed_ref = _managed_ref(actual_c_type),
+                                           smart_forms = _smart_ref(mangled, raw_i))
             # A reference to a class others derive from: their objects too
             # (`_class_ref_name`, `JITManager.ClassRef`).
             cref = (splan isa Tuple || fparam !== nothing || vplan !== nothing || aplan !== nothing ||
                     xparam !== nothing || lparam !== nothing || is_receiver) ? nothing :
                    _class_ref_at(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type)
             push!(class_refs, cref)
+            push!(smart_params, !isempty(_smart_ref(mangled, raw_i)))
             let spelled = splan isa Tuple ? _STD_STRING_PARAM :
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                           (aplan !== nothing && strict) ? (_is_container(aplan) ?
@@ -10005,6 +10103,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 push!(ccall_param_names, converted_name)
                 conversion_code *= "    $converted_name = RepliBuild.JITManager.pointer_arg(" *
                                    "RepliBuild.JITManager.ClassRef{$(class_refs[i])}, $name)\n"
+            elseif smart_params[i]
+                # A reference that also takes a held smart pointer: the object
+                # it points at, which `ccall` passes at `Ref{T}` and roots.
+                converted_name = "$(name)_c"
+                push!(ccall_param_names, converted_name)
+                conversion_code *= "    $converted_name = RepliBuild.CxxObjects.referred($(c_type), $name)\n"
             else
                 push!(ccall_param_names, name)
             end
@@ -10956,32 +11060,6 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "it is (`o.<member>`, `RepliBuild.member(p, :<member>)`): ",
                 join(first(names, 8), ", "), length(names) > 8 ? ", …" : "")
     end
-    # What a smart pointer points at in this module: its struct for the class the build's compiler
-    # named (`sp::Box`: a record of the debug information's, in that scope),
-    # and the structs of the bases it begins with.
-    _pointee_struct(name) = begin
-        FG = JLCSIRGenerator.FunctionGen
-        full = String(name)
-        for cand in FG._scope_suffixes(full)
-            key = haskey(dwarf_structs, cand) ? String(cand) : nothing
-            if key === nothing
-                want = _same_type_spelling(cand)
-                hits = sort!(String[String(k) for k in keys(dwarf_structs) if _same_type_spelling(k) == want])
-                isempty(hits) || (key = first(hits))
-            end
-            key === nothing && continue
-            def = dwarf_structs[key]
-            (def isa AbstractDict && get(def, "conflict", false) != true) || return nothing
-            # A bare key is the class only where its scope is the one named.
-            sc = get(def, "scope", nothing)
-            (cand != full && sc isa AbstractString && !isempty(sc) &&
-             sc != first(full, length(full) - length(cand) - 2)) && return nothing
-            jn = _sanitize_cpp_type_name(key)
-            jn in defined_struct_names || return nothing
-            return (jn, String[b for b in _primary_bases(key) if b in defined_struct_names])
-        end
-        return nothing
-    end
     # The members of the records emitted here that are read and written where the
     # object is (`_members_section`): their constants name shapes of their own
     # (`member_context`), which take no part in what is said of the calls.
@@ -11001,7 +11079,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_members(member_section, members_not_read)
     # What `RepliBuild.elements` reads in place, and the makers of a container that
     # lasts (`_held_containers_section`), for the calls' containers and the members'.
-    held_plans = _held_container_plans(array_plan_of, own_member_types, member_section, member_context)
+    held_plans = _held_container_plans(merge(array_plan_of, Dict{String,Any}(k => _in_place_plan(k, containers) for k in keys(container_refusals))),
+                                       own_member_types, member_section, member_context)
     foreach(p -> foreach(k -> ownership_kinds[k.id] = k, _is_container(p) ? p.node.kinds : (p.kind,)), held_plans)
     (makers, shared_makers) = _container_makers(held_plans;
         scope_of = k -> get(get(record_abi, k, Dict{String,Any}()), "scope", nothing),

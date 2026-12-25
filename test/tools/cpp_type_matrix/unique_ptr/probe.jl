@@ -89,9 +89,13 @@ end
 const V = "std::vector<std::unique_ptr<UCounted>>"
 case(V, "return by value") do
     v = M.upv_make(3)
-    opaque(M.upv_total(Ref(v)), 3, "a $(describe(v)); its elements cannot be copied, and nothing reads them")
+    # The manual: what C++ cannot copy is read where it is, a smart pointer as the address it holds.
+    e = try RB.elements(v) catch err; err isa ArgumentError || rethrow(); err end
+    e isa ArgumentError && return opaque(M.upv_total(Ref(v)), 3, "a $(describe(v)); its elements cannot be copied, and nothing reads them")
+    works((M.upv_total(v), Int[RB.member(p, :v) for p in e]), (3, [0, 1, 2]), "a $(describe(v)), held where C++ built it; `RepliBuild.elements(v)`: a pointer to each object")
 end
 case(V, "ended by Julia") do
+    GC.gc(); GC.gc()                    # the objects of the cases before this one
     before = M.upc_live()
     (() -> (M.upv_make(3); nothing))()
     GC.gc(); GC.gc()

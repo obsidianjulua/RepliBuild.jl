@@ -893,13 +893,18 @@ function add_parts!(rows::Vector{Dict{String,Any}}, ir_path::AbstractString; dem
     return changed
 end
 
+# The mark of a row written for its kind's functions alone, by kind.
+const _KIND_ONLY = Dict(:container => "container_only", :array => "array_only", :view => "view_only",
+                        :function => "function_only", :list => "list_only", :fixed => "fixed_only")
+
 """
     demote_containers!(rows, named) -> Bool
 
 Whether a row a diagnostic names (`named`, id => message) is tried again as less than
-a container: one that some function crosses by value, or that is inside another, is
-still an object to be copied and ended, which it was before the build asked what it
-holds. A row written for its three functions alone is dropped like any other.
+its kind (a container, an array, a view, …: `_KIND_ONLY`): one that some function crosses
+by value, or that is inside another, is still an object to be copied and ended, which it
+was before the build asked what it holds (`demoted`: why). A row written for its kind's
+functions alone is dropped like any other.
 """
 function demote_containers!(rows::Vector{Dict{String,Any}}, named::AbstractDict)::Bool
     any_demoted = false
@@ -910,9 +915,11 @@ function demote_containers!(rows::Vector{Dict{String,Any}}, named::AbstractDict)
             any_demoted = true
             continue
         end
-        (haskey(named, Int(r["id"])) && row_kind(r) === :container) || continue
-        (get(r, "container_only", false) == true && !haskey(r, "part_name")) && continue
-        delete!(r, "container")
+        kind = row_kind(r)
+        (haskey(named, Int(r["id"])) && haskey(_KIND_ONLY, kind)) || continue
+        (get(r, _KIND_ONLY[kind], false) == true && !haskey(r, "part_name")) && continue
+        delete!(r, String(kind))
+        r["demoted"] = String(named[Int(r["id"])])
         any_demoted = true
     end
     return any_demoted
@@ -930,8 +937,9 @@ function container_described(f, types)
                                         "type" => named(i + 1)) for (i, p) in enumerate(f.parts)])
 end
 
-"A `container` row's entry in the metadata's `ownership`: what the compiler said, and the names of its functions."
+"A `container` row's entry in the metadata's `ownership`: what the compiler said, and the names of its functions. `in_place`: a wrapper reads its elements where they are also where C++ cannot copy them (metadata without it wraps as it did)."
 container_entry(r, id::Int, flags::Int) = merge!(_type_entry(r, id, flags), deepcopy(r["ctr_desc"]), Dict{String,Any}(
+    "in_place" => true,
     "where_symbol" => helper("ctrwhere", id), "make_symbol" => helper("ctrmake", id),
     "assign_symbol" => helper("ctrassign", id), "data_symbol" => helper("ctrdata", id),
     "find_symbol" => helper("ctrfind", id)))

@@ -257,12 +257,16 @@ in each row's facts and `RepliBuild.CxxStreams` serves the numbers it knows
 """
 const STREAM_VERSION = 1
 
+"The string streams' own classes, which a `stream` row can also describe (`STRING_STREAM_PREAMBLE`)."
+const STRING_STREAMS = ("std::ostringstream", "std::istringstream")
+
 "The functions a `stream` row compiles, in place of the ones every other row has."
 const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend")
 
 include("OwnershipContainers.jl")
 include("OwnershipMembers.jl")
 include("OwnershipViews.jl")
+include("OwnershipLosses.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -1098,7 +1102,11 @@ function _stream_spelling(t::AbstractString)::String
     m = match(r"^std::(?:__\w+::)?basic_([io])stream<char(?:, ?std::(?:__\w+::)?char_traits<char> ?)?>$", s)
     m !== nothing && return "std::$(m.captures[1])stream"
     m = match(r"^std::__\w+::([io]stream)$", s)
-    return m === nothing ? s : "std::$(m.captures[1])"
+    m !== nothing && return "std::$(m.captures[1])"
+    # ...and the string streams, whose third argument is the allocator.
+    c = raw"std::(?:__\w+::)?"
+    m = match(Regex("^$(c)(?:basic_([io])stringstream<char(?:, ?$(c)char_traits<char> ?(?:, ?$(c)allocator<char> ?)?)?>|([io])stringstream)\$"), s)
+    return m === nothing ? s : "std::$(something(m.captures[1], m.captures[2]))stringstream"
 end
 
 """
@@ -1112,10 +1120,11 @@ two agree on the positions.
 
 A name nominates, and nothing more: a parameter by a reference that is not
 `const` to a `basic_…stream<…>`, in any namespace. `asked` is whether the
-build puts the type to its compiler: `basic_ostream` and `basic_istream`, whose
-answer is the `streams` entry, or the reason in `not_streams`. Any other
-`basic_…stream` (`std::ofstream&`: a stream of a derived class, which a
-string stream is not) is never asked and never taken.
+build puts the type to its compiler: `basic_ostream` and `basic_istream`, and
+the string streams' own classes, which are what a wrapper makes (those by a
+`const` reference too), whose answer is the `streams` entry, or the reason in
+`not_streams`. Any other `basic_…stream` (`std::ofstream&`: a stream of a
+derived class, which a string stream is not) is never asked and never taken.
 
 The key is how the function's demangled name spells the type, `std::ostream`,
 `std::basic_ostream<wchar_t, std::char_traits<wchar_t> >`,
@@ -1133,11 +1142,15 @@ function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::
         c = String(strip(String(get(p, "c_type", ""))))
         (endswith(c, "&") && !endswith(c, "&&") && occursin("stream", c)) || continue
         c = String(strip(chop(c)))
-        (occursin(r"^const\s|\sconst$", c) || occursin(r"[*&(\[]", FG._outside_template_args(c))) && continue
+        occursin(r"[*&(\[]", FG._outside_template_args(c)) && continue
+        by_const = occursin(r"^const\s|\sconst$", c)
+        c = _without_const(c)
         for cand in FG._scope_suffixes(c)
-            m = match(r"^(?:basic_(\w*)stream(?:<|$)|std::([io])stream$)", cand)
+            m = match(r"^(?:basic_(\w*)stream(?:<|$)|std::([io](?:string)?)stream$)", cand)
             m === nothing && continue
-            asked = m.captures[2] !== nothing || m.captures[1] in ("o", "i")
+            asked = m.captures[2] !== nothing || m.captures[1] in ("o", "i", "ostring", "istring")
+            # (`const` on any other stream is no position a wrapper fills.)
+            by_const && !(asked && endswith(something(m.captures...), "string")) && break
             push!(hits, (i, String(cand), c, asked))
             break
         end
@@ -1153,7 +1166,7 @@ function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::
         name = nothing
         if spelled !== nothing && k !== nothing && length(spelled) == length(written)
             d = String(strip(spelled[k]))
-            endswith(d, "&") && !endswith(d, "&&") && (name = String(strip(chop(d))))
+            endswith(d, "&") && !endswith(d, "&&") && (name = _without_const(String(strip(chop(d)))))
         end
         if name === nothing
             own = own_name(cand, c, structs, record_abi)
@@ -1163,6 +1176,8 @@ function stream_keys(func, structs, record_abi; demangle = Compiler._demangle)::
     end
     return out
 end
+
+_without_const(t::AbstractString) = String(strip(replace(String(t), r"^const\s+|\s*\bconst$" => "")))
 
 # The parameters of `func` as its demangled name spells them, or `nothing`.
 function _demangled_parameters(func, demangle)
@@ -1179,12 +1194,12 @@ function _demangled_parameters(func, demangle)
 end
 
 "Why a parameter that is some other `basic_…stream` takes no Julia `IO`."
-const NOT_ASKED_STREAM = "it is not `std::ostream` or `std::istream` itself: a function that takes this class needs " *
+const NOT_ASKED_STREAM = "it is not `std::ostream` or `std::istream` itself, nor a string stream: a function that takes this class needs " *
                          "an object of it, which a stream made for a Julia `IO` is not"
 
 "Why a type the build asked about is no stream a Julia `IO` is taken for (`checked!`)."
-const NOT_A_STREAM = "the build's compiler says it is neither `std::ostream` nor `std::istream` (the standard " *
-                     "library's streams of `char`)"
+const NOT_A_STREAM = "the build's compiler says it is none of the standard library's streams of `char` a string " *
+                     "stream passes for (`std::ostream`, `std::istream`, `std::ostringstream`, `std::istringstream`)"
 
 # One `stream` row per type the functions name (`stream_keys`), after every
 # other row, in key order; a type never asked about is skipped with why. Both
@@ -1208,7 +1223,7 @@ function _add_stream_rows!(candidates, skipped, functions, structs, record_abi, 
             end
         end
     end
-    if haskey(asked, "std::ostream") || haskey(asked, "std::istream")
+    if any(name -> haskey(asked, name), ("std::ostream", "std::istream", STRING_STREAMS...))
         for name in ("std::istream", "std::ostream")
             get!(asked, name, (String[], "the maker of a stream that lasts"))
         end
@@ -1318,6 +1333,28 @@ template <unsigned long long N, unsigned long long Version, unsigned long long F
 """
 
 """
+The C++ a unit adds after `STREAM_PREAMBLE` where a `stream` row is for a string
+stream's own class (`STRING_STREAMS`), and only such a unit: `strm<T>` for the
+two, whose object is the one the base class's row makes and whose `base` is the
+string stream itself. Every other function is the base class's, so a stream made
+by either row is one object to both, and the convention is the same.
+"""
+const STRING_STREAM_PREAMBLE = raw"""
+// The string stream itself, where C++ takes a std::ostringstream& or
+// std::istringstream& (see OwnershipUnit.STRING_STREAM_PREAMBLE).
+namespace replibuild_force {
+
+template <> struct strm<std::ostringstream> : strm<std::ostream> {
+    static void* base(void* s) { return &static_cast<strm_out*>(s)->s; }
+};
+template <> struct strm<std::istringstream> : strm<std::istream> {
+    static void* base(void* s) { return static_cast<std::istringstream*>(s); }
+};
+
+}  // namespace replibuild_force
+"""
+
+"""
     strm_facts(ir_path) -> Dict{Int,NamedTuple}
 
 What the compiled unit states per `stream` row id: `(version, flags)`, read off
@@ -1337,8 +1374,8 @@ function strm_facts(ir_path::AbstractString)
 end
 
 # What a `stream` row's flags say (`strm<T>::flags` in `STREAM_PREAMBLE`).
-const STREAM_OUT = 0x01   # the row's type is std::ostream
-const STREAM_IN  = 0x02   # the row's type is std::istream
+const STREAM_OUT = 0x01   # the row's type is std::ostream, or std::ostringstream
+const STREAM_IN  = 0x02   # the row's type is std::istream, or std::istringstream
 
 # Why a `stream` row is refused, or `nothing` with its answer on the row.
 function _stream_refusal!(r::AbstractDict, stated, defined)::Union{Nothing,String}
@@ -2556,7 +2593,9 @@ a `list` row (after `LIST_PREAMBLE`, likewise), `RB_OWN_CTR_ROW` for a
 `stream` row (after `STREAM_PREAMBLE`, likewise). A member's rows are written after
 `MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW` (with a fixed array's facts on
 the same line, where the member is one), `RB_OWN_PTR_SEEN_ROW`, and a
-line of its own for the function that writes one (`row_sets`). Every row is exactly one
+line of its own for the function that writes one (`row_sets`). A row that lost its copy
+or its move (`row_lost`) is written after all the others, by the same macros
+(`LOST_PREAMBLE`). Every row is exactly one
 line (two with that one, both with the row's number), which is how a compiler
 diagnostic is traced back to its row (`row_of_line`).
 """
@@ -2611,6 +2650,8 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
     if any(r -> row_kind(r) === :stream, rows)
         print(io, STREAM_PREAMBLE)
         println(io)
+        any(r -> row_kind(r) === :stream && String(r["expr"]) in STRING_STREAMS, rows) &&
+            (print(io, STRING_STREAM_PREAMBLE); println(io))
     end
     seen_ptr(r) = row_kind(r) === :pointer && get(r, "member_only", false) == true
     if any(r -> row_kind(r) in (:cell, :seen) || row_sets(r) !== nothing || seen_ptr(r) || _seen_fixed(r), rows)
@@ -2618,7 +2659,13 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         any(seen_ptr, rows) && print(io, MEMBER_PTR_ROW)
         println(io)
     end
-    for r in rows
+    whole = [r for r in rows if isempty(row_lost(r))]
+    less = [r for r in rows if !isempty(row_lost(r))]
+    for r in Iterators.flatten((whole, less))
+        if !isempty(less) && r === first(less)
+            print(io, "\n", LOST_PREAMBLE)
+            foreach(l -> println(io, _lost_line(l)), less)
+        end
         from = replace(String(r["from"]), r"[\r\n\\]" => " ")
         kind = row_kind(r)
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
@@ -3069,7 +3116,8 @@ another key's type spelled another way, which have no row of their own
 (`merged`).
 
 The unit is compiled whole. A row a diagnostic names is dropped and the unit
-compiled again; when no row is named, an include block that does not compile
+compiled again, unless the error is in its copy or its move, which it then loses
+(`lose_parts!`), or in what its kind adds (`demote_containers!`); when no row is named, an include block that does not compile
 is checked header by header (one that does not compile alone leaves the unit)
 and then each row is tried alone. A header that DEFINES functions with external linkage is an
 implementation file the library's own unit already includes: it leaves the
@@ -3179,6 +3227,18 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         return leave_out!(bad)
     end
 
+    # What every row left loses, each compiled apart (`blamed_alone`).
+    function lose_alone!()
+        hs = headers()
+        lose_parts!(rows, blamed_alone(rows) do some, round, k
+            p = joinpath(cache_dir, "replibuild_own_probe_l$(round)_$(k).cpp")
+            text = unit_text(hs, some)
+            (rok, rout) = Compiler._unit_probe(config, p, text)
+            rm(p; force = true)
+            rok ? nothing : blamed_parts(rout, p, text)
+        end)
+    end
+
     # The include block by itself first: a header that does not compile alone
     # puts its errors on the lines of rows that are fine.
     headers_checked = false
@@ -3189,8 +3249,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     ok = false
     msg = ""
     tried_alone = false
+    losses = 0
     for pass in 1:3
-        for _ in 1:12
+        tries = 0
+        while (tries += 1) <= 12
             isempty(rows) && break
             text = unit_text(headers(), rows)
             (ok, out) = Compiler._unit_probe(config, probe, text; ir = probe_ir)
@@ -3202,6 +3264,15 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             ids = row_of_line(text)
             named = Dict{Int,String}(ids[line] => reason for (line, reason) in bad if haskey(ids, line))
             if !isempty(named)
+                # An error in a row's copy or move says that C++ cannot do that, and
+                # the row is compiled again without it (`OwnershipLosses.jl`). Each row
+                # loses each once, so this is no try of its own; and where the compiler
+                # names them one at a time, the rows are asked apart.
+                if lose_parts!(rows, blamed_parts(out, probe, text))
+                    tries -= 1
+                    (losses += 1) % 3 == 0 && lose_alone!()
+                    continue
+                end
                 demote_containers!(rows, named) && continue
                 drop!((_, r) -> haskey(named, Int(r["id"])) ? "does not compile: $(named[Int(r["id"])])" : nothing)
             elseif !headers_checked && !block_compiles()
@@ -3245,6 +3316,11 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     # type cost the library the whole unit.
     if ok && provides !== nothing && isfile(probe_ir) && !isempty(rows)
         reach = Compiler._unit_reach(Compiler._ir_symbol_graph(probe_ir), provides)
+        # (One that only its copy or its move reaches is lost to that alone.)
+        for r in rows, part in LOSABLE
+            (unreached(reach, r) === nothing || reach(String[helper(part, Int(r["id"]))]) === nothing) ||
+                lose_parts!([r], Dict(Int(r["id"]) => Set([part])))
+        end
         drop!((_, r) -> unreached(reach, r))
     end
     # The type each `function` row named, before the IR that says so goes.
@@ -3267,6 +3343,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     # ...and one row per type: two keys the compiler says are one type are
     # two spellings of it, and the unit asks about it once.
     (rows, same) = merged(best, types)
+    for r in rows
+        haskey(r, "demoted") && println("  ownership unit: C++ `$(r["key"])` is held and ended, and no Julia value is made of it: the " *
+                                        "functions that would do not compile: $(r["demoted"])")
+    end
     if isempty(rows)
         rm(path; force = true)
         return done(cpp_files)
@@ -3288,7 +3368,7 @@ case: its row names a member defined nowhere, and the relink of the whole
 unit failed on that one symbol.
 """
 function unreached(reach, r::AbstractDict)::Union{Nothing,String}
-    x = reach(String[helper(k, Int(r["id"])) for k in row_helpers(r)])
+    x = reach(String[helper(k, Int(r["id"])) for k in row_helpers(r) if !(k in row_lost(r))])
     x === nothing && return nothing
     dm = Compiler._demangle(x)
     return "its C++ functions (ending, copying or moving one) need `$(dm === nothing ? x : dm)`, which nothing " *
