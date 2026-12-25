@@ -31,9 +31,26 @@ case(T, "return by reference") do
     opaque(M.str_len_ref(p), 11, "std::string* comes back as a $(describe(p))")
 end
 
-# A std::string the function writes into: the manual says to pass a string
-# object, and `create_std_basic_string_char()` is the one a user can make.
+case(T, "return by reference") do
+    p = fn(:str_global_ref)()
+    opaque(M.str_len_ref(p), 11, "std::string&, not const, comes back as a $(describe(p))")
+end
+case(T, "kept by the library, called later") do
+    s = M.std_string("kept by the library, longer than the short buffer")
+    M.str_keep(s)
+    GC.gc()
+    GC.@preserve s works(M.str_kept_len(), length(s), "`M.std_string(text)`, one that lasts")
+end
+
+# A std::string the function writes into: the manual says to pass a string made
+# with `std_string`. `create_std_basic_string_char()` is the other a user can
+# make, for a [types] templates entry.
 const W = "std::string& (written by the function)"
+case(W, "make") do
+    s = M.std_string("ab")
+    M.str_append(s, "cde")
+    works((String(s), s == "abcde", length(s)), ("abcde", true, 5), "`M.std_string(\"ab\")`, which the library changes and Julia reads")
+end
 case(W, "make") do
     s = M.create_std_basic_string_char()
     M.str_append(s, "abc")
@@ -68,5 +85,10 @@ case(R, "return by value") do
     r isa RB.CxxObjects.Owned ?
         works((r.name, r.id), ("ann", Cint(3)), "held where C++ built it; `r.name` is a Julia String") :
         opaque(r.id, Cint(3), "the record is defined in a source file, so the wrapper does not hold it: `name` is the string's bytes, a $(describe(r.name))")
+end
+case(R, "written from Julia") do
+    p = M.strrec_global()
+    RB.setmember!(p, :name, "new")
+    works((RB.member(p, :name), RB.member(p, :id)), ("new", Cint(5)), "`RepliBuild.setmember!(p, :name, \"new\")`")
 end
 done()

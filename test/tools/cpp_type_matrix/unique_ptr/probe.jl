@@ -6,13 +6,12 @@ const U = "std::unique_ptr<UNode>"
 const URef = M.unique_ptr_UNode_std_default_delete_UNode
 
 case(U, "make") do
-    nomake(r"unique_ptr", "the library's `up_make` is the way")
+    nomake(r"^[a-z]+_(std_)?unique_ptr", "the library's `up_make` is the way")
 end
 case(U, "return by value") do
     r = M.up_make(5)
-    # Its bytes (`r[]`) are the pointer: read the object it owns.
-    p = Ptr{M.UNode}(reinterpret(UInt, collect(r[]))[1])
-    opaque(unsafe_load(p).v, 5, "comes back as the C++ object, a $(describe(r)), held where C++ built it; its bytes are the pointer it owns")
+    v = GC.@preserve r unsafe_load(RB.pointee(r)).v
+    works(v, 5, "the C++ object, a $(describe(r)), held where C++ built it; `RepliBuild.pointee(r)` is the object it owns, a $(describe(RB.pointee(r)))")
 end
 case(U, "pass by reference") do
     r = M.up_make(5)
@@ -65,5 +64,39 @@ case(A, "return by value") do
     r = M.upa_make(4)
     p = Ptr{Cint}(reinterpret(UInt, collect(r[]))[1])
     opaque(unsafe_wrap(Array, p, 4), Cint[0, 1, 2, 3], "the C++ object; its bytes are the pointer to the array")
+end
+case(U, "pass where the object is taken") do
+    r = M.up_make(5)
+    works((M.un_value(r), RB.isalive(r)), (5, true), "the unique_ptr itself, at a const UNode*")
+end
+case(C, "make") do
+    # `ManagedUCounted(5)` is an object made with `new`. The manual gives a
+    # Managed object to a smart pointer for a class with virtual functions.
+    o = M.ManagedUCounted(5)
+    try
+        works(M.upc_take(o), 5, "`M.ManagedUCounted(5)`, given to a by-value unique_ptr")
+    catch e
+        (e isa ArgumentError || e isa MethodError) || rethrow()
+        noway("no maker, and an object made with `M.ManagedUCounted(5)` is not taken: " * sprint(showerror, e))
+    end
+end
+
+const P = "std::unique_ptr<UShape> (a class with virtual functions)"
+case(P, "make") do
+    works(M.ups_sides(M.ManagedUShape(sides = () -> 3)), 3, "`M.ManagedUShape(sides = f)`, implemented in Julia, given to a by-value unique_ptr")
+end
+
+const V = "std::vector<std::unique_ptr<UCounted>>"
+case(V, "return by value") do
+    v = M.upv_make(3)
+    opaque(M.upv_total(Ref(v)), 3, "a $(describe(v)); its elements cannot be copied, and nothing reads them")
+end
+case(V, "ended by Julia") do
+    before = M.upc_live()
+    (() -> (M.upv_make(3); nothing))()
+    GC.gc(); GC.gc()
+    left = M.upc_live() - before
+    left == 0 ? "WORKS the three objects were deleted when Julia collected the vector" :
+        noway("$left of 3 objects are still alive after GC: the vector comes back as a copy of its bytes, which nothing ends")
 end
 done()

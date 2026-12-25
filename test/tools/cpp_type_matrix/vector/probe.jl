@@ -1,5 +1,6 @@
 include(joinpath(@__DIR__, "probe_support.jl"))
 const M = load_wrapper()
+const RB = M.RepliBuild                 # what `using RepliBuild` gives a user
 
 const VI = "std::vector<int>"
 case(VI, "make") do
@@ -63,6 +64,28 @@ case(VI, "return by reference") do
     p = M.vec_kept_writable()
     M.vec_push(p, 8)
     opaque(M.vec_sum_ref(p), 15, "std::vector<int>&: the address, a $(describe(p)); it passes where the type is taken")
+end
+
+case(VI, "make") do
+    v = M.std_vector_int([1, 2, 3])
+    M.vec_push(v, 4)
+    works((M.vec_sum_ref(v), collect(RB.elements(v))), (10, Cint[1, 2, 3, 4]), "`M.std_vector_int([1, 2, 3])`: one that lasts, and that the library writes into")
+end
+case(VI, "kept by the library, called later") do
+    v = M.std_vector_int([1, 2, 3])
+    M.vec_keep(v)
+    GC.gc()
+    GC.@preserve v works(M.vec_kept_sum(), 6, "one a maker made: the library keeps its address")
+end
+case(VI, "read in place") do
+    h = M.vec_make_held(4)
+    e = RB.elements(h)
+    e[1] = 100
+    M.vec_push(h, 5)
+    works((length(e), e[5], sum(e), M.vec_sum_ref(h)), (5, Cint(5), 114, 114), "`RepliBuild.elements(M.vec_make_held(4))`: indexed, written, and it follows the vector as it grows")
+end
+case(VI, "read in place") do
+    works(collect(RB.elements(M.vec_kept_writable()))[1], Cint(7), "`RepliBuild.elements` of the address a std::vector<int>& return gives")
 end
 
 const VD = "std::vector<double>"
@@ -131,5 +154,33 @@ end
 case(VB, "return by value") do
     r = M.vecb_make(5)
     opaque(M.vecb_count(Ref(r)), 5, "the C++ object, a $(describe(r)): std::vector<bool> packs its elements into bits and is no array of them")
+end
+case(VB, "pass by value") do
+    r = M.vecb_make(5)
+    works((M.vecb_take(r), M.vecb_take(r)), (5, 5), "the object the library returned, passed twice")
+end
+
+const VE = "std::vector<Hue> (an enum)"
+case(VE, "pass by reference") do
+    works((M.vece_sum([M.Green, M.Red]), M.vece_sum([4, 4])), (5, 8), "values of the wrapper's enum, and integers")
+end
+case(VE, "return by value") do
+    works(M.vece_make(), [M.Green, M.Red], "values of the wrapper's enum")
+end
+
+const VT = "std::vector<VTok> (a class with a destructor)"
+case(VT, "return by value") do
+    v = M.vect_make(3)
+    works((length(v), [M.VTok_value(t) for t in v]), (3, Cint[1, 2, 3]), "a Vector of objects, each held by Julia")
+end
+case(VT, "pass by reference") do
+    works(M.vect_total([M.ManagedVTok(4), M.ManagedVTok(5)]), 9, "a Vector of objects made with `M.ManagedVTok(4)`")
+end
+case(VT, "ended by Julia") do
+    before = M.vtok_live()
+    v = M.vect_make(3)
+    made = M.vtok_live() - before
+    foreach(RB.release!, v)
+    works((made, M.vtok_live() - before), (3, 0), "each element is a copy of its own, ended once")
 end
 done()

@@ -3,7 +3,7 @@ const M = load_wrapper()
 const T = "std::filesystem::path"
 
 case(T, "make") do
-    nomake(r"path", "`M.path()` is zeroed bytes, not a constructed path, and no field takes text")
+    nomake(r"_path$", "`M.path()` is zeroed bytes, not a constructed path, and no field takes text")
 end
 case(T, "takes a Julia String") do
     takes(7, "a Julia String") do

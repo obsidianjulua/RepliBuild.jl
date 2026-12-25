@@ -5,3 +5,5 @@
 #pragma once
 struct UNode { int v; };
 struct UCounted { int v; UCounted(int x); ~UCounted(); };
+// One with a virtual function, which Julia can implement and hand over.
+struct UShape { virtual ~UShape() {} virtual int sides() const = 0; };

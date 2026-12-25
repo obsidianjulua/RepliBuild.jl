@@ -34,4 +34,21 @@ case(S, "intact after the return") do
     held = first(getfield(M, n) for n in names(M; all = true) if occursin(r"^opts_make\w*_held$", String(n)))
     intact(M.opts_intact_self(), M.opts_intact(held(true)), 1)
 end
+case(S, "pass by reference") do
+    r = Ref{Union{Nothing, String}}(nothing)
+    M.opts_toggle(r); a = r[]
+    M.opts_toggle(r)
+    works((a, r[]), ("filled", nothing), "std::optional<std::string>& the library writes: a Ref{Union{Nothing,String}}")
+end
+case(S, "make (one that lasts)") do
+    nomake(r"optional", "a Julia value goes in for the length of a call, and only the library's `opts_make_held` gives an object to keep")
+end
+
+const OV = "std::optional<std::vector<int>>"
+case(OV, "return by value") do
+    works((M.optv_make(2), M.optv_make(-1)), (Cint[3, 3], nothing), "a Vector{Cint}, or `nothing`")
+end
+case(OV, "pass by reference") do
+    works((M.optv_len([1, 2, 3]), M.optv_len(nothing)), (3, -1), "a Vector, or `nothing`")
+end
 done()

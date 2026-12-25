@@ -55,4 +55,18 @@ end
 case(T, "pass by reference") do
     works(M.tup_sum_ref(Ref(M.tup_make(1, 2.5, 3))), 6.5)
 end
+const PV = "std::vector<std::pair<std::string, int>>"
+case(PV, "return by value") do
+    works(fn(:pairv_make)(), ["a" => Cint(1), "bb" => Cint(2)], "a Vector of Pairs")
+end
+case(PV, "pass by reference") do
+    works(M.pairv_total(["a" => 1, "bcd" => 2]), 7, "a Vector of Pairs")
+end
+const TV = "std::vector<std::tuple<int, double, std::string>>"
+case(TV, "return by value") do
+    works(fn(:tupv_make)(), [(Cint(1), 0.5, "one"), (Cint(2), 1.5, "two")], "a Vector of Tuples")
+end
+case(TV, "pass by reference") do
+    works(M.tupv_total([(2, 1.5, "ab"), (1, 0.5, "")]), 5.5, "a Vector of Tuples")
+end
 done()

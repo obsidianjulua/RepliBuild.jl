@@ -1,6 +1,7 @@
 #include <utility>
 #include <tuple>
 #include <string>
+#include <vector>
 std::pair<int, double> pair_make(int a, double b) { return {a, b}; }
 double pair_sum(std::pair<int, double> p) { return p.first + p.second; }
 double pair_sum_ref(const std::pair<int, double>& p) { return p.first + p.second; }
@@ -20,3 +21,7 @@ template <class S> static int short_string_inside(const S& s, const void* obj, s
 int pairs_intact(const std::pair<std::string, int>& p) { return short_string_inside(p.first, &p, sizeof(p)); }
 // The same check on a value that never left C++: what the probe compares with.
 int pairs_intact_self() { auto p = pairs_make(4); return pairs_intact(p); }
+std::vector<std::pair<std::string, int>> pairv_make() { return {{"a", 1}, {"bb", 2}}; }
+int pairv_total(const std::vector<std::pair<std::string, int>>& v) { int t = 0; for (auto& p : v) t += (int)p.first.size() * p.second; return t; }
+std::vector<std::tuple<int, double, std::string>> tupv_make() { return {{1, 0.5, "one"}, {2, 1.5, "two"}}; }
+double tupv_total(const std::vector<std::tuple<int, double, std::string>>& v) { double t = 0; for (auto& e : v) t += std::get<0>(e) * std::get<1>(e) + (double)std::get<2>(e).size(); return t; }

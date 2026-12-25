@@ -9,9 +9,11 @@
 #     end
 #
 # A probe uses what the manual gives a wrapper's user (`docs/src/calling.md`):
-# the module's functions and types, `create_std_*()`, `Ref(x)` for a reference
-# to a value the library returned. `fn(:name)` is the module's function for the
-# library's `name`.
+# the module's functions and types, its makers (`std_vector_int(x)`,
+# `make_Ring(x)`, `create_std_*()`), and `RepliBuild`'s own (`member`,
+# `elements`, `pointee`, `release!`), reached as `M.RepliBuild`: a probe loads
+# nothing else. `fn(:name)` is the module's function for the library's `name`,
+# and `fn(:name, :_held)` its second form.
 #
 # Verdicts a case answers with:
 #
@@ -26,7 +28,8 @@
 #   takes(f, want, what)       for "does it take a plain Julia value there":
 #                              WORKS, or NOT TAKEN with the MethodError
 #   nomake(r, why)             NO WAY for a "make" cell, after checking that the
-#                              wrapper has no `create_…` function matching `r`
+#                              wrapper has no maker (`create_…`, `std_…`,
+#                              `make_…`) matching `r`
 #   intact(control, got, want) for "is the value Julia holds still the object
 #                              the library built": WORKS or WRONG, after the
 #                              same check on one that never left C++
@@ -61,14 +64,15 @@ end
 """
 The wrapper's function for the library's `name`. libstdc++ tags a function
 whose return type holds a `std::string` (`[abi:cxx11]`), and the wrapper's name
-carries the tag: `str_make` is bound as `str_make_abi_cxx11`.
+carries the tag: `str_make` is bound as `str_make_abi_cxx11`. `form` is what
+the wrapper adds for a function's second form (`:_held`, `:_ptr`, `:_struct`).
 """
-function fn(name::Symbol)
+function fn(name::Symbol, form::Symbol = Symbol(""))
     M = _TM_MODULE[]
-    isdefined(M, name) && return getfield(M, name)
-    tagged = Symbol(name, :_abi_cxx11)
-    isdefined(M, tagged) && return getfield(M, tagged)
-    throw(UndefVarError(name))
+    for n in (Symbol(name, form), Symbol(name, :_abi_cxx11, form))
+        isdefined(M, n) && return getfield(M, n)
+    end
+    throw(UndefVarError(Symbol(name, form)))
 end
 
 _tm_short(s, n = 170) = (s = replace(strip(String(s)), r"\s+" => " "); length(s) > n ? first(s, n) * "…" : s)
@@ -131,15 +135,19 @@ function takes(f, want, what::AbstractString)
     return works(got, want, what)
 end
 
-"The wrapper's `create_…` functions whose name matches `r`: what a user can make with no library function."
+"""
+The wrapper's makers whose name matches `r`: what a user can make with no
+library function. `create_std_…` comes from a `[types] templates` entry, `std_…`
+and `make_…` for each type the library's functions and structs use.
+"""
 creators(r::Regex) = sort!(String[string(n) for n in names(_TM_MODULE[]; all = true)
-                                  if startswith(string(n), "create_") && occursin(r, string(n))])
+                                  if occursin(r"^(create|std|make)_", string(n)) && occursin(r, string(n))])
 
-"NO WAY for a `make` cell, once the wrapper is seen to have no `create_…` function matching `r`."
+"NO WAY for a `make` cell, once the wrapper is seen to have no maker matching `r`."
 function nomake(r::Regex, why::AbstractString)
     found = creators(r)
     isempty(found) || return "ERROR the wrapper has $(join(found, ", ")), which this probe does not try"
-    return noway("no create function in the wrapper; " * why)
+    return noway("no maker in the wrapper; " * why)
 end
 
 """

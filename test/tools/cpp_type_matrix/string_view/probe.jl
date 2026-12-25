@@ -36,4 +36,22 @@ case(T, "return by value") do
     s = "hello"
     GC.@preserve s works((M.sv_tail(s, 2), M.sv_tail(view_of(s), 2)), ("lo", "lo"), "a view into the caller's String, read as text")
 end
+case(T, "return by reference") do
+    works(M.sv_kept(), "kept", "const std::string_view& is a String")
+end
+
+const V = "std::vector<std::string_view>"
+case(V, "return by value") do
+    v = M.svv_make()
+    opaque([text_of(x) for x in v], ["one", "three"], "a $(describe(v)): each a pointer and a length, read by hand")
+end
+case(V, "takes a Julia Vector") do
+    takes(5, "a Vector{String}") do
+        M.svv_total(["ab", "cde"])
+    end
+end
+case(V, "pass by reference") do
+    a = "ab"; b = "cde"
+    GC.@preserve a b works(M.svv_total([view_of(a), view_of(b)]), 5, "a Vector of views built by hand")
+end
 done()

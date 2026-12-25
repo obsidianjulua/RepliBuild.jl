@@ -31,13 +31,29 @@ case(W, "pass by value") do
     works(v, Cint[9, 9, 9], "the library writes the Julia Vector's memory")
 end
 case(W, "return by value") do
-    r = M.span_global()
-    works(unsafe_wrap(Array, r._M_ptr, r._M_extent._M_extent_value), Cint[1, 2, 3, 4], "pointer and length read from the struct's fields")
+    works(M.span_global(), Cint[1, 2, 3, 4], "a Vector{Cint}, a copy")
 end
 
 const F = "std::span<const int, 3> (fixed extent)"
 case(F, "pass by value") do
     r = M.span_fixed(M.span_const_int_3UL())
     "ERROR the call was made with an empty struct and answered $(repr(r))"
+end
+case(S, "pass by reference") do
+    works((M.span_sum_ref([5, 6, 7]), M.span_sum(1:4)), (18, 10), "a Vector{Int} and a range, converted for the call")
+end
+case(W, "takes a Julia Vector") do
+    v = Cint[1, 2, 3]
+    takes(Cint[9, 9, 9], "a Vector{Cint}, which the library writes where it is") do
+        M.span_fill(v, 9); v
+    end
+end
+case(W, "return by value") do
+    r = M.span_global_struct()
+    works(M.span_sum(CSpan(r._M_ptr, r._M_extent)), 10, "the view itself, under `span_global_struct`: a pointer and a length")
+end
+case(F, "pass by reference") do
+    e = try M.span_fixed_ref([1, 2]); nothing catch err; err end
+    works((M.span_fixed_ref([1, 2, 3]), e isa ArgumentError), (123, true), "a Vector of exactly 3; one of 2 is an ArgumentError")
 end
 done()
