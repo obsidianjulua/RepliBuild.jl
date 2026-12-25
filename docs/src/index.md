@@ -118,9 +118,9 @@ through for each library.
 | `check_environment()` | Checks the tools on this machine and says how to install what is missing. |
 | `discover(path)` | Scans a source folder and writes `replibuild.toml`. Keeps an existing one. |
 | `build(toml)` | Compiles the library. |
-| `wrap(toml)` | Writes the Julia module, `julia/<Name>.jl`. |
+| `wrap(toml)` | Writes the Julia module, `julia/<Name>.jl`. After a rebuild, the new library and module replace the old ones here, together. |
 | `info(toml)` | Says whether the library and the module exist. |
-| `clean(toml)` | Deletes everything built. Downloaded sources stay unless you say otherwise. |
+| `clean(toml)` | Deletes everything built, the module included. Downloaded sources stay unless you say otherwise. |
 | `register(toml)` | Makes a finished wrapper loadable by name in any session. |
 | `use("name")` | Loads a registered wrapper, rebuilding it if the project changed. |
 | `list_registry()`, `unregister("name")` | Lists and removes registered wrappers. |

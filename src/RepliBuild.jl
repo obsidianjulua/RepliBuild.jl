@@ -983,12 +983,20 @@ Compile C++ project → library (.so/.dylib/.dll)
 
 # Arguments
 - `toml_path`: Path to replibuild.toml configuration file (default: "replibuild.toml")
-- `clean`: delete what the last build wrote before building, keeping the
-  sources the project downloaded (default: false)
+- `clean`: build from nothing, keeping only the sources the project downloaded
+  (default: false)
+
+**A rebuild does not take the package away.** Where `julia/` already holds a
+wrapper, it stays as it is, loadable, until `wrap()` has written the new one:
+the build's library waits in `.replibuild_cache/julia.next/`, and `wrap()` moves
+library, metadata and wrapper into `julia/` together. A build or a wrap that
+fails leaves `julia/` untouched. (Not for `[graph]`, `[rust]` and `[ingest]`
+projects, which write in place.)
 
 # Returns
-Library path (String). For a `[graph]` project, the output directory that holds
-every library of the graph (see `GraphMode`).
+Library path (String): where the library is once `wrap()` has run. For a
+`[graph]` project, the output directory that holds every library of the graph
+(see `GraphMode`).
 
 # Examples
 ```julia
@@ -1031,15 +1039,20 @@ function build(toml_path::String="replibuild.toml"; clean::Bool=false)
     try
         cd(project_dir)
 
+        # Load config
+        config = ConfigurationManager.load_config(toml_path)
+        OutputSets.recover!(config)
+        # The wrapper in place stays until `wrap` replaces it (`OutputSets`).
+        staged = OutputSets.stageable(config)
+
         if clean
             # A rebuild from cold, from the sources already downloaded: they have
             # not changed, and deleting them only makes the build fetch them again.
-            clean_internal(project_dir; deps=false)
+            clean_internal(project_dir; deps=false,
+                           keep_output=staged ? OutputSets.output_dir(config) : "")
             _clean_graph(toml_path)
+            config = ConfigurationManager.load_config(toml_path)
         end
-
-        # Load config
-        config = ConfigurationManager.load_config(toml_path)
         config = DependencyResolver.resolve_dependencies(config)
 
         # Ingest mode: skip the whole compile pipeline, run metadata extraction over a
@@ -1060,11 +1073,29 @@ function build(toml_path::String="replibuild.toml"; clean::Bool=false)
             return abspath(RustBuild.build_rust_project(config; generator = PackageRegistry._generator_fingerprint()))
         end
 
+        # A build that already waits for its wrap is what an unchanged project has.
+        final = OutputSets.output_dir(config)
+        staged || OutputSets.discard!(config)
+        staged && OutputSets.pending(config) && (config = OutputSets.at_next(config))
+
         # Compile the project (C++ → IR → library + metadata)
-        library_path = Compiler.compile_project(config)
+        library_path = try
+            Compiler.compile_project(config; staged = staged,
+                                     # What `clean` would have emptied holds the new set and nothing else.
+                                     clean = clean && final == joinpath(project_dir, "julia"))
+        catch
+            staged && OutputSets.abandon!(config)
+            rethrow()
+        end
 
         if library_path === nothing
+            staged && OutputSets.abandon!(config)
             error("Compilation produced no library. Check that source files exist and are listed in the config.")
+        end
+
+        if OutputSets.pending(config)
+            println("  waiting for wrap: $(basename(final))/ keeps the previous library and wrapper until then")
+            library_path = OutputSets.published(library_path)
         end
 
         # No AOT thunks here. `[compile] aot_thunks` thunks are compiled by wrap,
@@ -1089,7 +1120,9 @@ Generate Julia wrapper from compiled library
 3. Creates type definitions from C++ structs
 4. With `[compile] aot_thunks = true` (C++), compiles the thunks the wrapper binds
    into `lib<name>_thunks.<ext>` beside the library
-5. Saves to julia/ directory
+5. Saves to julia/ directory. Where it holds a wrapper already, the new library,
+   metadata, thunks and wrapper replace the old ones together, when all of them
+   are written; a wrap that fails leaves them as they were
 
 **Requirements:**
 - Must run `build()` first
@@ -1166,9 +1199,21 @@ function wrap(toml_path::String="replibuild.toml"; headers::Vector{String}=Strin
             return abspath(GeneratorRust.wrap_project(config))
         end
 
+        # Where to write: the set the last build left waiting, or a new one with
+        # a copy of the library in place, or (nothing to keep) in place.
+        OutputSets.recover!(config)
+        final = OutputSets.output_dir(config)
+        lib_name = ConfigurationManager.get_library_name(config)
+        waiting = OutputSets.pending(config)
+        staged = waiting || (isfile(joinpath(final, lib_name)) && OutputSets.stageable(config))
+        if staged
+            staging = waiting ? OutputSets.at_next(config) : OutputSets.start!(config)
+            OutputSets.seed_wrap!(config; all = !waiting)
+            config = staging
+        end
+
         # Find library
         output_dir = ConfigurationManager.get_output_path(config)
-        lib_name = ConfigurationManager.get_library_name(config)
         library_path = joinpath(output_dir, lib_name)
 
         if !isfile(library_path)
@@ -1176,16 +1221,21 @@ function wrap(toml_path::String="replibuild.toml"; headers::Vector{String}=Strin
         end
 
         # Generate wrapper (it refuses when compilation_metadata.json is missing)
-        wrapper_path = Wrapper.wrap_library(
-            config,
-            library_path,
-            headers=headers,
-            generate_tests=false,
-            generate_docs=true
-        )
+        wrapper_path = try
+            Wrapper.wrap_library(
+                config,
+                library_path,
+                headers=headers,
+                generate_tests=false,
+                generate_docs=true
+            )
+        catch
+            staged && OutputSets.abandon!(config)     # a waiting build stays: the next wrap takes it
+            rethrow()
+        end
+        staged && OutputSets.publish!(config)
 
-
-        return abspath(wrapper_path)
+        return OutputSets.published(abspath(wrapper_path))
 
     finally
         cd(original_dir)
@@ -1195,7 +1245,10 @@ end
 """
     clean(toml_path="replibuild.toml"; deps=nothing)
 
-Remove what a build wrote: `build/`, `julia/` and the caches.
+Remove what a build wrote: `build/`, `julia/` and the caches. The package has
+no wrapper until it is built and wrapped again; to rebuild one that is in use,
+call `build(toml_path; clean=true)` and `wrap(toml_path)`, which keep the old
+wrapper until the new one replaces it.
 
 The sources a project downloaded (the git checkouts and unpacked archives
 under `.replibuild_cache/deps/`) are kept unless you say otherwise. They have
@@ -1237,6 +1290,10 @@ function clean(toml_path::String="replibuild.toml"; deps::Union{Bool,Nothing}=no
     project_dir = dirname(toml_path)
     delete_sources = _clean_deletes_sources(deps, joinpath(project_dir, ".replibuild_cache", "deps"))
     clean_internal(project_dir; deps=delete_sources)
+    # What a rebuild keeps beside an output directory that is not `julia/`.
+    output = get(get(TOML.parsefile(toml_path), "paths", Dict()), "output", "julia")
+    output == "julia" ||
+        OutputSets.forget!(OutputSets.output_dir(ConfigurationManager.load_config(toml_path)))
     _clean_graph(toml_path)
 end
 
@@ -1360,8 +1417,9 @@ function _rm_tree(path::String; attempts::Int = Sys.iswindows() ? 5 : 1)
     throw(last_err)
 end
 
-# Internal clean function
-function clean_internal(path::String; deps::Bool=true)
+# Internal clean function. `keep_output` is an output directory a rebuild is
+# about to replace: it stays, with the links to it that processes loading it use.
+function clean_internal(path::String; deps::Bool=true, keep_output::String="")
     # .debug holds the generated MLIR the JIT'd thunks carry in their DWARF, so
     # gdb can show source when you break in one. Regenerated at the next JIT
     # init from the module text, so removing it costs nothing but a rebuild.
@@ -1373,9 +1431,11 @@ function clean_internal(path::String; deps::Bool=true)
     # (DependencyResolver) instead of fetching it, which for a Boost-sized
     # dependency is the difference between seconds and minutes.
     keep_deps = !deps
+    links = isempty(keep_output) ? "" : OutputSets.loading_dir(keep_output)
     removed = String[]
     for dir in dirs_to_remove
         dir_path = joinpath(path, dir)
+        dir_path == keep_output && continue
         if isdir(dir_path)
             try
                 if keep_deps && dir == ".replibuild_cache"
@@ -1385,9 +1445,10 @@ function clean_internal(path::String; deps::Bool=true)
                             kept = true
                             continue
                         end
+                        joinpath(dir_path, entry) == links && continue
                         _rm_tree(joinpath(dir_path, entry))
                     end
-                    kept || _rm_tree(dir_path)
+                    kept || isdir(links) || _rm_tree(dir_path)
                     push!(removed, kept ? ".replibuild_cache (deps/ kept)" : dir)
                     continue
                 end
@@ -1478,6 +1539,8 @@ function info(toml_path::String="replibuild.toml")
     else
         println("  not built yet")
     end
+    OutputSets._read_state(julia_dir).state === :built &&
+        println("  a newer build waits for wrap()")
 
 end
 

@@ -376,7 +376,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     metadata = Dict{String,Any}(
         "timestamp" => string(now()),
         "project" => config.project.name,
-        "binary_path" => binary_path,
+        "binary_path" => OutputSets.published(binary_path),
         "binary_type" => string(config.binary.type),
 
         # Source information

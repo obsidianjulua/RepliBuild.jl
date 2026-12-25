@@ -283,8 +283,19 @@ exceptions.
 | Rebuild after editing the TOML or the sources | `build(toml)`, then `wrap(toml)` |
 | Regenerate the module after a TOML edit that does not change the library | `wrap(toml)` alone ([which keys](toml.md#When-an-edit-takes-effect)) |
 | See whether the library and module exist | `info(toml)` |
-| Start over, keeping the downloaded sources | `clean(toml)`, or `build(toml; clean = true)` |
-| Start over and download the sources again | `clean(toml; deps = true)` |
+| Build from nothing, keeping the downloaded sources and the working package | `build(toml; clean = true)`, then `wrap(toml)` |
+| Delete everything built, keeping the downloaded sources | `clean(toml)` |
+| Delete the downloaded sources too | `clean(toml; deps = true)` |
+
+**The package keeps working while you rebuild it.** `julia/` holds the previous
+library and module until `wrap` has written the new ones, and then all of its
+files change together. A program that starts in the meantime loads the old
+version, complete; one that already loaded it goes on with it. If the build or
+the wrap fails, `julia/` is as it was. So between `build` and `wrap` the new
+library is not in `julia/` yet: call `wrap` to put it there. `clean(toml)` is the
+exception, since deleting is what it is for. Graph, Rust and ingest projects,
+and Windows, still write in place: there the package is unusable until `wrap`
+has finished.
 
 Three habits:
 

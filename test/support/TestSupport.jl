@@ -22,6 +22,12 @@ export have, requires, run_isolated, probe_verdicts, pe_link_times, compiler_sou
 
 const REPO_ROOT = dirname(dirname(@__DIR__))
 
+# A test file reads what `build` wrote, in `julia/`, before or without a `wrap`.
+# Where an earlier run left a wrapper there, a rebuild would write beside it
+# (`OutputSets`) and the file would read that earlier run's metadata. The two
+# files about keeping the old outputs take this out again.
+get!(ENV, "REPLIBUILD_REBUILD", "inplace")
+
 # ── Prerequisites ────────────────────────────────────────────────────────────
 
 const _TOOLS = Dict(:clang => "clang", :clangxx => "clang++", :cmake => "cmake",

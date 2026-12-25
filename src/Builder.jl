@@ -4,6 +4,7 @@
 include("Builder/Toolchain/Tools.jl")
 include("Builder/Toolchain/LLVMEnvironment.jl")
 include("Builder/ConfigurationManager.jl")
+include("Builder/OutputSets.jl")
 include("Builder/Toolchain/BuildBridge.jl")
 include("Builder/DependencyResolver.jl")
 include("Builder/ASTWalker.jl")

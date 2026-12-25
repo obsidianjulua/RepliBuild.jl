@@ -17,6 +17,9 @@
 #   broken    its source does not compile. It had a wrapper folder before
 #             (with a file only this test knows), the rebuild cleans it and
 #             the build fails: the saved folder must be back, byte for byte.
+#             (TestSupport asks for rebuilds in place, so this is the path a
+#             graph or a Rust package takes. That any other package keeps its
+#             wrapper all the while is test_rebuild_keeps_live.jl.)
 #
 # And the rule the tool exists to hold (John, 2026-11-23): nothing pulls
 # sources that have not changed. `good` is built once before the sweep, so its
