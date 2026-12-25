@@ -59,16 +59,50 @@ const GLOBAL_JIT = JITContext()
 # =============================================================================
 
 """
+    CaughtException
+
+The C++ exception object behind a [`CxxException`](@ref), kept alive:
+`handle` is libJLCS's (`MLIRNative.take_pending_exception`), `C_NULL` once
+released. Released once, by the finalizer or `RepliBuild.release!(e)`.
+"""
+mutable struct CaughtException
+    @atomic handle::Ptr{Cvoid}
+    CaughtException(handle::Ptr{Cvoid}) = finalizer(_release_caught!, new(handle))
+end
+
+# Also the finalizer: a swap and one C call, no throw and no task switch.
+function _release_caught!(c::CaughtException)
+    h = @atomicswap c.handle = C_NULL
+    h == C_NULL || MLIRNative.release_exception(h)
+    return nothing
+end
+
+"""
     CxxException <: Exception
 
-Exception type for C++ exceptions caught by JLCS try_call thunks.
-The message contains the C++ exception's what() string.
+A C++ exception a wrapped call threw.
+
+  * `message`: its `what()`. One that is no `std::exception` has none, and the
+    message says so.
+  * `type`: its class as C++ writes it (`"Poco::SyntaxException"`, `"int"`),
+    or `""` where only a message crossed (a C++ `std::function` called from
+    Julia).
+  * `object`: what keeps the C++ object alive, for
+    `RepliBuild.exception_object(e, T)`, or `nothing` where only a message
+    crossed. The object lives as long as this does, or until
+    `RepliBuild.release!(e)`.
 """
 struct CxxException <: Exception
     message::String
+    type::String
+    object::Union{Nothing,CaughtException}
 end
+CxxException(message::AbstractString) = CxxException(String(message), "", nothing)
 
-Base.showerror(io::IO, e::CxxException) = print(io, "C++ exception: ", e.message)
+Base.showerror(io::IO, e::CxxException) =
+    print(io, "C++ exception: ", e.type, isempty(e.type) ? "" : ": ", e.message)
+Base.show(io::IO, e::CxxException) =
+    print(io, "CxxException(", repr(e.message), isempty(e.type) ? "" : ", " * repr(e.type), ")")
 
 """
     _check_pending_exception()
@@ -77,14 +111,17 @@ Check if a C++ exception was caught by the last JIT call and throw it as CxxExce
 Called after every JIT invoke to propagate C++ exceptions to Julia.
 """
 @inline function _check_pending_exception()
-    if MLIRNative.has_pending_exception()
-        msg = MLIRNative.get_pending_exception()
-        MLIRNative.clear_pending_exception()
-        KEPT[] > 0 && foreach(report_julia_error, _take_kept())
-        throw_cxx(msg)
-    end
+    MLIRNative.has_pending_exception() && _throw_pending()
     KEPT[] > 0 && _throw_kept()
     return nothing
+end
+
+@noinline function _throw_pending()
+    caught = MLIRNative.take_pending_exception()
+    msg = MLIRNative.get_pending_exception()
+    MLIRNative.clear_pending_exception()
+    KEPT[] > 0 && foreach(report_julia_error, _take_kept())
+    throw_cxx(msg, caught)
 end
 
 # =============================================================================
@@ -135,13 +172,16 @@ function thrown_id(msg::AbstractString)
 end
 
 """
-    throw_cxx(msg)
+    throw_cxx(msg, [caught])
 
 Throw what a caught C++ exception with message `msg` means: the Julia error it
 stands for, when its text carries the number of one still kept
-(`keep_julia_error`); else a `CxxException` with the message.
+(`keep_julia_error`); else a `CxxException` with the message. `caught` is the
+exception itself (`MLIRNative.take_pending_exception`, or `C_NULL`), which this
+takes over: the `CxxException` holds it, and one that stood for a Julia error
+is released here.
 """
-@noinline function throw_cxx(msg::AbstractString)
+@noinline function throw_cxx(msg::AbstractString, caught::Ptr{Cvoid} = C_NULL)
     id = thrown_id(msg)
     if id !== nothing
         GC.enable_finalizers(false)
@@ -152,9 +192,14 @@ stands for, when its text carries the number of one still kept
             unlock(_JULIA_ERRORS_LOCK)
             GC.enable_finalizers(true)
         end
-        e === nothing || throw(e)
+        if e !== nothing
+            caught == C_NULL || MLIRNative.release_exception(caught)
+            throw(e)
+        end
     end
-    throw(CxxException(String(msg)))
+    caught == C_NULL && throw(CxxException(msg))
+    object = CaughtException(caught)
+    throw(CxxException(String(msg), MLIRNative.exception_type(caught), object))
 end
 
 """

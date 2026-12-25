@@ -2065,9 +2065,48 @@ try
     shapes_checked_sqrt(-1.0)
 catch e
     e isa RepliBuild.JITManager.CxxException      # true
-    showerror(stdout, e)                           # C++ exception: negative input
+    e.message                                      # "negative input": what()
+    e.type                                         # "std::domain_error": the class that was thrown
+    showerror(stdout, e)                           # C++ exception: std::domain_error: negative input
 end
 ```
+
+Many libraries keep the useful part of an error in the exception object: an
+error code, a position in a file, a fuller text. `RepliBuild.exception_object(e,
+T)` is that object as one of the wrapper's classes, what `catch (const T& x)`
+gives in C++:
+
+```julia
+try
+    F.parse_int("zz")
+catch e
+    x = RepliBuild.exception_object(e, F.Exception)   # nothing when it is no F.Exception
+    x === nothing && rethrow()
+    F.Exception_displayText(x)                        # the library's own methods, on the thrown object
+    F.Exception_code(x)
+    x.line                                            # a member
+end
+```
+
+`T` is the class that was thrown or a base of it. The object passes wherever
+C++ takes a pointer or a reference to one. It stays alive for as long as `e` or
+`x` does; `RepliBuild.release!(e)` lets go of it at once, and using it after
+that is an error. A pointer one of its methods returns (a nested exception, for
+example) is valid only while it is alive.
+
+Something thrown that is no `std::exception` arrives too. `e.type` names it
+(`"int"` for `throw 42`), and `e.message` says it has no `what()`.
+
+`exception_object` knows the classes of the library that derive from
+`std::exception`, those its own code throws, and their bases, where a header
+declares them. For any other type it is an `ArgumentError` that says why.
+`std::runtime_error` and the other standard classes are not the library's:
+`e.type` and `e.message` are what there is of one. A package built by an older
+RepliBuild has `e.type` and `e.message` at once, and `exception_object` after
+`build` and `wrap` are run again.
+
+An exception thrown by a C++ `std::function` you call from Julia
+([std::function](@ref "std::function")) has its message alone: `e.type` is `""`.
 
 ## Inheritance
 

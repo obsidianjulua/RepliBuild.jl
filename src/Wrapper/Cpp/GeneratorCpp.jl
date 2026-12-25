@@ -10925,6 +10925,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # from it, for the references and upcast helpers the text has
     # (`_base_offset_chunk`), after every type it names.
     function_section *= _base_offset_chunk(_structs * _funcs, _ref_derived_all)
+    # ...and the exception classes (`_exception_class_chunk`).
+    function_section *= _exception_class_chunk(metadata, _layout_names, _sanitize_cpp_type_name)
     # ...and what each class is to C++ (`_class_table_chunk`).
     function_section *= _class_table_chunk(_classes_of(_structs))
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)

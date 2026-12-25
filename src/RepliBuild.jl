@@ -494,6 +494,9 @@ include("Builder/OwnershipUnit.jl")
 # A C++ object Julia holds where C++ built it, ended by the destructor the
 # build compiled for its type; wrappers name it.
 include("Runtime/CxxObjects.jl")
+# The C++ object behind an exception a wrapped call threw, as a class of the
+# library; wrappers name it.
+include("Runtime/CxxExceptions.jl")
 # A Julia function where C++ takes a `std::function`, and a `std::function`
 # called from Julia; wrappers name it.
 include("Runtime/CxxFunctions.jl")
@@ -563,6 +566,7 @@ using .JITManager
 # `RepliBuild.move(x)`, `RepliBuild.release!(x)`: what a caller does with a C++
 # object a wrapper returned (not exported: the names are common words).
 using .CxxObjects: Owned, move, release!, isalive, member, memberptr, setmember!, pointee
+using .CxxExceptions: exception_object
 using .CxxElements: elements
 # `RepliBuild.disown!(x)`: C++ deletes the object from here on, not Julia;
 # `RepliBuild.shared(x)`: a `std::shared_ptr` owns it.

@@ -376,7 +376,8 @@ identically and terminated differently — `llvm.invoke` with a landing pad, whe
 a caught C++ exception is recorded through `jlcs_catch_current_exception()` and
 the call yields a **zero sentinel** rather than unwinding. The Julia side polls
 `jlcs_has_pending_exception()` after every Tier-2 call and raises
-`CxxException` with the original `what()` string. Sentinel-continue rather than
+`CxxException` with the original `what()` string, the class's name and the
+exception itself, which `libJLCS` keeps beside the message. Sentinel-continue rather than
 unwind-through-Julia is the whole reason a C++ exception is survivable here.
 
 Which one a function gets is per-function: the module-level `may_throw` (set for
@@ -560,8 +561,8 @@ the other; that shape recurs throughout §10.
 
 `try_call` (and `vcall` with `may_throw`) emit `llvm.invoke` with a landing pad
 that calls `__cxa_begin_catch` / `jlcs_catch_current_exception` /
-`__cxa_end_catch`, records the message in a thread-local buffer, and continues
-with a zero-valued result. A post-pipeline walk stamps `__gxx_personality_v0`
+`__cxa_end_catch`, records the message and the exception itself in thread-local
+storage, and continues with a zero-valued result. A post-pipeline walk stamps `__gxx_personality_v0`
 onto any `llvm.func` containing an `llvm.invoke` — it must run after
 `ConvertFuncToLLVM`, since only `LLVM::LLVMFuncOp` carries a personality
 attribute. The C++ runtime symbols themselves are registered into the JIT by

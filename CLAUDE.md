@@ -605,7 +605,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
-  `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -617,7 +617,9 @@ If you are asked to work on it:
   generated wrapper calls at run time (`Owned`, `Kind`, `slot`, `born!`,
   `byvalue`, `lend`, `settle!`, `move`, `release!`); it loads after
   `JITManager`, whose `_pointer_arg` it extends. The rule is under JLCS
-  dialect and ABI.
+  dialect and ABI. `Builder/ExceptionRows.jl` (part of `module
+  OwnershipUnit`) and `Runtime/CxxExceptions.jl` are the same pair for
+  exception classes.
 - `Builder/MultiLib/SysConfigGen.jl`, `Builder/VisibilityProbe.jl` — probes, run once per
   package or version bump, not on the build path.
 - `Builder/MultiLib/BuildGraph.jl` — the build-graph contract: a `TargetGraph` of targets
@@ -3575,6 +3577,39 @@ the test named when you touch the area.
 
   (`test_std_function.jl`, `test_std_function_calls.jl`, devtests
   `test_std_function_live.jl` on `test/std_function_test`.)
+- **A C++ exception crosses as its message, its class's name and the object
+  itself** (2026-12-23, `CxxExceptions`, `ExceptionRows.jl`).
+  - **One function records what was caught**: `jlcs_catch_current_exception`
+    in libJLCS, which a thunk's landing pad calls, and the `jlcs_guard_*`
+    frames (what catches on Windows) and `jlcs_jit_invoke` too. It keeps
+    `std::current_exception()` and the class's demangled name in the same
+    per-thread slot as the message. A new frame that catches calls it, never
+    `jlcs_set_pending_exception`, which drops the object.
+  - **Whoever takes the exception owns it**: `take_pending_exception` empties
+    the slot, `CaughtException` releases it once (finalizer or `release!`),
+    and `throw_cxx` releases one that stood for a Julia error before it
+    throws that error. One nobody took goes with the next, or with the clear.
+  - **The object is seen as a class by the library's own compiler, never by
+    its bytes.** `replibuild_own_excas_<n>` rethrows the kept exception and
+    catches it as `const T&`: the address of the `T` part (a base need not be
+    first), or null. The unit's rules hold (one row per line, `EXC_PREAMBLE`
+    only in a unit with such a row), and the row's key is `exception:<class>`,
+    apart from the class's by-value row.
+  - **Which classes: what a compile knows, and no recipe key.** Nominated by
+    a base in `std` (DWARF) or by a `__cxa_throw` in the linked IR, with the
+    bases of the thrown ones; the compiler says which is a `std::exception`,
+    and a class that is none and is thrown nowhere gets nothing. One no
+    header declares has a line with the reason (`NoClassRow`).
+  - **An `ExceptionObject` at another class's position asks C++ again**
+    (`_position_address`), so a whole `FileError` passes at `Error*` by the
+    right part; a class with no row takes the address as it is.
+  - Not carried: an exception from a held `std::function` called from Julia
+    (`fncall` hands over text alone, and `type` is `""`), and a `what()` past
+    1,023 bytes, which the buffer still cuts.
+  - The class and the message need no rebuild; the rows need one.
+
+  (`test_exception_objects.jl`, devtests `test_exception_objects_live.jl` on
+  `test/exception_object_test`.)
 - **A class's virtual functions are implemented in Julia through a subclass the
   build compiles** (2026-12-23, `OverrideUnit`, `CxxOverrides`,
   `Wrapper/Cpp/VirtualOverrides.jl`; design in
@@ -5245,18 +5280,18 @@ evidence for it is a run on plain calls.
   `[compile] source_files` is C and C++ and would miss every `.rs`.
   `PackageRegistry` is included after the Rust modules for this, so
   `RustBuild` takes the generator fingerprint from its caller.
-- **The dialect's ABI version is 3 (2 with `native_call`, 3 with its address
-  form), and the published libJLCS is 3.0.2 at that number** (release
-  `jlcs-v3.0.2`, the one `Artifacts.toml` names; its two tarballs' hashes
-  are the file's; `JLCS_jll` 3.0.2+0 in General has the same two glibc
-  tarballs, and musl ones besides). 3.0.2 is 3.0.1 with the register-slot fix; the published
-  3.0.1 and 3.0.0 both fail `test_register_slot_live.jl`. Release
-  `jlcs-v3.0.0` is what registered 4.6.0 downloads and must stay, and
-  `jlcs-v3.0.2` is what registered 5.0.0 downloads (2026-12-20) and must
-  stay too. The next
-  change to the dialect's ABI is slated for the next version: its release
-  is cut then, and until then its branch's Linux pkg cells are red
-  (`JLCSLibrary` above).
+- **The dialect's ABI version is 4 (2 with `native_call`, 3 with its address
+  form, 4 with the kept C++ exception, 2026-12-23), and the published
+  libJLCS is 4.0.0 at that number** (release `jlcs-v4.0.0`, 2026-12-24, the
+  one `Artifacts.toml` names; its two tarballs' hashes are the file's; soname
+  `libJLCS.so.4`, so every AOT thunks library is wrapped again). `JLCS_jll`
+  in General is 3.0.2+0, of number 3: an environment that has it is passed
+  over (`JLCSLibrary`). Release `jlcs-v3.0.0` is what registered 4.6.0
+  downloads and must stay, and `jlcs-v3.0.2` is what registered 5.0.0
+  downloads (2026-12-20) and must stay too; the published 3.0.1 and 3.0.0
+  both fail `test_register_slot_live.jl`. The next change to the dialect's
+  ABI is slated for the next version: its release is cut then, and until
+  then its branch's Linux pkg cells are red (`JLCSLibrary` above).
 - **`RustDWARF` builds a unit's DIE tree only when the unit names a wanted
   symbol**, and resolves after the tree is built, so DIE order cannot matter.
   Types are keyed by SCOPED name (`core::option::Option<i32>::Some`); two

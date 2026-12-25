@@ -94,7 +94,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | `MethodError` calling a C++ overload | The position where the overloads differ needs the exact type: a `String` for `char*`, the enum value for an enum, `Ref` or `Ptr` for a struct pointer ([Overloads](calling.md#Overloads-and-default-arguments)). |
 | A variadic function rejects its extra arguments | Each combination is its own function: `f_Cint(…)`, not `f(…)`. |
 | `no method matching unsafe_convert(::Type{Ptr{Nothing}}, ::Cstring)` | A `<name>_ptr` result was passed to a `void*` parameter. Wrap it: `Ptr{Cvoid}(p)`. |
-| `C++ exception: …` | The C++ code threw. Catch `RepliBuild.JITManager.CxxException`. |
+| `C++ exception: …` | The C++ code threw. Catch `RepliBuild.JITManager.CxxException`; the thrown object is `RepliBuild.exception_object(e, T)` ([Exceptions](calling.md#Exceptions)). |
 | A crash calling a C++ method on `T()` | `T()` is a zeroed value, not a constructed object ([Objects](calling.md#Objects)). |
 | A function returning `std::string` returns raw bytes | The comment beside its call in the wrapper says why. If it mentions `string_layout`, rebuild: `build(toml; clean = true)`, then `wrap`. |
 | ``thunk `…` not found, but `…_inplace` is`` | The wrapper was written by an older RepliBuild. Run `wrap(toml)` again. |
