@@ -6044,6 +6044,39 @@ and no case kills the process. Still open:
   (`std::function` returned by value, `std::variant`, a fixed-extent
   `std::span`).
 
+### Confirmed defects — 2026-12-25 type matrix
+
+Found by the matrix measured again with probes that try what a wrapper gives
+today (392 cases, 323 work, none wrong and none that kills the process; every
+case is in `docs/updates/CPP_TYPE_MATRIX.md`). Open:
+
+- **A returned `std::vector<std::unique_ptr<T>>` is never ended**: it comes
+  back as its bytes and the objects it holds stay alive. The ownership row
+  for the type does not compile (`construct_at`: the copy helper), and the
+  end helper goes with it; `wrap` lists the function among those nothing
+  ends. A lone `std::unique_ptr<T>` is held and ended. A row whose copy does
+  not compile should still get its end function.
+- **The same type as a member is no container to `RepliBuild.elements`**
+  ("no container the build described"), probably for the same reason.
+- **A smart pointer does not pass at `const T&` of the class it points at**
+  unless other classes derive from `T` (`sn_value_ref(sp_make(5))` is a
+  `MethodError`; `pointee(s)` passes, and so does the smart pointer at
+  `const T*`). The manual says it passes at both.
+- **A `std::array` member has no conversion to its tuple**: the `convert`
+  methods are written only for arrays a function takes or returns.
+- **A `Vector{ComplexF64}` is not taken at `const
+  std::vector<std::complex<double>>&`** (a `Vector` of the wrapper's
+  `complex_double` is, and so is the same Julia vector at an
+  `initializer_list` of complex).
+- **A lasting string stream passes only where the base class is taken**:
+  `std_ostringstream()` at `const std::ostringstream&` and
+  `std_istringstream(x)` at `std::istringstream&` are not taken.
+- **The manual says more than is built** (`docs/src/calling.md`): a maker
+  "for every container type" (optional and variant have none), and
+  `RepliBuild.member` reading a tuple, a pair, a `std::complex` or a
+  `std::array` member as a Julia value (each is the wrapper's struct, and
+  `setmember!` refuses the Julia value there).
+
 ## Not Yet Built (roadmap, not bugs)
 
 Absence is the default state on this project. A missing feature is an unbuilt piece;
