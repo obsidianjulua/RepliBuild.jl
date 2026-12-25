@@ -83,8 +83,9 @@ function _container_part(p, ctx::_ContainerContext, seen::Vector{String}; varian
     shown = _shown_type(type)
     class == OwnershipUnit.PART_TEXT && return _part("String", "String", "AbstractString", "$(_CTR).Text()")
     (size > 0 && align <= 16) || return "it holds $shown, which no Julia value is made of (an abstract class, a reference, or an alignment above 16)"
-    plain(t) = _part(t, t, t, "$(_CTR).Plain($size)")
-    if class == OwnershipUnit.PART_PLAIN
+    # (An element with no address is its value all the same: `OwnershipValues.jl`.)
+    plain(t) = _part(t, t, t, "$(_CTR).$(class == OwnershipUnit.PART_VALUE ? "Value" : "Plain")($size)")
+    if class in (OwnershipUnit.PART_PLAIN, OwnershipUnit.PART_VALUE)
         if kind == 11
             variant && return plain("Nothing")
             return "it holds $shown, an empty class"

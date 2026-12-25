@@ -138,13 +138,15 @@ if requires("vectors, live", :libJLCS, :clangxx)
             @test startswith(a["make_symbol"], "replibuild_own_arrmake_") && startswith(a["data_symbol"], "replibuild_own_arrdata_")
             @test !a["view"] && a["size"] == 3 * sizeof(Ptr)
         end
-        # Asked by its name, and refused by the compiler: `std::vector<bool>`
-        # has no `data()`, and the library's own `vector` hands out no elements.
+        # Asked by its name, and refused by the compiler: the library's own `vector`
+        # hands out no elements. (`std::vector<bool>` has no `data()` either, and is a
+        # container of values: test_value_elements_live.jl.)
         refused = Dict(String(n["key"]) => String(n["reason"]) for n in own["not_arrays"])
-        @test sort!(collect(keys(refused))) == sort([vec("bool"), "vector<int>"])
+        @test sort!(collect(keys(refused))) == ["vector<int>"]
         @test all(r -> r == RepliBuild.OwnershipUnit.NOT_AN_ARRAY, values(refused))
         @test !haskey(arrays, vec("bool")) && !haskey(arrays, "vector<int>")
-        # Returned by value, `std::vector<bool>` is still held and ended.
+        @test own["containers"][vec("bool")]["version"] == RepliBuild.OwnershipUnit.VALUES_VERSION
+        # Returned by value, `std::vector<bool>` can still be held and ended.
         @test haskey(own["types"], vec("bool"))
         # Not asked at all: no vector.
         @test !any(k -> occursin("deque", k), vcat(collect(keys(arrays)), collect(keys(refused))))
@@ -230,7 +232,7 @@ if requires("vectors, live", :libJLCS, :clangxx)
         @test sort!(sigs("vec_route")) == ["p::Ref{Pt}, log::Any", "path::Any, log::Any"]
         @test count(m -> occursin(r"_rb_o2 = RepliBuild\.CxxArrays\.array_inout\(Vector\{Int32\}", m.match),
                     eachmatch(r"\nfunction vec_route\([^\n]*\n.*?\nend\n"s, code)) == 2
-        # `std::vector<bool>&` is no array of `bool`s: what it was.
+        # `std::vector<bool>&` is no array of `bool`s: a container's functions write it.
         @test !occursin("CxxArrays", body("vec_set_bits"))
         # One written and an object returned by value: the return is made a
         # Julia value inside the `try`, before the vector is written back, so
