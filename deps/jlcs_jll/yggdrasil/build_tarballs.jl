@@ -11,7 +11,7 @@ version = v"4.0.0"
 # and tagged apart from the Julia package.
 sources = [
     GitSource("https://github.com/obsidianjulua/RepliBuild.jl.git",
-              "b2573898043a04f31f272fff77fab11b2139ca9b"; tag="jlcs-v$(version)"),
+              "aa081af278e817d9126c75e5b35c6f73cd9b7307"; tag="jlcs-v$(version)"),
 ]
 
 script = raw"""
