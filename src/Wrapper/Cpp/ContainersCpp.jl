@@ -643,6 +643,9 @@ function _types_meet(a::AbstractString, b::AbstractString)::Bool
            all(((x, y),) -> _types_meet(x, y), zip(pa, pb))
 end
 
+"Whether a list of initial values or a view of elements beside this container takes no Julia vector, so that the container does: a `std::vector`, whatever it holds."
+_taken_before_lists(plan)::Bool = JLCSIRGenerator.FunctionGen.array_key(plan.key) !== nothing
+
 """
     _container_beside(plan, spelled, vectors, array = nothing) -> Bool | :array
 

@@ -213,4 +213,34 @@ int o_void(const void* p);
 int o_twin(const Flags& v);
 int o_twin(Flags& v);
 
+// The same choice, of a list or a view beside a std::vector of anything else.
+class Obj {                                   // no plain data: copied and ended by its own functions
+    std::string name;
+public:
+    explicit Obj(const char* n) : name(n) {}
+    Obj(const Obj& o) : name(o.name) {}
+    ~Obj() {}
+    const std::string& text() const { return name; }
+};
+Obj make_obj(int n);
+typedef std::vector<Obj> Objs;
+typedef std::vector<std::string> Words;
+typedef std::vector<std::vector<int>> Rows;
+Objs make_objs();
+const Objs& kept_objs();
+Words make_words();
+const Words& kept_words();
+Rows make_introws();
+const Rows& kept_introws();
+int p_objlist(const Objs& v);
+int p_objlist(std::initializer_list<Obj> v);
+int p_objspan(const Objs& v);
+int p_objspan(std::span<const Obj> v);
+int p_words(const Words& v);
+int p_words(std::initializer_list<std::string> v);
+int p_rows(const Rows& v);
+int p_rows(std::initializer_list<std::vector<int>> v);
+int p_mixed(const Objs& v);
+int p_mixed(std::initializer_list<int> v);
+
 }  // namespace ve

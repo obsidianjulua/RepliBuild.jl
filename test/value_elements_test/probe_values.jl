@@ -16,7 +16,9 @@ const Owned = RepliBuild.CxxObjects.Owned
 function lib(name)
     s = Symbol("ve_", name)
     isdefined(M, s) && return getfield(M, s)
-    return getfield(M, Symbol("ve_", name, "_abi_cxx11"))
+    # (The tag of a function whose type names std::string goes before the wrapper's own ending.)
+    m = match(r"^(.*?)(_held|_ptr)?$", name)
+    return getfield(M, Symbol("ve_", m.captures[1], "_abi_cxx11", something(m.captures[2], "")))
 end
 record() = lib("record")()
 raised(f) = try f(); nothing catch e; e end
@@ -54,6 +56,24 @@ if mode == "table"
         end
         println("CALL $f $name: ", replace(answer, '\n' => " "))
         flush(stdout)
+    end
+    # A list or a view beside a `std::vector` of objects, of strings, of vectors.
+    obj(n) = lib("make_obj")(n)
+    kinds = ["objs" => (() -> [obj(1), obj(2)], () -> (obj(1), obj(2))),
+             "words" => (() -> ["a", "b"], () -> ("a", "b")),
+             "introws" => (() -> [[1, 2], [3]], () -> ([1, 2], [3]))]
+    for (f, kind) in ("p_objlist" => 1, "p_objspan" => 1, "p_words" => 2, "p_rows" => 3, "p_mixed" => 1)
+        (what, (vector, tuple)) = kinds[kind]
+        held = lib("make_" * what * "_held")
+        ptr = lib("kept_" * what * "_ptr")
+        for (name, x) in ("a vector" => vector, "a tuple" => tuple, "Vector{Any}" => () -> Any[vector()...], "Any[]" => () -> Any[],
+                          "Vector{Int32}" => () -> Int32[4, 5], "ints in a tuple" => () -> (4, 5), "Ref(vector)" => () -> Ref(vector()),
+                          "held" => held, "Ref(held)" => () -> Ref(held()), "typed pointer" => ptr,
+                          "untyped pointer" => () -> Ptr{Cvoid}(ptr()), "Int" => () -> 5)
+            answer = try string(lib(f)(x()), " ", record()) catch; "error" end
+            println("CALL $f $name: ", replace(answer, '\n' => " "))
+            flush(stdout)
+        end
     end
     println("PROBE_DONE")
     exit(0)

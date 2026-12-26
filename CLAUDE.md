@@ -4238,7 +4238,7 @@ the test named when you touch the area.
     was built is asked for its count and, where it keeps an order, its values
     (`val<T>::holds`): `insert(true)` on a set of indices compiles.
   - Beside a list of initial values or a view of elements, a `std::vector` of any kind
-    takes the Julia vector, since those give way to it: a container asks them only where
+    takes the Julia vector, since those give way to it (`_taken_before_lists`): a container asks them only where
     its own key is no `vector<…>`. Each gave way to the other before, and neither took it.
   - Needs a rebuild. Metadata without such an entry wraps as it did.
 

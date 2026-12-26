@@ -11,7 +11,8 @@
 #   * the library's own: a bit set given through stand-ins that point into it, and a set of
 #     small numbers; and what only looks like one: a range of references (it stays what it
 #     was), one that computes its values, one that does not keep what it is given;
-#   * the overload table, by a library built without the question and by this one: every
+#   * the overload table, by a library built without the question and without
+#     `_taken_before_lists`, and by this one: every
 #     call that answers now and did not is one that raised an error or read the object as another type, and no other moved.
 #
 # Needs clang++ and libJLCS.
@@ -21,8 +22,8 @@
 #     no function takes or gives a Julia vector for one;
 #   * `val<T>::holds` made to answer `true`: "the_librarys_own" fails (a Latch of a negative
 #     number is passed);
-#   * `_container_overload_positions`' closure without its `array_key` line: the table's
-#     `o_list` and `o_span` rows stay errors.
+#   * `_taken_before_lists` made to answer `false`: the table's `o_list` and `o_span` rows
+#     stay errors.
 # =============================================================================
 
 using Test
@@ -129,6 +130,7 @@ if requires("containers of values, live", :libJLCS, :clangxx)
         write(script, """
         using RepliBuild
         RepliBuild.OwnershipUnit.eval(:(ask_values!(probe, rows::Vector{Dict{String,Any}}, ir_path::AbstractString)::Bool = false))
+        RepliBuild.Wrapper.eval(:(_taken_before_lists(plan)::Bool = false))
         RepliBuild.build(ARGS[1])
         RepliBuild.wrap(ARGS[1])
         """)
@@ -154,6 +156,17 @@ if requires("containers of values, live", :libJLCS, :clangxx)
         @test (is("o_ptr", "Vector{Bool}"), is("o_list", "a tuple"), is("o_num", "Int"), is("o_num", "String")) ==
               ("2 pointer:1", "2 list:10", "2 int:5", "3 string:text")
         @test is("o_twin", "BitVector") == "2 written:101"
+        # The same choice beside a `std::vector` of anything else (`_taken_before_lists`):
+        # one of a class took no vector beside a list, whatever that list holds, and
+        # nothing else is moved. One of strings or of vectors is an array, and always took it.
+        @test count(startswith("p_"), keys(after)) == 60
+        @test filter(startswith("p_"), moved) == sort!(["$f $a" for f in ("p_objlist", "p_mixed") for a in ("Any[]", "Ref(vector)", "Vector{Any}", "a vector")])
+        for f in ("p_objlist", "p_objspan", "p_mixed")
+            @test (f, is(f, "a vector")) == (f, "1 vector:o1,o2,")
+            @test (f, [is(f, a) for a in ("held", "Ref(held)", "typed pointer", "untyped pointer")]) == (f, fill("1 vector:k0,k1,", 4))
+        end
+        @test (is("p_words", "a vector"), is("p_rows", "a vector")) == ("1 vector:a,b,", "1 vector:[1 2 ],[3 ],")
+        @test (is("p_objlist", "a tuple"), is("p_words", "a tuple"), is("p_mixed", "ints in a tuple")) == ("2 list:o1,o2,", "2 list:a,b,", "2 list:4,5,")
         # Two containers of one element: neither is a Julia vector's more than the other.
         @test all(k -> !startswith(k, "o_deque"), moved)
     end

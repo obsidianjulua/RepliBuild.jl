@@ -80,4 +80,30 @@ int o_void(const void* p) { said = p ? "void" : "null"; return 2; }
 int o_twin(const Flags& v) { note("read", v); return 1; }
 int o_twin(Flags& v) { note("written", v); v.push_back(true); return 2; }
 
+static std::string shown(const Obj& o) { return o.text(); }
+static std::string shown(const std::string& s) { return s; }
+static std::string shown(int i) { return std::to_string(i); }
+static std::string shown(const std::vector<int>& v) { std::string s = "["; for (int i : v) s += std::to_string(i) + " "; return s + "]"; }
+template <class T> static int seen(int which, const char* what, const T& v) { said = std::string(what) + ":"; for (const auto& e : v) said += shown(e) + ","; return which; }
+static const Objs the_objs = {Obj("k0"), Obj("k1")};
+static const Words the_words = {"w0", "w1"};
+static const Rows the_rows = {{7}, {8, 9}};
+Obj make_obj(int n) { return Obj(("o" + std::to_string(n)).c_str()); }
+Objs make_objs() { return the_objs; }
+const Objs& kept_objs() { return the_objs; }
+Words make_words() { return the_words; }
+const Words& kept_words() { return the_words; }
+Rows make_introws() { return the_rows; }
+const Rows& kept_introws() { return the_rows; }
+int p_objlist(const Objs& v) { return seen(1, "vector", v); }
+int p_objlist(std::initializer_list<Obj> v) { return seen(2, "list", v); }
+int p_objspan(const Objs& v) { return seen(1, "vector", v); }
+int p_objspan(std::span<const Obj> v) { return seen(2, "span", v); }
+int p_words(const Words& v) { return seen(1, "vector", v); }
+int p_words(std::initializer_list<std::string> v) { return seen(2, "list", v); }
+int p_rows(const Rows& v) { return seen(1, "vector", v); }
+int p_rows(std::initializer_list<std::vector<int>> v) { return seen(2, "list", v); }
+int p_mixed(const Objs& v) { return seen(1, "vector", v); }
+int p_mixed(std::initializer_list<int> v) { return seen(2, "list", v); }
+
 }  // namespace ve

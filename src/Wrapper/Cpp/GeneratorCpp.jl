@@ -8480,7 +8480,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _string_param_plan(String(get(p, "c_type", "")), record_abi; own_types, own_skipped) isa Tuple ? _STD_STRING_PARAM :
                 _strict_param_spelling(_ct_of(p); bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum),
                 # (A list or a view gives way to a `std::vector`, whatever it holds: `_vector_types_at`.)
-                JLCSIRGenerator.FunctionGen.array_key(plan.key) === nothing &&
+                !_taken_before_lists(plan) &&
                 (_list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ||
                  _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing) ? :any : _vector_types_at(p),
                 _array_at(String(get(p, "c_type", "")))); others = beside_containers)
