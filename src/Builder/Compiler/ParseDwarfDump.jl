@@ -2570,6 +2570,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     decl_files_of = Dict{String,Vector{String}}()                    # headers, per bare name
     member_files_of = Dict{String,Vector{String}}()                  # where its members are defined
     record_facts = Dict{String,Dict{String,Any}}()   # → record_abi, see below
+    empty_unions = Set{String}()                     # the unions with no member among them
     destructor_by_name = Dict{String,String}()       # → record_abi's string_layout
     constructors_by_name = Dict{String,Vector{String}}()
     methods_by_name = Dict{String,Vector{String}}()
@@ -2613,10 +2614,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         "byte_size" => type_info["byte_size"],
                         "pass" => _record_pass_convention(get(type_info, "calling_convention", nothing)),
                         # No data member and no base: the record has no bytes a
-                        # callee reads. A union is never counted, and a class
+                        # callee reads. A union with no member is one too (the
+                        # end of `std::variant`'s chain of unions), and a class
                         # with virtuals has its `_vptr` member.
-                        "empty" => type_info["kind"] != "union" &&
-                                   isempty(get(type_info, "members", [])) && !has_base)
+                        "empty" => isempty(get(type_info, "members", [])) && !has_base)
                     # Where the record is declared (`std`, `std::__cxx11`, ""
                     # at global scope), when the tree settled it: what lets the
                     # ownership unit write the type's own name
@@ -2625,6 +2626,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         sc === nothing || (facts_entry["scope"] = sc)
                     end
                     _merge_record_facts!(record_facts, String(struct_name), facts_entry)
+                    facts_entry["empty"] && type_info["kind"] == "union" && push!(empty_unions, String(struct_name))
                 end
 
                 # Resolve member types to Julia types
@@ -2884,6 +2886,16 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 (b["empty"] = true)
         end
     end
+    # A member of a library record that is a toolchain's empty record
+    # (`std::monostate`) has no entry either, and gets the same mark.
+    for (_, def) in struct_defs, m in get(def, "members", ())
+        t = _by_value_record_name(String(get(m, "c_type", "")))
+        (t === nothing || _key_in(t, struct_defs) !== nothing) && continue
+        fk = _key_in(t, record_facts)
+        fk === nothing && continue
+        facts = record_facts[fk]
+        get(facts, "empty", false) == true && _definition_byte_size(facts) == 1 && (m["empty"] = true)
+    end
 
 
     # Extract enum definitions with enumerator information. Keyed and chosen
@@ -3020,11 +3032,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         end
     end
     # The 1-byte empty records, the rule the empty-base marking above uses: a
-    # union may hold one beside its real members (libstdc++'s `_Storage` holds
-    # `_Empty_byte` beside the value of a `std::optional`).
+    # record may hold one beside its real members (libstdc++'s `_Storage` holds
+    # `_Empty_byte` beside the value of a `std::optional`, a fixed-extent
+    # `std::span` its extent beside its pointer).
     empty_records = Set{String}(k for (k, f) in record_facts
                                 if get(f, "empty", false) == true && _definition_byte_size(f) == 1)
-    _promote_toolchain_records!(struct_defs, toolchain_defs, toolchain_seeds; empty_records)
+    unlaid = Dict{String,String}()     # toolchain record → what stopped its layout
+    _promote_toolchain_records!(struct_defs, toolchain_defs, toolchain_seeds; empty_records, empty_unions, stopped = unlaid,
+                               by_reference = Set{String}(k for (k, f) in record_facts if get(f, "pass", nothing) == "reference"))
 
     # ---- Repair by-value AGGREGATE return types that resolved to `Any` ----
     #
@@ -3159,6 +3174,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             facts = get(record_facts, name, nothing)
             facts === nothing || (record_abi[name] = facts)
         end
+    end
+    # Of a record that is defined here and has no layout, why (`_thunk_trap_msg`).
+    for (name, why) in unlaid
+        haskey(record_abi, name) && (record_abi[name]["layout_stopped"] = why)
     end
     # A `std::basic_string` the library's surface names (an exported
     # function's return or parameter, a library record's member) that this

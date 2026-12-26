@@ -4542,9 +4542,10 @@ the test named when you touch the area.
     At one position of two overloads, a container that a string or a vector may be a
     value of takes text and bytes from an input stream
     (`_container_takes_vectors_or_text`): the `IO` alone is the stream's.
-  - **Open limit:** a `std::variant` of plain data (`variant<int, double>`) by value is
-    still the ABI refusal it was, as parameter and return: the metadata has no layout
-    of it. By reference it is converted.
+  - **A `std::variant` of plain data by value** (`variant<int, double>`) crosses as
+    the toolchain record it is, in registers or memory by its laid-out members (the
+    JLCS invariant on toolchain records); a parameter's object is one `ctrmake`
+    built, and a return is read by `ctrwhere`, never by its layout.
   - **The unit must not instantiate a ref-qualified member of a `std` class**
     (`std::optional::operator*`): `_is_stdlib_internal` does not know the
     `_ZNKRSt` prefix and the wrapper bound it as the library's. `ctr_optional` asks
@@ -4816,19 +4817,32 @@ the test named when you touch the area.
   their own, so the parser gives a toolchain record whose bytes come from
   non-virtual bases an entry (a library record still gets none), and promotion
   puts every non-empty base's members, at depth, at the base's offset, in
-  place of the base; a shared name is numbered (`_M_head_impl_1`), and a union
-  drops a 1-byte empty-record member (`_Storage`'s `_Empty_byte`). Readers then
-  see members at offsets, as for any record. `complex` is sized by the parser
+  place of the base; a shared name is numbered (`_M_head_impl_1`), and a member
+  that is a 1-byte empty record is dropped: it has no class, and a byte of its
+  own is padding (`_Storage`'s `_Empty_byte`, the memberless union that ends
+  `std::variant`'s chain, a fixed-extent `std::span`'s extent, laid over its
+  pointer, a `std::monostate`; in a struct, a library's own empty record is
+  kept). A union with no member is an empty record too, and is dropped only
+  from a record C++ passes by value: a variant that is not plain data crosses
+  by its address, held as its bytes, and a layout would send it down the
+  path of a library class (`_lend`). Readers then
+  see members at offsets, as for any record. A record that stays out though it is
+  defined here says which part stopped it (`record_abi`'s `layout_stopped`), and
+  its refusal repeats that (`thunk_crossings`' `unlaid_trap`) instead of advising
+  a flag. `complex` is sized by the parser
   (`_complex_base_name`). `std::complex<long double>` is callable on both
   conventions: MEMORY (sret) on x86-64 SysV, an HFA of two `f128` on AArch64
   (`long double` is a quad there), so a test reading one back reads it in C++,
   never by decoding x87 bytes. A 1-byte empty base (`__pair_base`, a library `Tag`) is marked
-  `"empty"` on the base entry and the SysV classifier skips it; unmarked, every
+  `"empty"` on the base entry (a `std::monostate` in a library's own record, on the
+  member) and the SysV classifier skips it; unmarked, every
   record deriving from one trapped, the library's own included. Whether a member
   is held by value reads `_outside_template_args` (`pair<int*, bool>` is a
   record). `stl_container_size`, `_scope_suffixes` and `_outside_template_args`
   live at package level because the Builder asks them too.
-  (`test_toolchain_records.jl`, devtests 8g `test_toolchain_byvalue_live.jl`.)
+  (`test_toolchain_records.jl`, `test_variant_layout.jl`, devtests 8g
+  `test_toolchain_byvalue_live.jl`, `test_variant_value_live.jl`, which reads the
+  classes off the compiler's own `define` lines.)
 - **A qualifier is cut before a C spelling reaches `map_cpp_type`**
   (2026-11-21). `map_cpp_type` is a table of exact spellings, and anything it
   has no entry for is `!llvm.ptr`: `const int`, `const double`, `const Kind`
@@ -6180,13 +6194,10 @@ and no case kills the process. Still open:
   still cannot be read from Julia (one that is a direct member, a `pair`'s
   `first` included, reads as a `String` since 2026-12-04); and every package
   not yet rebuilt.
-- **Nothing makes a `std::variant` of plain data at a by-value position**
-  (2026-12-23: any other variant is the value it holds). (A `std::function` is
-  made from a Julia function, held and called since 2026-12-02, and a
-  `std::ostream&` or `std::istream&` takes a Julia `IO` since 2026-12-23: the
-  JLCS invariants.) Of streams, a wide one, a
-  derived class (`std::ofstream&`) and a pointer (`std::ostream*`) take no
-  `IO`, and a `std::ostringstream*` the library returned still
+- **Streams that take no Julia `IO`** (a `std::ostream&` or `std::istream&`
+  does since 2026-12-23: the JLCS invariants): a wide one, a
+  derived class (`std::ofstream&`) and a pointer (`std::ostream*`); and a
+  `std::ostringstream*` the library returned still
   needs the pointer converted by hand at a `std::ostream&`. (A reference to a
   smart pointer takes `Ref` of its bytes, and a `std::function*` return is
   typed, since 2026-11-24: the Generators invariants.)
@@ -6196,10 +6207,6 @@ and no case kills the process. Still open:
   invariants; the factory itself is unchanged); and
   **`create_std_map_std_string_int()` is a `CppMap{Ptr{Cvoid}, Cint}`**, so a
   `String` key is a `MethodError`.
-- **The refusal for a toolchain record with no layout advises
-  `-fstandalone-debug`** when the library is already built with it
-  (`std::function` returned by value, `std::variant`, a fixed-extent
-  `std::span`).
 
 ## Not Yet Built (roadmap, not bugs)
 
@@ -6252,9 +6259,10 @@ DWARF-resolved destructors — **is** built.)
   LLVM with `createAArch64TargetInfo`: AArch64 was verified only in CI, and is not run since 2026-12-11. To
   re-measure: `llvm/lib/ABI/Targets/` and the header of
   `clang/lib/CIR/Dialect/Transforms/CallConvLoweringPass.cpp`.
-- Toolchain records by value that still trap (narrowed 2026-11-13; `tuple`,
-  `optional` and `complex` are laid out, above): one with a virtual base, a
-  struct (not a union) holding an empty record as a member, and anything
+- Toolchain records by value that still trap (narrowed 2026-12-25; `tuple`,
+  `optional`, `complex`, `variant`, `expected` and a fixed-extent `span` are laid
+  out, above): one with a virtual base, one holding an empty record of more than
+  one byte (`alignas`) or an array of them, and anything
   holding a type nothing lays out. libc++'s `tuple` (`__tuple_impl` over
   `__tuple_leaf` bases) has the same shape as libstdc++'s and is not yet
   measured on a libc++ host.
@@ -6516,8 +6524,7 @@ DWARF-resolved destructors — **is** built.)
     one whose value cannot be made at compile time (an element with no `constexpr`
     default constructor); a pointer to one; one inside a `std::function`'s signature.
   - **Views, what is left** (2026-12-23): one by a reference that is not `const`;
-    one returned by `const&`; a `std::span<T, N>` by value (no layout: an empty member);
-    a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
+    one returned by `const&`; a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
   - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
     invariants): of elements C++ builds in place and cannot copy
     (`json_ref`, `table_init_pair`). (A list of pairs or tuples is built since
@@ -6549,9 +6556,7 @@ DWARF-resolved destructors — **is** built.)
     library's own container class was `const` (`At{W}` types only the pointers the
     module has no struct for).
   - **Containers, what is left** (2026-12-23): `stack`, `queue` and
-    `priority_queue`; a `std::variant` of plain data by value
-    (`variant<int, double>`: the DWARF gives the toolchain record no layout here, so
-    the call is the refusal it was; by reference it is converted); an element C++
+    `priority_queue`; an element C++
     cannot copy, which a by-value return could move out; `std::expected`;
     a container in a `std::function`'s signature; a global one. Beside each other,
     two containers of one size take a held object ambiguously, as two arrays do.

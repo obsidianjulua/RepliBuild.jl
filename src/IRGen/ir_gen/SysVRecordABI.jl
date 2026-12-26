@@ -329,6 +329,8 @@ function _sysv_record_leaves!(out::Vector{_SysVLeaf}, key::String, structs, base
         _sysv_type_leaves!(out, bt, "Any", 0, base_bit + 8 * off, structs, seen, "$key's base `$bt`"; vectors)
     end
     for m in get(info, "members", [])
+        # An empty record of the toolchain's (`std::monostate`): as an empty base.
+        get(m, "empty", false) == true && continue
         name = String(get(m, "name", ""))
         bits = _parse_num(get(m, "bit_size", nothing))
         size = something(_parse_num(get(m, "size", 0)), 0)
@@ -513,7 +515,7 @@ function _sysv_record_align(key::String, structs, seen::Set{String} = Set{String
     for m in get(info, "members", [])
         ma = _parse_num(get(m, "alignment", nothing))
         ma === nothing || (al = max(al, ma))
-        haskey(m, "bit_size") && continue             # a bitfield's unit is placed by its type, which C does not check
+        (haskey(m, "bit_size") || get(m, "empty", false) == true) && continue   # a bitfield's unit is placed by its type, which C does not check
         off = _parse_num(get(m, "offset", nothing))
         off === nothing && (is_union || continue; off = 0)
         a = _sysv_type_align(String(get(m, "c_type", "")), String(get(m, "julia_type", "Any")),

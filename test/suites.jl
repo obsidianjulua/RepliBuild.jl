@@ -163,6 +163,8 @@ const TESTS = TestFile[
     T("test_metadata_int.jl", :unit, [:build, :dialect, :c, :cpp]),
     T("test_template_members.jl", :unit, [:dialect, :cpp]),
     T("test_toolchain_records.jl", :unit, [:dwarf, :cpp, :Symbols, :Demangle, :TypeMap, :DwarfRecords, :Metadata]),
+    # A standard record holding an empty one (std::variant, a fixed std::span).
+    T("test_variant_layout.jl", :unit, [:dwarf, :cpp, PARSER...]),
     T("test_memberless_records.jl", :unit, [:dwarf, :cpp, PARSER...]),
     T("test_coroutine_frames.jl", :unit, [:dwarf, :build, :cpp, PARSER...]),
     T("test_inline_constructors.jl", :unit, [:build, :dwarf, :cpp, PARSER..., :Library, :UnitTools, :FirstPassUnits, :ForcedUnit]),
@@ -562,6 +564,7 @@ const TESTS = TestFile[
       [:build, :dwarf, :cpp, :dialect, :Demangle, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits,
        :ParseDwarfDump, :Metadata],
       locks = ["virtual_record_test"]),
+    T("test_variant_value_live.jl", :dev, [:dwarf, :cpp, :DwarfRecords, :ParseDwarfDump], locks = ["variant_value_test"], toolchain = true),
     T("test_toolchain_byvalue_live.jl", :dev, [:dwarf, :cpp, :DwarfRecords], locks = ["toolchain_byvalue_test"], toolchain = true),
     # Records whose members are const-qualified, by value (llama.cpp's LLM_TN_IMPL).
     T("test_const_members_live.jl", :dev, [:build, :cpp, :dialect], locks = ["const_member_test"]),
