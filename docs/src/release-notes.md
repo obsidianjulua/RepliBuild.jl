@@ -23,6 +23,202 @@ registered release, which can be older than what is described here;
 - **On Windows**, build the JLCS dialect again: the new version lives in a new
   folder ([Set up](install.md#Building-libJLCS-yourself)).
 
+## v5.1.0 (not yet registered)
+
+**For Julia 1.13 and 1.14, on Linux x86-64. C++ containers, views, streams,
+pairs, tuples, complex numbers and wide strings cross as Julia values. The
+members of a live C++ object are read and written from Julia, a class's
+virtual functions can be written in Julia, and a caught C++ exception
+carries its class and the thrown object. Three kinds of call that read
+freed memory or the wrong object with no error are now right or refused. A
+rebuild no longer takes a working package away while it runs.** After
+upgrading, rebuild every C++ project and generate its wrapper again. Some
+C++ functions then return a different Julia type: read "Return types and
+calls that change" below before running old code against a new wrapper.
+
+- **Calls that were wrong, and are now right or refused:**
+  - **A C++ function that returns a reference into one of its arguments**
+    (`const std::string& pick(const std::string& a, …)`, a `const&` to a
+    vector, map or `std::array` argument): Julia read the result after the
+    temporary made for the argument had ended. The text or the elements
+    were freed memory, with no error. The result is read before anything
+    made for the call ends.
+  - **A C function that returns a `char*` into a string argument**
+    (`strchr`, `strstr`, `strcpy`): with a large string the read could
+    crash. The argument is held until the result is a Julia `String`.
+  - **An object of one class passed where C++ takes another** was read as
+    the other class (simdjson's `iterate(std::string&)` ran on a
+    `padded_string`). An owning object, or a `Ref` of another struct, is
+    now an `ArgumentError` that names both classes. A raw `Ptr` still
+    passes as it is: it is the caller's word. An object of a derived class
+    passes at its base's part, a second base included.
+  - **A `Ref` of a held container at a by-value parameter** was read as the
+    container itself: a wrong value with no error.
+  - **A returned `std::vector<std::unique_ptr<T>>`**, or any container C++
+    cannot copy, was never ended and leaked. Julia holds it and ends it
+    once.
+  - **An array of a struct aligned to 16 bytes or more** could not be read
+    by Base: `reinterpret(UInt8, v)` was a `MethodError`, and above 16
+    bytes `write`, `read!` and `unsafe_copyto!` could be an
+    `ArgumentError`.
+- **C++ standard types cross as Julia values.** None of these needs a line
+  in `replibuild.toml`; each reaches a package on a rebuild.
+  - **Maps, sets, lists, optionals and variants**
+    ([Maps, sets, lists and optionals](calling.md#Maps,-sets,-lists-and-optionals)).
+    A `std::map` is a `Dict`, a `std::set` a `Set`, a `std::list` or
+    `std::deque` a `Vector`, a `std::optional` its value or `nothing`, a
+    `std::variant` the value it holds; nested to any depth, as a parameter
+    by value or by reference, as an out-parameter that is written back, and
+    as a return. A library's own container class crosses the same way where
+    it can be built from its elements. A `std::vector` of class objects is
+    a `Vector` of held objects, and an enum element is the wrapper's enum.
+  - **`std::vector<bool>`** takes a `Vector{Bool}` or a `BitVector`, comes
+    back as one, and is written back as an out-parameter
+    ([Vectors of bool](calling.md#Vectors-of-bool)).
+  - **`std::span` and other views of elements** take a Julia vector and
+    come back as one
+    ([std::span and other views of elements](calling.md#std::span-and-other-views-of-elements)).
+    A vector of exactly the element type is viewed where it is; any other
+    is converted for the call. A view the library writes through takes only
+    a `Vector`, a `Memory` or a contiguous view of one.
+  - **`std::initializer_list<T>`** takes a vector or a tuple
+    ([std::initializer_list](calling.md#std::initializer_list)).
+  - **`std::pair` and `std::tuple`** take a `Pair` or a `Tuple`
+    (`pair_sum(3 => 2.5)`), and the struct that comes back converts with
+    `convert(Pair, p)` and `convert(Tuple, t)`
+    ([std::pair and std::tuple](calling.md#std::pair-and-std::tuple)).
+  - **`std::complex`** takes a Julia complex number, by value, by reference
+    and as the element of a vector, list or span
+    ([std::complex](calling.md#std::complex)).
+  - **Streams.** A `std::ostream&` takes any `IO`, written when the call
+    returns; a `std::istream&` takes an `IO`, a `String` or bytes. For a
+    stream the library keeps, the module has `std_ostringstream()` and
+    `std_istringstream(text)`
+    ([std::ostream and std::istream](calling.md#std::ostream-and-std::istream)).
+  - **Text.** A returned `std::string_view` is a `String`. A
+    `std::filesystem::path` takes and returns a `String`. `std::wstring`,
+    `std::u8string`, `std::u16string` and `std::u32string` cross as Julia
+    strings both ways. A vector, span or list of string views takes a
+    vector of strings. A `std::string&` the function writes takes a `Ref`
+    of a string: `r = Ref("abc"); append(r, "x"); r[]`
+    ([Paths, wide strings and other text](calling.md#Paths,-wide-strings-and-other-text)).
+  - **A `float` or `double` parameter takes any real number**: `f(1)`,
+    `f(1//3)`, `f(pi)`. Beside an integer overload it takes every real but
+    an integer. This one comes with `wrap` alone.
+  - **A smart pointer passes where C++ takes a reference to its object**
+    (`T&`, `const T&`).
+- **Read and change a live C++ object**
+  ([Members of an object](calling.md#Members-of-an-object)).
+  `RepliBuild.member(x, :name)` reads a member where the object is, as a
+  Julia value: text, a vector, a `Dict`, an atomic's value, a smart
+  pointer's object. `RepliBuild.setmember!(x, :name, value)` writes it, and
+  C++ does the assignment. `RepliBuild.memberptr(x, :name)` is the member's
+  address, typed, for passing to the library's own functions.
+  `RepliBuild.elements(x)` reads a container in place, with no copy, as an
+  `AbstractVector`, `AbstractDict` or `AbstractSet`
+  ([Reading a container where it is](calling.md#Reading-a-container-where-it-is)).
+  The module has a maker for each container type it carries
+  (`std_vector_int(x)`), for a container the library keeps.
+- **Implement a class's virtual functions in Julia**
+  ([Implement a class's virtual functions](calling.md#Implement-a-class's-virtual-functions)).
+  `ManagedShape(args...; area = () -> 2.0)` makes an object whose virtual
+  functions are Julia functions, for any class of the library a subclass
+  can be compiled for. The class's own version of a function is
+  `<Class>_<f>_base`. `RepliBuild.shared(x)` gives such an object to a
+  `std::shared_ptr`. An error in the Julia function comes back as that
+  error from the call that reached it.
+- **A caught C++ exception has its class and its object**
+  ([Exceptions](calling.md#Exceptions)). `e.message` is `what()`, as
+  before; `e.type` is the class's C++ name;
+  `RepliBuild.exception_object(e, T)` is the thrown object as a class of
+  the wrapper, so the library's own functions can be called on it.
+- **More of a C++ library is callable:**
+  - A member function with a ref-qualifier (`value() &`, `value() &&`).
+  - One member of a class template that does not compile for its arguments
+    no longer stops the build: it is left out with the compiler's message,
+    and the rest of the class is wrapped (Eigen's `Matrix`, simdjson's
+    `simdjson_result`).
+  - A class declared only in the library's source file is found through a
+    header the recipe names that also declares it.
+  - One default-argument call, one `new` or one header that does not
+    compile no longer costs a library every function the build compiles
+    from its headers (spdlog had none of them before).
+  - Overloads that take containers are told apart by what the containers
+    hold.
+- **A rebuild keeps the package working.** A package that has a wrapper
+  keeps it through a rebuild: the new library and wrapper are written
+  beside the old ones and replace them together when `wrap` finishes. A
+  build or wrap that fails leaves the old set untouched. After `build`
+  alone the new library waits for `wrap`, and `build` and `info` print
+  where it is. `REPLIBUILD_REBUILD=inplace` in the environment gives the
+  old behaviour, for a script that reads the library straight after
+  `build`.
+- **A new `libJLCS`, 4.0.0.** On Linux it is downloaded the first time it
+  is needed; with a local build, build it again
+  ([Set up](install.md#Building-libJLCS-yourself)). **A package with
+  `aot_thunks = true` keeps working across the change:** its compiled call
+  stubs were made for the previous library and are not used, so the wrapper
+  compiles them each time it loads, which is slower, and warns once. Wrap
+  the package again to make loading fast. One whose folder has no
+  `compilation_metadata.json` beside its library does not load until it is
+  wrapped again.
+- **New and changed `replibuild.toml` keys:**
+  - **`[graph.types.<target>]`** (new) carries `templates`,
+    `template_headers`, `records` and `instantiate` for one library of a
+    CMake project, with the meaning they have under `[types]` in a plain
+    recipe ([Templates and header-only functions](graph.md#Templates-and-header-only-functions)).
+  - **A top-level `[types]` with entries in a `[graph]` recipe is an
+    error.** Before, `templates` and `records` there were ignored without
+    a word. Move the entries to the library's own
+    `[graph.types.<target>]` table.
+  - **`[types] instantiate`** also takes a constructor template's instance,
+    written `ns::C::C(params)`, a function declared as a friend inside its
+    class, written as a function of its namespace, and a ref-qualifier
+    after a parameter list
+    ([C++ functions only the headers define](toml.md#C++-functions-only-the-headers-define)).
+  - **`[link] enable_lto`** defaults to `false` for C, as it did for C++. A
+    C recipe without the line is a plain-call wrapper after a rebuild.
+- **Return types and calls that change.** Each line says what old code
+  meets, and where the old form is.
+  - A function that returned a map, set, list, optional or variant as a
+    handle or as bytes returns the Julia collection or value. The C++
+    object is under `<name>_held` for a by-value return and `<name>_ptr`
+    for a `const&` one.
+  - A function that returned a `std::string_view` struct returns a
+    `String`; the struct is under `<name>_struct`, or `<name>_ptr` for a
+    `const&`. Code that read the struct's pointer and length by hand reads
+    the `String`.
+  - A function that returned a `std::span` returns a `Vector` copy; the
+    view is under `<name>_struct`.
+  - A wide string, a path, a vector of views or a `std::vector<bool>` that
+    came back as a handle or an address comes back as the Julia value, with
+    the object under `<name>_held` or `<name>_ptr`.
+  - `RepliBuild.member` on a vector member returns a `Vector` where it
+    returned the member's bytes. On a member that is a container C++ cannot
+    copy it is an error that names `RepliBuild.elements`.
+  - `CxxException` has the fields `type` and `object` beside `message`, and
+    prints as `C++ exception: <class>: <what>`.
+  - An owning object of another class at a pointer, reference or `this`
+    position is an `ArgumentError`. C++'s implicit conversions are not
+    made: build the converted object and pass that.
+  - Of a member function declared for both `&` and `&&` objects, the
+    wrapper calls the one for an object that is not a temporary.
+  - A class with virtual functions gets a different `Managed` type after a
+    rebuild: it takes the keyword arguments above, and has one more field.
+  - A string object (`std_string(text)`) goes to `f(std::string&)` where
+    that stands beside `f(const std::string&)`; a Julia string goes to the
+    `const&` one, as before.
+- **After updating:**
+  - Rebuild each C++ project, then wrap it: nearly everything above is
+    decided when the library is built. `wrap(toml)` alone brings the
+    real-number parameters, the refusal of another class's object, the
+    order in which a returned reference or `char*` is read, and the
+    container overloads.
+  - A C project needs `wrap(toml)` alone, for the `char*` returns.
+  - Wrap a package with `aot_thunks = true` again, to load it fast.
+  - Check a `[graph]` recipe for a top-level `[types]` table.
+  - Check your callers against "Return types and calls that change".
+
 ## v5.0.0 (2026-12-20)
 
 **For Julia 1.13 and 1.14, on Linux x86-64. Calls that gave a wrong value or
