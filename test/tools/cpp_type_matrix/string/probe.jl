@@ -65,8 +65,11 @@ case(W, "pass by reference") do
     works((String(s), length(s)), ("abcde", 5), "through a CppString")
 end
 case(W, "takes a Julia String") do
-    takes(nothing, "a Julia String") do
-        M.str_append("abc", "de")
+    # A String cannot be written: a `Ref` of one is the natural value.
+    r = Ref("abc")
+    takes("abcde", "a `Ref` of a Julia String, which holds what the function left") do
+        M.str_append(r, "de")
+        r[]
     end
 end
 case(W, "pass by value") do

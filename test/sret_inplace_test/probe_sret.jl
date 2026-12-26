@@ -120,19 +120,20 @@ probe("std_string_is_a_julia_string") do p
     end
 end
 
-# A wide string is not read into a String, and the wrapper says why beside the
-# call. It is the C++ object, held where C++ built it (2026-11-27), so its
-# destructor runs: a thousand of them, short and on the heap, are ended.
-probe("wstring_is_held_not_decoded") do p
+# A wide string is read into a String where C++ built it and ended there, and the
+# object itself, held (2026-11-27), is under `_held`: its destructor runs, and a
+# thousand of them, short and on the heap, are ended.
+probe("wstring_is_read_and_held") do p
     # Its size is the C++ runtime's (32 bytes in libstdc++, 24 in libc++): read off the build.
     wkey = only(k for k in keys(RA) if startswith(k, "basic_string<wchar_t"))
     wbytes = Int(RepliBuild.JLCSIRGenerator.FunctionGen._parse_num(RA[wkey]["byte_size"]))
-    check(p, "wide_str type", typeof(wide_str(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
-    src = read(wrapper, String)
-    occursin(r"# std::string `basic_string<wchar_t[^`]*` returned as the C\+\+ object, not read into a String: its character type is `wchar_t`", src) ||
-        push!(p, "no wchar_t reason beside wide_str's call")
+    held = getfield(M, Symbol(nameof(wide_str), :_held))
+    check(p, "wide_str", (wide_str(3), wide_str(40)), ("www", "w"^40))
+    check(p, "wide_str_held type", typeof(held(3)), RepliBuild.CxxObjects.Owned{NTuple{wbytes,UInt8}})
+    check(p, "a String where one is taken", (M.wstr_size("abé"), M.wstr_size(held(7))), (3, 7))
     for i in 1:1000
-        w = wide_str(i % 40)
+        wide_str(i % 40)
+        w = held(i % 40)
         isodd(i) && RepliBuild.release!(w)
     end
     GC.gc(true)
@@ -251,9 +252,9 @@ probe("std_string_parameter_no_leak") do p
     grew < 64 || push!(p, "peak memory grew $(round(grew; digits = 1)) MiB over $n calls")
 end
 
-# Positions a Julia string is NOT built for stay refusals (2026-12-01): a wide
-# string (its transcoding is the caller's to choose), a `std::string*` and a
-# non-const `std::string&` (an out-parameter) take an existing object, and a
+# Positions a Julia string is NOT built for stay refusals (2026-12-01): a
+# `std::string*` takes an existing object, a non-const `std::string&` (an
+# out-parameter) that or a `Ref` of a string (test_text_positions_live.jl), and a
 # Julia string there is an error before any call, never a call with its bytes.
 # An existing object passes both: the one C++ returned into the caller's buffer.
 probe("std_string_refusals_stay") do p
@@ -261,14 +262,10 @@ probe("std_string_refusals_stay") do p
         f(args...)
         "no error"
     catch e
-        e isa MethodError ? "refused" : "threw " * first(sprint(showerror, e), 200)
+        e isa Union{MethodError, ArgumentError} ? "refused" : "threw " * first(sprint(showerror, e), 200)
     end
-    check(p, "a wide string refuses a String", refused(M.wstr_size, "abc"), "refused")
     check(p, "a pointer refuses a String", refused(M.str_ptr_size, "abc"), "refused")
     check(p, "a non-const reference refuses a String", refused(M.str_append, "abc", 2), "refused")
-    src = read(wrapper, String)
-    occursin(r"# std::string `basic_string<wchar_t[^`]*` takes its byte stand-in: its character type is `wchar_t`", src) ||
-        push!(p, "no wchar_t reason beside wstr_size's call")
     f = fn("short_str")
     name = "_mlir_ciface_" * FG.thunk_symbol(f["mangled"], true)
     buf = Ref{NTuple{32,UInt8}}()

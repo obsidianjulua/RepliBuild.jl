@@ -86,10 +86,10 @@ if requires("an object of one class where C++ takes another, live", :libJLCS, :c
         @test occursin(line("Failure, \"fr::Failure\"; unnamed = ((\"std::exception\", 0),))"), code)
         body(name) = (m = match(Regex("\nfunction " * name * "\\([^\n]*\n(.*?)\nend\n", "s"), code);
                       m === nothing ? "no function $name" : String(m.captures[1]))
-        for f in ("fr_string_ref", "fr_string_ptr", "fr_string_ref_plain")
+        for f in ("fr_string_ref", "fr_string_ptr", "fr_string_ref_plain", "fr_string_ptr_plain")
             @test occursin("pointer_arg(Ptr{RepliBuild.JITManager.Declared{:var\"basic_string<char", body(f))
         end
-        @test occursin("ccall(", body("fr_string_ref_plain"))           # the plain path asks too
+        @test occursin("ccall(", body("fr_string_ptr_plain"))           # the plain path asks too
         @test !occursin("JITManager.Opaque}", code)
     end
 

@@ -400,7 +400,7 @@ the ownership unit's list, stream, container, member and view rows (v4), or
 before its rows for exception classes (v5), has another metadata key,
 and is extracted again (with its units) on its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v6: generated units, the override unit, list, stream, container, member, view and tuple rows, exception classes"
+const METADATA_STEPS = "replibuild-graph-metadata-v6: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes"
 
 """
     metadata_key(link_key; row_base = 0) -> String

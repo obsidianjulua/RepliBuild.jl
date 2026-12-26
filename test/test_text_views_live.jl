@@ -9,8 +9,8 @@
 #     `const&`: the standard view and the library's own, which the build's
 #     compiler says are views; a NUL inside, no NUL at the end, no copy;
 #   * the types that only look like one are not: a record of a pointer and a
-#     number, a class that owns its characters, a view of bytes that are not
-#     `char`, a view of wide characters;
+#     number, a view of bytes that are not `char`; a class that owns its characters
+#     and a view of wide ones are text of another kind (`ownership.texts`);
 #   * a string with an allocator of its own takes a Julia string and comes
 #     back as one, built and ended by the functions the build compiled;
 #   * a `const std::string&` return is a `String`, read where the library
@@ -106,14 +106,13 @@ if requires("text views and string references, live", :libJLCS, :clangxx)
             @test views[k]["size"] == 2 * sizeof(Int)
             @test startswith(views[k]["symbol"], "replibuild_own_view_")
         end
-        # Asked by its declarations, and refused by the compiler: it owns its
-        # characters, or its bytes are not `char`.
+        # Asked by its declarations, and refused by the compiler: its bytes are not
+        # `char`. The one that owns its characters is asked about as text.
         skipped = Dict(String(s["key"]) => String(s["reason"]) for s in own["skipped"])
-        for k in ("Owner", "Bytes")
-            @test occursin("named no view of characters", get(skipped, k, "not skipped"))
-            @test !haskey(views, k)
-        end
-        # Not asked at all: a plain record, and a view of wide characters.
+        @test occursin("no text", get(skipped, "Bytes", "not skipped"))
+        @test !haskey(views, "Bytes") && !haskey(views, "Owner") && !haskey(skipped, "Owner")
+        @test !own["texts"]["Owner"]["view"] && own["texts"]["Owner"]["ends"]
+        # Not asked at all: a plain record; and as a view of `char`s, one of wide characters.
         @test !haskey(skipped, "Entry")
         @test !any(k -> occursin("wchar_t", k), vcat(collect(keys(views)), collect(keys(skipped))))
         # A view is its bytes: nothing about it is held or ended.
@@ -142,7 +141,7 @@ if requires("text views and string references, live", :libJLCS, :clangxx)
             @test !any(s -> occursin("basic_string_view_char", s) && occursin("AbstractString", s), sigs)
         end
         # What is no view keeps its signature, and builds nothing.
-        for f in ("txt_entry_hash", "txt_owner_length", "txt_bytes_length", "txt_wide_length")
+        for f in ("txt_entry_hash", "txt_bytes_length")
             @test !occursin("AbstractString", sig(f))
             @test !occursin("view_arg", body(f))
         end
@@ -154,14 +153,14 @@ if requires("text views and string references, live", :libJLCS, :clangxx)
     @testset "the wrapper: a const std::string& return" begin
         names = [String(m.captures[1]) for m in eachmatch(r"\nfunction (txt_\w+)\([^\n]*\)::String\n", code)]
         base(n) = replace(n, "_abi_cxx11" => "")
-        @test sort(base.(names)) == ["txt_Named_name", "txt_Named_name_quiet", "txt_Named_tag", "txt_greeting"]
+        @test sort(base.(names)) == ["txt_Named_name", "txt_Named_name_quiet", "txt_Named_tag", "txt_Named_wide", "txt_greeting"]
         for n in names
-            @test occursin("RepliBuild.StdStrings.read_string(ptr, RepliBuild.StdStrings.Reader(", body(n))
+            @test occursin(occursin("wide", n) ? "RepliBuild.CxxTexts.read(_RB_TXT_" : "RepliBuild.StdStrings.read_string(ptr, RepliBuild.StdStrings.Reader(", body(n))
             @test occursin("\nfunction $(n)_ptr(", code)
             @test occursin(Regex("export [^\n]*\\b$(n)_ptr\\b"), code) || occursin("$(n)_ptr,", code) || occursin(", $(n)_ptr", code)
         end
         # A reference that is not const, a pointer and a wide string keep the address.
-        for f in ("Named_name_writable", "Named_name_address", "Named_wide")
+        for f in ("Named_name_writable", "Named_name_address")
             @test !any(n -> occursin(f, n), names)
         end
     end

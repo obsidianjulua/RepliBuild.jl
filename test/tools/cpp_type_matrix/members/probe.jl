@@ -139,8 +139,14 @@ case("a std::vector<bool> member", "read") do
     x == [true, false, true] ? "WORKS" : noway("the manual lists it among what is not converted: a $(describe(x))")
 end
 case("a std::wstring member", "read") do
-    x = RB.member(rec(), :wide)
-    x == "wide" ? "WORKS" : noway("the manual: a wide string member reads as bytes: a $(describe(x))")
+    works(RB.member(rec(), :wide), "wide", "a Julia String")
+end
+case("a std::wstring member", "written") do
+    r = rec()
+    RB.setmember!(r, :wide, "wïde 😀")
+    x = RB.member(r, :wide)
+    RB.setmember!(r, :wide, "wide")
+    works(x, "wïde 😀", "`RepliBuild.setmember!`")
 end
 case("a std::function<int(int)> member", "read") do
     x = RB.member(rec(), :fn)

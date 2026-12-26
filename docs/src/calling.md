@@ -554,7 +554,7 @@ M.fr_string_ref(p)             # long string_ref(std::string& s)
 
 Anything else is a `MethodError`, before any C++ runs: a bare struct where the
 object goes, a Julia function where a function pointer goes, a
-`Vector{Float64}` for a `const int*`, a `Ref{String}` where a `std::string`
+`Vector{Float64}` for a `const int*`, a `Ref{String}` where a `const std::string&`
 goes. (A `std::vector` parameter takes a Julia vector: see
 [std::vector](@ref "std::vector").)
 
@@ -584,8 +584,8 @@ must pass the right type:
 - where one overload takes `const std::string&` and another `std::string&` at
   the same position, a Julia `String` goes to the first, and a string made with
   `std_string` or a `CppString` to the second, which may change it. C++ chooses
-  the same way between a temporary and a string you hold. A `Ptr{Cvoid}` to a
-  string goes to the first;
+  the same way between a temporary and a string you hold. A `Ref` of a Julia string
+  goes to the second too. A `Ptr{Cvoid}` to a string goes to the first;
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
   `Int64(1)`);
@@ -682,8 +682,12 @@ covers constructors and member functions.
   ([A string the library keeps](@ref)).
 - A parameter declared `std::string` or `const std::string&` takes a Julia
   `String`.
+- A parameter declared `std::string&`, which the function writes, takes a `Ref` of a
+  string ([A string the function writes](@ref)).
 - A parameter declared `std::string_view` takes a Julia `String`
   ([std::string_view](@ref "std::string_view")).
+- `std::wstring`, `std::u16string`, `std::filesystem::path` and the like take and return
+  a Julia `String` too ([Paths, wide strings and other text](@ref)).
 
 No TOML entry is needed for any of these. Functions returning a string carry
 a suffix on Linux: `shapes_Shape_name_abi_cxx11`. Rename them if you like.
@@ -698,11 +702,6 @@ which the Windows toolchain uses), the build compiles one into your library,
 and the parameter takes a Julia `String` the same way. A library built by an
 earlier RepliBuild gets this on a rebuild, not on a re-wrap.
 
-Wide strings (`std::wstring` and the like) are not converted. A non-`const`
-`std::string&`, which the function writes into, is not converted either: pass
-a string made with `std_string` (below), or a pointer to a string object the
-library gave you.
-
 A Julia `String` passed to a `std::string` parameter becomes a C++ string for
 the length of the call, and is freed when the call returns. That is right for
 a function that reads the string during the call, which is most of them. It is
@@ -716,6 +715,31 @@ What a wrapper hands back as an address or a view is not copied: the
 vector, a `std::map<K, V>&` or a pointer to one. If it may point into an argument, pass a C++
 object that lasts (for a string, `std_string`, below) and keep it while you
 use the result.
+
+### A string the function writes
+
+A `std::string&` that is not `const` is a string the function may change. A Julia
+`String` cannot be changed, so put it in a `Ref`, and read the `Ref` after the call:
+
+```julia
+r = Ref("abc")
+M.tp_append(r, "def")                    # void append(std::string& s, const char* t)
+r[]                                      # "abcdef"
+```
+
+- The text is copied into a C++ string, and what the function left there is copied back
+  once the call has returned. A call that throws leaves the `Ref` as it was.
+- A bare `String` there is an `ArgumentError` that says this: what the function wrote
+  would be lost. One `Ref` at two such parameters of one call is an error too.
+- For a string several calls change in turn, make one that lasts with `std_string`
+  (below) and pass that. It is the C++ string itself, and nothing is copied. A pointer to
+  a string the library owns passes the same way.
+- **A constructor takes no `Ref` there**, and says so: the object usually keeps the
+  reference and writes to it later. Pass a string made with `std_string`, and keep it. The
+  same goes for any other function that keeps the reference, which the wrapper cannot see.
+- A `std::wstring&` and a `std::filesystem::path&` take a `Ref` of a string the same way.
+
+A wrapper made by an earlier RepliBuild gets this for `std::string&` on a re-wrap.
 
 ### A string the function keeps
 
@@ -787,8 +811,8 @@ M.txt_Named_name_abi_cxx11(n)            # "another"
 - The same name with `_ptr` returns the address of the library's own string,
   which you can pass wherever a `std::string` is taken:
   `M.txt_Named_name_abi_cxx11_ptr(n)`.
-- A reference that is not `const` (`std::string&`), a pointer
-  (`const std::string*`) and a wide string still come back as an address.
+- A reference that is not `const` (`std::string&`) and a pointer
+  (`const std::string*`) still come back as an address.
 
 A wrapper made by an earlier RepliBuild gets this on a re-wrap. Code that
 used the address such a function returned now gets a `String`: use the `_ptr`
@@ -833,15 +857,77 @@ M.tvb_word_struct(7)                     # the view itself: a pointer and a leng
   over memory that is gone. Neither is there where the library has a function of that name.
 - An object that holds a view reads it as a `String` too: `RepliBuild.member(x, :payload)`
   ([Members of an object](@ref)).
-- Still a pointer and a length: a view inside a container
-  (`std::vector<std::string_view>`), a view in a struct you copied out of C++, and one C++
-  passes to your own function. Read such a one by hand while the call that gave it to you
-  runs.
-- Not text: a wide view (`std::wstring_view`), and `std::span<const char>`, which is a
-  vector of bytes.
+- Still a pointer and a length: a view inside a `std::set`, a `std::map` or a
+  `std::optional`, a view in a struct you copied out of C++, a wide view a function returns
+  (`std::wstring_view`), and one C++ passes to your own function. Read such a one by hand
+  while the call that gave it to you runs.
+- Not text: `std::span<const char>`, which is a vector of bytes.
+
+A `std::vector<std::string_view>` takes a vector of Julia strings, and one a function
+returns is a `Vector{String}`. So do a `std::span<const std::string_view>` and a
+`std::initializer_list<std::string_view>`, and a vector of such vectors:
+
+```julia
+M.tp_total(["ab", "cde"])                # 5   (int total(const std::vector<std::string_view>&))
+M.tp_words("a few words")                # ["a", "few", "words"]   (std::vector<std::string_view> words(const std::string&))
+```
+
+- The characters are not copied on the way in: each view points at a Julia string for the
+  length of the call. **A function that keeps the vector, or one of its views, keeps
+  addresses Julia may free**, as with a single `std::string_view`, and nothing tells the
+  wrapper that it does.
+- What comes back is copied, while the arguments of the call still exist.
+- Beside an overload taking `std::vector<std::string>`, a vector of strings goes to that
+  one, as it did.
+- A `std::vector<std::string_view>&` the function fills takes no Julia strings.
 
 A library built by an earlier RepliBuild gets this on a rebuild, not on a
 re-wrap.
+
+### Paths, wide strings and other text
+
+These take a Julia `String` by value and by `const&`, and come back as one:
+
+| C++ | Encoded as |
+|:----|:-----------|
+| `std::filesystem::path` | bytes, as they are |
+| `std::u8string` | UTF-8 |
+| `std::u16string` | UTF-16 |
+| `std::u32string`, and `std::wstring` on Linux | UTF-32 |
+
+```julia
+M.tp_path_join("a dir", "é.txt")         # "a dir/é.txt"   (path path_join(const path&, const path&))
+M.tp_wtwice("€😀")                       # "€😀€😀"        (std::wstring wtwice(std::wstring))
+r = Ref("a/b/c"); M.tp_path_up(r); r[]   # "a/b"           (void path_up(path&))
+```
+
+- The text is converted by Julia's `transcode`, from UTF-8 and back. A string that is not
+  valid UTF-8 has no UTF-16 or UTF-32 form, and is an `InvalidCharError` before any C++
+  runs. A lone surrogate passes both ways, as `transcode` passes it. A path and a
+  `std::u8string` take any bytes. A zero byte is a character like any other.
+- `<name>_held` returns the C++ object itself, for a function you pass it on to, and
+  `<name>_ptr` the address of one returned by `const&`. `String(x)` reads the text of such
+  an object.
+- **One that lasts**, for a function that keeps what it is given, comes from the module:
+  `M.std_filesystem_path("a/b")`, `M.std_wstring("text")`, `M.std_u8string`,
+  `M.std_u16string`, `M.std_u32string`. Keep it for as long as the library uses it. They are
+  not exported.
+- A `std::wstring_view` parameter, and the views of the other kinds, take a `String` for
+  the length of the call.
+- **A string class of the library's own** works at a parameter too: a class that owns its
+  characters, is built from a pointer and a length, and is read by `data()` and `size()`.
+  `M.make_Label("text")` makes one that lasts. One a function returns stays the object it
+  is, with the library's own functions to read it, and `String(x)` copies its text out.
+- Where C++ has an overload that takes a narrow string (`f(const std::string&)` or
+  `f(const char*)` beside `f(const std::wstring&)` or `f(const std::filesystem::path&)`), a
+  `String` goes to that one, as it did. So does one beside `f(std::istream&)`. Pass a string
+  the module made (`M.std_filesystem_path("a/b")`) to reach the other. Two such types beside
+  each other (`f(const std::wstring&)`, `f(const std::u16string&)`) take none, since C++
+  would not choose either.
+- `const wchar_t*` is not converted.
+
+A library built by an earlier RepliBuild gets this on a rebuild. A function that returned
+the C++ object now returns its text: use the `_held` name where you pass the object on.
 
 ### std::ostream and std::istream
 
@@ -957,8 +1043,8 @@ library changed it. A string with its own allocator reads the same way.
 
 A struct you **copied** out of C++ (`unsafe_load(q)`, or `t.owner`) holds the
 string's bytes, which only C++ can read. Read the string from the object or
-the pointer, as above. A wide string, an array of strings and a pointer to a
-string are not read as text either.
+the pointer, as above. An array of strings and a pointer to a string are not
+read as text either. A wide string and a path are, after a rebuild.
 
 `RepliBuild.setmember!(q, :name, "new")` writes one: [Members of an object](@ref)
 has that, and every other kind of member.
@@ -1638,6 +1724,7 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 |:-----------|:---------|:----------|
 | a container, an optional, a variant | what a function returning one gives | what a function taking one takes |
 | `std::string` | a `String` | any string |
+| `std::wstring` and its kin, `std::filesystem::path` | a `String` | any string |
 | `std::string_view`, a library's own view of characters | a `String` | no |
 | `std::atomic<T>`, or a class with `load()` and `store(v)` | the value, loaded | a value, stored |
 | `std::shared_ptr<X>`, `std::unique_ptr<X>`, a library's own | a `Ptr{X}`, or `nothing` when empty | no |
@@ -1693,7 +1780,7 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 - An object C++ passes to your own function as `const T&` arrives as its address, and its
   members read the same way:
   `M.tvb_each(msg -> length(RepliBuild.member(Ptr{M.Msg}(msg), :payload)), 3)`.
-- A `std::function` member, a wide string, a mutex and a container RepliBuild does not
+- A `std::function` member, a mutex and a container RepliBuild does not
   convert ([What is not converted](@ref "Maps, sets, lists and optionals")) read as bytes, and are not
   written. `wrap` names the container types.
 
