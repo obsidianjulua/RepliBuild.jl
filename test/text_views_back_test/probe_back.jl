@@ -152,7 +152,7 @@ probe("what_only_looks_like_one") do p
     check(p, "characters it owns", M.tvb_owner() isa String, false)
     check(p, "bytes that are no char", M.tvb_bytes() isa M.Bytes, true)
     check(p, "wide characters", M.tvb_wide() isa String, false)
-    check(p, "elements of a vector", (length(M.tvb_words()), by_hand(M.tvb_words()[2])), (2, "two"))
+    check(p, "elements of a vector", (length(M.tvb_words()), M.tvb_words()[2]), (2, "two"))
 end
 
 println("PROBE_DONE")

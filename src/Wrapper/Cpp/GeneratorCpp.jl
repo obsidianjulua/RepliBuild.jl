@@ -143,6 +143,7 @@ const _INTEGER_CTYPES = ("Cint", "Cuint", "Clong", "Culong", "Cshort", "Cushort"
                          "Clonglong", "Culonglong", "Csize_t", "Cssize_t", "Cchar")
 const _NO_FORMS = String[]
 const _NO_POSITIONS = Set{Int}()
+const _NO_LEVELS = Dict{Int,Symbol}()
 
 """
     _tier2_invoke_args(names, ctypes, needs_conversion, enum_base) -> Vector{String}
@@ -154,9 +155,10 @@ holds one byte, and an `int` parameter reads three more past it (pugixml's
 `as_int(attr, Int8(-1))` answered a different number on every call,
 2026-11-03). `ccall` converts to the declared C type itself; a thunk cannot,
 so the emitted body does — `Cint(def)` for a parameter in `_INTEGER_CTYPES`
-(the ones declared `::Integer`), and the `@enum`'s base type for an emitted
+(the ones declared `::Integer`) and for a `double` or `float` that takes more
+than its C type (`_real_levels`), and the `@enum`'s base type for an emitted
 enum, which the enum value and any Integer both convert to. `Bool`, floats
-(declared at their exact type) and records by value cross as they are.
+declared at their exact type and records by value cross as they are.
 
 A pointer position (`pointer_types[i]`, from `_pointer_arg_type`: a pointer, a
 reference, a `this`, a `char*`, a container the thunk takes by address) is
@@ -1475,7 +1477,7 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
                                   function_param = (_, _) -> nothing, view_param = (_, _, _, _) -> false,
                                   array_param = (_, _, _) -> nothing, fixed_param = (_, _, _) -> nothing,
                                   list_param = (_, _, _, _) -> nothing,
-                                  stream_param = (_, _) -> nothing,
+                                  stream_param = (_, _) -> nothing, text_form = (_, _) -> nothing,
                                   receiver_facing = Dict{String,Set{Int}}(),
                                   derived = _ -> String[], refused = nothing,
                                   class_ref = (_, _, _, _, _) -> nothing,
@@ -1579,6 +1581,12 @@ function _integer_width_overloads(functions, struct_types, ccall_param_type;
         for i in eachindex(ctypes)
             st = stream_param(mangled, i)
             st === nothing || (kinds[i] = _stream_param_spelling(kinds[i], st.plan, st.text))
+        end
+        # Text of another kind a Julia string is taken for, or a string the
+        # function writes (`_text_positions`), here as in the loop.
+        for i in eachindex(ctypes)
+            tf = text_form(mangled, i)
+            tf === nothing || (kinds[i] = _with_text_form(kinds[i], tf))
         end
         # Where another overload's receiver is, no untyped pointer, here as
         # in the loop (`_receiver_overload_positions`).
@@ -1934,7 +1942,7 @@ function _string_object_twins!(func_chunks)::Vector{String}
         for (_, builds, _) in members, (c, args, body) in members
             js = [j for j in 1:key[2] if _builds_std_string(builds[j][2]) && args[j][2] == "Any" &&
                   occursin(Regex("JITManager\\.Declared\\{:var\"(?:std::)?(?:__cxx11::|__1::)?basic_string<char,[^\"]*\"\\}\\}, " *
-                                 args[j][1] * "\\)"), body)]
+                                 "(?:" * args[j][1] * "|RepliBuild\\.CxxTexts\\.given\\(_rb_u$(j)\\))\\)"), body)]
             isempty(js) && continue
             all(j in js || _concrete_sig_type(builds[j][2]) == _concrete_sig_type(args[j][2]) for j in 1:key[2]) || continue
             sig = join((a[1] * "::" * (j in js ? _STRING_OBJECT : a[2]) for (j, a) in enumerate(args)), ", ")
@@ -3033,6 +3041,8 @@ function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_str
     text = get(a, "text", false) == true
     elem = nothing
     number = lkind == 12 ? _complex_julia_type(ltype, lsize) : nothing
+    # ...or views of characters, which Julia strings are taken for (`TextsCpp.jl`).
+    views = lkind == 12 ? _views_of(leaf) : nothing
     given_only = false
     if text
         depth >= 2 || return no("it is text, which has rules of its own")
@@ -3052,6 +3062,7 @@ function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_str
         # same element would be a tuple after a rebuild.
         fold = !(ltype isa AbstractString && occursin(r"\barray<", ltype) && !haskey(leaf, "fixed"))
         found = _array_leaf_struct(ltype, lsize, structs, value_struct; fold)
+        found isa Tuple || views === nothing || (found = ("NTuple{$lsize, UInt8}",))
         given_only = !(found isa Tuple) && given && number !== nothing
         (found isa Tuple || given_only) || return no(found)
         elem = given_only ? number : found[1]
@@ -3079,9 +3090,10 @@ function _array_plan_of(key::AbstractString, a::AbstractDict, structs; value_str
     integer = lkind in (8, 9) ? CxxFunctions._scalar(lkind, lsize) : nothing
     integers = integer === nothing || integer == elem ? nothing : nested(String(integer))
     # ...and of Julia's complex numbers, where it is the wrapper's struct of one.
-    numbers = number === nothing || number == elem ? nothing : nested(number)
+    # (Or Julia strings, where its elements are views of characters.)
+    numbers = views !== nothing ? nested("<:AbstractString") : number === nothing || number == elem ? nothing : nested(number)
     return (key = String(key), kind = kind, jtype = jtype, vector = vector, integers = integers, numbers = numbers,
-            given_only = given_only, elem = String(elem), depth = depth,
+            given_only = given_only, views = views, elem = String(elem), depth = depth,
             strides = strides, text = text, leaf_size = lsize, builds = get(a, "builds", false) == true,
             version = version, make_symbol = String(get(a, "make_symbol", "")),
             data_symbol = String(get(a, "data_symbol", "")))
@@ -3231,10 +3243,12 @@ were. Where an overload set has another fixed array of as many elements at the
 position (`strict`, `_fixed_overload_positions`), the tuple and the `Ref` are
 of exactly the element type, which tells the two apart. `Any` stays `Any`. The
 function loop and the overload prediction both spell it through this. A
-`std::complex` parameter goes the same way (`_complex_param_spelling`).
+`std::complex` parameter goes the same way (`_complex_param_spelling`), and so does a
+`std::pair` or a `std::tuple` (`_tuple_param_spelling`).
 """
 _fixed_param_spelling(spelled::AbstractString, plan, strict::Bool) =
     hasproperty(plan, :complex) ? _complex_param_spelling(spelled, plan, strict) :
+    _is_tuple_plan(plan) ? _tuple_param_spelling(spelled, plan) :
     strict ? "Union{$(plan.jtype), Base.RefValue{$(plan.jtype)}, $(spelled)}" :
     spelled == "Any" ? "Any" :
     "Union{NTuple{$(plan.count), Any}, Base.RefValue{<:NTuple{$(plan.count), Any}}, $(spelled)}"
@@ -3399,7 +3413,8 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
     etype = get(e, "type", nothing)
     shown = etype isa AbstractString ? "`$(replace(String(etype), r"[\r\n`]" => " "))`" : "an element type"
     is(k) = get(e, k, false) == true
-    if is("list")
+    # (A view of characters is two words with a `begin()` too.)
+    if is("list") && _views_of(e) === nothing
         inner = nothing
         skipped = nothing
         for name in (etype, FG.list_element(key))
@@ -3501,6 +3516,7 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
             elem = number
         elseif ekind == 12
             leaf = _array_leaf_struct(etype, esize, structs, value_struct)
+            leaf isa Tuple || _views_of(e) === nothing || (leaf = ("NTuple{$esize, UInt8}",))
             leaf isa Tuple || return no(leaf)
             elem = leaf[1]
         elseif ekind == 5
@@ -3517,7 +3533,7 @@ function _list_plan(c_type::AbstractString, ctype::AbstractString, own_lists, ow
         (vector, tuple) = ("AbstractVector{$elem}", "Tuple{Vararg{$elem}}")
     end
     return (key = String(key), id = parse(Int, m.captures[1]), size = size, elem = String(elem), elem_size = esize,
-            kind = kind, inner = nothing, text_symbol = text_symbol, vector = vector, tuple = tuple, version = version,
+            kind = kind, inner = nothing, views = _views_of(e), text_symbol = text_symbol, vector = vector, tuple = tuple, version = version,
             symbol = String(l["symbol"]), byref = FG.array_position(String(c_type)) !== :value)
 end
 
@@ -3890,7 +3906,7 @@ function _array_value_wrapper_pair(julia_name::AbstractString, param_sig::Abstra
     shown = replace(plan.key, r"[\r\n`]" => " ")
     read = """
     $doc_comment
-    function $julia_name($param_sig)::$(plan.jtype)
+    function $julia_name($param_sig)::$(_strings_type(plan))
         $comment
     $read_body
     end
@@ -3960,10 +3976,10 @@ function _array_ref_wrapper_pair(julia_name::AbstractString, param_sig::Abstract
                                  with_ptr::Bool = true, within::Union{Nothing,Function} = nothing)::String
     shown = replace(plan.key, r"[\r\n`]" => " ")
     body = _reference_body(head, call, "$julia_name: the library returned a null reference where a C++ array was expected.",
-                           "RepliBuild.CxxArrays.read($(plan.jtype), $(_array_const(plan.kind)), ptr)", within)
+                           _strings_of(plan, "RepliBuild.CxxArrays.read($(plan.jtype), $(_array_const(plan.kind)), ptr)"), within)
     read = """
     $doc_comment
-    function $julia_name($param_sig)::$(plan.jtype)
+    function $julia_name($param_sig)::$(_strings_type(plan))
     $(with_ptr ? "" : "    # The address of this array is not offered as `$(julia_name)_ptr`: the library has a function of that name.\n")$body
     end
 
@@ -4480,7 +4496,7 @@ end
 const _IDIOMATIC_ADOPT = "Base.Val(:_rb_adopt)"
 
 """
-    _factory_ctor_plan(factories, julia_name) -> Vector{NamedTuple}
+    _factory_ctor_plan(factories, julia_name; is_enum) -> Vector{NamedTuple}
 
 The constructors a factory class (the idiomatic wrapper) gets, one per
 factory function, in the factories' order: `factory` (the function's Julia
@@ -4503,10 +4519,13 @@ signature several factories share is none of theirs: each is `tagged`, and
 its constructor takes `::Base.Val{:<factory>}` first, so the caller names the
 factory and the bare call is a `MethodError` listing them. A factory listed
 twice (one function, two DWARF entries) is one entry, the first.
+
+`call_args` are the arguments' names, `passed` what the body gives the factory
+for each: a `double` that takes any real number is converted first.
 """
-function _factory_ctor_plan(factories, julia_name::Function)
-    entries = NamedTuple{(:factory, :sig_parts, :call_args, :key),
-                         Tuple{String,Vector{String},Vector{String},String}}[]
+function _factory_ctor_plan(factories, julia_name::Function; is_enum = _ -> false)
+    entries = NamedTuple{(:factory, :sig_parts, :call_args, :key, :types),
+                         Tuple{String,Vector{String},Vector{String},String,Vector{String}}}[]
     seen = Set{Tuple{String,String}}()
     for fac_func in factories
         fac_jl = julia_name(String(fac_func["name"]), String(get(fac_func, "mangled", "")))
@@ -4529,14 +4548,28 @@ function _factory_ctor_plan(factories, julia_name::Function)
         key = join(types, ",")
         (fac_jl, key) in seen && continue
         push!(seen, (fac_jl, key))
-        push!(entries, (factory = fac_jl, sig_parts = sig_parts, call_args = call_args, key = key))
+        push!(entries, (factory = fac_jl, sig_parts = sig_parts, call_args = call_args, key = key, types = types))
     end
     sharers = Dict{String,Int}()
     for e in entries
         sharers[e.key] = get(sharers, e.key, 0) + 1
     end
-    return [(factory = e.factory, sig_parts = e.sig_parts, call_args = e.call_args,
-             tagged = sharers[e.key] > 1) for e in entries]
+    # A `double` or `float` takes any real number no factory beside it takes there
+    # (`_real_levels`). A tagged one stands beside those of its own name alone; a plain
+    # one beside every factory, so arguments that several share stay a `MethodError`.
+    beside(e, o) = length(o.types) == length(e.types) && (sharers[e.key] == 1 || (sharers[o.key] > 1 && o.factory == e.factory))
+    kinds(e) = Symbol[_real_kind(t; is_enum) for t in e.types]
+    return [begin
+        levels = _real_levels([kinds(o) for o in entries if beside(e, o)])
+        relaxed = [levels[i] !== nothing && _real_kind(e.types[i]) in (:Float32, :Float64) for i in eachindex(e.types)]
+        ctype(i) = String(last(split(e.sig_parts[i], "::"; limit = 2)))
+        (factory = e.factory,
+         sig_parts = String[relaxed[i] ? "$(e.call_args[i])::$(_real_param_spelling(ctype(i), levels[i]))" : e.sig_parts[i]
+                            for i in eachindex(e.types)],
+         call_args = e.call_args,
+         passed = String[relaxed[i] ? _integer_arg_conversion(ctype(i), e.call_args[i]) : e.call_args[i] for i in eachindex(e.types)],
+         tagged = sharers[e.key] > 1)
+    end for e in entries]
 end
 
 """
@@ -4850,6 +4883,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         v = o isa AbstractDict ? get(o, "not_fixed_arrays", nothing) : nothing
         v isa AbstractVector ? v : Any[]
     end
+    # The types the build's compiler said are a pair or a tuple of plain data
+    # (`_tuple_plan`), and the ones it asked about and said are none.
+    (own_tuples, own_not_tuples) = let o = get(metadata, "ownership", nothing)
+        (v, n) = o isa AbstractDict ? (get(o, "tuples", nothing), get(o, "not_tuples", nothing)) : (nothing, nothing)
+        (v isa AbstractDict ? v : Dict{String,Any}(), n isa AbstractVector ? n : Any[])
+    end
     # The types the build's compiler said are lists of initial values
     # (`_list_plan`), and the ones it asked about and said are none.
     own_lists = let o = get(metadata, "ownership", nothing)
@@ -4874,6 +4913,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         v = o isa AbstractDict ? get(o, "members", nothing) : nothing
         v isa AbstractDict ? v : Dict{String,Any}()
     end
+    # The types the build's compiler said are text beside `std::string`
+    # (`TextsCpp.jl`), and the ones it asked about and said are none.
+    (own_texts, own_not_texts) = let o = get(metadata, "ownership", nothing)
+        o isa AbstractDict ? (get(o, "texts", Dict{String,Any}()), get(o, "not_texts", Any[])) : (Dict{String,Any}(), Any[])
+    end
     own_not_lists = let o = get(metadata, "ownership", nothing)
         v = o isa AbstractDict ? get(o, "not_lists", nothing) : nothing
         v isa AbstractVector ? v : Any[]
@@ -4896,6 +4940,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
     end
     unheld_returns = String[]
+    views_plans = Dict{Int,Any}()       # the arrays, views and lists of views of characters the text names (`_views_chunk`)
     # How each class's by-value temporary is made, the table the thunk
     # generator builds too: a class no temporary can be made for traps here
     # (`thunk_crossings`), where the thunk generator emits no thunk.
@@ -7536,7 +7581,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # several factories share is no factory's positional constructor:
             # each of them is called by name (`_factory_ctor_plan`).
             ctor_blocks = String[]
-            plan = _factory_ctor_plan(factories, _sanitize_julia_fn)
+            plan = _factory_ctor_plan(factories, _sanitize_julia_fn; is_enum = t -> haskey(emitted_enum_base, String(t)))
             let shared = sort!(unique!([e.factory for e in plan if e.tagged]))
                 if !isempty(shared)
                     println("  wrap: class $cls_nm has factories sharing a constructor signature, ",
@@ -7550,7 +7595,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 # The early type's own constructor takes this tag (`_IDIOMATIC_ADOPT`).
                 e.tagged && fac_jl == "_rb_adopt" &&
                     Base.error("factory `_rb_adopt` of $cls_nm: the name is the factory class's own constructor tag")
-                call_sig = join(e.call_args, ", ")
+                call_sig = join(e.passed, ", ")
                 # A shared signature takes the factory's name first, as a `Val`.
                 param_sig = e.tagged ?
                     join(["::Base.Val{:$(fac_jl)}"; e.sig_parts], ", ") :
@@ -7643,7 +7688,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # prediction makes strict takes the owning object, never its untyped
     # handle; the proxies are patched once the prediction has run.
     proxy_slots = Tuple{Int,String,Set{String}}[]
+    # What every proxy and every function takes of Julia's real numbers (`_real_levels`):
+    # a proxy is a method beside the functions of its name.
+    proxy_kinds = _by_name_and_count(())
     if !isempty(idiomatic_classes)
+        proxy_name(meth) = _julia_function_name(meth["name"]; rename = false,
+                                                keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
+        proxied_enum(t) = haskey(emitted_enum_base, String(t))
+        free_kinds = _by_name_and_count(_free_real_kinds(functions, struct_types, proxied_enum))
         for cls_nm in sort(collect(keys(idiomatic_classes)))
             methods = get(class_methods, cls_nm, Any[])
             isempty(methods) && continue
@@ -7662,6 +7714,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             proxies = Tuple{String,String,String,String}[]   # (key, raw_jl, text, proxy_nm)
             proxy_symbols = Dict{String,Set{String}}()          # key => the C++ members behind it
             seen_proxy_sigs = Set{String}()
+            class_kinds = _proxy_real_kinds(methods, proxy_name, proxied_enum)
+            _by_name_and_count(class_kinds, proxy_kinds)
+            class_kinds = _by_name_and_count(class_kinds)
 
             for meth in methods
                 meth_name = meth["name"]
@@ -7674,14 +7729,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 # Julia types). Not a binding of the symbol, so no rename applies.
                 # Its underscores are kept where the raw wrapper's are
                 # (`_function_name_plan`): `flush` and `flush_` stay two proxies.
-                proxy_nm = _julia_function_name(meth_name; rename = false,
-                                                keep_underscores = _keeps_own_underscores(String(get(meth, "mangled", ""))))
+                proxy_nm = proxy_name(meth)
 
                 # Build parameter list, skipping the implicit 'this' pointer
                 meth_params = get(meth, "parameters", Any[])
                 sig_parts   = String[]
                 call_args   = String["obj.handle"]  # pass the raw C pointer, not the Julia wrapper
                 used_names  = Set{String}()
+                n_args = 1 + count(p -> lowercase(String(get(p, "name", ""))) != "this", meth_params)
+                real_at = _real_levels(vcat((get(of, (proxy_nm, n_args), Vector{Symbol}[]) for of in (class_kinds, free_kinds))...))
 
                 for (i, p) in enumerate(meth_params)
                     p_nm_raw = get(p, "name", "arg$(i)")
@@ -7697,8 +7753,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # (`Ref{Ptr{X}}`) is what refuses anything else.
                     dispatch_t = (startswith(p_jt, "Ptr{") || _is_pointer_reference(String(get(p, "c_type", "")))) ?
                                  "Any" : p_jt
-                    push!(sig_parts, "$p_nm::$dispatch_t")
-                    push!(call_args, p_nm)
+                    # A `double` or `float` takes any real number no method beside this one takes.
+                    level = _real_kind(dispatch_t) in (:Float32, :Float64) ? real_at[length(sig_parts)+2] : nothing
+                    push!(sig_parts, "$p_nm::$(_real_param_spelling(dispatch_t, level))")
+                    push!(call_args, level === nothing ? p_nm : _integer_arg_conversion(p_jt, p_nm))
                 end
 
                 other_sig    = join(sig_parts, ", ")
@@ -7890,7 +7948,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # immutable struct. A record emitted `mutable` (a named union, a bitfield
     # record) keeps what it had.
     ownership_kinds = Dict{Int,Any}()
-    mutable_struct_names = (isempty(own_types) && isempty(own_arrays) && isempty(own_fixed) && isempty(own_lists) && isempty(own_containers) && isempty(own_member_types)) ? Set{String}() :
+    mutable_struct_names = (isempty(own_types) && isempty(own_arrays) && isempty(own_fixed) && isempty(own_lists) && isempty(own_containers) && isempty(own_texts) && isempty(own_member_types)) ? Set{String}() :
         Set{String}(String(m.captures[1]) for m in
                     eachmatch(r"^[ \t]*mutable struct ([A-Za-z_][A-Za-z0-9_]*)"m, join(struct_chunks)))
     _own_kind(c; ret::Bool = false) = _ownership_kind(c, own_types, dwarf_structs, record_abi; ret)
@@ -8241,6 +8299,26 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _elem_view_taken(c, ct) = (vp = _elem_view_of(c, ct, (:value, :const_ref, :rvalue_ref));
                                vp !== nothing && vp.builds ? vp : nothing)
     _elem_view_returned(c, ct) = (vp = _elem_view_of(c, ct, (:value,)); vp !== nothing && !vp.given_only ? vp : nothing)
+    # Text beside `std::string` the build's compiler described: what a wrapper does
+    # with it, once per type (`_text_type_plan`), and where a function returns one.
+    text_plans = Dict{String,Any}()
+    text_refusals = Dict{String,String}()
+    _text_of(c) = begin
+        isempty(own_texts) && return nothing
+        key = JLCSIRGenerator.FunctionGen.text_key(String(c), dwarf_structs, record_abi)
+        key === nothing && return nothing
+        tp = get!(text_plans, key) do
+            p = _text_type_plan(key, get(own_texts, key, nothing), dwarf_structs, record_abi; value_struct = _value_struct)
+            p isa String && (text_refusals[key] = p)
+            p
+        end
+        return tp isa NamedTuple ? tp : nothing
+    end
+    # (One of the standard library's that owns its characters: no function reads the
+    # object it was. A class of the library's keeps coming back as itself.)
+    _text_returned(c) = (tp = _text_of(c);
+                         tp !== nothing && tp.std && !tp.view &&
+                         JLCSIRGenerator.FunctionGen.array_position(String(c)) in (:value, :const_ref) ? tp : nothing)
     # A view of characters a function returns, read into a `String`
     # (`_text_view_return_plan`).
     _text_view_returned(c, ct) = _text_view_return_plan(String(c), String(ct), dwarf_structs, record_abi; own_views,
@@ -8267,7 +8345,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # not hand one of that kind (a scalar, an enum, text, a vector or a tuple
     # beside a record or an address; a record beside an address), and where
     # the wrapper refuses the twin and not it.
-    _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing ||
+    _reads_value(c) = _string_ref_return_plan(String(c), record_abi) !== nothing || _text_returned(c) !== nothing ||
         (!isempty(own_elem_views) && JLCSIRGenerator.FunctionGen.array_position(String(c)) == :value &&
          _elem_view_returned(c, _sanitize_cpp_type_name(JLCSIRGenerator.FunctionGen._strip_top_cv(String(c)))) !== nothing) ||
         (!isempty(own_views) &&
@@ -8424,7 +8502,23 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         _complex_overload_positions(dispatch_functions, struct_types, p -> _complex_at(get(p, "c_type", "")),
                                     p -> (ct = _ccall_param_type(String(get(p, "julia_type", "Any")), String(get(p, "c_type", "")));
                                           ct in _INTEGER_CTYPES || ct in _REAL_CTYPES)) : Dict{String,Dict{Int,Symbol}}()
+    # A pair or a tuple a Julia one is taken for: what the build said of each type
+    # (`_tuple_plan`), and the positions that take one, once every overload's
+    # arguments are spelled without them (`_tuple_positions`, below).
+    tuple_plans = Dict{String,Any}(String(k) => _tuple_plan(String(k), own_tuples, dwarf_structs; value_struct = _value_struct, enum_name = _enum_name)
+                                   for k in keys(own_tuples))
+    tuple_takes = Dict{Tuple{String,Int},NamedTuple}()
+    _tuple_at(c) = begin
+        isempty(tuple_plans) && return nothing
+        key = OwnershipUnit.tuple_key(String(c))
+        plan = key === nothing ? nothing : get(tuple_plans, key, nothing)
+        how = JLCSIRGenerator.FunctionGen.array_position(String(c))
+        (plan isa NamedTuple && how in (:value, :const_ref, :rvalue_ref, :ref) && (how !== :value || plan.struct_name !== nothing)) || return nothing
+        return (plan = plan, byref = how !== :value)
+    end
     _fixed_param(mangled, raw_i, c) = begin
+        tp = get(tuple_takes, (String(mangled), raw_i), nothing)
+        tp === nothing || return (plan = tp, strict = false)
         xp = _fixed_at(c)
         xp === nothing || return (plan = xp, strict = raw_i in get(fixed_overloads, String(mangled), _NO_POSITIONS))
         cp = _complex_at(c)
@@ -8479,8 +8573,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             (plan, p) -> _container_beside(plan,
                 _string_param_plan(String(get(p, "c_type", "")), record_abi; own_types, own_skipped) isa Tuple ? _STD_STRING_PARAM :
                 _strict_param_spelling(_ct_of(p); bound = _sig_type_bound, owners = _sig_owners, is_enum = _sig_is_enum),
-                _list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ||
-                _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ? :any : _vector_types_at(p),
+                # (A list or a view gives way to a `std::vector`, whatever it holds: `_vector_types_at`.)
+                !_taken_before_lists(plan) &&
+                (_list_of(String(get(p, "c_type", "")), _ct_of(p)) !== nothing ||
+                 _elem_view_taken(String(get(p, "c_type", "")), _ct_of(p)) !== nothing) ? :any : _vector_types_at(p),
                 _array_at(String(get(p, "c_type", "")))); others = beside_containers)
     # ...and an array of `std::complex` takes none of Julia's numbers where another
     # overload already takes a vector of them (`_number_overload_positions`): the
@@ -8490,8 +8586,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             p -> (ap = _array_at(String(get(p, "c_type", ""))); ap === nothing || ap.numbers === nothing ? nothing : ap),
             (p, mangled, raw_i) -> begin
                 c = String(get(p, "c_type", ""))
-                # (Two arrays are told apart by what they hold.)
-                JLCSIRGenerator.FunctionGen.array_key(c) === nothing || return nothing
+                # (Two arrays are told apart by what they hold, and strings are what
+                # an array of `std::string` holds.)
+                JLCSIRGenerator.FunctionGen.array_key(c) === nothing ||
+                    return (ap = _array_at(c); ap !== nothing && ap.text ? [_vector_element(ap.vector)] : nothing)
                 cp = something(_array_reads(c), _array_writes(c), Some(nothing))
                 _is_container(cp) || return _vector_types_at(p)
                 e = _container_how(mangled, raw_i) === :none ? nothing : _argument_kind(cp).element
@@ -8528,6 +8626,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         vp === nothing && return nothing
         vector = get(get(elem_view_overloads, String(mangled), Dict{Int,typeof(_LIST_TAKES_ALL)}()), raw_i, _LIST_TAKES_ALL).vector
         vector === :none ? nothing : (plan = vp, how = (vector = vector, tuple = :none))
+    end
+    # The parameters that take a Julia string for text beside `std::string`, and a
+    # `Ref` of one where the function writes it, `std::string&` too (`_text_positions`):
+    # asked by the routing, the prediction and the loop by symbol and place.
+    _text_at(p) = begin
+        c = String(get(p, "c_type", ""))
+        so = _string_out_plan(c, record_abi; own_types, own_skipped)
+        so === nothing || return (form = _STRING_REF, key = so.plan[1], plan = nothing, out = so)
+        tp = _text_of(c)
+        (tp !== nothing && tp.builds) || return nothing
+        pos = JLCSIRGenerator.FunctionGen.array_position(c)
+        # By value a view is the module's struct of it, and an object one the wrapper can pass.
+        pos === :value && !(tp.view ? (tp.laid && _ct_of(p) == tp.T) : _own_kind(c) !== nothing) && return nothing
+        pos === :ref && tp.view && return nothing
+        return (form = pos === :ref ? _STRING_REF : "AbstractString", key = tp.key, plan = tp, out = nothing)
     end
     # What a smart pointer points at in this module: its struct for the class the build's compiler
     # named (`sp::Box`: a record of the debug information's, in that scope),
@@ -8585,6 +8698,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     stream_text = _stream_text(stream_positions)
     _stream_param(mangled, raw_i) = (sp = get(stream_positions, (String(mangled), raw_i), nothing);
         sp === nothing ? nothing : (plan = sp, text = (String(mangled), raw_i) in stream_text))
+    text_positions = _text_positions(dispatch_functions, struct_types, _text_at, (p, m, i) ->
+        (c = String(get(p, "c_type", ""));
+         _took_text(c, _ct_of(p), dwarf_structs, record_abi) ||
+         _view_param_plan(c, _ct_of(p), dwarf_structs, record_abi; own_views, bound = _sig_type_bound) !== nothing || (m, i) in stream_text || _container_takes_vectors_or_text(_array_of(c))))
+    _text_param(mangled, raw_i) = get(text_positions, (String(mangled), raw_i), nothing)
+    text_makers = isempty(own_texts) ? Any[] : (foreach(_text_of, sort!(collect(String, keys(own_texts))));
+        _text_makers(text_plans, union(library_function_names, Set{String}(String.(defined_struct_names)),
+                                       Set{String}(m.name for m in values(string_makers)))))
     # The makers of a stream that lasts.
     stream_makers = _stream_maker_names(union(library_function_names, Set{String}(String.(defined_struct_names))))
     # Where another overload of a name takes its receiver, a parameter takes
@@ -8630,9 +8751,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                                          relaxed = k -> _container_param_spelling(k, ap, _container_how(m, i))) :
                                     _array_strict_at(m, i, ap)),
         fixed_param = (m, i, c) -> _fixed_param(m, i, c),
-        list_param = (m, i, ct, c) -> something(_list_param(m, i, c, ct), _elem_view_param(m, i, c, ct), Some(nothing)), stream_param = _stream_param)
+        list_param = (m, i, ct, c) -> something(_list_param(m, i, c, ct), _elem_view_param(m, i, c, ct), Some(nothing)), stream_param = _stream_param,
+        text_form = (m, i) -> (t = _text_param(m, i); t === nothing ? nothing : t.form))
     spellings = Dict{String,Any}()
     strict_int_positions = _predict(spellings)
+    # Which pairs and tuples take a Julia value, as those spellings leave it, and the
+    # question asked again with them.
+    merge!(tuple_takes, _tuple_positions(dispatch_functions, spellings, p -> _tuple_at(get(p, "c_type", "")), (p, m, i) -> begin
+        c = String(get(p, "c_type", ""))
+        xp = _fixed_at(c)
+        xp !== nothing ? xp.count : _list_param(m, i, c, _ct_of(p)) !== nothing ? -1 : nothing
+    end))
+    if !isempty(tuple_takes)
+        empty!(spellings)
+        strict_int_positions = _predict(spellings)
+    end
     smart_wants = _smart_ref_wants(dispatch_functions, spellings, _smart_pointers_held(), _ccall_param_type,
                                    n -> _class_ref(n * "&", "Ref{$n}") === nothing ? String[] : _sig_ref_derived(n))
     taking_more = _positions_taking_more(spellings, smart_wants)
@@ -8644,7 +8777,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`_is_stream_keeping_constructor`).
     stream_constructors = isempty(stream_positions) ? Set{String}() :
         Set{String}(String(get(f, "mangled", "")) for f in functions if _is_stream_keeping_constructor(f))
-    (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(nothing))
+    (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(empty!(spellings)))
+    # What a `double` or `float` position takes of Julia's real numbers, asked of every
+    # function of the name as the loop spells it (`_real_levels`).
+    real_levels = _real_param_levels(dispatch_functions, struct_types, (f, i) -> begin
+        p = f["parameters"][i]
+        (m, c, ct) = (String(get(f, "mangled", "")), String(get(p, "c_type", "")), _ct_of(p))
+        s = get(spellings, m, nothing)          # (a variadic function has none: its C type)
+        ap = something(_array_param(m, i, c), _array_out_param(m, i, c), Some(nothing))
+        # What `::Any` stands for: a pointer or a reference, an array and a function take no
+        # number; an enum, an optional and what nothing describes may.
+        anything = ap !== nothing ? (_is_container(ap) && ap.form in ("optional", "variant") ? :number : :none) :
+                   (_function_param(c) !== nothing || startswith(ct, r"Ptr\{|Ref\{") || ct == "Cstring") ? :none : :number
+        _real_kind(s === nothing ? ct : s.types[i+s.shift], ct; is_enum = _sig_is_enum, anything)
+    end, proxy_kinds)
     # A method proxy hands the raw function `obj.handle`, an untyped pointer,
     # which a strict receiver does not take: there it hands over `obj`, the
     # owning object, which the receiver's spelling names (`_sig_owners`).
@@ -8752,6 +8898,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # A view of characters returned is read there too.
         use_mlir_dispatch = use_mlir_dispatch || (!isempty(own_views) &&
                             _text_view_returned(String(get(get(func, "return_type", Dict()), "c_type", "void")), _ct_of(get(func, "return_type", Dict()))) isa NamedTuple)
+        # So is text built from a Julia string, or read into one (`_text_positions`).
+        use_mlir_dispatch = use_mlir_dispatch || any(pi -> _text_param(mangled, pi) !== nothing, eachindex(func["parameters"])) ||
+                            _text_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
         # So is a string stream made for a Julia `IO` (`_stream_positions`).
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(pi -> _stream_param(mangled, pi) !== nothing, eachindex(func["parameters"]))
@@ -8915,8 +9064,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # spelling there (`Ptr{TVectorT<double>}`: the receiver of a
             # variadic member of a class template) is spelled as the plain
             # path's `ccall` spells it. Any other spelling is left as it was.
-            va_params = map(params) do p
+            va_params = map(enumerate(params)) do (pi, p)
                 jt = String(get(p, "julia_type", "Any"))
+                real_level = get(get(real_levels, mangled, _NO_LEVELS), pi - (this_injected ? 1 : 0), nothing)
+                real_level === nothing || return merge(p, Dict{String,Any}("real_type" => _real_param_spelling(jt, real_level)))
                 (get(p, "name", "") == "varargs..." || !occursin(r"::|[<>]", jt)) && return p
                 q = copy(p)
                 q["julia_type"] = _resolve_forward_ptr(_ccall_param_type(jt, String(get(p, "c_type", ""))),
@@ -8957,6 +9108,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         list_params = Any[]                       # per parameter: nothing, or the plan of a list of initial values a Julia vector or tuple is taken for (`_list_plan`)
         elem_view_params = Any[]                  # per parameter: nothing, or the plan of a view of elements a Julia vector is taken for (`_elem_view_plan`)
         stream_params = Any[]                     # per parameter: nothing, or the standard stream a Julia `IO` is taken for (`_stream_positions`)
+        text_params = Any[]                       # per parameter: nothing, or what a Julia string, or a `Ref` of one, becomes (`_text_positions`)
         smart_params = Bool[]                     # per parameter: a reference that also takes a held smart pointer to its class (`_smart_ref_forms`)
         class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
 
@@ -9065,6 +9217,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A standard stream by reference: a Julia `IO` too (`StreamsCpp.jl`).
             sparam = _stream_param(mangled, raw_i)
             push!(stream_params, sparam === nothing ? nothing : sparam.plan)
+            # Text beside `std::string`, and a string the function writes (`TextsCpp.jl`).
+            tparam = _text_param(mangled, raw_i)
+            push!(text_params, tparam)
+            tparam !== nothing && splan isa String && (string_plans[end] = nothing)
             let c = String(get(param, "c_type", "")), kind = (splan isa Tuple || fparam !== nothing || aplan !== nothing) ? nothing : _own_kind(c)
                 FG = JLCSIRGenerator.FunctionGen
                 # A class whose temporary the thunk cannot make and the
@@ -9115,13 +9271,18 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             _container_param_spelling(spelled, aplan, _container_how(mangled, raw_i)) : _array_param_spelling(spelled)) :
                         xparam !== nothing ? _fixed_param_spelling(spelled, xparam.plan, xparam.strict) :
                         lparam !== nothing ? _list_param_spelling(spelled, lparam.plan, lparam.how) :
-                        sparam !== nothing ? _stream_param_spelling(spelled, sparam.plan, sparam.text) : spelled
+                        sparam !== nothing ? _stream_param_spelling(spelled, sparam.plan, sparam.text) :
+                        tparam !== nothing ? _with_text_form(spelled, tparam.form) : spelled
                 # Another overload's receiver is here: the object is not this
                 # parameter's (`_receiver_overload_positions`).
                 raw_i in get(receiver_facing, mangled, _NO_POSITIONS) && (final = _untyped_pointer_dropped(final))
                 push!(julia_param_types, final)
             end
-            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES)
+            # A `double` or `float` takes any real number no sibling takes (`_real_levels`),
+            # converted in the body as an integer is.
+            real_level = get(get(real_levels, mangled, _NO_LEVELS), raw_i, nothing)
+            real_level === nothing || (julia_param_types[end] = _real_param_spelling(actual_c_type, real_level))
+            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES || real_level !== nothing)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
             # What the Tier 2 body converts a pointer argument to. A `std::string`
             # the wrapper builds is passed by the address `string_arg` gives.
@@ -9383,6 +9544,27 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             for (si, a) in string_addresses
                 invoke_names[si] = a
             end
+            # Text beside `std::string` (`text_params`): `_rb_uN` is the object made of a
+            # Julia string, or the argument as it came, and goes on in the argument's
+            # place to where the position converts it. What the function wrote goes to
+            # the `Ref` it was given once the call has returned (`written!`).
+            (text_setup, text_syms, text_given, text_outs) =
+                _text_setup_text(text_params, params, param_names, param_types, own_plans, julia_name;
+                    maker_of = !_is_stream_keeping_constructor(func) ? nothing : t -> module_name * "." * (t.out !== nothing ?
+                        (haskey(string_makers, t.key) ? string_makers[t.key].name : "std_string") :
+                        something(findfirst(m -> m.plan.key == t.key, text_makers) |> k -> k === nothing ? nothing : text_makers[k].name, "std_string")))
+            string_setup *= text_setup
+            length(text_outs) >= 2 &&
+                (string_setup = "$(_TXT).distinct_refs(" * join((param_names[ti] for (ti, t) in enumerate(text_params)
+                                                                 if t !== nothing && t.form == _STRING_REF), ", ") * ")\n    " * string_setup)
+            foreach(((ti, a),) -> invoke_names[ti] = a, text_given)
+            # Julia strings where an array, a view or a list holds views of characters.
+            views_at = Any[(vi, q, vi <= length(list_params) && list_params[vi] !== nothing ? "Vector{$(q.elem)}" : q.jtype)
+                               for vi in eachindex(param_names)
+                               for q in (array_params[vi], elem_view_params[vi], list_params[vi]) if _has_views(q)]
+            (views_setup, views_syms, arg_names) = _views_setup_text(views_at, param_names)
+            string_setup *= views_setup
+            foreach(q -> views_plans[q[2].views.id] = q[2], views_at)
             # A by-value object the build asked its compiler about
             # (`own_plans`): `_rb_vN` is what the call is given, made before
             # the call and settled after it, whether it returns or throws.
@@ -9390,6 +9572,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # object is spent (`CxxObjects.byvalue`, `lend`, `settle!`).
             own_syms = String[]
             invoke_pointer_types = copy(pointer_types)
+            # (A pair or a tuple by value is first made the struct it is passed as.)
+            given_names = copy(param_names)
+            for (xi, xp) in enumerate(fixed_params)
+                (xp !== nothing && _is_tuple_plan(xp[1]) && xp[2] === :value) || continue
+                sym = given_names[xi] = invoke_names[xi] = "_rb_x$(xi)"
+                string_setup *= _tuple_setup(xp[1], :value, sym, param_names[xi], "")
+            end
             for (vi, oplan) in enumerate(own_plans)
                 oplan === nothing && continue
                 (how, kind) = oplan
@@ -9398,19 +9587,19 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 push!(own_syms, sym)
                 if how === :address
                     string_setup *= "$sym = RepliBuild.CxxObjects.byvalue(NTuple{$(kind.size), UInt8}, " *
-                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
+                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(get(text_given, vi, param_names[vi])))\n    "
                     invoke_names[vi] = "$sym.ptr"
                     invoke_pointer_types[vi] = nothing
                 elseif how === :made
                     # The class's own struct: its value, the object a return
                     # handed back, or `move` of it (`CxxObjects.byvalue`).
                     string_setup *= "$sym = RepliBuild.CxxObjects.byvalue($(param_types[vi]), " *
-                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
+                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(get(text_given, vi, given_names[vi])))\n    "
                     invoke_names[vi] = "$sym.ptr"
                     invoke_pointer_types[vi] = nothing
                 else
                     string_setup *= "$sym = RepliBuild.CxxObjects.lend($(param_types[vi]), " *
-                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
+                                    "$(_ownership_const(kind)), LIBRARY_PATH, $(get(text_given, vi, given_names[vi])))\n    "
                     invoke_names[vi] = "$sym.arg"
                 end
             end
@@ -9467,7 +9656,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 by_value = JLCSIRGenerator.FunctionGen.array_position(String(get(params[ai], "c_type", ""))) === :value
                 was = something(pointer_types[ai], "Ptr{RepliBuild.JITManager.Opaque}")
                 string_setup *= "$sym = RepliBuild.CxxArrays.array_arg($(aplan.jtype), NTuple{$(aplan.kind.size), UInt8}, " *
-                                "$(_array_const(aplan.kind)), $(was), $(by_value), $(param_names[ai]))\n    "
+                                "$(_array_const(aplan.kind)), $(was), $(by_value), $(arg_names[ai]))\n    "
                 invoke_names[ai] = "$sym.ptr"
                 invoke_pointer_types[ai] = nothing
             end
@@ -9502,11 +9691,24 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # exactly that type, which the function may write
             # (`fixed_arg`, `fixed_out`). Nothing is built or ended. A
             # `std::complex` and a Julia number are the same case.
+            # A pair or a tuple is made of a Julia one element by element, and one
+            # the function writes is read back into the caller's `Ref` once the call
+            # has returned (`CxxTuples`; by value it is made above).
             fixed_syms = String[]
+            tuple_outs = Int[]
             for (xi, xp) in enumerate(fixed_params)
                 xp === nothing && continue
                 (xplan, xpos) = xp
                 sym = "_rb_x$(xi)"
+                if _is_tuple_plan(xplan)
+                    xpos === :value && continue
+                    string_setup *= _tuple_setup(xplan, xpos, sym, param_names[xi],
+                                                 something(pointer_types[xi], "Ptr{RepliBuild.JITManager.Opaque}"))
+                    # (A `PointerArg` is passed as it is: the call holds what is behind it.)
+                    xpos === :ref ? (push!(out_syms, sym); push!(tuple_outs, xi)) : push!(fixed_syms, sym)
+                    (invoke_names[xi], invoke_pointer_types[xi]) = (xpos === :ref ? "$sym.ptr" : sym, nothing)
+                    continue
+                end
                 if xpos === :value
                     string_setup *= "$sym = RepliBuild.CxxArrays.fixed_value($(xplan.jtype), $(param_names[xi]))\n    "
                 else
@@ -9536,7 +9738,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 end
                 sym = "_rb_l$(li)"
                 push!(list_syms, sym)
-                string_setup *= "$sym = RepliBuild.CxxArrays.list_arg($(lplan.elem), $(_list_const(lplan)), $(param_names[li]))\n    "
+                string_setup *= "$sym = RepliBuild.CxxArrays.list_arg($(lplan.elem), $(_list_const(lplan)), $(arg_names[li]))\n    "
                 invoke_names[li] = lplan.byref ? "RepliBuild.CxxArrays.list_pointer($sym)" :
                                                  "RepliBuild.CxxArrays.list_value($(param_types[li]), $sym)"
             end
@@ -9549,7 +9751,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 sym = "_rb_w$(ei)"
                 push!(view_syms, sym)
                 by_value = JLCSIRGenerator.FunctionGen.array_position(String(get(params[ei], "c_type", ""))) === :value
-                (line, invoke_names[ei]) = _elem_view_setup(sym, eplan, by_value, param_types[ei], param_names[ei])
+                (line, invoke_names[ei]) = _elem_view_setup(sym, eplan, by_value, param_types[ei], arg_names[ei])
                 string_setup *= line * "\n    "
             end
             # Any other container (`_container_plan`): `_rb_cN` is what the call is
@@ -9595,7 +9797,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 (_returns_stream(String(get(return_type, "c_type", "void"))) ?
                     (c -> "$(_STREAMS).returned($c, $(join(stream_syms, ", ")))") : identity)(
                     foldl((c, s) -> "$(_STREAMS).written!($s, $c)", stream_syms; init = call))
-            length(out_syms) + length(container_outs) >= 2 &&
+            length(tuple_outs) >= 2 &&
+                (string_setup = "$(_TUP).distinct_outputs($(join((param_names[xi] for xi in tuple_outs), ", ")))\n    " * string_setup)
+            length(out_syms) - length(tuple_outs) + length(container_outs) >= 2 &&
                 (string_setup = (isempty(container_outs) ? "RepliBuild.CxxArrays" : _CTR) * ".distinct_outputs(" *
                                 join((param_names[oi] for (oi, w) in enumerate(array_outs) if w !== nothing), ", ") *
                                 ")\n    " * string_setup)
@@ -9603,8 +9807,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             no_throw_scope && (string_setup *= "_rb_k = RepliBuild.CxxOverrides.NoThrow()\n    ")
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
             _written(call) = foldl((c, o) -> "$(_CTR).written!($o, $c)", container_outs;
-                init = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms; init = call))
-            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms, list_syms, container_syms, stream_syms,
+                init = foldl((c, o) -> "RepliBuild.CxxArrays.written!($o, $c)", out_syms;
+                             init = foldl((c, o) -> "$(_TXT).written!($o, $c)", text_outs; init = call)))
+            held = vcat(string_syms, own_syms, fn_syms, view_syms, array_syms, out_syms, list_syms, container_syms, stream_syms, text_syms, views_syms,
                         no_throw_scope ? ["_rb_k"] : String[])
             ends = String[["RepliBuild.StdStrings.release!($s)" for s in string_syms];
                           ["RepliBuild.CxxObjects.settle!($v)" for v in own_syms];
@@ -9613,6 +9818,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                           ["RepliBuild.CxxArrays.settle!($o)" for o in out_syms];
                           ["RepliBuild.CxxArrays.list_end!($l)" for l in list_syms]; container_ends;
                           ["$(_STREAMS).settle!($s)" for s in stream_syms];
+                          ["$(_TXT).settle!($u)" for u in text_syms];
                           no_throw_scope ? ["RepliBuild.CxxOverrides.settle!(_rb_k)"] : String[]]
             _with_strings(call) = begin
                 isempty(held) && return call
@@ -9628,7 +9834,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # returned object never ended (measured: its storage stayed
             # allocated, once per call). Every other body is what it was.
             # (So does one that writes to a Julia `IO`, which may refuse.)
-            _placed_return(call, raw, value) = isempty(out_syms) && isempty(container_outs) && isempty(stream_syms) ?
+            # (And one that reads views, which may be over an argument: `inside`.)
+            _placed_return(call, raw, value; inside::Bool = false) = isempty(out_syms) && isempty(container_outs) && isempty(stream_syms) && isempty(text_outs) &&
+                                                                     !(inside && !isempty(held)) ?
                 "    GC.@preserve _rb_ret $call\n    return $value" :
                 "    return GC.@preserve _rb_ret " * _with_strings("($raw; $value)")
             invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,
@@ -9743,6 +9951,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # (`_string_return_plan`, `StdStrings.take_string!`), or keeps
             # its bytes with the reason written beside the call.
             string_plan = in_place ? _string_return_plan(jit_c_ret, record_abi; own_types) : nothing
+            # Text beside `std::string` is read into a `String` the same way.
+            text_ret = (is_void_ret || is_cstring_ret) ? nothing : _text_returned(String(jit_c_ret))
+            text_ret === nothing || (string_plan = nothing)
             # An object that has to be ended (the build asked its compiler:
             # `_ownership_kind`) stays where C++ built it: the wrapper returns
             # the storage itself, a `CxxObjects.Owned`, whose finalizer runs
@@ -9829,9 +10040,23 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 julia_name, param_sig, comment,
                 "    " * string_setup * "_rb_ret = RepliBuild.CxxObjects.slot(NTuple{$(array_ret.kind.size), UInt8}, " *
                 "$(_ownership_const(array_ret.kind)), LIBRARY_PATH)\n" *
-                _placed_return(call, raw, "RepliBuild.CxxArrays.take!($(array_ret.jtype), $(_array_const(array_ret.kind)), _rb_ret)"),
+                _placed_return(call, raw, _strings_of(array_ret, "RepliBuild.CxxArrays.take!($(array_ret.jtype), $(_array_const(array_ret.kind)), _rb_ret)");
+                               inside = _has_views(array_ret)),
                 array_held ? in_place_body(call, raw) : nothing, array_ret;
-                doc_comment = _array_return_doc(doc_comment, array_ret.jtype))
+                doc_comment = _array_return_doc(doc_comment, _strings_type(array_ret)))
+            _has_views(array_ret) && (views_plans[array_ret.views.id] = array_ret)
+            # Text beside `std::string`: by value read where C++ built it and ended, the
+            # object itself under `<name>_held`; by `const&` read where the library
+            # keeps it, with the address under `<name>_ptr`.
+            text_ret !== nothing && !in_place && JLCSIRGenerator.FunctionGen.array_position(String(jit_c_ret)) === :value && (text_ret = nothing)
+            text_ret === nothing || (ownership_kinds[text_ret.kind.id] = text_ret.kind)
+            text_sibling = text_ret === nothing ? "" : "$(julia_name)_$(in_place ? "held" : "ptr")"
+            text_with_sibling = text_ret !== nothing && !(text_sibling in library_function_names) && (!in_place || owned_ret)
+            text_def(comment, head, call, raw, within) = _text_return_pair(julia_name, param_sig, comment, "    " * head, call, text_ret;
+                doc_comment, with_sibling = text_with_sibling, within,
+                read = !in_place ? nothing : "    " * head * "_rb_ret = RepliBuild.CxxObjects.slot($(text_ret.T), " *
+                       "$(_ownership_const(text_ret.kind)), LIBRARY_PATH)\n" * _placed_return(call, raw, "$(_TXT).take!($(_text_const(text_ret)), _rb_ret)"),
+                held = text_with_sibling && in_place ? in_place_body(call, raw) : nothing, held_type = "$(_OWNED){$own_holder}")
             # A fixed array (a `std::array`) the build's compiler described
             # (`_fixed_type_plan`) comes back as its tuple: by value the bytes
             # of the struct the call returns, by `const&` a copy read from the
@@ -9862,8 +10087,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             elem_view_ret = (is_void_ret || is_cstring_ret || in_place || empty_ret || array_ret !== nothing || fixed_ret !== nothing) ?
                             nothing : _elem_view_returned(String(jit_c_ret), String(jit_ret_type))
             elem_view_ret === nothing || (ownership_kinds[elem_view_ret.kind.id] = elem_view_ret.kind)
+            _has_views(elem_view_ret) && (views_plans[elem_view_ret.views.id] = elem_view_ret)
             elem_view_def(head, call, within) = _elem_view_return_pair(julia_name, param_sig, head, call, elem_view_ret, String(jit_ret_type);
-                doc_comment = _array_return_doc(doc_comment, elem_view_ret.jtype),
+                doc_comment = _array_return_doc(doc_comment, _strings_type(elem_view_ret)),
                 with_struct = !("$(julia_name)_struct" in library_function_names), within)
             # A view of characters comes back as a `String`, a copy of what it is over; the
             # view itself stays reachable as `<name>_struct`, or `<name>_ptr` for a `const&`.
@@ -9940,6 +10166,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         "    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::string is read where the library keeps it\n    " *
                         string_setup, invoke_call, string_ref_reader; doc_comment=doc_comment,
                         with_ptr=string_ref_ptr, within=within)
+                elseif text_ret !== nothing
+                    func_def = text_def("# [Tier 2] Dispatch to MLIR AOT Thunk; the text is read into a String",
+                                        string_setup, invoke_call, raw_call, within)
                 elseif container_ret !== nothing
                     func_def = container_def("# [Tier 2] Dispatch to MLIR AOT Thunk; the container is read into a Julia value",
                                              string_setup, invoke_call, raw_call, within)
@@ -9947,7 +10176,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     func_def = _array_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR AOT Thunk; the array is read where the library keeps it\n    " *
                         string_setup, invoke_call, array_ret;
-                        doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr, within=within)
+                        doc_comment=_array_return_doc(doc_comment, _strings_type(array_ret)), with_ptr=array_ref_ptr, within=within)
                 elseif array_by_value
                     func_def = array_value_def("# [Tier 2] Dispatch to MLIR AOT Thunk, built in the caller's buffer", invoke_call, raw_call)
                 elseif fixed_ret !== nothing
@@ -10006,6 +10235,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         "    # [Tier 2] Dispatch to MLIR JIT; the std::string is read where the library keeps it\n    " *
                         string_setup, invoke_call, string_ref_reader; doc_comment=doc_comment,
                         with_ptr=string_ref_ptr, within=within)
+                elseif text_ret !== nothing
+                    func_def = text_def("# [Tier 2] Dispatch to MLIR JIT; the text is read into a String",
+                                        string_setup, invoke_call, raw_call, within)
                 elseif container_ret !== nothing
                     func_def = container_def("# [Tier 2] Dispatch to MLIR JIT; the container is read into a Julia value",
                                              string_setup, invoke_call, raw_call, within)
@@ -10013,7 +10245,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     func_def = _array_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR JIT; the array is read where the library keeps it\n    " *
                         string_setup, invoke_call, array_ret;
-                        doc_comment=_array_return_doc(doc_comment, array_ret.jtype), with_ptr=array_ref_ptr, within=within)
+                        doc_comment=_array_return_doc(doc_comment, _strings_type(array_ret)), with_ptr=array_ref_ptr, within=within)
                 elseif array_by_value
                     func_def = array_value_def("# [Tier 2] Dispatch to MLIR JIT, built in the caller's buffer", invoke_call, raw_call)
                 elseif fixed_ret !== nothing
@@ -10049,6 +10281,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             (is_cstring_ret || (string_ref_reader !== nothing && string_ref_ptr) || array_ref_ptr) &&
                 push!(exports, "$(julia_name)_ptr")
             array_held && push!(exports, "$(julia_name)_held")
+            text_with_sibling && push!(exports, text_sibling)
             fixed_sibling && push!(exports, fixed_by_ref ? "$(julia_name)_ptr" : "$(julia_name)_struct")
             # A function with C linkage keeps its `<f>_safe` on this path. It
             # had one while every unmangled name took ccall, and an `extern "C"`
@@ -10575,6 +10808,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     for key in sort!(collect(keys(string_makers)))
         push!(func_chunks, _string_maker_chunk(string_makers[key], key))
     end
+    # ...and of each other type of text (`_text_makers`).
+    append!(func_chunks, _text_maker_chunk.(text_makers))
     # ...and a standard stream that lasts, where a parameter takes one.
     append!(func_chunks, _stream_maker_chunks(stream_plans, stream_positions, stream_makers))
     isempty(kept_string_functions) ||
@@ -11051,7 +11286,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     function_section = _std_function_chunk(function_plans, placeholder_struct_names) *
                        _fixed_convert_chunk(_structs, dwarf_structs, _fixed_with_members(own_fixed, own_member_types, dwarf_structs),
                                             _value_struct) *
-                       _complex_convert_chunk(_structs, dwarf_structs, _value_struct)
+                       _complex_convert_chunk(_structs, dwarf_structs, _value_struct) *
+                       _tuple_convert_chunk(_structs, values(tuple_plans))
     _report_std_functions(function_plans, function_refusals,
                           _std_function_shared_names(function_plans, placeholder_struct_names))
     if !isempty(text_member_structs)
@@ -11070,7 +11306,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             haskey(emitted_enum_base, jn) || _value_struct(jn) || haskey(_byte_records, jn) ? jn : nothing)
     (member_section, member_kinds, members_not_read) =
         _members_section(member_records, own_member_types, member_context, record_abi;
-                         own_fixed,
+                         own_fixed, tuple_of = c -> get(tuple_plans, something(OwnershipUnit.tuple_key(c), ""), nothing),
                          pointee_struct = _pointee_struct, resolve = _member_type_name,
                          class_name = t -> (jn = String(_sanitize_cpp_type_name(String(t)));
                                             (jn in defined_struct_names || jn in placeholder_struct_names) &&
@@ -11104,10 +11340,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     else
         array_section *= list_section * container_section
     end
-    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section * override_smart, ownership_kinds) * array_section
+    text_section = _text_chunk(_funcs, text_plans)
+    foreach(p -> p isa NamedTuple && (ownership_kinds[p.kind.id] = p.kind), values(text_plans))
+    array_section *= text_section * _views_chunk(_funcs, values(views_plans))
+    _report_texts(text_plans, text_refusals, own_not_texts, text_makers, _funcs)
+    # (A member's text names its kind itself: `_member_form`.)
+    thunk_slots *= _ownership_kind_chunk(_funcs * function_section * array_section * member_section * override_smart, ownership_kinds) * array_section
     thunk_slots *= _stream_kind_chunk(_funcs, stream_plans)
     # ...and what each smart pointer kind points at (`_pointee_chunk`), after the structs.
     function_section *= member_section * held_section
+    function_section = _tuple_layout_chunk(_funcs * function_section, values(tuple_plans)) * function_section
     function_section *= _pointee_chunk(_funcs * container_section * override_smart, ownership_kinds, _pointee_struct)
     # ...and the classes whose virtual functions Julia can implement.
     function_section *= join(override_late) *
@@ -11131,6 +11373,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
     _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
+    _report_tuples(tuple_plans, own_not_tuples)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
     _report_elem_views(elem_view_plans, elem_view_refusals, own_not_elem_views, _funcs)
     isempty(own_views) || _report_text_views(_funcs)

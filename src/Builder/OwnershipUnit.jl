@@ -119,6 +119,15 @@
 #
 # (OwnershipContainers.jl; `RepliBuild.CxxContainers` is the Julia side.)
 #
+# One whose elements have no address (`std::vector<bool>`: going through it gives
+# values) gets three others instead, which copy them:
+#
+#     replibuild_own_valread_<n>(o, from, out, cap)  its elements, copied to out
+#     replibuild_own_valmake_<n>(d, cols, n, which)  one built from elements
+#     replibuild_own_valassign_<n>(to, from)         one assigned over another
+#
+# (OwnershipValues.jl; `RepliBuild.CxxContainers` is the Julia side there too.)
+#
 # A type a function takes by value, by `const&` or by `&&`, or returns by value, that
 # may be a VIEW OF ELEMENTS (`FunctionGen.element_view_key`: a `std::span`, a library's
 # own) gets an array's row, whose two functions make one over the caller's memory
@@ -177,24 +186,28 @@ const REFERENCE = 0x10   # the line named a reference, not an object
 
 helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
-"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the builder and the reader a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, and the three a `container` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
+"The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the builder and the reader a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, the ones a `container` row adds, and the three a `values` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
 row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
 _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :cell ? CELL_HELPERS :
-                 row_kind(r) === :seen || _seen_fixed(r) ? () :
+                 row_kind(r) in (:seen, :tuple) || _seen_fixed(r) ? () :
                  (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
                  get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
                  get(r, "view", false) == true ? ("end", "copy", "move", "view", "viewread") :
                  get(r, "array", false) == true ? ("end", "copy", "move", "arrmake", "arrdata") :
                  row_kind(r) === :list ? ("end", "copy", "move", "listmake") :
+                 row_kind(r) === :values ? ("end", "copy", "move", "valread", "valmake", "valassign") :
                  row_kind(r) === :container ? ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind") :
                  row_kind(r) === :pointer ? ("end", "copy", "move", "ptr") :
                  row_kind(r) === :exception ? ("excas",) :
+                 row_kind(r) === :text ? ("end", "copy", "move", "textmake", "textread") :
+                 row_kind(r) === :texts ? ("textmany", "textscan") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `container`, `cell`, `seen`, `pointer` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `tuple` (which has no function at all, `OwnershipTuples.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `values`, `container`, `cell`, `seen`, `text`, `texts`, `pointer` it is marked, else plain."
 row_kind(r) = get(r, "exception", false) == true ? :exception :
+              get(r, "tuple", false) == true ? :tuple :
               get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
@@ -202,9 +215,12 @@ row_kind(r) = get(r, "exception", false) == true ? :exception :
               get(r, "fixed", false) == true ? :fixed :
               get(r, "list", false) == true ? :list :
               get(r, "stream", false) == true ? :stream :
+              get(r, "values", false) == true ? :values :
               get(r, "container", false) == true ? :container :
               get(r, "cell", false) == true ? :cell :
               get(r, "seen", false) == true ? :seen :
+              get(r, "text", false) == true ? :text :
+              get(r, "texts", false) == true ? :texts :
               get(r, "pointer", false) == true ? :pointer : :plain
 
 # A fixed array only a member is: its row states facts and compiles no function.
@@ -264,9 +280,12 @@ const STRING_STREAMS = ("std::ostringstream", "std::istringstream")
 const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend")
 
 include("OwnershipContainers.jl")
+include("OwnershipValues.jl")
 include("OwnershipMembers.jl")
 include("OwnershipViews.jl")
+include("OwnershipTuples.jl")
 include("OwnershipLosses.jl")
+include("OwnershipTexts.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -610,6 +629,12 @@ the sense above. What is inside one gets rows once the compiler has said what
 that is (`add_parts!`). So has a `std::pair` or `std::tuple` a list of initial
 values holds (`FunctionGen.list_tuple_element`).
 
+A type that may be text of another kind (`FunctionGen.text_key`: a wide string, a path, a
+class of the library's that owns its characters) has a key in the same positions, marked
+`text`, with `text_key`, the name its answers are filed under, and `text_only` when nothing
+crosses it by value in the sense above. An array or a list whose elements may be views of
+characters gets a `texts` row beside its own (`_add_text_element_rows!`).
+
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
@@ -620,6 +645,9 @@ What the data members of the library's records hold by value (a container, a str
 smart pointer, an atomic) is asked about last (`_add_member_rows!`): a type with a row
 keeps it, any other gets one marked `member_only`. `elsewhere` has the records a linked
 library defines, whose members are its own wrapper's.
+
+A pair or a tuple by value, by a reference or as a member (`tuple_key`) has a row of facts
+beside whatever row its type has (`_add_tuple_rows!`).
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[],
               template_headers = String[], pointers = Tuple{String,String,Vector{String}}[],
@@ -678,6 +706,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     list_keys = Dict{String,String}()    # a key that may be a list of initial values => the name its answers are filed under
     ctr_keys = Dict{String,String}()     # a key that may be any other container => the name its answers are filed under
     elem_views = Set{String}()           # the keys that may be a view of elements
+    text_keys = Dict{String,String}()    # a key that may be text of another kind => the name its answers are filed under
     list_strings = Set{String}()         # the keys of strings such a list holds
     list_elems_of = Set{String}()        # the keys of classes such a list holds
     list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
@@ -774,12 +803,20 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 get!(fixed_keys, rkey, xkey)
             end
         end
+        # Text of another kind returned by value or by `const&` (`FunctionGen.text_key`).
+        # (A wide view stays the struct it is.)
+        let tkey = _text_nominee(ret_c, structs, record_abi)
+            if tkey !== nothing && !startswith(tkey, "basic_string_view<") && FG.array_position(ret_c) in (:value, :const_ref)
+                rkey === nothing && ((rkey, ret_c) = (tkey, tkey))
+                get!(text_keys, rkey, tkey)
+            end
+        end
         # A view of characters returned by value or by `const&`, which a wrapper
         # reads into a string. (A type C++ returns through an address owns
         # something, and is none.) The line names the type without the reference.
         view_ref = false
         if rkey === nothing
-            let vkey = FG.text_view_key(ret_c, structs, record_abi)
+            let vkey = _view_nominee(ret_c, structs, record_abi)
                 if vkey !== nothing
                     view_ref = FG.array_position(ret_c) !== :value
                     (rkey, ret_c) = (vkey, vkey)
@@ -841,7 +878,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
             # `const&`: filed under the type itself, and written without the
             # reference.
             is_view = false
-            let vkey = FG.text_view_key(pc, structs, record_abi)
+            let vkey = _view_nominee(pc, structs, record_abi)
                 if vkey !== nothing && (pkey === nothing || pkey == vkey)
                     pkey === nothing && ((pkey, pc) = (vkey, vkey))
                     push!(view_set, pkey)
@@ -863,6 +900,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 if xkey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref)
                     pkey === nothing && ((pkey, pc) = (xkey, xkey))
                     get!(fixed_keys, pkey, xkey)
+                end
+            end
+            # Text of another kind, by value or by any reference, the same way.
+            let tkey = _text_nominee(pc, structs, record_abi)
+                if tkey !== nothing && FG.array_position(pc) in (:value, :const_ref, :rvalue_ref, :ref)
+                    pkey === nothing && ((pkey, pc) = (tkey, tkey))
+                    get!(text_keys, pkey, tkey)
                 end
             end
             # A view of elements, by value, by `const&` or by `&&`, the same way.
@@ -1062,6 +1106,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                 # exists for its three functions alone (`checked!`).
                 key in by_value || (w["container_only"] = true)
             end
+            haskey(text_keys, key) && _mark_text!(w, text_keys[key], !(key in by_value))
             # A smart pointer (`may_point`): its row also asks what it points at.
             row_kind(w) === :plain && may_point(key, record_abi; demangle) && (w["pointer"] = true)
             push!(candidates, w)
@@ -1075,7 +1120,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     # lines are merged: one reached two ways has the headers of both.)
     for w in candidates
         (get(w, "array", false) == true || get(w, "list", false) == true || get(w, "list_string", false) == true ||
-         get(w, "container", false) == true) || continue
+         get(w, "container", false) == true || get(w, "text", false) == true) || continue
         (any(h -> startswith(h, "<") && !(h in ("<memory>", "<initializer_list>")), w["headers"]) &&
          !occursin(r"\b(?:shared_ptr|unique_ptr|weak_ptr|default_delete)\b", String(w["expr"]))) &&
             (w["headers"] = String[h for h in w["headers"] if h != "<memory>"])
@@ -1085,6 +1130,9 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     _add_stream_rows!(candidates, skipped, rows, structs, record_abi, demangle,
                       f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), named_headers)
     _add_member_rows!(candidates, skipped, structs, record_abi, demangle, headers_of, named_headers, elsewhere)
+    _add_tuple_rows!(candidates, skipped, rows, structs, record_abi, demangle,
+                     f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), headers_of, named_headers, elsewhere)
+    _add_text_element_rows!(candidates, structs, record_abi)
     return Dict{String,Any}("candidates" => candidates, "skipped" => skipped)
 end
 
@@ -2589,7 +2637,9 @@ row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
 array (after `FIXED_PREAMBLE`, likewise; `states_fixed`), and `RB_OWN_PTR_ROW`
 for a `pointer` row (after `PTR_PREAMBLE`, likewise), `RB_OWN_LIST_ROW` for
 a `list` row (after `LIST_PREAMBLE`, likewise), `RB_OWN_CTR_ROW` for a
-`container` row (after `CONTAINER_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
+`container` row (after `CONTAINER_PREAMBLE`, likewise), `RB_OWN_TUPLE_ROW` for a `tuple`
+row (after `TUPLE_PREAMBLE`, likewise), `RB_OWN_VAL_ROW` for a `values`
+row (after `VALUES_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
 `stream` row (after `STREAM_PREAMBLE`, likewise). A member's rows are written after
 `MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW` (with a fixed array's facts on
 the same line, where the member is one), `RB_OWN_PTR_SEEN_ROW`, and a
@@ -2639,6 +2689,18 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, CONTAINER_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :tuple, rows)
+        print(io, TUPLE_PREAMBLE)
+        println(io)
+    end
+    if any(r -> row_kind(r) === :values, rows)
+        print(io, VALUES_PREAMBLE)
+        println(io)
+    end
+    if any(r -> row_kind(r) in (:text, :texts), rows)
+        print(io, TEXT_PREAMBLE)
+        println(io)
+    end
     if any(r -> row_kind(r) === :pointer, rows)
         print(io, PTR_PREAMBLE)
         println(io)
@@ -2672,10 +2734,11 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
               kind === :exception ? "RB_OWN_EXC_ROW" :
-              kind === :stream ? "RB_OWN_STREAM_ROW" :
+              kind === :stream ? "RB_OWN_STREAM_ROW" : kind === :tuple ? "RB_OWN_TUPLE_ROW" :
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" :
+              kind === :text ? "RB_OWN_TEXT_ROW" : kind === :texts ? "RB_OWN_TEXTS_ROW" :
               kind === :cell ? "RB_OWN_CELL_ROW" : kind === :seen ? "RB_OWN_SEEN_ROW" : seen_ptr(r) ? "RB_OWN_PTR_SEEN_ROW" :
-              kind === :container ? "RB_OWN_CTR_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
+              kind === :values ? "RB_OWN_VAL_ROW" : kind === :container ? "RB_OWN_CTR_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
         if _seen_fixed(r)
             println(io, "RB_OWN_SEEN_ROW($(Int(r["id"])), $(r["expr"])) ",
                     "RB_OWN_FIXED_FACTS($(Int(r["id"])), replibuild_force::fixed_of<$(r["expr"])>::type)   // $from")
@@ -2692,7 +2755,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_)?ROW\((\d+),", line)
+        m = match(r"^RB_(?:OWN|ASK)_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|TUPLE_|VAL_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_|TEXT_|TEXTS_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -3239,6 +3302,29 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         end)
     end
 
+    # What the compiler says of `some` rows' types as containers that give values
+    # (`values_question`). A line that does not compile is a type that is none.
+    function values_stated(some)
+        p = joinpath(cache_dir, "replibuild_own_probe_v.cpp")
+        ir = joinpath(cache_dir, "replibuild_own_probe_v.ll")
+        stated = nothing
+        left = some
+        for _ in 1:3
+            isempty(left) && break
+            text = values_question(headers(), left)
+            (vok, out) = Compiler._unit_probe(config, p, text; ir = ir)
+            vok && (stated = val_facts(ir); break)
+            bad = Compiler._unit_bad_lines(out, p)
+            ids = row_of_line(text)
+            named = Set{Int}(ids[line] for (line, _) in bad if haskey(ids, line))
+            isempty(named) && break
+            left = [r for r in left if !(Int(r["id"]) in named)]
+        end
+        rm(p; force = true)
+        rm(ir; force = true)
+        return stated === nothing ? val_facts("") : stated
+    end
+
     # The include block by itself first: a header that does not compile alone
     # puts its errors on the lines of rows that are fine.
     headers_checked = false
@@ -3259,6 +3345,10 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             # What a container holds gets rows of its own once the compiler has
             # said what that is, and the unit is compiled again (`add_parts!`).
             ok && add_parts!(rows, probe_ir) && (ok = false; continue)
+            # ...and one whose elements have no address gets other functions.
+            ok && ask_values!(values_stated, rows, probe_ir) && (ok = false; continue)
+            # A type that looked like a view of characters and owns them is asked about as text.
+            ok && ask_as_text!(rows, probe_ir) && (ok = false; continue)
             ok && break
             bad = Compiler._unit_bad_lines(out, probe)
             ids = row_of_line(text)
@@ -3449,6 +3539,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     ptr_stated = ptr_facts(ir_path)
     exc_stated = exc_facts(ir_path)
+    text_stated = text_facts(ir_path)
     ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
     list_stated = list_facts(ir_path)
     list_type = isempty(list_stated) ? Dict{Int,String}() : list_elems(ir_path; demangle)
@@ -3456,7 +3547,11 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     strm_stated = strm_facts(ir_path)
     ctr_stated = ctr_facts(ir_path)
     ctr_named = isempty(ctr_stated) ? Dict{Int,Vector{String}}() : ctr_types(ir_path; demangle)
+    val_stated = val_facts(ir_path)
+    val_named = isempty(val_stated) ? Dict{Int,Vector{String}}() : val_types(ir_path; demangle)
     not_containers = get!(() -> Dict{String,Any}[], plan, "not_containers")
+    tup_stated = tuple_facts(ir_path)
+    tup_named = isempty(tup_stated) ? Dict{Int,Vector{String}}() : tuple_types(ir_path; demangle)
     cell_stated = cell_facts(ir_path)
     cell_named = isempty(cell_stated) ? Dict{Int,String}() : cell_types(ir_path; demangle)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
@@ -3537,8 +3632,9 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
         end
         # A `container` row: the compiler says whether the type is one (the
         # name or its declarations only nominated it), which kind, and of what.
-        if row_kind(r) === :container
-            d = container_described(get(ctr_stated, id, nothing), get(ctr_named, id, nothing))
+        if row_kind(r) in (:container, :values)
+            d = row_kind(r) === :values ? values_described(get(val_stated, id, nothing), get(val_named, id, nothing)) :
+                container_described(get(ctr_stated, id, nothing), get(ctr_named, id, nothing))
             if d !== nothing
                 r["ctr_desc"] = d
             else
@@ -3557,10 +3653,19 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
                 (r["ptr"] = Dict{String,Any}("type" => t, "via" => (pf & PTR_GET) != 0 ? "get" : "operator->",
                                              "const" => (pf & PTR_CONST) != 0))
         end
+        # A `tuple` row: whether the compiler says the type is a pair or a tuple of
+        # plain data (the name only nominated it), and where each element is.
+        if row_kind(r) === :tuple
+            why = _tuple_refusal!(r, tup_stated, tup_named, f.size, f.align)
+            why === nothing || return why
+        end
         # An exception row: whether the compiler says the class is a
         # `std::exception`, and whether the unit can catch one at all.
         if row_kind(r) === :exception
             why = _exception_refusal!(r, get(exc_stated, id, 0))
+            why === nothing || return why
+        end
+        let why = _text_refusal!(plan, r, text_stated)
             why === nothing || return why
         end
         let why = _member_refusal!(r, cell_stated, cell_named)
@@ -3687,7 +3792,9 @@ the compiler says is a container that is no array of plain data: the convention'
 the three functions' names as in `types`, `where_symbol`, `make_symbol`,
 `assign_symbol`, `builds`, `assigns`, `type`, its C++ name, and `parts`: per part its
 `class` (`PART_PLAIN`, …), `size`, `align`, `kind` and `type`, which GeneratorCpp's
-`_container_plan` reads. `parts`, only where there is one: per C++ name a part that
+`_container_plan` reads. One whose elements are values has the convention
+`VALUES_VERSION` and one part of the class `PART_VALUE`, and its three functions are
+`valread`, `valmake` and `valassign` (`values_symbols`). `parts`, only where there is one: per C++ name a part that
 is a class of its own: an entry as in `arrays`, as in `containers`, or as in
 `types`. `not_containers`: the types asked about that are none, each with the
 reason.
@@ -3696,6 +3803,10 @@ reason.
 (`FunctionGen.element_view_key`) a type the compiler says is a view of elements, an
 entry as in `arrays`; and the ones asked about that are none, each with the reason
 (`elem_view_metadata!`).
+
+`tuples` and `not_tuples`, only where there is one: the types the compiler says are a pair or
+a tuple of plain data, with where each element is, and the ones asked about that are none
+(`tuple_metadata!`).
 
 `members`, only where a member was asked about: the convention's `version`, `types`, the
 answers for the types data members have (`file_member!`), and `skipped`, the rest with
@@ -3718,9 +3829,10 @@ function metadata(plan::AbstractDict, structs, record_abi)
     containers = Dict{String,Any}()
     parts = Dict{String,Any}()
     members = Dict{String,Any}()
+    texts = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
-        (haskey(r, "flags") && row_kind(r) !== :exception) || continue
+        (haskey(r, "flags") && !(row_kind(r) in (:exception, :tuple))) || continue
         id = Int(r["id"])
         flags = Int(r["flags"])
         if get(r, "view_is", false) == true && get(r, "member_only", false) != true
@@ -3770,6 +3882,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
                 "from" => String(r["from"]))
         end
         file_elem_view!(elem_views, r, arrays)
+        file_text!(texts, r, id, flags) && continue
         file_member!(members, r, id, flags, arrays) && continue
         haskey(r, "ctr_desc") && !haskey(r, "part_name") &&
             (containers[String(get(r, "container_key", r["key"]))] = container_entry(r, id, flags))
@@ -3788,7 +3901,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         end
         (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
          get(r, "fixed_only", false) == true || get(r, "list_only", false) == true ||
-         get(r, "container_only", false) == true) && continue
+         get(r, "container_only", false) == true || get(r, "text_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
@@ -3821,8 +3934,8 @@ function metadata(plan::AbstractDict, structs, record_abi)
         types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
-                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) &&
-                                        !_is_member_key(s["key"])];
+                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !_is_texts_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) &&
+                                        !_is_member_key(s["key"]) && !_is_tuple_key(s["key"])];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
     isempty(views) || (out["views"] = views)
@@ -3855,6 +3968,8 @@ function metadata(plan::AbstractDict, structs, record_abi)
     isempty(streams) || (out["streams"] = streams)
     isempty(not_streams) || (out["not_streams"] = not_streams)
     elem_view_metadata!(out, elem_views, plan)
+    tuple_metadata!(out, plan)
+    text_metadata!(out, texts, plan)
     let m = members_metadata(members, plan)
         m === nothing || (out["members"] = m)
     end

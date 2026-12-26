@@ -1176,7 +1176,8 @@ function _laid_out_from_bases(def::AbstractDict, lookup, own_members)
 end
 
 """
-    _promote_toolchain_records!(struct_defs, toolchain_defs, seed_types; empty_records) -> Vector{String}
+    _promote_toolchain_records!(struct_defs, toolchain_defs, seed_types; empty_records, empty_unions,
+                                by_reference, stopped) -> Vector{String}
 
 Put back into `struct_defs` the toolchain records the library holds or passes by
 value, and return their keys, sorted. Each one is marked `"toolchain" => true`.
@@ -1213,10 +1214,27 @@ record an entry for this), so they had no layout; and every reader of a
 definition (StructGen, the SysV classifier, both generators) reads members at
 offsets, so a flattened record needs nothing new downstream. A name two
 members share (each `_Head_base`'s `_M_head_impl`) is kept by the first in
-offset order; the later ones are `<name>_1`, `<name>_2`. A union drops a member
-whose type is a 1-byte empty record (`empty_records`; `_Storage`'s
-`_Empty_byte` beside a `std::optional`'s value): it overlaps the others and
-holds no bytes they do not.
+offset order; the later ones are `<name>_1`, `<name>_2`.
+
+**A member that is an empty record holds nothing, and is dropped**
+(`empty_records`, the 1-byte ones): `_Empty_byte` beside a `std::optional`'s
+value and the memberless union that ends `std::variant`'s chain, in a union;
+a fixed-extent `std::span`'s extent, laid over its pointer
+(`[[no_unique_address]]`), and `std::monostate` in the part of a variant that
+holds it, in a struct. No convention gives such a member a class, and where it
+has a byte of its own that byte is padding, which every reader lays out from
+the offsets around it. In a struct a library's own empty record is kept: it
+has an entry, and it is the library's name for a part.
+
+**A record C++ passes by its address (`by_reference`) gains no layout that
+way**: where it, or any part it holds at any depth, is whole only because a
+memberless union (`empty_unions`) or a struct's empty member was dropped, it
+stays out. A `std::variant` holding a `std::string` crosses by its address and
+is held as its bytes, so it needs no layout, and with one it would be taken for
+a class the thunk makes a temporary of. The question is each record's own
+convention, never that of the union inside: libstdc++ 16's union has the
+destructor, and in the C++17 mode of 14 and older the union is plain and only
+`_Variant_storage` around it is not.
 
 **A toolchain enum with no enumerators** (`std::byte`, `std::align_val_t`;
 `toolchain_defs["__enum__<name>"]`) comes back the same way, as
@@ -1231,18 +1249,27 @@ stays out. (A toolchain enum WITH enumerators was never set aside.)
 Never promoted: an STL container, which keeps its own path (pointer in, byte blob
 out; `stl_container_size`), and a name on `INTERNAL_TYPE_BLOCKLIST`, which no
 generator emits. A library record of the same name keeps its entry.
+
+`stopped` is given, for each toolchain record reached by value that stays out
+though it is defined here, what stopped its layout ("its member `x` is a `T`,
+which …"), for the refusal of the functions that cross it.
 """
 function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::AbstractDict,
-                                     seed_types; empty_records = Set{String}())::Vector{String}
+                                     seed_types; empty_records = Set{String}(),
+                                     empty_unions = Set{String}(), by_reference = Set{String}(),
+                                     stopped::AbstractDict = Dict{String,String}())::Vector{String}
     isempty(toolchain_defs) && return String[]
     promotable(k) = !(k in INTERNAL_TYPE_BLOCKLIST) && stl_container_size(k) == 0
     is_union(def) = get(def, "kind", "struct") == "union"
-    # The members a definition contributes: all of them, less a union's empty
-    # record members (see above).
-    empty_record(t) = any(c -> c in empty_records, _scope_suffixes(String(t)))
-    own_members(def) = is_union(def) ?
-        [m for m in get(def, "members", ()) if !empty_record(get(m, "c_type", ""))] :
-        collect(get(def, "members", ()))
+    # The members a definition contributes: all of them, less the empty records
+    # (see above).
+    empty_record(t) = any(c -> c in empty_records, _scope_suffixes(something(_by_value_record_name(t), "")))
+    holds_nothing(def, t) = empty_record(t) && (is_union(def) || _key_in(String(t), struct_defs) === nothing)
+    # A dropped member that a record passed by its address may not owe its
+    # layout to: all but a struct among a union's (`_Empty_byte`).
+    address_bars(def, t) = holds_nothing(def, t) &&
+                           (!is_union(def) || any(c -> c in empty_unions, _scope_suffixes(String(t))))
+    own_members(def) = [m for m in get(def, "members", ()) if !holds_nothing(def, get(m, "c_type", ""))]
 
     # The type `t` holds in place: `nothing` for a pointer, reference or function
     # pointer (it holds an address), else the spelling with top-level cv and
@@ -1258,20 +1285,52 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
         return String(s)
     end
 
-    verdict = Dict{String,Bool}()
+    # What stops each record looked at: `nothing` where its layout is whole.
+    verdict = Dict{String,Union{Nothing,String}}()
+    # The records whole only because of such a member, their own or a part's.
+    owes = Set{String}()
     function complete(key::String, stack::Vector{String})
-        haskey(verdict, key) && return verdict[key]
+        haskey(verdict, key) && return verdict[key] === nothing
         key in stack && return false   # nothing holds itself by value; a cycle is a misparse
         push!(stack, key)
         def = toolchain_defs[key]
-        ok = get(def, "conflict", false) != true &&
-             all(m -> holds_ok(String(get(m, "c_type", "")), stack), own_members(def)) &&
-             all(b -> get(b, "virtual", false) != true &&
-                      (get(b, "empty", false) == true || base_ok(String(get(b, "type", "")), stack)),
-                 get(def, "base_classes", ()))
+        why = stopping_part(def, stack)
         pop!(stack)
-        verdict[key] = ok
-        return ok
+        if why === nothing &&
+           (any(m -> address_bars(def, String(get(m, "c_type", ""))), get(def, "members", ())) ||
+            any(t -> (k = _key_in(something(held(t), ""), toolchain_defs); k !== nothing && k in owes), parts(def)))
+            push!(owes, key)
+            key in by_reference &&
+                (why = "C++ passes it by its address, and a part of it is an empty record")
+        end
+        verdict[key] = why
+        return why === nothing
+    end
+    parts(def) = Iterators.flatten(((String(get(m, "c_type", "")) for m in get(def, "members", ())),
+                                    (String(get(b, "type", "")) for b in get(def, "base_classes", ()))))
+    function stopping_part(def, stack)
+        get(def, "conflict", false) == true && return "different types here share its name"
+        for m in own_members(def)
+            t = String(get(m, "c_type", ""))
+            holds_ok(t, stack) && continue
+            member = "its member `$(get(m, "name", ""))`"
+            return t in ("", "unknown") ? "$member has a type RepliBuild does not read (a pointer to a member is one)" :
+                                          "$member is a `$t`$(inner_reason(t))"
+        end
+        for b in get(def, "base_classes", ())
+            t = String(get(b, "type", ""))
+            get(b, "virtual", false) == true && return "`$t` is a virtual base of it"
+            (get(b, "empty", false) == true || base_ok(t, stack)) || return "its base is `$t`$(inner_reason(t))"
+        end
+        return nothing
+    end
+    # Why the part of type `t` has no layout, after "its member `x` is a `T`".
+    function inner_reason(t::String)
+        e = something(held(t), t)
+        tk = _key_in(e, toolchain_defs)
+        tk === nothing && _key_in(e, struct_defs) === nothing && return ", which this library's DWARF does not define"
+        why = tk === nothing ? nothing : get(verdict, tk, nothing)
+        return why === nothing ? ", which RepliBuild does not lay out" : ", and of that $why"
     end
     function holds_ok(t::String, stack)
         e = held(t)
@@ -1340,7 +1399,11 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
         lk === nothing || return walk(lk)                # the library's own, or done
         tk = _key_in(e, toolchain_defs)
         tk === nothing && reach_enum(e) && return
-        (tk === nothing || !promotable(tk) || !complete(tk, String[])) && return
+        (tk === nothing || !promotable(tk)) && return
+        if !complete(tk, String[])
+            stopped[tk] = something(get(verdict, tk, nothing), "it holds itself")
+            return
+        end
         def = _laid_out_from_bases(toolchain_defs[tk], k -> begin
                   bk = _key_in(k, toolchain_defs)
                   bk === nothing ? nothing : toolchain_defs[bk]

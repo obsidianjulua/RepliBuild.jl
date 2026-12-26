@@ -99,10 +99,13 @@ mutable struct Kind
     # For a container, what it holds (`CxxElements.Contents`, which `CxxElements.holds!`
     # sets); `nothing` for every other type.
     contents::Any
+    # For text that is no `std::string`, how it is read (`CxxTexts.Text`, which
+    # `CxxTexts.is_text!` sets); `nothing` for every other type.
+    text::Any
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
             String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
-            nothing, nothing, "", (), "", C_NULL, nothing, nothing)
+            nothing, nothing, "", (), "", C_NULL, nothing, nothing, nothing)
 end
 
 """

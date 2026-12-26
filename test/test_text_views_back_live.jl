@@ -98,7 +98,7 @@ if requires("views of characters handed to Julia, live", :libJLCS, :clangxx)
             @test own["members"]["types"][k]["how"] == "view"
         end
         # Asked by its declarations and refused; returned, and still no text.
-        @test any(s -> s["key"] == "Bytes" && occursin("named no view of characters", s["reason"]), own["skipped"])
+        @test any(s -> s["key"] == "Bytes" && occursin("no text", s["reason"]), own["skipped"])
     end
 
     @testset "the wrapper: which functions give a String" begin

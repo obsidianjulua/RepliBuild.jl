@@ -42,8 +42,7 @@ end
 
 const V = "std::vector<std::string_view>"
 case(V, "return by value") do
-    v = M.svv_make()
-    opaque([text_of(x) for x in v], ["one", "three"], "a $(describe(v)): each a pointer and a length, read by hand")
+    works(M.svv_make(), ["one", "three"], "a Vector{String}; the C++ vector itself under `_held`")
 end
 case(V, "takes a Julia Vector") do
     takes(5, "a Vector{String}") do

@@ -114,6 +114,13 @@ function _member_form(key::AbstractString, entry::AbstractDict, ctx::_ContainerC
             return (nothing, Any[], "the library was built by a RepliBuild whose function for it follows convention $v. Run RepliBuild.build again")
         jn = String(_sanitize_cpp_type_name(String(key)))
         return ("$(_MEM).Characters{$(ctx.value_struct(jn) ? jn : "Cvoid")}($(repr(String(key))), $(routine("read_symbol")))", Any[], "")
+    elseif how == "chars"
+        tp = _text_type_plan(key, entry, ctx.structs, record_abi; value_struct = ctx.value_struct)
+        tp isa NamedTuple || return (nothing, Any[], tp === nothing ? "the build did not describe it" : tp)
+        text = "$(_MEM).Chars{$(tp.laid ? tp.T : "Cvoid")}($(_text_expr(tp)), $(routine("set_symbol")))"
+        return (writable(text, tp.builds && !tp.view, tp.view ?
+                         "it is a view of characters, which holds no text of its own: call a function of the library that sets it" :
+                         "C++ gives no way to build one from its characters"), Any[tp.kind], "")
     elseif how == "array"
         ap = _array_plan_of(key, entry, ctx.structs; value_struct = ctx.value_struct, enum_name = ctx.enum_name)
         ap isa NamedTuple || return (nothing, Any[], ap === nothing ? "the build did not describe it" : ap)
@@ -171,10 +178,12 @@ A type also gets a `RepliBuild.CxxObjects.member_classes(::Type{T})` method, for
 held as bytes of a class the module has a name for (`class_name(key)`), and a reference.
 
 A `std::array` (described among `own_members`, or in `own_fixed` where a function names it) or a `std::complex` the module has no
-struct for is held as bytes, and is written from its tuple or number (`CxxMembers.Bytes`).
+struct for is held as bytes, and is written from its tuple or number (`CxxMembers.Bytes`); so is a
+pair or a tuple of plain data (`tuple_of`, the plan of a C type; `CxxMembers.Packed`).
 """
 function _members_section(records::AbstractDict, own_members::AbstractDict, ctx::_ContainerContext, record_abi;
-                          pointee_struct, resolve, class_name = _ -> nothing, own_fixed = Dict{String,Any}())
+                          pointee_struct, resolve, class_name = _ -> nothing, own_fixed = Dict{String,Any}(),
+                          tuple_of = _ -> nothing)
     types = get(own_members, "types", Dict{String,Any}())
     version = Int(get(own_members, "version", CxxMembers.CONVENTION))
     served = version in CxxMembers.SERVED
@@ -196,6 +205,8 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
         (k === nothing || k[1] === :fixed) && return nothing
         key = k[2]
         entry = get(types, key, nothing)
+        # (Text beside `std::string` was not asked about before `OwnershipTexts.jl`.)
+        k[1] === :chars && !(entry isa AbstractDict) && !haskey(reasons, key) && return nothing
         # What C++ copies as its bytes is them, where it is no cell.
         (entry isa AbstractDict || nontrivial || k[1] === :cell) || return nothing
         entry isa AbstractDict || return get(reasons, key, "the build did not describe its type")
@@ -253,6 +264,11 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
             end
             form = readonly == "reference" ? nothing : form_of(m)
             form isa Symbol || !(T in toolchain) || continue
+            # A pair or a tuple the compiler says is copied as its bytes, whatever its other
+            # members make of it (libstdc++'s `std::tuple` has a move of its own).
+            tp = readonly == "reference" ? nothing : tuple_of(String(get(m, "c_type", "")))
+            tp isa NamedTuple && tp.size == size && (F == tp.struct_name || F == "NTuple{$size, UInt8}") || (tp = nothing)
+            nontrivial = tp === nothing && get(m, "nontrivial", false) == true
             reader = form isa String ? _string_member_reader(String(get(m, "c_type", "")), size, record_abi) : nothing
             text = if form isa Symbol
                 said = true
@@ -261,7 +277,7 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
                 # Text the build compiled no writer for: it reads as it did.
                 said = true
                 "$(_MEM).ReadOnly($(_MEM).Text($(_reader_literal(reader)), $(_MEM).Routine(\"\", LIBRARY_PATH)), $(repr("the build compiled no function that writes it: " * form)))"
-            elseif (form isa String || get(m, "nontrivial", false) == true) && readonly != "reference"
+            elseif (form isa String || nontrivial) && readonly != "reference"
                 said = true
                 form isa String && (not_read[String(m["c_type"])] = form)
                 why = form isa String ? ", and the wrapper has no Julia value for it: " * form :
@@ -274,6 +290,9 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
             elseif F == "NTuple{$size, UInt8}" && (J = bytes_are(m, size)) !== nothing && J != F
                 said = true
                 "$(_MEM).Bytes{$J, $F}()"
+            elseif tp !== nothing && F != tp.struct_name
+                said = true
+                "$(_MEM).Packed{$(_tuple_const(tp.id)), $F}()"
             elseif !named
                 "$(_MEM).Object{$F}($(repr("the wrapper has no type for a C++ `$(get(m, "c_type", ""))`")))"
             elseif startswith(name, "_vptr") || (rec.form === :fields && readonly === nothing && !occursin(r"^NTuple\{\d+, UInt8\}$", F))

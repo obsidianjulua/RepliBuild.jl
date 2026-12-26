@@ -443,7 +443,7 @@ function Shape() end
         @test count(==("scaled"), W._defined_names(cpp)) >= 1
         @test occursin(r"function scaled\(x::Integer, k::Integer\)", cpp) ||
               occursin(r"function scaled\(x::Clong, k::Integer\)", cpp)
-        @test occursin(r"function scaled\(x::(Cdouble|Float64|Real), k::Integer\)", cpp)
+        @test occursin("function scaled(x::$(W._REAL_PARAMS[:noninteger]), k::Integer)", cpp)
     end
 
     @testset "the config refuses a value that is not a binding name, and round-trips" begin

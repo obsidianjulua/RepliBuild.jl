@@ -46,7 +46,8 @@ const _CELL_STORE = r"5store(?:B\d+[A-Za-z0-9_]+)*E"
 
 What a data member of C type `c_type` MAY be, held by value, that a wrapper reads and
 writes as a Julia value and not as bytes: `:text` (a `std::basic_string<char, …>` whose
-layout the build recorded), `:view` (a view of characters, `FunctionGen.text_view_key`,
+layout the build recorded), `:chars` (text of another kind, `FunctionGen.std_text_key`: a wide
+string, a path), `:view` (a view of characters, `FunctionGen.text_view_key`,
 which is read and not written), `:array` (`FunctionGen.array_key`), `:cell` (an `atomic<…>`
 by name, or a class that declares `load` and `store`), `:container`
 (`FunctionGen.container_key`), `:pointer` (`may_point`) or, for one C++ copies as its bytes, `:fixed`
@@ -68,9 +69,11 @@ function member_kind(c_type::AbstractString, record_abi; nontrivial::Bool = true
     for c in cands
         startswith(c, "basic_string<") || continue
         entry = get(record_abi, c, nothing)
+        FG.std_text_key(t, _NO_STRUCTS, record_abi) === nothing || return (:chars, String(t))
         return startswith(c, "basic_string<char,") && entry isa AbstractDict &&
                get(entry, "string_layout", nothing) isa AbstractDict ? (:text, String(t)) : nothing
     end
+    FG.std_text_key(t, _NO_STRUCTS, record_abi) === nothing || return (:chars, String(t))
     # (A view owns nothing, so C++ copies it as its bytes.)
     nontrivial || FG.text_view_key(t, _NO_STRUCTS, record_abi) === nothing || return (:view, String(t))
     FG.array_key(t) === nothing || return (:array, String(t))
@@ -97,7 +100,7 @@ end
 "What a member adds to its row, beside the functions of the row's kind: `:text`, a function that sets the string; `:object`, one that move-assigns an object; `nothing` (a container has its own, and the rest are not assigned)."
 row_sets(r) = get(r, "member", false) != true ? nothing :
               get(r, "member_text", false) == true ? :text :
-              row_kind(r) === :array ? :object : nothing
+              row_kind(r) in (:array, :text) ? :object : nothing
 
 """
     _add_member_rows!(candidates, skipped, structs, record_abi, demangle, headers_of,
@@ -193,6 +196,8 @@ function _add_member_rows!(candidates, skipped, structs, record_abi, demangle, h
             r["container_key"] = r["key"]
         elseif e["kind"] === :view
             r["view"] = r["view_only"] = true
+        elseif e["kind"] === :chars
+            _mark_text!(r, r["key"], true)
         elseif e["kind"] === :fixed
             r["fixed"] = r["fixed_only"] = true
             r["fixed_key"] = r["key"]
@@ -224,6 +229,7 @@ function _rows_of_type(candidates, kind::Symbol, key::AbstractString, scope::Abs
     return Any[r for r in candidates if get(r, "member_only", false) != true &&
                (kind === :array ? row_kind(r) === :array && get(r, "array_key", nothing) == key :
                 kind === :container ? row_kind(r) === :container && get(r, "container_key", nothing) == key :
+                kind === :chars ? row_kind(r) === :text && String(r["key"]) in names :
                 kind === :fixed ? row_kind(r) === :fixed && get(r, "fixed_key", nothing) == key :
                 kind === :pointer ? row_kind(r) === :pointer && String(r["key"]) in names :
                 kind === :view ? row_kind(r) === :view && String(r["key"]) in names :
@@ -403,7 +409,7 @@ end
     file_member!(types, r, id, flags, arrays) -> Bool
 
 Put what the unit answered for a member's row into the metadata's `members.types`,
-under the type's own key: `how` (`text`, `view`, `array`, `container`, `cell`, `pointer`, `fixed`), the
+under the type's own key: `how` (`text`, `chars`, `view`, `array`, `container`, `cell`, `pointer`, `fixed`), the
 `scope` the type was read in, the entry a parameter of the type would have (`arrays`,
 `containers`, `fixed_arrays`, the smart pointer's `pointee`), and the function that writes one
 (`set_symbol`). Answers whether the row was only a member's, and is filed nowhere else.
@@ -419,6 +425,9 @@ function file_member!(types::AbstractDict, r, id::Int, flags::Int, arrays::Abstr
     elseif haskey(r, "arr")
         (how, e) = ("array", deepcopy(arrays[String(r["array_key"])]))
         only && delete!(arrays, String(r["array_key"]))
+        e["set_symbol"] = helper("setobj", id)
+    elseif haskey(r, "text_desc")
+        (how, e) = ("chars", text_entry(r, id, flags))
         e["set_symbol"] = helper("setobj", id)
     elseif haskey(r, "cell_desc")
         (how, e) = ("cell", Dict{String,Any}("value" => deepcopy(r["cell_desc"]), "load_symbol" => helper("cellload", id),
@@ -496,7 +505,7 @@ const _LOST_TO_HEADERS = r"the unit did not compile|the unit would define|undecl
 function members_metadata(types::AbstractDict, plan::AbstractDict)
     skipped = Dict{String,Any}[]
     for s in get(plan, "skipped", Any[])
-        _is_member_key(s["key"]) || continue
+        (_is_member_key(s["key"]) && !_is_tuple_key(s["key"])) || continue
         key = String(chopprefix(String(s["key"]), _MEMBER_KEY))
         (haskey(types, key) || any(x -> x["key"] == key, skipped)) && continue
         push!(skipped, Dict{String,Any}("key" => key, "reason" => String(s["reason"])))

@@ -92,7 +92,8 @@ if requires("members, live", :libJLCS, :clangxx)
         # One answer a type, however many members have it, and none for a call to be decided by.
         @test members["version"] == RepliBuild.OwnershipUnit.MEMBER_VERSION
         @test all(k -> !haskey(get(meta["ownership"], k, Dict()), "atomic<int>"), ("types", "containers", "arrays"))
-        @test any(s -> startswith(s["key"], "vector<bool"), members["skipped"])
+        # Bits have no address: a container that gives values.
+        @test how("vector<bool") == ["container"] && isempty(members["skipped"])
         @test !any(f -> occursin("replibuild_own_", String(get(f, "mangled", ""))) || occursin("replibuild_force", String(get(f, "mangled", ""))),
                    meta["functions"])
         # Each record's method once, for the records that need one.

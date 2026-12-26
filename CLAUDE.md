@@ -649,7 +649,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
-  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -2156,6 +2156,27 @@ the test named when you touch the area.
   `test_overload_dispatch.jl`, devtests `test_member_static_live.jl` on
   `test/member_static_test`, `test_overload_dispatch_live.jl` on
   `test/overload_dispatch_test`.)
+- **A C++ `double` or `float` takes any real number no overload beside it takes**
+  (2026-12-25, `RealsCpp.jl`, `_real_levels`): `::Base.Real`, converted in the
+  body as an integer is (`_integer_arg_conversion`).
+  - Beside an integer, a `bool` or a strict enum it takes any but integers. So
+    the two share no value at that argument, and no other argument can make a
+    call ambiguous. Never `Base.Real` there because `::Integer` is more specific:
+    `f(::Integer, ::Any)` beside `f(::Base.Real, <a string>)` is an ambiguity.
+  - It keeps the C type beside the other floating type (`long double` included)
+    and beside a position that takes numbers as something else: an enum at
+    `::Any`, an optional. What a position takes is `_real_kind`'s answer, on the
+    spelling the overload prediction gives.
+  - **A new kind of position that takes a Julia number says so there**
+    (the `anything` of the `_real_param_levels` call, for one spelled `Any`), or
+    a `double` beside it takes the calls it has.
+  - The method proxies and a factory class's constructors ask the same function;
+    each converts before it calls on, so it reaches the raw function it always did.
+  - `const double&` and a union member's setter keep the C type.
+
+  Reaches a package on a re-wrap. (`test_real_params.jl`, which calls every
+  overload set with every kind of argument before and after, devtests
+  `test_real_params_live.jl`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
@@ -3735,8 +3756,7 @@ the test named when you touch the area.
   `_M_p`/`_M_string_length` and libc++'s `__l`/`__s` with the `__is_long_` bit
   and refuses anything else; GeneratorCpp's `_string_return_plan` emits
   `StdStrings.take_string!` or keeps the bytes with a comment naming the type
-  and the reason (old metadata says rebuild; `wchar_t` and the other character
-  types are not decoded). The destructor (`D1`) is found per host at first use,
+  and the reason (old metadata says rebuild; another character type is `CxxTexts`'). The destructor (`D1`) is found per host at first use,
   never at wrap time: through the wrapped library's handle, which on ELF also
   searches its dependencies (libstdc++ defines it when the library does not),
   and on PE the C++ runtime by name (`cxx_runtime_libraries(abi)`). None found:
@@ -3861,8 +3881,9 @@ the test named when you touch the area.
     string changes or its object ends, and reading through it is a read of
     freed memory. Never read text out of a copied value, and never give that
     field a type that reads itself.
-  - Not text: a wide string, an array of strings, a pointer or reference to
-    one, and a member whose size is not the record's.
+  - Not text here: an array of strings, a pointer or reference to
+    one, and a member whose size is not the record's. (A wide string or a path is
+    `CxxMembers.Chars`.)
   - The reader is `StdStrings`' own, which the by-value return has used
     since 2026-11-13: metadata with `string_layout` gets this on a re-wrap.
 
@@ -3957,7 +3978,7 @@ the test named when you touch the area.
     pointer and a count, gives them back as exactly `const char*` and a
     size, and is trivially copyable and destructible. Only then is it in
     the metadata's `ownership.views`, with `replibuild_own_view_<n>`, the
-    function that builds one. A class that owns its characters, a view of
+    function that builds one. A class that owns its characters (text of another kind, `FunctionGen.text_key`), a view of
     `unsigned char` and a plain record of a pointer and a number all fail
     it. A caller acts on the `views` entry, never on the key.
   - **The view is over the Julia string's own bytes, for the call**
@@ -4036,9 +4057,44 @@ the test named when you touch the area.
   return, and for the same reason: which tier makes the call does not decide
   it, so such a function takes its thunk even when `noexcept`. The address,
   as before: a reference that is not `const`, a pointer (it may be null, or
-  an array), a wide string, a layout `StdStrings` does not decode. Metadata
+  an array), a wide string (`CxxTexts` reads it), a layout `StdStrings` does not decode. Metadata
   with `string_layout` gets this on a re-wrap, and a caller that used the
   returned address now has a `String`.
+- **Text beside `std::string` is known by what it has, and its encoding by the size of its
+  character** (2026-12-25, `Builder/OwnershipTexts.jl`, `Runtime/CxxTexts.jl`,
+  `Wrapper/Cpp/TextsCpp.jl`): wide and UTF strings and their views, `std::filesystem::path`, a
+  class of the library's that owns its characters.
+  - **A name or a declaration only nominates** (`FunctionGen.text_key`; a class of the library's
+    where the debug information says C++ passes it by reference; where it says nothing, as for one no
+    function crosses by value, the row asks as a view first and as text next, `ask_as_text!`). The compiler states
+    whether it is text (`data()` and `size()`, else those of `native()`), a view, built from
+    characters, and the unit's size (`text_facts`): 1 UTF-8, 2 UTF-16, 4 UTF-32. No code says
+    what `wchar_t` is. A caller acts on `ownership.texts`, never on the key.
+  - **A Julia string becomes an ordinary held object (`Owned`), and then goes the way a held object
+    goes at that position** (`text_arg`, then `given`, or `taken`: `move` of it, by value). A new
+    way of taking an object needs nothing here.
+  - The conversion is `transcode`, with a malformed byte an `InvalidCharError` in UTF-16 as it is
+    in UTF-32 (`units`).
+  - **A position takes no string where a sibling does already** (`_text_positions`, `_took_text`):
+    narrow text, a `void*`, an input stream that takes text, a container of strings; nor where the
+    sibling is text of another type. One that newly takes text adds itself to `_took_text`.
+  - **A `Ref` of a string is what a reference the function writes takes**, `std::string&` too
+    (`string_inout`, `text_inout`): copied in, called, `written!` when the call returned, ended in the
+    `finally`. A bare string is refused, out of line (`_refuse_bare_string`): never build one and drop
+    what the function wrote. The twin rule reads the body for a string object's position
+    (`_string_object_twins!`), so a change to how it is spelled there moves that pattern.
+    A constructor takes no `Ref` (`kept_ref`): its object keeps the reference, as a stream's does.
+  - A return moves to `String` only for the standard library's types, whose object no function
+    of a library reads; a library's own class comes back as itself (`String(x)` reads it).
+  - **The elements of an array, a view or a list that are views of characters are a `texts` row's**
+    (`_add_text_element_rows!`): one call per level makes the views over Julia's own strings, which
+    `ViewsArg` holds across the call, and one reads them. The array crosses as it did, its views the
+    elements. A return is read inside the call where the call was given anything (`inside`).
+  - `TEXT_VERSION` and `CxxTexts.CONVENTION` are one number, refused by name at wrap. The block is in
+    a unit with such a row only and includes `<cstddef>` alone.
+  - `std::string&` needs a re-wrap, the rest a rebuild.
+
+  (`test_text_positions.jl`, devtests `test_text_positions_live.jl` on `test/text_positions_test`.)
 - **An array is known by what it has, and its elements are copied by the
   build's functions** (2026-12-07, `CxxArrays`, `OwnershipUnit.ARRAY_PREAMBLE`).
   A `std::vector` of plain data taken by value, by `const&` or by `&&` takes a
@@ -4060,7 +4116,7 @@ the test named when you touch the area.
     last level is text, and whether one can be built. Only then is it in the
     metadata's `ownership.arrays`; a type the compiler refused is in
     `not_arrays`. `std::vector<bool>` has no `data()` and is refused there,
-    never by its name. A caller acts on the `arrays` entry (`_array_plan`),
+    never by its name (it is a container of values, below). A caller acts on the `arrays` entry (`_array_plan`),
     never on the key.
   - **Two functions per row, and no layout read anywhere.**
     `replibuild_own_arrmake_<n>(d, p, len)` builds one from elements: the last
@@ -4197,8 +4253,7 @@ the test named when you touch the area.
     `<memory>` out** where a container's own header is among its headers (the
     header defines the allocator the name spells): under `-fstandalone-debug`
     `<memory>` brought `_Lock_policy` and its enumerators into the wrapper.
-  - Not changed: a pointer to a vector, and a `std::vector<bool>&`, take what
-    they took.
+  - Not changed: a pointer to a vector takes what it took.
   - **The two functions are the design, not a way around the dialect.** The
     constructor from elements is an inline template member: a library has it
     only where one of its files instantiated it, and exports it only by its
@@ -4216,6 +4271,35 @@ the test named when you touch the area.
   (`test_vectors.jl`, devtests `test_vectors_live.jl` on `test/vectors_test`,
   whose `vec::vector<int>`, `std::vector<bool>` and `std::vector<Token>` are
   the types that only look like an array of plain data.)
+- **A container whose elements have no address is read by copying its values**
+  (2026-12-25, `Builder/OwnershipValues.jl`, `Runtime/ContainerValues.jl`).
+  `std::vector<bool>` is the first case and no code names it: going through one gives
+  values or a stand-in for one, and neither `arrdata` nor `ctrwhere`, which say WHERE
+  elements are, can describe it.
+  - **The question is put in a unit of its own, and a "no" changes nothing**
+    (`ask_values!`, `values_question`): of the types the compiler said are no array
+    and no container, and of the classes inside one, each once. Only a yes marks the row
+    `values` and brings `VALUES_PREAMBLE` into the library's unit. A new question about
+    types already asked about goes the same way, or every library's bytes move.
+  - It is a `container` row otherwise: the same plan, tree, positions, makers, members and
+    dispatch, one part of the class `PART_VALUE`, and three functions of its own.
+    **`VALUES_VERSION` is a number of the containers' series** (3), so that a RepliBuild
+    without it refuses the row by its number; `CONTAINER_VERSION` stays 2 and the next
+    change to either takes a number neither has used.
+  - **`iterator_category` is not asked** (an iterator that gives no reference may not call
+    itself a forward one); `size()` is, and a read that finds another number is an
+    error. A stand-in class with no `value_type` named anywhere is refused: it is
+    trivially copyable and points into the container.
+  - It must be buildable from values, or a range that computes them would be one; and what
+    was built is asked for its count and, where it keeps an order, its values
+    (`val<T>::holds`): `insert(true)` on a set of indices compiles.
+  - Beside a list of initial values or a view of elements, a `std::vector` of any kind
+    takes the Julia vector, since those give way to it (`_taken_before_lists`): a container asks them only where
+    its own key is no `vector<…>`. Each gave way to the other before, and neither took it.
+  - Needs a rebuild. Metadata without such an entry wraps as it did.
+
+  (`test_value_elements.jl`, devtests `test_value_elements_live.jl` on
+  `test/value_elements_test`, whose `Plain`, `Countdown` and `Latch` only look like one.)
 - **A fixed array is known by what it has, and is a Julia tuple** (2026-12-08,
   `OwnershipUnit.FIXED_PREAMBLE`, `CxxArrays.fixed_tuple`). A `std::array<T,
   N>` of plain data, as the element of a `std::vector`, where a function
@@ -4333,6 +4417,33 @@ the test named when you touch the area.
 
   (`test_complex_members.jl`, devtests `test_complex_members_live.jl` on
   `test/complex_members_test`.)
+- **A pair or a tuple is made element by element where the compiler says each is,
+  never by a field's name and never by its bytes** (2026-12-25,
+  `Builder/OwnershipTuples.jl`, `Runtime/CxxTuples.jl`,
+  `Wrapper/Cpp/TuplesCpp.jl`). A `std::pair` of plain data takes a `Pair` or a
+  tuple of two, a `std::tuple` a tuple, by value and by any reference.
+  - **A name only nominates** (`OwnershipUnit.tuple_key`). A `tuple` row states
+    facts and compiles nothing: `tup_facts` has each element's offset, asked of a
+    value the compiler makes at compile time. Its key is never a type's
+    (`tuple `, `member tuple `), so the row a crossing gave the type is not
+    touched. C++ copies one as its bytes where it is trivially
+    copy-constructible: neither standard type is trivially copyable, and
+    libstdc++'s tuple is passed by address.
+  - **It has no `CxxArrays.twin`**: a `Tuple`'s bytes are another order. The
+    struct says `CxxTuples.layout`, and whatever takes a struct's Julia value
+    asks that too (`CxxMembers._value`).
+  - A written one is copied in and back (`CxxTuples.Out`, one of `out_syms`),
+    into the `Ref`'s own type, once the call has returned.
+  - **A position takes a value only as `_tuple_positions` leaves it**, asked of
+    every argument as it is spelled without them (`spellings`), after which the
+    overload question is asked again. A new kind of position that takes a Julia
+    tuple in a way its strict spelling does not say is added to `tuples_at` there.
+  - `TUPLE_VERSION` and `CxxTuples.CONVENTION` are one number, refused by name at
+    wrap outside `SERVED`. Metadata without `ownership.tuples` wraps as it did:
+    a package gets this on a rebuild.
+
+  (`test_tuples.jl`, devtests `test_tuples_live.jl` on `test/tuples_test`, whose
+  `tp::pair`, `tp::tuple` and `std::tuple<int&, int&>` only look like one.)
 - **A list of initial values is known by what it has, and the object says
   which of its two words is which** (2026-12-23, `OwnershipUnit.LIST_PREAMBLE`,
   `CxxArrays.list_arg`). A `std::initializer_list<T>` taken by value, by
@@ -4515,9 +4626,10 @@ the test named when you touch the area.
     At one position of two overloads, a container that a string or a vector may be a
     value of takes text and bytes from an input stream
     (`_container_takes_vectors_or_text`): the `IO` alone is the stream's.
-  - **Open limit:** a `std::variant` of plain data (`variant<int, double>`) by value is
-    still the ABI refusal it was, as parameter and return: the metadata has no layout
-    of it. By reference it is converted.
+  - **A `std::variant` of plain data by value** (`variant<int, double>`) crosses as
+    the toolchain record it is, in registers or memory by its laid-out members (the
+    JLCS invariant on toolchain records); a parameter's object is one `ctrmake`
+    built, and a return is read by `ctrwhere`, never by its layout.
   - **The unit must not instantiate a ref-qualified member of a `std` class**
     (`std::optional::operator*`): `_is_stdlib_internal` does not know the
     `_ZNKRSt` prefix and the wrapper bound it as the library's. `ctr_optional` asks
@@ -4789,19 +4901,35 @@ the test named when you touch the area.
   their own, so the parser gives a toolchain record whose bytes come from
   non-virtual bases an entry (a library record still gets none), and promotion
   puts every non-empty base's members, at depth, at the base's offset, in
-  place of the base; a shared name is numbered (`_M_head_impl_1`), and a union
-  drops a 1-byte empty-record member (`_Storage`'s `_Empty_byte`). Readers then
-  see members at offsets, as for any record. `complex` is sized by the parser
+  place of the base; a shared name is numbered (`_M_head_impl_1`), and a member
+  that is a 1-byte empty record is dropped: it has no class, and a byte of its
+  own is padding (`_Storage`'s `_Empty_byte`, the memberless union that ends
+  `std::variant`'s chain, a fixed-extent `std::span`'s extent, laid over its
+  pointer, a `std::monostate`; in a struct, a library's own empty record is
+  kept). A union with no member is an empty record too. **A record C++ passes
+  by its address gains no layout by such a drop, its own or a part's**
+  (`owes`, `by_reference`): a variant that is not plain data is held as its
+  bytes, and a layout would send it down the path of a library class
+  (`_lend`). Ask the record laid out, never the union inside, which is plain
+  in the C++17 mode of libstdc++ 14 and older (what CI has; the dev box's 16
+  differs). Readers then
+  see members at offsets, as for any record. A record that stays out though it is
+  defined here says which part stopped it (`record_abi`'s `layout_stopped`), and
+  its refusal repeats that (`thunk_crossings`' `unlaid_trap`) instead of advising
+  a flag. `complex` is sized by the parser
   (`_complex_base_name`). `std::complex<long double>` is callable on both
   conventions: MEMORY (sret) on x86-64 SysV, an HFA of two `f128` on AArch64
   (`long double` is a quad there), so a test reading one back reads it in C++,
   never by decoding x87 bytes. A 1-byte empty base (`__pair_base`, a library `Tag`) is marked
-  `"empty"` on the base entry and the SysV classifier skips it; unmarked, every
+  `"empty"` on the base entry (a `std::monostate` in a library's own record, on the
+  member) and the SysV classifier skips it; unmarked, every
   record deriving from one trapped, the library's own included. Whether a member
   is held by value reads `_outside_template_args` (`pair<int*, bool>` is a
   record). `stl_container_size`, `_scope_suffixes` and `_outside_template_args`
   live at package level because the Builder asks them too.
-  (`test_toolchain_records.jl`, devtests 8g `test_toolchain_byvalue_live.jl`.)
+  (`test_toolchain_records.jl`, `test_variant_layout.jl`, devtests 8g
+  `test_toolchain_byvalue_live.jl`, `test_variant_value_live.jl`, which reads the
+  classes off the compiler's own `define` lines.)
 - **A qualifier is cut before a C spelling reaches `map_cpp_type`**
   (2026-11-21). `map_cpp_type` is a table of exact spellings, and anything it
   has no entry for is `!llvm.ptr`: `const int`, `const double`, `const Kind`
@@ -6091,7 +6219,7 @@ struct. Still open:
   `conf_`, or a global `conf` beside a function `conf_ptr(void)`. The
   duplicate-method guard refuses the wrap; `_function_alternative` checks
   Julia's names only.
-- **Factory constructors take the strict C type**: `Animal(4)` is a
+- **Factory constructors take the strict C type of an integer**: `Animal(4)` is a
   `MethodError` (`Animal(legs::Cint)`) while `make_animal(4)` takes any
   `Integer`. Relaxing it changes every factory class's text and makes
   collisions more frequent; `_factory_ctor_plan` must then key on the relaxed
@@ -6153,26 +6281,24 @@ and no case kills the process. Still open:
   still cannot be read from Julia (one that is a direct member, a `pair`'s
   `first` included, reads as a `String` since 2026-12-04); and every package
   not yet rebuilt.
-- **Nothing makes a `std::variant` of plain data at a by-value position**
-  (2026-12-23: any other variant is the value it holds). (A `std::function` is
-  made from a Julia function, held and called since 2026-12-02, and a
-  `std::ostream&` or `std::istream&` takes a Julia `IO` since 2026-12-23: the
-  JLCS invariants.) Of streams, a wide one, a
-  derived class (`std::ofstream&`) and a pointer (`std::ostream*`) take no
-  `IO`, and a `std::ostringstream*` the library returned still
+- **Streams that take no Julia `IO`** (a `std::ostream&` or `std::istream&`
+  does since 2026-12-23: the JLCS invariants): a wide one, a
+  derived class (`std::ofstream&`) and a pointer (`std::ostream*`); and a
+  `std::ostringstream*` the library returned still
   needs the pointer converted by hand at a `std::ostream&`. (A reference to a
   smart pointer takes `Ref` of its bytes, and a `std::function*` return is
   typed, since 2026-11-24: the Generators invariants.)
+- **A library's own by-reference class template named `variant` cannot be
+  handed back by value** (found 2026-12-25). `returned_std_function_bytes`
+  goes by the name, so its return is held as bytes, while a by-value position
+  takes the struct its layout gives: a `MethodError`. A standard variant
+  passed by its address has no layout, so both sides agree on the bytes.
 - **`create_std_basic_string_char()` is zeroed memory** (its method table has
   no constructor), so `String(s)` on a new one is an error (a module's
   `std_string(text)` makes a working one since 2026-12-12, the JLCS
   invariants; the factory itself is unchanged); and
   **`create_std_map_std_string_int()` is a `CppMap{Ptr{Cvoid}, Cint}`**, so a
   `String` key is a `MethodError`.
-- **The refusal for a toolchain record with no layout advises
-  `-fstandalone-debug`** when the library is already built with it
-  (`std::function` returned by value, `std::variant`, a fixed-extent
-  `std::span`).
 
 ## Not Yet Built (roadmap, not bugs)
 
@@ -6225,9 +6351,10 @@ DWARF-resolved destructors — **is** built.)
   LLVM with `createAArch64TargetInfo`: AArch64 was verified only in CI, and is not run since 2026-12-11. To
   re-measure: `llvm/lib/ABI/Targets/` and the header of
   `clang/lib/CIR/Dialect/Transforms/CallConvLoweringPass.cpp`.
-- Toolchain records by value that still trap (narrowed 2026-11-13; `tuple`,
-  `optional` and `complex` are laid out, above): one with a virtual base, a
-  struct (not a union) holding an empty record as a member, and anything
+- Toolchain records by value that still trap (narrowed 2026-12-25; `tuple`,
+  `optional`, `complex`, `variant`, `expected` and a fixed-extent `span` are laid
+  out, above): one with a virtual base, one holding an empty record of more than
+  one byte (`alignas`) or an array of them, and anything
   holding a type nothing lays out. libc++'s `tuple` (`__tuple_impl` over
   `__tuple_leaf` bases) has the same shape as libstdc++'s and is not yet
   measured on a libc++ host.
@@ -6469,7 +6596,7 @@ DWARF-resolved destructors — **is** built.)
     function that KEEPS the address of the vector it was given holds a
     temporary that is gone when the call returns (true of a `const&` too;
     nothing says so, and such a function needs a module's maker, `std_vector_int(…)`). The elements are copied
-    twice a call. A `std::vector<bool>&` takes no Julia vector. No Hub
+    twice a call. No Hub
     package has a reader beside its writing twin, or a pointer overload
     beside an out vector: both rules are measured on the fixture alone.
     clipper2's `Clipper64` cannot be made from Julia at all (its constructor
@@ -6480,9 +6607,16 @@ DWARF-resolved destructors — **is** built.)
   - **Complex numbers, what is left** (2026-12-25): one returned, alone or in a
     vector, is the wrapper's struct (`convert(ComplexF64, z)`), and a
     `std::complex<double>*` takes no `Vector{ComplexF64}`.
+  - **Pairs and tuples, what is left** (2026-12-25): one returned is the
+    wrapper's struct (`convert(Pair, x)`); one with a string, a container or any
+    other element that is not plain data, at a position or a member of its own
+    (the `pair` and `tuple` forms of `CxxContainers` read and build one inside a
+    container; taking them at a position means `container_key` naming them there,
+    returns kept out, and `_container_param_spelling`'s rules for the two forms);
+    one whose value cannot be made at compile time (an element with no `constexpr`
+    default constructor); a pointer to one; one inside a `std::function`'s signature.
   - **Views, what is left** (2026-12-23): one by a reference that is not `const`;
-    one returned by `const&`; a `std::span<T, N>` by value (no layout: an empty member);
-    a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
+    one returned by `const&`; a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
   - **Of `std::initializer_list<T>`** (built 2026-12-23, the JLCS
     invariants): of elements C++ builds in place and cannot copy
     (`json_ref`, `table_init_pair`). (A list of pairs or tuples is built since
@@ -6505,6 +6639,10 @@ DWARF-resolved destructors — **is** built.)
   - Not read from Julia: a `std::vector<T>*` whose type no parameter, member or other
     return names. (A vector that is a member of a struct is read and
     written since 2026-12-23. A `std::array` element is a tuple since 2026-12-08.)
+  - **Containers of values, what is left** (2026-12-25): an element written in place
+    (`elements(x)[i] = v`: the unit has no function that sets one); a map whose
+    entries are values; one beside another sequence of the same element
+    (`std::deque<bool>`), where neither takes a vector.
   - **Members, what is left** (2026-12-23): a `std::function` member; a smart pointer
     to a string, which is a `Ptr{Cvoid}`; a bitfield, which keeps its accessors; a member of
     a union; an object member of a class C++ does not copy as bytes, assigned whole; a
@@ -6514,9 +6652,7 @@ DWARF-resolved destructors — **is** built.)
     library's own container class was `const` (`At{W}` types only the pointers the
     module has no struct for).
   - **Containers, what is left** (2026-12-23): `stack`, `queue` and
-    `priority_queue`; a `std::variant` of plain data by value
-    (`variant<int, double>`: the DWARF gives the toolchain record no layout here, so
-    the call is the refusal it was; by reference it is converted); an element C++
+    `priority_queue`; an element C++
     cannot copy, which a by-value return could move out; `std::expected`;
     a container in a `std::function`'s signature; a global one. Beside each other,
     two containers of one size take a held object ambiguously, as two arrays do.
@@ -6540,30 +6676,25 @@ DWARF-resolved destructors — **is** built.)
     only libstdc++ is measured), AArch64.
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
   callback's own call, then members, then "Finish text": views, a string
-  with its own allocator, a `const std::string&` return, all built). A
-  string inside a `path` is not a direct member and is not
-  read. (A string member is assigned with `RepliBuild.setmember!`, and one inside an
+  with its own allocator, a `const std::string&` return, all built). (A string member is assigned with `RepliBuild.setmember!`, and one inside an
   `optional` or a `variant` is read and written with it, since 2026-12-23. The elements of a `std::vector<std::string>` are a `Vector{String}`
   since 2026-12-07, the JLCS invariants on arrays.) A
   `std::string*` return is an address nothing reads (it may be null or an
-  array). A `std::string&` the function writes takes a module's
-  `std_string(text)` since 2026-12-12 (read back as text), and a function
+  array). A function
   that keeps the string it is given is refused a Julia string only where
   its class deletes the overload for a temporary; one with no such twin, or
   a free function, still takes one and keeps freed memory. A
   `std::map<std::string, int>` made from Julia takes no
   `String` key. A global `std::string` has only its pointer accessor. A
-  view of characters inside a container (a `std::vector<std::string_view>`, a map's key), and
-  one a `std::function` or a virtual function hands to a Julia function, is still its
-  struct. A class that owns its text and is not a `std::basic_string` (a
-  library's own string class) is nominated, refused by the compiler, and
-  takes no Julia string: the same `(pointer, count)` builder and the row's
-  `end` function would carry it. The Hub's counts for all of these are in
+  view of characters inside a container that is no array, view or list (a set's element, a
+  map's key), one a `std::function` or a virtual function hands to a Julia function, and a wide
+  one returned, is still its struct; a `std::vector<std::string_view>&` the function fills takes no
+  Julia strings. Of text beside `std::string` (2026-12-25, the JLCS invariants): `const wchar_t*`;
+  a type one overload reads and another writes, told apart by nothing else, which stays the one
+  signature it was; a member of a library's own string class; an element of a container.
+  The Hub's counts for all of these are in
   `.claude/std-scan-2026-12-05/` of the main checkout (a scan of type
   spellings, approximate).
-- Wide strings (`wchar_t`, `char16_t`, `char32_t`) are not decoded in either
-  direction (2026-11-13): the caller chooses the transcoding. (`std::string`
-  parameters take a Julia string since 2026-11-15, above.)
 - **`long double` by value is a trap on every tier** (scoped 2026-11-03, not
   built). The scalar is x87 extended precision: SysV passes it in memory and
   returns it in `ST0`, which `ccall` cannot reach, so Tier 3 can never carry

@@ -288,7 +288,7 @@ end
     # With nothing else beside them, the const char* position is untyped, as before.
     @test heads(code, "od_Label_mark") == sort!(["this::Any, s::Any", "this::Any, s::$(_SB_STD)"])
     # Told apart by the second argument: untouched.
-    @test heads(code, "pick") == sort!(["k::Kind, n::Integer", "s::$(_SB_CU), n::Integer", "s::$(_SB_STD), x::Cdouble"])
+    @test heads(code, "pick") == sort!(["k::Kind, n::Integer", "s::$(_SB_CU), n::Integer", "s::$(_SB_STD), x::$(_SB_W._REAL_PARAMS[:noninteger])"])
     # Julia sends each argument where the rule says.
     sandbox = Module()
     Core.eval(sandbox, :(module STLWrappers; struct CppString end; end))

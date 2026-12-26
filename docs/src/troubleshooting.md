@@ -87,7 +87,7 @@ a bug: a build that succeeds is not a complete wrapper.
 
 | What you see | What to do |
 |:-------------|:-----------|
-| `ABI Safety Trap: cannot call 'f'` | RepliBuild found no safe way to call `f`, and defined a function that raises instead of one that might corrupt memory. The message gives the reason: often a `long double`, or a type passed by value that is only declared in a header (add [`-fstandalone-debug`](toml.md#Types-declared-only-in-headers)). The rest of the module works. |
+| `ABI Safety Trap: cannot call 'f'` | RepliBuild found no safe way to call `f`, and defined a function that raises instead of one that might corrupt memory. The message gives the reason: often a `long double`, or a type passed by value that is only declared in a header (the message then says to add [`-fstandalone-debug`](toml.md#Types-declared-only-in-headers)). The rest of the module works. |
 | `FFI Safety Trap: Cannot call function 'f'` | A type in `f`'s signature has no Julia equivalent. Give it one under `[types.custom]`: `MyHandle = "Ptr{Cvoid}"`. |
 | `no method matching unsafe_convert(::Type{Ptr{T}}, ::T)` | A pointer parameter was given a struct. Pass `Ref(x)`. |
 | `MethodError` passing a `Ref` to a struct parameter | A parameter declared as a struct takes the struct itself. |

@@ -76,7 +76,7 @@ filter(l -> occursin("Safety Trap", l), readlines("julia/Mathlib.jl"))
 | `int`, `long`, `size_t`, … | Pass any `Integer`. It is converted, and checked for range. |
 | `int32_t`, `uint8_t`, … | `Int32`, `UInt8`, … |
 | `char` by value | Pass any `Integer` from -128 to 255. A `char` result is a `Cchar`. |
-| `double`, `float` | Pass any `Real` in a C wrapper. In a C++ wrapper pass a `Float64` or `Float32`: write `2.0`, not `2`. |
+| `double`, `float` | Pass any `Real`: `2`, `1//3`, `pi`. It is rounded to the C type, and a value too large for a `float` is `Inf`. In a C++ wrapper, overloads can narrow this (see [Overloads](#Overloads-and-default-arguments)). |
 | `bool` | `Bool` |
 | `const char*` argument | A `String` |
 | `char*` argument | A byte buffer the function may write into, never a `String` (see [Strings](#Strings)) |
@@ -554,7 +554,7 @@ M.fr_string_ref(p)             # long string_ref(std::string& s)
 
 Anything else is a `MethodError`, before any C++ runs: a bare struct where the
 object goes, a Julia function where a function pointer goes, a
-`Vector{Float64}` for a `const int*`, a `Ref{String}` where a `std::string`
+`Vector{Float64}` for a `const int*`, a `Ref{String}` where a `const std::string&`
 goes. (A `std::vector` parameter takes a Julia vector: see
 [std::vector](@ref "std::vector").)
 
@@ -584,11 +584,23 @@ must pass the right type:
 - where one overload takes `const std::string&` and another `std::string&` at
   the same position, a Julia `String` goes to the first, and a string made with
   `std_string` or a `CppString` to the second, which may change it. C++ chooses
-  the same way between a temporary and a string you hold. A `Ptr{Cvoid}` to a
-  string goes to the first;
+  the same way between a temporary and a string you hold. A `Ref` of a Julia string
+  goes to the second too. A `Ptr{Cvoid}` to a string goes to the first;
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
-  `Int64(1)`).
+  `Int64(1)`);
+- where one overload takes a `double` or a `float` and another an integer, an
+  integer goes to the second and any other real number (`1.5`, `1.5f0`, `3//2`,
+  `pi`) to the first. Beside a `bool` the first takes the same, `true` and
+  `false` go to the second, and `f(1)` is a `MethodError`: it is ambiguous in
+  C++ too;
+- where one overload takes a `float` and another a `double` or a `long double`,
+  each takes exactly its own type: `f(1.5f0)` and `f(1.5)`. `f(1)` calls
+  neither, as in C++;
+- where one overload takes a `double` and another an enum, an integer never goes
+  to the `double` one: `f(1)` means the enumerator with that value, or is a
+  `MethodError` where the enum one takes only the enum value (above). Pass the
+  `double` one a `Float64`.
 
 An argument that fits no overload is a `MethodError`. It is never a call to
 the wrong overload.
@@ -670,8 +682,12 @@ covers constructors and member functions.
   ([A string the library keeps](@ref)).
 - A parameter declared `std::string` or `const std::string&` takes a Julia
   `String`.
+- A parameter declared `std::string&`, which the function writes, takes a `Ref` of a
+  string ([A string the function writes](@ref)).
 - A parameter declared `std::string_view` takes a Julia `String`
   ([std::string_view](@ref "std::string_view")).
+- `std::wstring`, `std::u16string`, `std::filesystem::path` and the like take and return
+  a Julia `String` too ([Paths, wide strings and other text](@ref)).
 
 No TOML entry is needed for any of these. Functions returning a string carry
 a suffix on Linux: `shapes_Shape_name_abi_cxx11`. Rename them if you like.
@@ -686,11 +702,6 @@ which the Windows toolchain uses), the build compiles one into your library,
 and the parameter takes a Julia `String` the same way. A library built by an
 earlier RepliBuild gets this on a rebuild, not on a re-wrap.
 
-Wide strings (`std::wstring` and the like) are not converted. A non-`const`
-`std::string&`, which the function writes into, is not converted either: pass
-a string made with `std_string` (below), or a pointer to a string object the
-library gave you.
-
 A Julia `String` passed to a `std::string` parameter becomes a C++ string for
 the length of the call, and is freed when the call returns. That is right for
 a function that reads the string during the call, which is most of them. It is
@@ -704,6 +715,31 @@ What a wrapper hands back as an address or a view is not copied: the
 vector, a `std::map<K, V>&` or a pointer to one. If it may point into an argument, pass a C++
 object that lasts (for a string, `std_string`, below) and keep it while you
 use the result.
+
+### A string the function writes
+
+A `std::string&` that is not `const` is a string the function may change. A Julia
+`String` cannot be changed, so put it in a `Ref`, and read the `Ref` after the call:
+
+```julia
+r = Ref("abc")
+M.tp_append(r, "def")                    # void append(std::string& s, const char* t)
+r[]                                      # "abcdef"
+```
+
+- The text is copied into a C++ string, and what the function left there is copied back
+  once the call has returned. A call that throws leaves the `Ref` as it was.
+- A bare `String` there is an `ArgumentError` that says this: what the function wrote
+  would be lost. One `Ref` at two such parameters of one call is an error too.
+- For a string several calls change in turn, make one that lasts with `std_string`
+  (below) and pass that. It is the C++ string itself, and nothing is copied. A pointer to
+  a string the library owns passes the same way.
+- **A constructor takes no `Ref` there**, and says so: the object usually keeps the
+  reference and writes to it later. Pass a string made with `std_string`, and keep it. The
+  same goes for any other function that keeps the reference, which the wrapper cannot see.
+- A `std::wstring&` and a `std::filesystem::path&` take a `Ref` of a string the same way.
+
+A wrapper made by an earlier RepliBuild gets this for `std::string&` on a re-wrap.
 
 ### A string the function keeps
 
@@ -775,8 +811,8 @@ M.txt_Named_name_abi_cxx11(n)            # "another"
 - The same name with `_ptr` returns the address of the library's own string,
   which you can pass wherever a `std::string` is taken:
   `M.txt_Named_name_abi_cxx11_ptr(n)`.
-- A reference that is not `const` (`std::string&`), a pointer
-  (`const std::string*`) and a wide string still come back as an address.
+- A reference that is not `const` (`std::string&`) and a pointer
+  (`const std::string*`) still come back as an address.
 
 A wrapper made by an earlier RepliBuild gets this on a re-wrap. Code that
 used the address such a function returned now gets a `String`: use the `_ptr`
@@ -821,15 +857,77 @@ M.tvb_word_struct(7)                     # the view itself: a pointer and a leng
   over memory that is gone. Neither is there where the library has a function of that name.
 - An object that holds a view reads it as a `String` too: `RepliBuild.member(x, :payload)`
   ([Members of an object](@ref)).
-- Still a pointer and a length: a view inside a container
-  (`std::vector<std::string_view>`), a view in a struct you copied out of C++, and one C++
-  passes to your own function. Read such a one by hand while the call that gave it to you
-  runs.
-- Not text: a wide view (`std::wstring_view`), and `std::span<const char>`, which is a
-  vector of bytes.
+- Still a pointer and a length: a view inside a `std::set`, a `std::map` or a
+  `std::optional`, a view in a struct you copied out of C++, a wide view a function returns
+  (`std::wstring_view`), and one C++ passes to your own function. Read such a one by hand
+  while the call that gave it to you runs.
+- Not text: `std::span<const char>`, which is a vector of bytes.
+
+A `std::vector<std::string_view>` takes a vector of Julia strings, and one a function
+returns is a `Vector{String}`. So do a `std::span<const std::string_view>` and a
+`std::initializer_list<std::string_view>`, and a vector of such vectors:
+
+```julia
+M.tp_total(["ab", "cde"])                # 5   (int total(const std::vector<std::string_view>&))
+M.tp_words("a few words")                # ["a", "few", "words"]   (std::vector<std::string_view> words(const std::string&))
+```
+
+- The characters are not copied on the way in: each view points at a Julia string for the
+  length of the call. **A function that keeps the vector, or one of its views, keeps
+  addresses Julia may free**, as with a single `std::string_view`, and nothing tells the
+  wrapper that it does.
+- What comes back is copied, while the arguments of the call still exist.
+- Beside an overload taking `std::vector<std::string>`, a vector of strings goes to that
+  one, as it did.
+- A `std::vector<std::string_view>&` the function fills takes no Julia strings.
 
 A library built by an earlier RepliBuild gets this on a rebuild, not on a
 re-wrap.
+
+### Paths, wide strings and other text
+
+These take a Julia `String` by value and by `const&`, and come back as one:
+
+| C++ | Encoded as |
+|:----|:-----------|
+| `std::filesystem::path` | bytes, as they are |
+| `std::u8string` | UTF-8 |
+| `std::u16string` | UTF-16 |
+| `std::u32string`, and `std::wstring` on Linux | UTF-32 |
+
+```julia
+M.tp_path_join("a dir", "é.txt")         # "a dir/é.txt"   (path path_join(const path&, const path&))
+M.tp_wtwice("€😀")                       # "€😀€😀"        (std::wstring wtwice(std::wstring))
+r = Ref("a/b/c"); M.tp_path_up(r); r[]   # "a/b"           (void path_up(path&))
+```
+
+- The text is converted by Julia's `transcode`, from UTF-8 and back. A string that is not
+  valid UTF-8 has no UTF-16 or UTF-32 form, and is an `InvalidCharError` before any C++
+  runs. A lone surrogate passes both ways, as `transcode` passes it. A path and a
+  `std::u8string` take any bytes. A zero byte is a character like any other.
+- `<name>_held` returns the C++ object itself, for a function you pass it on to, and
+  `<name>_ptr` the address of one returned by `const&`. `String(x)` reads the text of such
+  an object.
+- **One that lasts**, for a function that keeps what it is given, comes from the module:
+  `M.std_filesystem_path("a/b")`, `M.std_wstring("text")`, `M.std_u8string`,
+  `M.std_u16string`, `M.std_u32string`. Keep it for as long as the library uses it. They are
+  not exported.
+- A `std::wstring_view` parameter, and the views of the other kinds, take a `String` for
+  the length of the call.
+- **A string class of the library's own** works at a parameter too: a class that owns its
+  characters, is built from a pointer and a length, and is read by `data()` and `size()`.
+  `M.make_Label("text")` makes one that lasts. One a function returns stays the object it
+  is, with the library's own functions to read it, and `String(x)` copies its text out.
+- Where C++ has an overload that takes a narrow string (`f(const std::string&)` or
+  `f(const char*)` beside `f(const std::wstring&)` or `f(const std::filesystem::path&)`), a
+  `String` goes to that one, as it did. So does one beside `f(std::istream&)`. Pass a string
+  the module made (`M.std_filesystem_path("a/b")`) to reach the other. Two such types beside
+  each other (`f(const std::wstring&)`, `f(const std::u16string&)`) take none, since C++
+  would not choose either.
+- `const wchar_t*` is not converted.
+
+A library built by an earlier RepliBuild gets this on a rebuild. A function that returned
+the C++ object now returns its text: use the `_held` name where you pass the object on.
 
 ### std::ostream and std::istream
 
@@ -945,8 +1043,8 @@ library changed it. A string with its own allocator reads the same way.
 
 A struct you **copied** out of C++ (`unsafe_load(q)`, or `t.owner`) holds the
 string's bytes, which only C++ can read. Read the string from the object or
-the pointer, as above. A wide string, an array of strings and a pointer to a
-string are not read as text either.
+the pointer, as above. An array of strings and a pointer to a string are not
+read as text either. A wide string and a path are, after a rebuild.
 
 `RepliBuild.setmember!(q, :name, "new")` writes one: [Members of an object](@ref)
 has that, and every other kind of member.
@@ -1052,8 +1150,9 @@ words                                    # ["AB", "CD", "DONE"]
 
 ### What is not converted
 
-- `std::vector<bool>`, which C++ packs into bits. It stays a C++ object.
 - A pointer to a vector (`std::vector<T>*`).
+
+`std::vector<bool>` has [a section of its own](@ref "Vectors of bool").
 
 A vector of a class with a destructor or a copy constructor of its own is a
 `Vector` of objects: [Maps, sets, lists and optionals](@ref).
@@ -1162,8 +1261,8 @@ M.ev_table()                             # Int32[2, 3, 5, 7, 11]   (std::span<co
   elements or a `std::initializer_list` there, a Julia vector goes to that one, as it
   did, and the view takes only its own struct. Beside a view of another element
   type, each takes a vector of exactly its own.
-- A `std::span<T, 4>` takes a vector of exactly 4, by reference. By value the call is
-  refused.
+- A `std::span<T, 4>` takes a vector of exactly 4; any other length is an
+  `ArgumentError`.
 - Not converted: a `Span<T>&` the function may change, a view returned by
   reference, and elements a vector is not converted for either
   ([std::vector](@ref "std::vector")).
@@ -1395,6 +1494,51 @@ convert.(ComplexF64, M.cm_ramp(3))       # std::vector<std::complex<double>> ram
 
 Vectors, numbers and complex members get this on a re-wrap.
 
+## std::pair and std::tuple
+
+A function that takes a `std::pair` of plain data takes a Julia `Pair`, or a tuple of
+two; one that takes a `std::tuple` takes a tuple. No TOML entry is needed.
+
+```julia
+M.tp_pair_sum(3 => 2.5)                  # double pair_sum(std::pair<int, double>)
+M.tp_pair_sum((3, 2.5))                  # the same
+M.tp_tup_sum((1, 2.5, 3))                # double tup_sum(std::tuple<int, double, char>)
+
+r = Ref(3 => 2.5)
+M.tp_pair_swap_in(r, 4)                  # void pair_swap_in(std::pair<int, double>&, int)
+r[]                                      # 7 => 5.0
+
+p = M.tp_pair_make(3, 2.5)               # pair_int_double: std::pair<int, double> pair_make(int, double)
+convert(Pair, p)                         # 3 => 2.5
+convert(Tuple, M.tp_tup_make(1, 2.5, 3)) # (1, 2.5, 3), in C++'s order: std::tuple<int, double, char> tup_make(int, double, char)
+```
+
+- Each element is converted to the type C++ takes, and one that does not fit is an
+  error before any C++ runs. An element is a number, a `Bool`, an enum (or its
+  integer), a pointer, a complex number, a struct of the library that is plain data,
+  or another such pair or tuple. A tuple of another length is refused.
+- By value, by `const&` and by `&&` a `Pair` or a tuple goes as it is. A parameter the
+  function writes takes a `Ref` of one, which holds the result after the call,
+  converted back to the `Ref`'s own type. A `Pair` or a tuple itself is an
+  `ArgumentError` there that says so.
+- **What a function returns is the wrapper's struct**, as it was. `convert` gives the
+  `Pair` or the tuple, and the struct goes wherever one is taken. Read a tuple through
+  `convert`, never through the struct's fields: their names and their order are the
+  C++ standard library's own. A pointer to one (from a function that returns
+  `const std::tuple<…>&`) is read with `convert(Tuple, unsafe_load(p))`.
+- Beside another function of the same name, a value goes where it went before. Two
+  functions that take pairs of other elements, or tuples of as many, each take only
+  their own element types exactly: `Cint(1) => 2.0`. Where both would take the value
+  (a tuple of two, beside `std::pair<int, double>` and `std::tuple<int, double>`), and
+  beside a function that takes any pointer there, neither does: pass the struct,
+  `convert(M.tuple_int_double, (1, 2.0))`.
+- Not converted: a pair or a tuple with a string, a container or any other element that
+  is not plain data, one of references, and a pointer to one. Inside a container each
+  of those with a string is a `Pair` or a tuple already
+  ([Maps, sets, lists and optionals](@ref)).
+
+A library built by an earlier RepliBuild gets this on a rebuild, not on a re-wrap.
+
 ## Maps, sets, lists and optionals
 
 Every other C++ container is a Julia collection too, without a line in the
@@ -1431,8 +1575,8 @@ M.lib_take_any(5)                        # int take_any(const std::variant<int, 
   from a function is yours: changing it changes nothing in C++.
 - **They nest, to any depth.** `std::map<std::string, std::vector<int>>` is a
   `Dict{String, Vector{Int32}}`. A `std::pair` inside a container is a `Pair`
-  and a `std::tuple` a tuple; one that a function takes or returns by itself is
-  a struct, as before ([Standard types passed by value](@ref)).
+  and a `std::tuple` a tuple; for one that a function takes or returns by itself see
+  [std::pair and std::tuple](@ref "std::pair and std::tuple").
 - An element is a number, a `Bool`, an enum, a pointer, a string, a struct of
   the library that is plain data, or an object. Numbers are converted, and one
   that does not fit is an error before any C++ runs. An enum's elements are
@@ -1478,6 +1622,35 @@ M.lib_grow_ages(h)                       # writes into h
 M.lib_take_ages(h)
 ```
 
+### Vectors of bool
+
+C++ packs a `std::vector<bool>` into bits. In Julia it is a vector like any other: a
+`Vector{Bool}` or a `BitVector` goes in, and a `Vector{Bool}` comes back.
+
+```julia
+M.count_set([true, false, true])         # int count_set(const std::vector<bool>&)
+M.count_set(x .> 0)                      # a BitVector passes as it is
+
+mask = M.make_mask(100)                  # Vector{Bool}                    (std::vector<bool> make_mask(int))
+
+v = trues(3)
+M.invert(v)                              # void invert(std::vector<bool>&)
+v                                        # BitVector: 0 0 0
+```
+
+- **By a reference the function writes**, pass a `Vector` or a `BitVector`: it is
+  overwritten with what the function left, once the call has returned.
+- `RepliBuild.member` and `setmember!` read and write one that is a member, and it
+  nests: a `std::vector<std::vector<bool>>` is a `Vector{Vector{Bool}}`.
+- `M.std_vector_bool(v)` makes one that lasts, `M.make_mask_held(100)` is the C++
+  object itself, and `M.name_ptr()` the address of one returned by `const&`.
+- `RepliBuild.elements(x)` reads one where it is, by index. It does not write: no
+  element has an address. Change a copy and pass or assign that.
+- A class of the library's own that hands out values and not references (a bit set, a
+  packed array), and can be built from them, is a Julia vector in the same way, or a
+  `Set` where it declares a `key_type`. `std::bitset` has no way to visit its bits and
+  stays a struct.
+
 ### Overloads
 
 Where other functions have the same name and as many arguments, each container
@@ -1510,13 +1683,10 @@ same elements, a number beside an `int` where this one takes a `std::optional<in
 - A container whose elements C++ cannot copy (`std::vector<std::unique_ptr<T>>`).
   You hold the C++ container itself, Julia ends it once, and
   [`RepliBuild.elements(x)`](@ref "Reading a container where it is") reads it.
-- One that hands out no address for an element (`std::vector<bool>`).
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
   visit their elements; `std::any`. A view (`std::span`) has
   [rules of its own](@ref "std::span and other views of elements").
 - A pointer to a container (`std::map<K, V>*`).
-- A `std::variant` of plain data (`std::variant<int, double>`) at a parameter or
-  return by value. By reference it is converted.
 
 `wrap` names each type it found and does not convert, with the reason. A library
 built by an earlier RepliBuild gets all of this on a rebuild, not on a re-wrap.
@@ -1554,14 +1724,15 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 |:-----------|:---------|:----------|
 | a container, an optional, a variant | what a function returning one gives | what a function taking one takes |
 | `std::string` | a `String` | any string |
+| `std::wstring` and its kin, `std::filesystem::path` | a `String` | any string |
 | `std::string_view`, a library's own view of characters | a `String` | no |
 | `std::atomic<T>`, or a class with `load()` and `store(v)` | the value, loaded | a value, stored |
 | `std::shared_ptr<X>`, `std::unique_ptr<X>`, a library's own | a `Ptr{X}`, or `nothing` when empty | no |
 | a number, an enum, a pointer, an array, a struct of plain data | its value | a value of its type |
 | `std::array<T, N>` | the wrapper's struct; `convert(NTuple{N, T}, x)` is the tuple | a tuple, a vector of `N`, or the struct |
 | `std::complex<T>` | the wrapper's struct; `convert(ComplexF64, x)` is the number | a complex number, or the struct |
-| `std::pair<A, B>` | the wrapper's struct, with fields `first` and `second` | that struct, when both are plain data |
-| `std::tuple<…>` | the wrapper's struct | that struct, when all are plain data |
+| `std::pair<A, B>` | the wrapper's struct, with fields `first` and `second` | when both are plain data, a `Pair`, a tuple of two, or that struct |
+| `std::tuple<…>` | the wrapper's struct; `convert(Tuple, x)` is the tuple | when all are plain data, a tuple, or that struct |
 
 - **What you read is a copy**, as the member is now. Changing it changes nothing in
   C++ until you write it back. A pointer read from a smart pointer is good for as
@@ -1577,12 +1748,14 @@ or a pointer the library gave you. A name after a name goes into a struct held b
   would point at a Julia string's memory after the call is over), a struct that has one of the
   first two, or a member of a class C++ does not copy as plain bytes. For the last,
   write that object's own members, by a longer path.
-- **A `std::pair` member is not a Julia `Pair`**, to read or to write. Read and write its
-  halves by name, which works whatever they are:
+- **A `std::pair` member's halves have names**, which works whatever they are:
   `RepliBuild.member(r, :pr, :first)`, `RepliBuild.setmember!(r, :pr, :second, 2.5)`.
-- **A `std::tuple` member has no names for its elements**: C++ gives none. Neither a
-  Julia tuple goes in, nor does one come out. To read or change one, call a
-  function of the library with the object, or with `RepliBuild.memberptr(r, :tup)`.
+  One of plain data also takes a `Pair` whole, `RepliBuild.setmember!(r, :pr, 1 => 2.5)`,
+  and reads as `convert(Pair, RepliBuild.member(r, :pr))`.
+- **A `std::tuple` member has no names for its elements**: C++ gives none. One of plain
+  data takes a tuple whole, and reads as `convert(Tuple, RepliBuild.member(r, :tup))`. To
+  read or change any other, call a function of the library with the object, or with
+  `RepliBuild.memberptr(r, :tup)`.
 - **A struct you copied out of C++ has no members to read this way**
   (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
   That is an `ArgumentError` too. Use the object or the pointer.
@@ -1607,7 +1780,7 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 - An object C++ passes to your own function as `const T&` arrives as its address, and its
   members read the same way:
   `M.tvb_each(msg -> length(RepliBuild.member(Ptr{M.Msg}(msg), :payload)), 3)`.
-- A `std::function` member, a wide string, a mutex and a container RepliBuild does not
+- A `std::function` member, a mutex and a container RepliBuild does not
   convert ([What is not converted](@ref "Maps, sets, lists and optionals")) read as bytes, and are not
   written. `wrap` names the container types.
 
@@ -2140,9 +2313,9 @@ struct for it:
 
 | C++ | Julia |
 |:----|:------|
-| `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second` |
+| `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second`; a parameter takes a `Pair` ([std::pair and std::tuple](@ref "std::pair and std::tuple")) |
 | `std::array<double, 2>` | `array_double_2UL` |
-| `std::tuple<…>` | A struct of its contents |
+| `std::tuple<…>` | A struct of its contents; a parameter takes a tuple |
 | `std::complex<double>` | `complex_double`; a parameter takes a `ComplexF64` ([std::complex](@ref "std::complex")) |
 | `std::string_view` | A `String`, both ways ([std::string_view](@ref "std::string_view")) |
 

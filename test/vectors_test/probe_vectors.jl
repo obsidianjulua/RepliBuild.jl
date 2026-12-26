@@ -481,15 +481,19 @@ end
 
 probe("not_arrays") do p
     # A Julia vector is refused, and the object still passes.
-    for (f, v) in (("count_true", Bool[true, false]), ("sum_long", Float64[1.0]),
+    for (f, v) in (("sum_long", Float64[1.0]),
                    ("block_size", Cint[1]))
         e = raised(() -> lib(f)(v))
         e isa MethodError || push!(p, "$f took a $(typeof(v)): $(e === nothing ? "no error" : typeof(e))")
     end
-    check(p, "vector<bool>& takes no Julia vector", raised(() -> M.vec_set_bits(Bool[], 3)) isa MethodError, true)
-    b = M.vec_bits(5)
-    check(p, "vector<bool> is the object", b isa RepliBuild.CxxObjects.Owned, true)
+    # Bits have no address, and are copied by their values.
+    bits = Bool[]; M.vec_set_bits(bits, 3)
+    check(p, "vector<bool>& is written back", length(bits), 3)
+    check(p, "vector<bool> takes a Vector{Bool}", Int(M.vec_count_true(Bool[true, false])), 1)
+    b = M.vec_bits_held(5)
+    check(p, "vector<bool> as the object", b isa RepliBuild.CxxObjects.Owned, true)
     check(p, "and passes", Int(M.vec_count_true(b)), 5)
+    check(p, "vector<bool> as a value", M.vec_bits(5), fill(true, 5))
     before = M.vec_live_tokens()
     ts = M.vec_tokens(3)
     check(p, "what is not plain data is a held copy each", (length(ts), M.vec_live_tokens() - before), (3, 3))

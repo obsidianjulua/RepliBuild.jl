@@ -72,6 +72,9 @@ function _complex_param_spelling(spelled::AbstractString, plan, strict::Bool)
     return "Union{$(strict ? plan.jtype : "Base.Complex"), $(plan.byref ? "Base.RefValue{$(plan.jtype)}, " : "")$(spelled)}"
 end
 
+"The element type an `AbstractVector{T}` names."
+_vector_element(t::AbstractString) = String(chop(t; head = ncodeunits("AbstractVector{"), tail = 1))
+
 # The functions of one Julia name and as many arguments, a receiver counted: per set, `(symbol,
 # 1 where a receiver is put in front, its parameters)`.
 function _overload_sets(functions, struct_types)
@@ -93,7 +96,9 @@ end
 For each mangled symbol, the positions that are an array of `std::complex` (`plan_at(p)`, an
 array's plan with `numbers`) where another overload already takes a vector of Julia's
 complex numbers as something else: a `void*`, whose memory it is, a `double _Complex*`,
-or a `std::list` of them. `vector_at(p, symbol, position)` answers which vectors a position
+or a `std::list` of them. (The same for an array of views of characters, whose `numbers`
+are strings, beside a `std::vector<std::string>`.) Where another array takes the same
+values, neither does. `vector_at(p, symbol, position)` answers which vectors a position
 takes, as `_pointer_vector_types` does. Such a vector goes on going there.
 """
 function _number_overload_positions(functions, struct_types, plan_at, vector_at)
@@ -102,8 +107,14 @@ function _number_overload_positions(functions, struct_types, plan_at, vector_at)
         plan = plan_at(ps[j])
         plan === nothing && continue
         number = _concrete_sig_type(plan.numbers)
-        any(m -> m[1] != mangled && plan_at(m[3][j]) === nothing &&
-                 (v = vector_at(m[3][j], m[1], j - m[2]); v === :any || (v !== nothing && any(t -> number == "AbstractVector{$t}", v))), members) &&
+        bare(t) = replace(t, "<:" => "")
+        any(members) do m
+            m[1] == mangled && return false
+            q = plan_at(m[3][j])
+            q === nothing || return q.key != plan.key && q.numbers == plan.numbers
+            v = vector_at(m[3][j], m[1], j - m[2])
+            v === :any || (v !== nothing && any(t -> bare(number) == bare("AbstractVector{$t}"), v))
+        end &&
             push!(get!(() -> Set{Int}(), out, mangled), j - skip)
     end
     return out

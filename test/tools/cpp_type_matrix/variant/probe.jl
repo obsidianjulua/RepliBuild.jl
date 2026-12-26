@@ -2,16 +2,14 @@ include(joinpath(@__DIR__, "probe_support.jl"))
 const M = load_wrapper()
 
 const V = "std::variant<int, double>"
-case(V, "make") do
-    nomake(r"variant", "`M.variant_int_double()` is an empty struct")
+case(V, "make (one that lasts)") do
+    nomake(r"variant", "a Julia value goes in for the length of a call, and only the library's `var_make_held` gives an object to keep")
 end
 case(V, "return by value") do
-    r = M.var_make(0)
-    "ERROR the call was made and answered a $(describe(r))"
+    works((M.var_make(0), M.var_make(1)), (Cint(7), 2.5), "the value it holds")
 end
 case(V, "pass by value") do
-    r = M.var_index(M.variant_int_double())
-    "ERROR the call was made with an empty struct and answered $(repr(r))"
+    works((M.var_index(3), M.var_index(2.5)), (0, 1), "an Int and a Float64")
 end
 case(V, "pass by reference") do
     works((M.var_value(3), M.var_value(2.5)), (3.0, 2.5), "an Int and a Float64")

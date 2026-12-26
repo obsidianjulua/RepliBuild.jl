@@ -94,7 +94,9 @@ The refusal GeneratorCpp's Tier 2 path raises for a function
 order: a `long double` or binary128 scalar by value (`scalar_trap`: Julia has
 no type for it and no call path carries it, so the way around is a shim through
 `double` or a pointer), a record whose layout is missing from DWARF
-(`layout_trap`, which a build flag can recover), the convention's own refusal
+(`layout_trap`, which a build flag can recover), a record that is defined there
+and that the build could not lay out (`unlaid_trap`: which part stopped it, and
+no flag, since none changes it), the convention's own refusal
 of a record it has the layout of (`abi_trap`), and a name several types share
 (`conflict_trap`). The scalar used to be explained as a record whose layout is
 missing, with the advice to build with `-fstandalone-debug`, which cannot
@@ -114,6 +116,12 @@ function _thunk_trap_msg(julia_name::AbstractString, demangled::AbstractString, 
                "recovered by building with `-Xclang -fno-use-ctor-homing` or " *
                "`-fstandalone-debug` in [compile] flags; otherwise keep the " *
                "function out with [wrap] exclude_symbols."
+    end
+    if crossings.unlaid_trap !== nothing
+        msg *= " It $(crossings.unlaid_trap). The record is defined in this library's DWARF, and " *
+               "RepliBuild cannot assemble its layout from that, so no call could pass it correctly. " *
+               "Keep the function out with [wrap] exclude_symbols, or wrap a shim that takes the " *
+               "record by pointer."
     end
     # The convention's own refusal: the record's layout is known, and SysV
     # still has no register the thunk could read it from, or its class cannot

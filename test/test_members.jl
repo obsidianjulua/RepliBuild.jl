@@ -82,7 +82,7 @@ end
     kind(c; kw...) = _MB_OU.member_kind(c, abi; demangle = s -> get(demangled, s, nothing), kw...)
     @test kind(_MB_STR) == kind("const $_MB_STR") == (:text, _MB_STR)
     @test kind("basic_string<char, T, A>") === nothing                      # no layout recorded
-    @test kind("basic_string<wchar_t, std::char_traits<wchar_t>, std::allocator<wchar_t> >") === nothing
+    @test kind("basic_string<wchar_t, std::char_traits<wchar_t>, std::allocator<wchar_t> >")[1] === :chars    # text of another kind
     @test kind(_MB_VEC) == (:array, _MB_VEC)
     @test kind("atomic<int>") == (:cell, "atomic<int>") && kind("Gauge") == (:cell, "Gauge") && kind("Loads") === nothing
     @test kind("map<int, int>") == (:container, "map<int, int>") && kind("Bag") == (:container, "Bag")

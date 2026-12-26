@@ -894,7 +894,7 @@ function add_parts!(rows::Vector{Dict{String,Any}}, ir_path::AbstractString; dem
 end
 
 # The mark of a row written for its kind's functions alone, by kind.
-const _KIND_ONLY = Dict(:container => "container_only", :array => "array_only", :view => "view_only",
+const _KIND_ONLY = Dict(:container => "container_only", :values => "container_only", :array => "array_only", :view => "view_only",
                         :function => "function_only", :list => "list_only", :fixed => "fixed_only")
 
 """
@@ -939,7 +939,7 @@ end
 
 "A `container` row's entry in the metadata's `ownership`: what the compiler said, and the names of its functions. `in_place`: a wrapper reads its elements where they are also where C++ cannot copy them (metadata without it wraps as it did)."
 container_entry(r, id::Int, flags::Int) = merge!(_type_entry(r, id, flags), deepcopy(r["ctr_desc"]), Dict{String,Any}(
-    "in_place" => true,
+    "in_place" => true), row_kind(r) === :values ? values_symbols(id) : Dict{String,Any}(
     "where_symbol" => helper("ctrwhere", id), "make_symbol" => helper("ctrmake", id),
     "assign_symbol" => helper("ctrassign", id), "data_symbol" => helper("ctrdata", id),
     "find_symbol" => helper("ctrfind", id)))
