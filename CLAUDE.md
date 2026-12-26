@@ -6174,21 +6174,6 @@ and no case kills the process. Still open:
   (`std::function` returned by value, `std::variant`, a fixed-extent
   `std::span`).
 
-### Confirmed defects — 2026-12-25 type matrix
-
-Found by the matrix measured again with probes that try what a wrapper gives
-today (392 cases, 323 work, none wrong and none that kills the process; every
-case is in `docs/updates/CPP_TYPE_MATRIX.md`). Open:
-
-- **A returned `std::vector<std::unique_ptr<T>>` is never ended**: it comes
-  back as its bytes and the objects it holds stay alive. The ownership row
-  for the type does not compile (`construct_at`: the copy helper), and the
-  end helper goes with it; `wrap` lists the function among those nothing
-  ends. A lone `std::unique_ptr<T>` is held and ended. A row whose copy does
-  not compile should still get its end function.
-- **The same type as a member is no container to `RepliBuild.elements`**
-  ("no container the build described"), probably for the same reason.
-
 ## Not Yet Built (roadmap, not bugs)
 
 Absence is the default state on this project. A missing feature is an unbuilt piece;
