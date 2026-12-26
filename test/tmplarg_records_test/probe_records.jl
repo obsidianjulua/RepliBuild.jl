@@ -59,8 +59,8 @@ end
 # The wrapper's value for a std::vector<bool> is as large as the library says
 # the object is, whatever that is in this C++ library.
 probe("vector_bool_size") do p
-    # (`x[]` is the bytes of the object a return hands back.)
-    check(p, "sizeof the returned value", sizeof(M.vb_make(1)[]), M.vb_sizeof())
+    # (`x[]` is the bytes of the object a `_held` return hands back.)
+    check(p, "sizeof the returned value", sizeof(M.vb_make_held(1)[]), M.vb_sizeof())
     # (A vector of plain data comes back as a Julia vector; `_held` is the object.)
     check(p, "a vector<int> is still its own size", sizeof(M.vp_make_held()[]), M.vi_sizeof())
     check(p, "and is a Julia vector of pointers", (M.vp_make() isa Vector{Ptr{Cvoid}}, length(M.vp_make())), (true, 3))
@@ -69,8 +69,8 @@ end
 # Enough bits to need more than one word, and a second vector after it: a
 # buffer too small for the object is overrun by the first.
 probe("vector_bool_return") do p
-    v = M.vb_make(200)
-    w = M.vb_make(7)
+    v = M.vb_make_held(200)
+    w = M.vb_make_held(7)
     GC.gc()
     check(p, "length", M.vb_len(Ref(v)), 200)
     check(p, "set bits", M.vb_count(Ref(v)), 100)
@@ -78,8 +78,9 @@ probe("vector_bool_return") do p
 end
 
 probe("vector_bool_by_value") do p
-    v = M.vb_make(9)
+    v = M.vb_make_held(9)
     check(p, "passed twice", (M.vb_count_val(v), M.vb_count_val(v)), (5, 5))
+    check(p, "as a Julia vector", (M.vb_count_val(M.vb_make(9)), length(M.vb_make(200))), (5, 200))
 end
 
 # C++ passes nothing for an empty class, so `a` and `b` are the first two

@@ -99,6 +99,17 @@ struct SequenceView{V,J,P}
     shape::CxxContainers.Shape
     why::String
 end
+"""
+    ValueView{V} <: AbstractVector{V}
+
+The elements of a C++ sequence that gives values and no addresses (`std::vector<bool>`),
+asked of the object by index each time one is read. None is written here.
+"""
+struct ValueView{V,J,P} <: AbstractVector{V}
+    place::P
+    shape::CxxContainers.Shape
+    why::String
+end
 "The elements of a C++ set where they are."
 struct SetView{V,J,P} <: AbstractSet{V}
     place::P
@@ -112,7 +123,7 @@ struct MapView{K,V,J,P} <: AbstractDict{K,V}
     why::String
 end
 const WalkView = Union{SequenceView,SetView,MapView}
-const View = Union{ArrayView,WalkView}
+const View = Union{ArrayView,ValueView,WalkView}
 
 _named(::ArrayView{V,J}) where {V,J} = J
 _named(::SequenceView{V,J}) where {V,J} = J
@@ -125,10 +136,13 @@ const _VALUES = (:optional, :variant, :tuple, :pair)     # read as the value the
 # through the function that walks, which gives its characters.)
 _is_block(s::CxxContainers.Shape) = s.form === :range && s.block && !(s.parts[1] isa CxxContainers.Text)
 
+# Whether they are values given by index.
+_by_value(s::CxxContainers.Shape) = s.form === :range && CxxContainers.gives_values(s)
+
 # The type of what one element reads as.
 _etype(::Type{J}, s::CxxArrays.Shape) where {J} = _array_etype(eltype(J))
 _array_etype(::Type{E}) where {E} = CxxArrays._is_level(E) && E !== String ? AbstractVector{_array_etype(eltype(E))} : E
-_part_etype(::Type{E}, ::CxxContainers.Plain) where {E} = E
+_part_etype(::Type{E}, ::Union{CxxContainers.Plain,CxxContainers.Value}) where {E} = E
 _part_etype(::Type{E}, ::CxxContainers.Text) where {E} = String
 function _part_etype(::Type{Owned{T}}, p::CxxContainers.Held) where {T}
     P = p.kind.pointee
@@ -142,7 +156,7 @@ function _part_etype(::Type{E}, s::CxxContainers.Shape) where {E}
     ts = CxxContainers._part_types(E, s.form)
     s.form === :map && return AbstractDict{_part_etype(ts[1], s.parts[1]),_part_etype(ts[2], s.parts[2])}
     s.form === :set && return AbstractSet{_part_etype(ts[1], s.parts[1])}
-    return _is_block(s) ? AbstractVector{_part_etype(ts[1], s.parts[1])} : SequenceView
+    return _is_block(s) || _by_value(s) ? AbstractVector{_part_etype(ts[1], s.parts[1])} : SequenceView
 end
 
 # The view of the container of `J` at `place`.
@@ -156,6 +170,8 @@ function _view(::Type{J}, s::CxxContainers.Shape, place::P, why::String) where {
     if _is_block(s)
         w = !isempty(why) || s.writes ? why : "C++ hands its elements out as `const`"
         return ArrayView{_part_etype(ts[1], s.parts[1]),J,P,CxxContainers.Shape}(place, s, 0, w)
+    elseif _by_value(s)
+        return ValueView{ts[1],J,P}(place, s, why)
     elseif s.form === :map
         return MapView{_part_etype(ts[1], s.parts[1]),_part_etype(ts[2], s.parts[2]),J,P}(place, s, why)
     elseif s.form === :set
@@ -254,11 +270,36 @@ function Base.collect(v::ArrayView{V}) where {V}
 end
 Base.copy(v::ArrayView) = collect(v)
 
+# ── A sequence of values ─────────────────────────────────────────────────────
+
+Base.size(v::ValueView) = GC.@preserve v (CxxContainers._count_values(v.shape, _address(v.place)),)
+Base.IndexStyle(::Type{<:ValueView}) = IndexLinear()
+function Base.getindex(v::ValueView{V}, i::Int) where {V}
+    i >= 1 || throw(BoundsError(v, i))
+    out = Ref{V}()
+    n = GC.@preserve v out CxxContainers._copy_values(v.shape, _address(v.place), i - 1, Base.unsafe_convert(Ptr{V}, out), 1)
+    i <= n || throw(BoundsError(v, i))
+    return out[]
+end
+Base.setindex!(v::ValueView, x, i::Int) =
+    throw(ArgumentError("an element of a C++ `$(v.shape.kind.name)` cannot be written here: the container gives the values of its " *
+                        "elements, and none has an address. Change a copy (`collect`), and pass the library that or assign the " *
+                        "whole member with `RepliBuild.setmember!`."))
+Base.collect(v::ValueView{V}) where {V} = GC.@preserve v CxxContainers._values(V, v.shape, _address(v.place))
+Base.copy(v::ValueView) = collect(v)
+# (All of them at once, as any container that is no block: `_all`.)
+function Base.iterate(v::ValueView)
+    xs = collect(v)
+    return isempty(xs) ? nothing : (@inbounds(xs[1]), (xs, 2))
+end
+Base.iterate(::ValueView, (xs, i)) = i > length(xs) ? nothing : (@inbounds(xs[i]), (xs, i + 1))
+
 # ── Any other container ──────────────────────────────────────────────────────
 
 function _count(v::WalkView)
     s = v.shape
     p = _address(v.place)
+    CxxContainers.gives_values(s) && return CxxContainers._count_values(s, p)
     if s.counter == C_NULL                       # a library built before there was one: a walk
         n = ccall(s.finder, Clonglong, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Csize_t), p, C_NULL, 0)
         n < 0 && CxxContainers._where_failed(s, n)
@@ -281,6 +322,7 @@ function _all(v::WalkView)
     s = v.shape
     ts = CxxContainers._part_types(_named(v), s.form)
     GC.@preserve v begin
+        CxxContainers.gives_values(s) && return CxxContainers._values(ts[1], s, _address(v.place))
         (n, buf) = CxxContainers._words(s, _address(v.place))
         firsts = _parts(ts[1], v, 1, buf, n, nothing)
         length(s.parts) == 1 && return firsts

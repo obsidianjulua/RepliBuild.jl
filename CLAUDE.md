@@ -4081,7 +4081,7 @@ the test named when you touch the area.
     last level is text, and whether one can be built. Only then is it in the
     metadata's `ownership.arrays`; a type the compiler refused is in
     `not_arrays`. `std::vector<bool>` has no `data()` and is refused there,
-    never by its name. A caller acts on the `arrays` entry (`_array_plan`),
+    never by its name (it is a container of values, below). A caller acts on the `arrays` entry (`_array_plan`),
     never on the key.
   - **Two functions per row, and no layout read anywhere.**
     `replibuild_own_arrmake_<n>(d, p, len)` builds one from elements: the last
@@ -4218,8 +4218,7 @@ the test named when you touch the area.
     `<memory>` out** where a container's own header is among its headers (the
     header defines the allocator the name spells): under `-fstandalone-debug`
     `<memory>` brought `_Lock_policy` and its enumerators into the wrapper.
-  - Not changed: a pointer to a vector, and a `std::vector<bool>&`, take what
-    they took.
+  - Not changed: a pointer to a vector takes what it took.
   - **The two functions are the design, not a way around the dialect.** The
     constructor from elements is an inline template member: a library has it
     only where one of its files instantiated it, and exports it only by its
@@ -4237,6 +4236,35 @@ the test named when you touch the area.
   (`test_vectors.jl`, devtests `test_vectors_live.jl` on `test/vectors_test`,
   whose `vec::vector<int>`, `std::vector<bool>` and `std::vector<Token>` are
   the types that only look like an array of plain data.)
+- **A container whose elements have no address is read by copying its values**
+  (2026-12-25, `Builder/OwnershipValues.jl`, `Runtime/ContainerValues.jl`).
+  `std::vector<bool>` is the first case and no code names it: going through one gives
+  values or a stand-in for one, and neither `arrdata` nor `ctrwhere`, which say WHERE
+  elements are, can describe it.
+  - **The question is put in a unit of its own, and a "no" changes nothing**
+    (`ask_values!`, `values_question`): of the types the compiler said are no array
+    and no container, and of the classes inside one, each once. Only a yes marks the row
+    `values` and brings `VALUES_PREAMBLE` into the library's unit. A new question about
+    types already asked about goes the same way, or every library's bytes move.
+  - It is a `container` row otherwise: the same plan, tree, positions, makers, members and
+    dispatch, one part of the class `PART_VALUE`, and three functions of its own.
+    **`VALUES_VERSION` is a number of the containers' series** (3), so that a RepliBuild
+    without it refuses the row by its number; `CONTAINER_VERSION` stays 2 and the next
+    change to either takes a number neither has used.
+  - **`iterator_category` is not asked** (an iterator that gives no reference may not call
+    itself a forward one); `size()` is, and a read that finds another number is an
+    error. A stand-in class with no `value_type` named anywhere is refused: it is
+    trivially copyable and points into the container.
+  - It must be buildable from values, or a range that computes them would be one; and what
+    was built is asked for its count and, where it keeps an order, its values
+    (`val<T>::holds`): `insert(true)` on a set of indices compiles.
+  - Beside a list of initial values or a view of elements, a `std::vector` of any kind
+    takes the Julia vector, since those give way to it (`_taken_before_lists`): a container asks them only where
+    its own key is no `vector<…>`. Each gave way to the other before, and neither took it.
+  - Needs a rebuild. Metadata without such an entry wraps as it did.
+
+  (`test_value_elements.jl`, devtests `test_value_elements_live.jl` on
+  `test/value_elements_test`, whose `Plain`, `Countdown` and `Latch` only look like one.)
 - **A fixed array is known by what it has, and is a Julia tuple** (2026-12-08,
   `OwnershipUnit.FIXED_PREAMBLE`, `CxxArrays.fixed_tuple`). A `std::array<T,
   N>` of plain data, as the element of a `std::vector`, where a function
@@ -6525,7 +6553,7 @@ DWARF-resolved destructors — **is** built.)
     function that KEEPS the address of the vector it was given holds a
     temporary that is gone when the call returns (true of a `const&` too;
     nothing says so, and such a function needs a module's maker, `std_vector_int(…)`). The elements are copied
-    twice a call. A `std::vector<bool>&` takes no Julia vector. No Hub
+    twice a call. No Hub
     package has a reader beside its writing twin, or a pointer overload
     beside an out vector: both rules are measured on the fixture alone.
     clipper2's `Clipper64` cannot be made from Julia at all (its constructor
@@ -6568,6 +6596,10 @@ DWARF-resolved destructors — **is** built.)
   - Not read from Julia: a `std::vector<T>*` whose type no parameter, member or other
     return names. (A vector that is a member of a struct is read and
     written since 2026-12-23. A `std::array` element is a tuple since 2026-12-08.)
+  - **Containers of values, what is left** (2026-12-25): an element written in place
+    (`elements(x)[i] = v`: the unit has no function that sets one); a map whose
+    entries are values; one beside another sequence of the same element
+    (`std::deque<bool>`), where neither takes a vector.
   - **Members, what is left** (2026-12-23): a `std::function` member; a smart pointer
     to a string, which is a `Ptr{Cvoid}`; a bitfield, which keeps its accessors; a member of
     a union; an object member of a class C++ does not copy as bytes, assigned whole; a

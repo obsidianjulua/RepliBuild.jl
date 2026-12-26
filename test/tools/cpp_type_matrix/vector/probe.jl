@@ -144,7 +144,7 @@ end
 
 const VB = "std::vector<bool>"
 case(VB, "make") do
-    nomake(r"vector.*bool", "not in [types] templates")
+    works(M.vecb_count([true, false, true]), 2, "a Vector{Bool} is the value: no constructor function is needed")
 end
 case(VB, "takes a Julia Vector") do
     takes(2, "a Vector{Bool}") do
@@ -152,8 +152,7 @@ case(VB, "takes a Julia Vector") do
     end
 end
 case(VB, "return by value") do
-    r = M.vecb_make(5)
-    opaque(M.vecb_count(Ref(r)), 5, "the C++ object, a $(describe(r)): std::vector<bool> packs its elements into bits and is no array of them")
+    works(M.vecb_make(5), fill(true, 5), "a Vector{Bool}")
 end
 case(VB, "pass by value") do
     r = M.vecb_make(5)

@@ -1064,8 +1064,9 @@ words                                    # ["AB", "CD", "DONE"]
 
 ### What is not converted
 
-- `std::vector<bool>`, which C++ packs into bits. It stays a C++ object.
 - A pointer to a vector (`std::vector<T>*`).
+
+`std::vector<bool>` has [a section of its own](@ref "Vectors of bool").
 
 A vector of a class with a destructor or a copy constructor of its own is a
 `Vector` of objects: [Maps, sets, lists and optionals](@ref).
@@ -1535,6 +1536,35 @@ M.lib_grow_ages(h)                       # writes into h
 M.lib_take_ages(h)
 ```
 
+### Vectors of bool
+
+C++ packs a `std::vector<bool>` into bits. In Julia it is a vector like any other: a
+`Vector{Bool}` or a `BitVector` goes in, and a `Vector{Bool}` comes back.
+
+```julia
+M.count_set([true, false, true])         # int count_set(const std::vector<bool>&)
+M.count_set(x .> 0)                      # a BitVector passes as it is
+
+mask = M.make_mask(100)                  # Vector{Bool}                    (std::vector<bool> make_mask(int))
+
+v = trues(3)
+M.invert(v)                              # void invert(std::vector<bool>&)
+v                                        # BitVector: 0 0 0
+```
+
+- **By a reference the function writes**, pass a `Vector` or a `BitVector`: it is
+  overwritten with what the function left, once the call has returned.
+- `RepliBuild.member` and `setmember!` read and write one that is a member, and it
+  nests: a `std::vector<std::vector<bool>>` is a `Vector{Vector{Bool}}`.
+- `M.std_vector_bool(v)` makes one that lasts, `M.make_mask_held(100)` is the C++
+  object itself, and `M.name_ptr()` the address of one returned by `const&`.
+- `RepliBuild.elements(x)` reads one where it is, by index. It does not write: no
+  element has an address. Change a copy and pass or assign that.
+- A class of the library's own that hands out values and not references (a bit set, a
+  packed array), and can be built from them, is a Julia vector in the same way, or a
+  `Set` where it declares a `key_type`. `std::bitset` has no way to visit its bits and
+  stays a struct.
+
 ### Overloads
 
 Where other functions have the same name and as many arguments, each container
@@ -1567,7 +1597,6 @@ same elements, a number beside an `int` where this one takes a `std::optional<in
 - A container whose elements C++ cannot copy (`std::vector<std::unique_ptr<T>>`).
   You hold the C++ container itself, Julia ends it once, and
   [`RepliBuild.elements(x)`](@ref "Reading a container where it is") reads it.
-- One that hands out no address for an element (`std::vector<bool>`).
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
   visit their elements; `std::any`. A view (`std::span`) has
   [rules of its own](@ref "std::span and other views of elements").

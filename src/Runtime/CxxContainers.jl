@@ -45,8 +45,11 @@ functions, which read one object in place (`CxxElements`).
 """
 const CONVENTION = 2
 
+"The convention of a container whose elements have no address (`OwnershipUnit.VALUES_VERSION`, which is this number; `ContainerValues.jl`)."
+const VALUES_CONVENTION = 3
+
 "The conventions this runtime serves. A wrapper is generated only for metadata of one of them (`GeneratorCpp._container_plan`)."
-const SERVED = 1:2
+const SERVED = 1:3
 
 "A part that is plain data of `size` bytes: its bytes are the value."
 struct Plain
@@ -67,7 +70,7 @@ One container type of a wrapped library, as the build's compiler described it
 (the metadata's `ownership`, `containers` and `parts`): its ownership `kind`, its
 `form` (`:range`, `:set`, `:map`, `:multiset`, `:multimap`, `:optional`,
 `:variant`, `:tuple`, `:pair`), what each part of an element is (a `Plain`, a
-`Text`, a `Held`, a `CxxArrays.Shape` or a `Shape`; a variant has one per
+`Value` where it has no address, a `Text`, a `Held`, a `CxxArrays.Shape` or a `Shape`; a variant has one per
 alternative, a tuple one per member), and the three functions the build compiled
 for it; and, from convention 2 on, the one that says how many elements one holds and
 where they are when they lie one after another (`block`; `writes`: C++ lets them be
@@ -120,6 +123,8 @@ end
 @noinline _refuse_uncopied(s::Shape) =
     throw(ArgumentError("a C++ `$(s.kind.name)` is not copied into a Julia value: it holds a `$(s.uncopied)`, which C++ cannot copy. " *
                         "`RepliBuild.elements` reads its elements where they are."))
+
+include("ContainerValues.jl")
 
 const _LOCK = ReentrantLock()
 
@@ -296,6 +301,7 @@ end
 _one(::Type{E}, s::Shape, k::Int, buf) where {E} = _column(E, s.parts[k], s, buf, s.at[k], s.words, 1)[1]
 
 function _read(::Type{Vector{E}}, s::Shape, obj::Ptr{Cvoid}) where {E}
+    gives_values(s) && return _values(E, s, obj)
     (n, buf) = _words(s, obj)
     s.form === :multimap || return _column(E, s.parts[1], s, buf, 0, s.words, n)::Vector{valuetype(E)}
     (K, V) = _part_types(Vector{E}, :multimap)
@@ -304,6 +310,12 @@ function _read(::Type{Vector{E}}, s::Shape, obj::Ptr{Cvoid}) where {E}
 end
 _pairs(::Type{P}, ks, vs) where {P} = P[P(ks[i], vs[i]) for i in eachindex(ks)]
 function _read(::Type{Set{E}}, s::Shape, obj::Ptr{Cvoid}) where {E}
+    if gives_values(s)
+        vs = _values(E, s, obj)
+        r = Set{E}(vs)
+        length(r) == length(vs) || _merged(s, length(vs), length(r))
+        return r
+    end
     (n, buf) = _words(s, obj)
     r = Set{valuetype(E)}(_column(E, s.parts[1], s, buf, 0, s.words, n))
     length(r) == n || _merged(s, n, length(r))
@@ -804,8 +816,8 @@ end
                          s.form in (:optional, :variant) ? "`Ref` that can hold any result (`Ref{Any}(x)`)" : "`Vector`") *
                         ". Pass one, and read the result from it."))
 
-_writable(s::Shape, x) = s.form === :map ? x isa Dict : s.form === :set ? x isa Set :
-                         s.form in (:optional, :variant) ? false : x isa Vector
+_writable(::Type{J}, s::Shape, x) where {J} = s.form === :map ? x isa Dict : s.form === :set ? x isa Set :
+                         s.form in (:optional, :variant) ? false : x isa Vector || (x isa BitVector && J === Vector{Bool})
 # (A `Ref` of a plain element is an address, as it was; one that can hold `nothing`
 # or several types is no C object's.)
 _result_ref(s::Shape, x) = s.form in (:optional, :variant) && x isa Base.RefValue && isassigned(x) && !isconcretetype(eltype(x))
@@ -815,7 +827,7 @@ _result_ref(s::Shape, x) = s.form in (:optional, :variant) && x isa Base.RefValu
 
 What a wrapper passes where C++ takes a container by a reference that is not
 `const`, for the Julia argument `x`: for a `Dict`, `Set` or `Vector` (or a `Ref` of
-one; for an optional or a variant a `Ref` that can hold any result) a C++ object
+one; a `BitVector` where the elements are `Bool`; for an optional or a variant a `Ref` that can hold any result) a C++ object
 built from a copy of it, which `written!` reads back into it once the call has
 returned. Any other Julia value of the container is an `ArgumentError`, since the
 result could not be written into it. An object goes as it always did, and is
@@ -826,8 +838,8 @@ function container_inout(::Type{J}, ::Type{T}, s::Shape, ::Type{P}, x) where {J,
         o = _built(J, T, s, x[])
         return InOut{T,J}(pointer_from_objref(o), o, o, x, s)
     end
-    t = x isa Base.RefValue && isassigned(x) && _writable(s, x[]) ? x[] : x
-    if _writable(s, t)
+    t = x isa Base.RefValue && isassigned(x) && _writable(J, s, x[]) ? x[] : x
+    if _writable(J, s, t)
         o = _built(J, T, s, t)
         return InOut{T,J}(pointer_from_objref(o), o, o, t, s)
     end
@@ -852,6 +864,7 @@ function written!(a::InOut{T,J}, result) where {T,J}
     return result
 end
 _write_back!(x::Base.RefValue, new) = (x[] = new; nothing)
+_write_back!(x::BitVector, new::Vector{Bool}) = (resize!(x, length(new)); copyto!(x, new); nothing)
 function _write_back!(x::Vector{E}, new::Vector) where {E}
     v = new isa Vector{E} ? new : E[_converted(E, e) for e in new]
     resize!(x, length(v))
@@ -883,10 +896,10 @@ writes, before anything is built (`CxxArrays.distinct_outputs`, for collections 
 every kind).
 """
 function distinct_outputs(xs...)
-    target(x) = x isa Base.RefValue && isassigned(x) && x[] isa Union{Vector,Dict,Set} ? x[] : x
+    target(x) = x isa Base.RefValue && isassigned(x) && x[] isa Union{Vector,BitVector,Dict,Set} ? x[] : x
     for i in 1:length(xs), j in i+1:length(xs)
         (a, b) = (target(xs[i]), target(xs[j]))
-        (a isa Union{Vector,Dict,Set,Base.RefValue} && a === b) &&
+        (a isa Union{Vector,BitVector,Dict,Set,Base.RefValue} && a === b) &&
             throw(ArgumentError("one Julia collection was given at two parameters the function writes. C++ would see one " *
                                 "object at both and a wrapper passes two copies, so the result would be whichever " *
                                 "was written back last. Pass two, or one C++ object (from a `_held` function) " *
