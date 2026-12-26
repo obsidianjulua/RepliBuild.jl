@@ -511,6 +511,9 @@ include("Runtime/CxxArrays.jl")
 # A Julia vector's own memory behind a C++ view of elements (`std::span`);
 # wrappers name it.
 include("Runtime/CxxViews.jl")
+
+# Text that is no `std::string` (wide strings, paths), and vectors of views of characters
+include("Runtime/CxxTexts.jl")
 # A Julia `IO` where C++ takes a `std::ostream&` or a `std::istream&`, through
 # a string stream the build's functions make and end; wrappers name it.
 include("Runtime/CxxStreams.jl")

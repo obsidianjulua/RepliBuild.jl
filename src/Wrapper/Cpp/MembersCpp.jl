@@ -114,6 +114,13 @@ function _member_form(key::AbstractString, entry::AbstractDict, ctx::_ContainerC
             return (nothing, Any[], "the library was built by a RepliBuild whose function for it follows convention $v. Run RepliBuild.build again")
         jn = String(_sanitize_cpp_type_name(String(key)))
         return ("$(_MEM).Characters{$(ctx.value_struct(jn) ? jn : "Cvoid")}($(repr(String(key))), $(routine("read_symbol")))", Any[], "")
+    elseif how == "chars"
+        tp = _text_type_plan(key, entry, ctx.structs, record_abi; value_struct = ctx.value_struct)
+        tp isa NamedTuple || return (nothing, Any[], tp === nothing ? "the build did not describe it" : tp)
+        text = "$(_MEM).Chars{$(tp.laid ? tp.T : "Cvoid")}($(_text_expr(tp)), $(routine("set_symbol")))"
+        return (writable(text, tp.builds && !tp.view, tp.view ?
+                         "it is a view of characters, which holds no text of its own: call a function of the library that sets it" :
+                         "C++ gives no way to build one from its characters"), Any[tp.kind], "")
     elseif how == "array"
         ap = _array_plan_of(key, entry, ctx.structs; value_struct = ctx.value_struct, enum_name = ctx.enum_name)
         ap isa NamedTuple || return (nothing, Any[], ap === nothing ? "the build did not describe it" : ap)
@@ -196,6 +203,8 @@ function _members_section(records::AbstractDict, own_members::AbstractDict, ctx:
         (k === nothing || k[1] === :fixed) && return nothing
         key = k[2]
         entry = get(types, key, nothing)
+        # (Text beside `std::string` was not asked about before `OwnershipTexts.jl`.)
+        k[1] === :chars && !(entry isa AbstractDict) && !haskey(reasons, key) && return nothing
         # What C++ copies as its bytes is them, where it is no cell.
         (entry isa AbstractDict || nontrivial || k[1] === :cell) || return nothing
         entry isa AbstractDict || return get(reasons, key, "the build did not describe its type")

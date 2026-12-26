@@ -76,9 +76,9 @@ function _elem_view_return_pair(julia_name::AbstractString, param_sig::AbstractS
         "    # The view itself is not offered as `$(julia_name)_struct`: the library has a function of that name.\n"
     read = """
     $doc_comment
-    function $julia_name($param_sig)::$(plan.jtype)
+    function $julia_name($param_sig)::$(_strings_type(plan))
     $(note)    # The elements the view is over are copied: the library owns them
-    $(head)$(_value_return(call, c -> "$(_VIEWS).read_value($(plan.jtype), $(_array_const(plan.kind)), $c)", within))
+    $(head)$(_value_return(call, c -> _strings_of(plan, "$(_VIEWS).read_value($(plan.jtype), $(_array_const(plan.kind)), $c)"), within))
     end
 
     """

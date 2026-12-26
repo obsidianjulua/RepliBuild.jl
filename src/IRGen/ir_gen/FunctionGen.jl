@@ -19,6 +19,7 @@ _parse_num(x) = StructGen._parse_num(x)
 # on a call, and `sysv_trap_reason`.
 include("SysVRecordABI.jl")
 include("AAPCS64RecordABI.jl")
+include("TextKeys.jl")
 
 
 """

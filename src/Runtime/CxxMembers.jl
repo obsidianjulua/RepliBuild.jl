@@ -24,6 +24,7 @@ import ..CxxObjects
 import ..CxxObjects: read_member, write_member!, write_field!, record_type, held_type, _refuse_write, _refuse_member
 import ..CxxArrays
 import ..CxxContainers
+import ..CxxTexts
 import ..StdStrings
 
 "The convention of the functions named here (`OwnershipUnit.MEMBER_VERSION`, which is this number)."
@@ -103,6 +104,15 @@ struct Characters{F}
     name::String
     get::Routine
 end
+"""
+Text beside `std::string` (a wide string, a path): read as a `String`, written from one, by
+the functions the build compiled for its type. `F` is the wrapper's struct of it, for a path
+to go on through, or `Cvoid`.
+"""
+struct Chars{F}
+    text::CxxTexts.Text
+    set::Routine
+end
 "A member no one may write: read as `access` reads it."
 struct ReadOnly{A}
     access::A
@@ -112,6 +122,8 @@ end
 record_type(::Field{F}) where {F} = F <: Union{Tuple,Number,Ptr,Base.Enum} ? nothing : F
 record_type(::Object{F}) where {F} = F <: Tuple ? nothing : F
 record_type(::Characters{F}) where {F} = F === Cvoid ? nothing : F
+record_type(::Chars{F}) where {F} = F === Cvoid ? nothing : F
+held_type(::Chars{F}) where {F} = F
 record_type(a::ReadOnly) = record_type(a.access)
 held_type(::Field{F}) where {F} = F
 record_type(::Bytes) = nothing
@@ -151,6 +163,7 @@ function read_member(a::Pointer{P}, p::Ptr{Cvoid}) where {P}
     return q == C_NULL ? nothing : Ptr{P}(q)
 end
 read_member(a::Characters, p::Ptr{Cvoid}) = StdStrings.read_view(p, address(a.get), a.name)
+read_member(a::Chars, p::Ptr{Cvoid}) = CxxTexts.read(a.text, p)
 read_member(a::ReadOnly, p::Ptr{Cvoid}) = read_member(a.access, p)
 
 const _Held = Union{CxxObjects.Owned,CxxObjects.Moved}
@@ -178,6 +191,14 @@ function write_member!(a::Text, p::Ptr{Cvoid}, x, T, name::Symbol)
     rc = GC.@preserve s ccall(address(a.set), Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t), p, pointer(s), sizeof(s))
     rc == 0 || error("assigning a string of $(sizeof(s)) byte(s) to `$name` of a C++ `$T` threw a C++ exception; the member is as it was.")
     return
+end
+function write_member!(a::Chars, p::Ptr{Cvoid}, x, T, name::Symbol)
+    k = a.text.kind
+    B = NTuple{k.size,UInt8}
+    b = x isa _Held ? CxxObjects.byvalue(_holds(x), k, a.text.library, x) :
+        x isa AbstractString ? (o = CxxTexts.lasting(B, a.text, x); CxxObjects.Passed{B}(CxxObjects.address(o), o, o, nothing)) :
+        _refuse_value(T, name, x, "a string")
+    return _assign!(address(a.set), p, b, k)
 end
 function write_member!(a::Elements{J}, p::Ptr{Cvoid}, x, T, name::Symbol) where {J}
     k = a.shape.kind

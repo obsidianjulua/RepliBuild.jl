@@ -649,7 +649,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
-  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -3735,8 +3735,7 @@ the test named when you touch the area.
   `_M_p`/`_M_string_length` and libc++'s `__l`/`__s` with the `__is_long_` bit
   and refuses anything else; GeneratorCpp's `_string_return_plan` emits
   `StdStrings.take_string!` or keeps the bytes with a comment naming the type
-  and the reason (old metadata says rebuild; `wchar_t` and the other character
-  types are not decoded). The destructor (`D1`) is found per host at first use,
+  and the reason (old metadata says rebuild; another character type is `CxxTexts`'). The destructor (`D1`) is found per host at first use,
   never at wrap time: through the wrapped library's handle, which on ELF also
   searches its dependencies (libstdc++ defines it when the library does not),
   and on PE the C++ runtime by name (`cxx_runtime_libraries(abi)`). None found:
@@ -3861,8 +3860,9 @@ the test named when you touch the area.
     string changes or its object ends, and reading through it is a read of
     freed memory. Never read text out of a copied value, and never give that
     field a type that reads itself.
-  - Not text: a wide string, an array of strings, a pointer or reference to
-    one, and a member whose size is not the record's.
+  - Not text here: an array of strings, a pointer or reference to
+    one, and a member whose size is not the record's. (A wide string or a path is
+    `CxxMembers.Chars`.)
   - The reader is `StdStrings`' own, which the by-value return has used
     since 2026-11-13: metadata with `string_layout` gets this on a re-wrap.
 
@@ -3957,7 +3957,7 @@ the test named when you touch the area.
     pointer and a count, gives them back as exactly `const char*` and a
     size, and is trivially copyable and destructible. Only then is it in
     the metadata's `ownership.views`, with `replibuild_own_view_<n>`, the
-    function that builds one. A class that owns its characters, a view of
+    function that builds one. A class that owns its characters (text of another kind, `FunctionGen.text_key`), a view of
     `unsigned char` and a plain record of a pointer and a number all fail
     it. A caller acts on the `views` entry, never on the key.
   - **The view is over the Julia string's own bytes, for the call**
@@ -4036,9 +4036,44 @@ the test named when you touch the area.
   return, and for the same reason: which tier makes the call does not decide
   it, so such a function takes its thunk even when `noexcept`. The address,
   as before: a reference that is not `const`, a pointer (it may be null, or
-  an array), a wide string, a layout `StdStrings` does not decode. Metadata
+  an array), a wide string (`CxxTexts` reads it), a layout `StdStrings` does not decode. Metadata
   with `string_layout` gets this on a re-wrap, and a caller that used the
   returned address now has a `String`.
+- **Text beside `std::string` is known by what it has, and its encoding by the size of its
+  character** (2026-12-25, `Builder/OwnershipTexts.jl`, `Runtime/CxxTexts.jl`,
+  `Wrapper/Cpp/TextsCpp.jl`): wide and UTF strings and their views, `std::filesystem::path`, a
+  class of the library's that owns its characters.
+  - **A name or a declaration only nominates** (`FunctionGen.text_key`; a class of the library's
+    where the debug information says C++ passes it by reference; where it says nothing, as for one no
+    function crosses by value, the row asks as a view first and as text next, `ask_as_text!`). The compiler states
+    whether it is text (`data()` and `size()`, else those of `native()`), a view, built from
+    characters, and the unit's size (`text_facts`): 1 UTF-8, 2 UTF-16, 4 UTF-32. No code says
+    what `wchar_t` is. A caller acts on `ownership.texts`, never on the key.
+  - **A Julia string becomes an ordinary held object (`Owned`), and then goes the way a held object
+    goes at that position** (`text_arg`, then `given`, or `taken`: `move` of it, by value). A new
+    way of taking an object needs nothing here.
+  - The conversion is `transcode`, with a malformed byte an `InvalidCharError` in UTF-16 as it is
+    in UTF-32 (`units`).
+  - **A position takes no string where a sibling does already** (`_text_positions`, `_took_text`):
+    narrow text, a `void*`, an input stream that takes text, a container of strings; nor where the
+    sibling is text of another type. One that newly takes text adds itself to `_took_text`.
+  - **A `Ref` of a string is what a reference the function writes takes**, `std::string&` too
+    (`string_inout`, `text_inout`): copied in, called, `written!` when the call returned, ended in the
+    `finally`. A bare string is refused, out of line (`_refuse_bare_string`): never build one and drop
+    what the function wrote. The twin rule reads the body for a string object's position
+    (`_string_object_twins!`), so a change to how it is spelled there moves that pattern.
+    A constructor takes no `Ref` (`kept_ref`): its object keeps the reference, as a stream's does.
+  - A return moves to `String` only for the standard library's types, whose object no function
+    of a library reads; a library's own class comes back as itself (`String(x)` reads it).
+  - **The elements of an array, a view or a list that are views of characters are a `texts` row's**
+    (`_add_text_element_rows!`): one call per level makes the views over Julia's own strings, which
+    `ViewsArg` holds across the call, and one reads them. The array crosses as it did, its views the
+    elements. A return is read inside the call where the call was given anything (`inside`).
+  - `TEXT_VERSION` and `CxxTexts.CONVENTION` are one number, refused by name at wrap. The block is in
+    a unit with such a row only and includes `<cstddef>` alone.
+  - `std::string&` needs a re-wrap, the rest a rebuild.
+
+  (`test_text_positions.jl`, devtests `test_text_positions_live.jl` on `test/text_positions_test`.)
 - **An array is known by what it has, and its elements are copied by the
   build's functions** (2026-12-07, `CxxArrays`, `OwnershipUnit.ARRAY_PREAMBLE`).
   A `std::vector` of plain data taken by value, by `const&` or by `&&` takes a
@@ -6540,30 +6575,25 @@ DWARF-resolved destructors — **is** built.)
     only libstdc++ is measured), AArch64.
 - Text, what is left (2026-12-05; John, 2026-12-04 and 2026-12-05: a
   callback's own call, then members, then "Finish text": views, a string
-  with its own allocator, a `const std::string&` return, all built). A
-  string inside a `path` is not a direct member and is not
-  read. (A string member is assigned with `RepliBuild.setmember!`, and one inside an
+  with its own allocator, a `const std::string&` return, all built). (A string member is assigned with `RepliBuild.setmember!`, and one inside an
   `optional` or a `variant` is read and written with it, since 2026-12-23. The elements of a `std::vector<std::string>` are a `Vector{String}`
   since 2026-12-07, the JLCS invariants on arrays.) A
   `std::string*` return is an address nothing reads (it may be null or an
-  array). A `std::string&` the function writes takes a module's
-  `std_string(text)` since 2026-12-12 (read back as text), and a function
+  array). A function
   that keeps the string it is given is refused a Julia string only where
   its class deletes the overload for a temporary; one with no such twin, or
   a free function, still takes one and keeps freed memory. A
   `std::map<std::string, int>` made from Julia takes no
   `String` key. A global `std::string` has only its pointer accessor. A
-  view of characters inside a container (a `std::vector<std::string_view>`, a map's key), and
-  one a `std::function` or a virtual function hands to a Julia function, is still its
-  struct. A class that owns its text and is not a `std::basic_string` (a
-  library's own string class) is nominated, refused by the compiler, and
-  takes no Julia string: the same `(pointer, count)` builder and the row's
-  `end` function would carry it. The Hub's counts for all of these are in
+  view of characters inside a container that is no array, view or list (a set's element, a
+  map's key), one a `std::function` or a virtual function hands to a Julia function, and a wide
+  one returned, is still its struct; a `std::vector<std::string_view>&` the function fills takes no
+  Julia strings. Of text beside `std::string` (2026-12-25, the JLCS invariants): `const wchar_t*`;
+  a type one overload reads and another writes, told apart by nothing else, which stays the one
+  signature it was; a member of a library's own string class; an element of a container.
+  The Hub's counts for all of these are in
   `.claude/std-scan-2026-12-05/` of the main checkout (a scan of type
   spellings, approximate).
-- Wide strings (`wchar_t`, `char16_t`, `char32_t`) are not decoded in either
-  direction (2026-11-13): the caller chooses the transcoding. (`std::string`
-  parameters take a Julia string since 2026-11-15, above.)
 - **`long double` by value is a trap on every tier** (scoped 2026-11-03, not
   built). The scalar is x87 extended precision: SysV passes it in memory and
   returns it in `ST0`, which `ccall` cannot reach, so Tier 3 can never carry
