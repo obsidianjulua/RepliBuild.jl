@@ -148,8 +148,8 @@ if requires("C++ default arguments, live", :libJLCS, :clangxx)
     end
 
     @testset "the wrapper binds the short calls under the member's name" begin
-        @test occursin(r"\nfunction da_Hinge_setLimit\(this::Any, lo::Cfloat, hi::Cfloat\)\n", code)
-        @test occursin(r"\nfunction da_Hinge_setLimit\(this::Any, lo::Cfloat, hi::Cfloat, soft::Cfloat, bias::Cfloat, relax::Cfloat\)\n", code)
+        @test occursin(r"\nfunction da_Hinge_setLimit\(this::Any, lo::Base\.Real, hi::Base\.Real\)\n", code)
+        @test occursin(r"\nfunction da_Hinge_setLimit\(this::Any, lo::Base\.Real, hi::Base\.Real, soft::Base\.Real, bias::Base\.Real, relax::Base\.Real\)\n", code)
         @test occursin(r"\nfunction da_Hinge_Hinge\(this::Any, a::[^,)]+\)\n", code)
         @test occursin(r"\nfunction da_State_State\(this::Any, start::[^,)]+\)\n", code)
         @test !occursin("replibuild_default_", code)             # no function is named after the helper

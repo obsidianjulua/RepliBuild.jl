@@ -112,7 +112,8 @@ are `250` and `Cchar(-6)` on a signed-`char` host. Any value that is a valid
 `char` or a valid byte (-128..255) is taken as its byte; anything else is an
 `InexactError`. An enum passes through `Integer`, as `Cint(e)` does. The C
 generator, the C arm of the varargs path, and both C++ bodies (`ccall` and
-Tier 2) convert through this.
+Tier 2) convert through this, and so is a real number at a `double` or `float`
+(`Cdouble(x)`: rounded, and infinite where a `float` cannot hold it).
 """
 _integer_arg_conversion(ctype::AbstractString, name::AbstractString) =
     ctype == "Cchar" ?

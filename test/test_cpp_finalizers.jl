@@ -173,9 +173,9 @@ const _FZ_FUNCTIONS = Any[
         # `make_rect` and `make_rect_nx` take one signature, so each is called
         # by name (test_factory_ctor_collisions.jl); before, the second was
         # dropped because its parameter text was the first's.
-        for (fac, sig) in (("make_rect", "::Base.Val{:make_rect}, w::Cdouble, h::Cdouble"),
-                           ("make_rect_nx", "::Base.Val{:make_rect_nx}, w::Cdouble, h::Cdouble"),
-                           ("new_leaf", "w::Cdouble"), ("create_rect", "n::Cint"))
+        for (fac, sig) in (("make_rect", "::Base.Val{:make_rect}, w::Base.Real, h::Base.Real"),
+                           ("make_rect_nx", "::Base.Val{:make_rect_nx}, w::Base.Real, h::Base.Real"),
+                           ("new_leaf", "w::Union{Base.AbstractFloat, Base.Rational, Base.AbstractIrrational}"), ("create_rect", "n::Cint"))
             @test (fac, occursin("function Rect($sig)", rect) && occursin("= $fac(", rect)) == (fac, true)
         end
 

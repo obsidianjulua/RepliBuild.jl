@@ -153,7 +153,7 @@ const _FC_INT_IS_LONG = Cint === Clong
         # Two spellings of one type.
         @test occursin("function Bird(::Base.Val{:make_bird}, n::Cint)\n", code)
         @test occursin("function Bird(::Base.Val{:make_bird_twice}, m::Int32)\n", code)
-        @test occursin("function Bird(w::Cdouble)\n", code)
+        @test occursin("function Bird(w::Union{Base.AbstractFloat, Base.Rational, Base.AbstractIrrational})\n", code)
         # The early form: outer constructors, tagged the same way.
         @test occursin("\nfunction Zebra(::Base.Val{:make_zebra}, v::Cint)\n", code)
         @test occursin("\nfunction Zebra(::Base.Val{:make_zebra_striped}, s::Cint)\n", code)

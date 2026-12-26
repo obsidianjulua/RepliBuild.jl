@@ -76,7 +76,7 @@ filter(l -> occursin("Safety Trap", l), readlines("julia/Mathlib.jl"))
 | `int`, `long`, `size_t`, … | Pass any `Integer`. It is converted, and checked for range. |
 | `int32_t`, `uint8_t`, … | `Int32`, `UInt8`, … |
 | `char` by value | Pass any `Integer` from -128 to 255. A `char` result is a `Cchar`. |
-| `double`, `float` | Pass any `Real` in a C wrapper. In a C++ wrapper pass a `Float64` or `Float32`: write `2.0`, not `2`. |
+| `double`, `float` | Pass any `Real`: `2`, `1//3`, `pi`. It is rounded to the C type, and a value too large for a `float` is `Inf`. In a C++ wrapper, overloads can narrow this (see [Overloads](#Overloads-and-default-arguments)). |
 | `bool` | `Bool` |
 | `const char*` argument | A `String` |
 | `char*` argument | A byte buffer the function may write into, never a `String` (see [Strings](#Strings)) |
@@ -588,7 +588,19 @@ must pass the right type:
   string goes to the first;
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
-  `Int64(1)`).
+  `Int64(1)`);
+- where one overload takes a `double` or a `float` and another an integer, an
+  integer goes to the second and any other real number (`1.5`, `1.5f0`, `3//2`,
+  `pi`) to the first. Beside a `bool` the first takes the same, `true` and
+  `false` go to the second, and `f(1)` is a `MethodError`: it is ambiguous in
+  C++ too;
+- where one overload takes a `float` and another a `double` or a `long double`,
+  each takes exactly its own type: `f(1.5f0)` and `f(1.5)`. `f(1)` calls
+  neither, as in C++;
+- where one overload takes a `double` and another an enum, an integer never goes
+  to the `double` one: `f(1)` means the enumerator with that value, or is a
+  `MethodError` where the enum one takes only the enum value (above). Pass the
+  `double` one a `Float64`.
 
 An argument that fits no overload is a `MethodError`. It is never a call to
 the wrong overload.

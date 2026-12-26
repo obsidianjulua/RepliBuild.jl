@@ -2295,6 +2295,10 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
             # A pointer to plain `char` (a format string): `Cstring` semantics
             # for a string, as on the plain path (`_cstring_param_arg`).
             push!(fixed_convert, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), julia_type))
+        elseif haskey(param, "real_type")
+            # A C++ `double` or `float` that takes other real numbers (`_real_levels`).
+            push!(fixed_julia_sig_types, String(param["real_type"]))
+            push!(fixed_convert, _integer_arg_conversion(julia_type, safe_name))
         else
             push!(fixed_julia_sig_types, julia_type)
             push!(fixed_convert, nothing)
