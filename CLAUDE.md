@@ -6076,7 +6076,7 @@ Where the time goes was measured on Jolt, the largest Hub package
   the sweep tool, runs the probes in children, and writes `<out>/matrix.md`;
   the last measurement is `docs/updates/CPP_TYPE_MATRIX.md`, and what it
   found is listed under "Confirmed defects — 2026-11-23" below.
-  - **Bound is not usable.** The coverage tool reads 96% of these libraries'
+  - **Bound is not usable.** The coverage tool reads all of these libraries'
     functions as bound. A function is bound when its thunk is invoked
     somewhere; whether a user has anything to pass it, or can read what it
     returns, is the matrix's question. Before saying a standard type works,
@@ -6276,11 +6276,7 @@ and no case kills the process. Still open:
   by its bytes** (narrowed 2026-11-27: a type the build's compiler says has
   to be ended is held where C++ built it, the JLCS invariants). What is
   left: a class with a trivial destructor that points into itself, which
-  C++ allows and no library measured has; a short `std::string` inside an
-  `optional` or a `filesystem::path`, which is now ended and not moved but
-  still cannot be read from Julia (one that is a direct member, a `pair`'s
-  `first` included, reads as a `String` since 2026-12-04); and every package
-  not yet rebuilt.
+  C++ allows and no library measured has; and every package not yet rebuilt.
 - **Streams that take no Julia `IO`** (a `std::ostream&` or `std::istream&`
   does since 2026-12-23: the JLCS invariants): a wide one, a
   derived class (`std::ofstream&`) and a pointer (`std::ostream*`); and a

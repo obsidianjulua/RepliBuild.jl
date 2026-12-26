@@ -22,18 +22,20 @@ Not measured: thunks compiled ahead of time, libc++, AArch64, Windows. First
 measured 2026-11-23; what each measurement found and has since been fixed is at
 the end of this section.
 
-**No case is wrong and none kills the process.** 392 cases: 334 work, 18 are
-handles, 12 take no plain Julia value, 7 are refused, 18 have nothing to pass
-or cannot be used, 3 are errors (explained below). This is the second
-measurement of the day: the first, with the same 392 cases, had 323, 19, 18, 8,
-19 and 5, and the eleven cases that moved between the two are the six gaps it
-found, closed since (they are at the end of the list below). The record before
-that
-had 223 cases, 157 of them working (2026-12-07, with the `array` family measured
-again on 2026-12-09); registered 5.0.0 with its own probes gives the same
-counts. Of those 223, 23 that did not work now do, and none stopped working. The
-rest of the difference is 169 new cases, for what was not there to try, 59 of
-them in a new family, `members`. What moved, by family:
+**No case is wrong and none kills the process.** 393 cases: 360 work, 11 are
+handles, 3 take no plain Julia value, 4 are refused, 12 have nothing to pass
+or cannot be used, 3 are errors (explained below). This is the third
+measurement of the day. The first two had 392 cases: 323 worked in the morning,
+and 334 after the six gaps it found were closed. The 25 cases that moved since
+are the positions that took no Julia value, and what those types gave back; one
+case was added (a wide string member, written) and one renamed (making a
+`std::variant<int, double>` is now making one that lasts, as for the other
+variant). None stopped working. The record before that day had 223 cases, 157 of
+them working (2026-12-07, with the `array` family measured again on 2026-12-09);
+registered 5.0.0 with its own probes gives the same counts. Against that record,
+the morning's measurement had 23 cases working that did not before, and 169 new
+ones for what was not there to try, 59 of them in a new family, `members`. What
+moved, by family:
 
 - **`map`**: a returned map is a `Dict` and a returned set a `Set` (they were
   handles); a `Dict` goes in (it was not taken); a set is made from Julia (there
@@ -44,7 +46,7 @@ them in a new family, `members`. What moved, by family:
   value goes in (no way).
 - **`variant`**: `std::variant<int, std::string>` is the value it holds, both
   ways (refused, and no way); `std::variant<int, double>` by reference takes a
-  number (no way). By value that one is refused as before.
+  number (no way).
 - **`initializer_list`** and **`span`**: a Julia `Vector` goes in (not taken).
 - **`stream`**: a `std::istream&` takes an `IO`, a string or bytes, and an
   output stream is made from Julia (no way for either).
@@ -65,8 +67,36 @@ them in a new family, `members`. What moved, by family:
   `std::array` member converts to its tuple and takes one, and a `std::complex`
   member takes a Julia complex number (an error, and not taken).
 
-Eight old cases were changed to say this: they read a type as the handle or the
-struct it used to be, or said that nothing makes one.
+- **`complex`**, third measurement: a `double` parameter takes an integer, as in
+  `cx_make(3, 4)`, or any other real number (not taken).
+- **`pair_tuple`** and **`members`**, third measurement: a `Pair` or a tuple of two
+  goes where C++ takes a `std::pair` of plain data, a tuple where it takes a
+  `std::tuple` of plain data, and a `Pair` at a `std::pair` member (not taken: the
+  struct had to be built).
+- **`string`**, third measurement: a `std::string&` the function writes takes a
+  `Ref` of a Julia string, `r = Ref("abc")`, and `r[]` is the result (not taken).
+- **`string_view`**, third measurement: a `Vector{String}` goes where C++ takes a
+  `std::vector<std::string_view>` (not taken), and one returned is a
+  `Vector{String}` (each element was a pointer and a length).
+- **`path`**, third measurement: a `String` goes where C++ takes a
+  `std::filesystem::path` (not taken), one returned is a `String` (a handle), and
+  `M.std_filesystem_path("a/b")` makes one that lasts (no way).
+- **`wide_string`** and **`members`**, third measurement: a `String` goes where C++
+  takes a `std::wstring` (not taken), a returned `std::wstring` or `std::u16string`
+  is a `String` (a handle), and so is a `std::u8string` (no way);
+  `M.std_wstring("text")` makes one that lasts (no way). A `std::wstring` member
+  reads as a `String` (no way) and takes one (the new case).
+- **`vector`** and **`members`**, third measurement: a `Vector{Bool}` goes where C++
+  takes a `std::vector<bool>` (not taken; nothing made one), one returned is a
+  `Vector{Bool}` (a handle), and a member reads as one (no way).
+- **`variant`**, third measurement: `std::variant<int, double>` by value takes a
+  number, and one returned is the number it holds (both refused).
+- **`span`**, third measurement: a `std::span<const int, 3>` by value takes a vector
+  of exactly 3 (refused).
+
+Old cases were changed to say this, in the first and the third measurement: they
+read a type as the handle or the struct it used to be, or said that nothing makes
+one.
 
 ### Earlier measurements
 
@@ -108,8 +138,8 @@ gained five. The measurement of 2026-11-24 had 10 wrong.
 
 ### What the coverage tool says
 
-The coverage tool reads these wrappers as 99.03% bound: 307 of 310 functions,
-3 refused. That counts a function whose thunk the wrapper invokes. The matrix
+The coverage tool reads these wrappers as 100% bound: 310 of 310 functions, none
+refused. That counts a function whose thunk the wrapper invokes. The matrix
 asks what a user can do with it.
 
 ### Works with a Julia value
@@ -131,7 +161,12 @@ result afterwards; and one returned by value or by `const&` is a Julia
   the library writes takes a Julia `Vector`, which is resized and overwritten
   with what the library left when the call returns. A `CppVector` or a held
   object passes there too, and is written where it is.
-- **`std::vector<bool>` is not an array of `bool`s** and stays a handle.
+- **`std::vector<bool>` is a Julia vector too**, though C++ packs it into bits: a
+  `Vector{Bool}` or a `BitVector` goes in, and a `Vector{Bool}` comes back.
+
+Numbers. A `double` or a `float` parameter takes any Julia real number, as an
+integer parameter takes any `Integer`. Overloads that differ in the number type
+are told apart by it (the manual has the rules).
 
 Every other container, measured 2026-12-25. A `std::map` or
 `std::unordered_map` is a `Dict`, a `std::set` or `std::unordered_set` a `Set`,
@@ -145,7 +180,9 @@ pairs, of tuples, of `shared_ptr`s and of objects with a destructor were tried.
 - **A `std::initializer_list` takes a vector or a tuple**: of numbers, strings,
   pairs, complex numbers, lists, and objects the library returned.
 - **A `std::span` takes a vector**, and the library writes into it where the
-  elements are not `const`. A returned span is a `Vector`.
+  elements are not `const`. A returned span is a `Vector`. A
+  `std::span<const int, 3>` takes a vector of exactly 3; any other length is an
+  `ArgumentError`.
 - **A `std::ostream&` takes any `IO`; a `std::istream&` takes an `IO`, a string or
   bytes.** So do `std::ostringstream&` and `std::istringstream&`. A constructor
   that keeps the stream takes `M.std_ostringstream()`, which also goes where its
@@ -159,15 +196,28 @@ pairs, of tuples, of `shared_ptr`s and of objects with a destructor were tried.
   `const&`, through a `Ref` where the function writes it, and as the element of
   a vector, a list or a span (`Vector{ComplexF64}`). What a function returns is
   still the wrapper's struct, which `convert(ComplexF64, x)` reads.
-- **A `Vector{String}` is not taken for a `std::vector<std::string_view>`**, and
-  one returned is a vector of pointers and lengths.
+- **A `std::pair` or a `std::tuple` of plain data takes a `Pair` or a tuple**: by
+  value and by reference, and through a `Ref` where the function writes it. What a
+  function returns is still the wrapper's struct, which `convert(Pair, x)` and
+  `convert(Tuple, x)` read.
+- **A `std::vector<std::string_view>` takes a vector of strings**, and one returned
+  is a `Vector{String}`. The views are over the Julia strings for the length of the
+  call.
 
 Text. A `String` goes in where C++ takes `std::string_view`, by value or
 by `const&` (since 2026-12-05: a view over the Julia string's own bytes for
 the call, so a NUL inside is a character and a `SubString` needs no copy),
 and a `const std::string&` return is a `String`, with the address under
 `<name>_ptr`. And `std::string` as before: a `String` goes in where C++ takes `std::string` or
-`const std::string&`, and a returned `std::string` is a `String`.
+`const std::string&`, and a returned `std::string` is a `String`. Since the third
+measurement of 2026-12-25:
+
+- **A `std::string&` the function writes takes a `Ref` of a string**, which holds
+  the result after the call. A bare `String` there is an `ArgumentError`, since what
+  the function wrote would be lost.
+- **`std::filesystem::path`, `std::wstring`, `std::u16string` and `std::u8string` are
+  a `String`**, taken and returned. The C++ object is under the name with `_held`,
+  and `M.std_wstring("text")` and `M.std_filesystem_path("a/b")` make one that lasts.
 
 ### Works with a Julia function
 
@@ -179,8 +229,13 @@ pointer, are called from Julia. `M.function_int_int(f)` makes one to keep.
 
 - **A Julia error in it comes back from the call** as the error it was, and
   an empty one called from Julia is an exception.
-- **A `@cfunction` pointer and an untyped pointer are still not taken**: a
-  pointer says nothing of what it points at.
+- **A `@cfunction` pointer and an untyped pointer are not taken, on purpose**: an
+  untyped pointer says nothing of what it points at, and a `@cfunction` pointer is
+  one. Read as a `std::function`, it would end the process. Pass the Julia function
+  itself; a typed pointer the library returned passes.
+- **A plain C function pointer (`int (*)(int)`) does not take a Julia function, on
+  purpose**: it is one address, with no place for what a closure holds. It takes a
+  `@cfunction` pointer to a named function.
 - **A `std::string` in the function's own call is a Julia `String`**, since
   2026-12-04: by value, `const&` or `&&`, and one it returns. A string the
   function is to write (`std::string&`) is its address, which a function of
@@ -188,6 +243,8 @@ pointer, are called from Julia. `M.function_int_int(f)` makes one to keep.
 - What a signature may take is in the manual (`docs/src/calling.md`,
   "std::function"); any other class by value and `long double` are not
   carried.
+
+The three refused on purpose are the only cases left that say NOT TAKEN.
 
 ### Members of a live object
 
@@ -197,19 +254,21 @@ Julia holds or the library points to, `RepliBuild.setmember!` writes it,
 `RepliBuild.memberptr(x, :name)` is its address. Every write was checked by the
 library, not by reading it back.
 
-- **Read and written**: numbers, an enum, an array, a `std::string`, a vector of
-  numbers, of strings and of structs, a map, a set, a deque, an optional, a
-  variant, a `std::atomic<int>`, a `std::complex` (as the wrapper's struct), and
-  a member of a struct held inside.
+- **Read and written**: numbers, an enum, an array, a `std::string`, a
+  `std::wstring`, a vector of numbers, of strings and of structs, a map, a set, a
+  deque, an optional, a variant, a `std::atomic<int>`, a `std::complex` (as the
+  wrapper's struct), and a member of a struct held inside.
 - **Read, and refused when written**, with the reason: a `std::string_view`, a
   smart pointer, a `const` member.
 - **A `std::pair`, a `std::tuple`, a `std::complex` and a `std::array` are the
   wrapper's struct here.** The array's struct converts to its tuple, and
-  `setmember!` takes a tuple for an array and a Julia complex number for a
-  `std::complex`. A `Pair` is not taken at a pair member; its halves are read
-  and written by name (`member(r, :pr, :first)`). A tuple's elements read one
-  at a time, by the C++ library's internal field names.
-- **Bytes**: a `std::function`, a `std::wstring`, a `std::vector<bool>`.
+  `setmember!` takes a tuple for an array, a Julia complex number for a
+  `std::complex`, and a `Pair` for a pair of plain data. The halves of any pair are
+  read and written by name (`member(r, :pr, :first)`). The elements of a tuple that
+  holds a string read one at a time, by the C++ library's internal field names.
+- **Read**: a `std::vector<bool>`, as a `Vector{Bool}`. The manual says how to write
+  one; no case tries it.
+- **Bytes**: a `std::function`.
 - **A `std::vector<std::unique_ptr<T>>` member is read in place** with
   `RepliBuild.elements(x, :name)`: each object's address. It is not copied out
   and not written, since C++ cannot copy it.
@@ -218,18 +277,19 @@ library, not by reading it back.
 
 `std::pair`, `std::tuple`, `std::complex`, `std::chrono` durations and time
 points, `std::bitset`, `std::error_code`. Passed and read back; all can be
-made from Julia but the last. (`std::string_view`, `std::span` and
-`std::initializer_list` take and give Julia values now, above; the struct, built
-by hand from a pointer and a length, is still taken.) (`std::array` is a Julia tuple since 2026-12-09:
+made from Julia but the last. A pair, a tuple and a complex number also go in as
+the Julia value (above); the struct is what comes back, and is still taken.
+(`std::string_view`, `std::span` and `std::initializer_list` take and give Julia
+values now, above; the struct, built by hand from a pointer and a length, is still
+taken.) (`std::array` is a Julia tuple since 2026-12-09:
 taken, returned, and written through a `Ref` of one; its struct is still
 taken and is returned under `<name>_struct`.)
 
-- **A Julia complex number goes where a `std::complex` is taken; a `Tuple` or a
-  `Pair` is a `MethodError`** at a `std::tuple` or a `std::pair`: the struct has
-  to be built. (Inside a container a `std::pair` is a `Pair` and a `std::tuple`
-  a tuple.)
+- **Inside a container** a `std::pair` is a `Pair` and a `std::tuple` a tuple, with
+  no struct.
 - **A tuple's fields have the C++ library's names**, last element first:
-  `_M_head_impl`, `_M_head_impl_1`, `_M_head_impl_2`.
+  `_M_head_impl`, `_M_head_impl_1`, `_M_head_impl_2`. `convert(Tuple, x)` gives the
+  elements in C++'s order.
 
 ### Works through a container object
 
@@ -251,9 +311,8 @@ every call.
 
 ### Held where C++ built it: a handle that is ended
 
-The smart pointers, `std::vector<bool>`, `std::stack`, `std::any`,
-`std::filesystem::path`, wide strings, a `std::pair` holding a string; and any
-container, under the function's name with `_held`. Since
+The smart pointers, `std::stack`, `std::any`, a `std::pair` holding a string; and
+any container, path or wide string, under the function's name with `_held`. Since
 2026-11-27 each is the C++ object itself, kept in the storage the call built
 it in, and Julia runs its destructor when it collects the object or at
 `RepliBuild.release!`.
@@ -265,23 +324,21 @@ it in, and Julia runs its destructor when it collects the object or at
   2026-12-04: the `first` of a `std::pair<std::string, int>`, and the member
   of a library's own record, read from the object where it is (`p.first` on
   the held object; `RepliBuild.member(q, :name)` through a pointer). A string
-  inside an `optional` reads as a `String` too now; one inside a `path` stays
-  bytes.
+  inside an `optional` reads as a `String` too now, and a `path` is one.
 - **It is ended, once.** Of two `unique_ptr`s returned and dropped, both
   objects are deleted after a collection.
 - **By value, C++ copies or moves.** A `shared_ptr` passed by value twice
   leaves the use count at 1 and the caller's pointer whole; a `unique_ptr`
   passed by value is deleted when the call returns and is spent, and passing
   it again is an `ArgumentError`.
-- **A smart pointer goes where the object it owns is taken by pointer**, and
-  `RepliBuild.pointee(s)` is that object's address. Where the object is taken by
-  reference the smart pointer itself is a `MethodError` ("The five errors").
+- **A smart pointer goes where the object it owns is taken**, by pointer or by
+  `const&`, and `RepliBuild.pointee(s)` is that object's address.
 - **A `std::shared_ptr` or `std::unique_ptr` is made from Julia** for a class with
   virtual functions implemented in Julia (`M.ManagedSShape(sides = f)`). For any
   other class only the library makes one.
-- **Nothing reads what is inside** a `std::any`, a `std::stack`, a
-  `std::filesystem::path`, a wide string or a `std::vector<bool>` from Julia:
-  that is why these cells say OPAQUE and not WORKS. A record's fields do read,
+- **Nothing reads what is inside** a `std::any` or a `std::stack` from Julia, and a
+  `std::unique_ptr<int[]>` is the bytes of its pointer: that is why these cells say
+  OPAQUE and not WORKS. A record's fields do read,
   where it has them: a `std::weak_ptr`'s object pointer, a `std::pair`'s `second`.
 
 **A returned `std::vector<std::unique_ptr<T>>` is held and ended once**, like any
@@ -297,7 +354,31 @@ defined in a source file cannot be included, so a `std::unique_ptr` or
 The two smart-pointer libraries here declare their classes in a header, as
 a library does, for that reason.
 
+The other eight OPAQUE cases are not held objects. Seven are addresses the library
+hands out, which pass where the type is taken: a `std::atomic<int>&`, a
+`std::mutex&`, a `std::ostringstream*`, `std::cout`, a `std::string*`, a
+`std::string&` and a `std::vector<int>&` (the last is read with
+`RepliBuild.elements`). The eighth is a record defined in a source file, returned by
+value, whose string is bytes.
+
 ### Bound, and nothing to pass
+
+The twelve NO WAY cases. Eleven are types nothing makes from Julia; an object of one
+comes from the library:
+
+- a `std::any` that holds a value (an empty one can be made);
+- a `std::atomic<int>` and a `std::mutex`;
+- a `std::error_code`: its category is a pointer only the library has;
+- a `std::stack`;
+- a `std::shared_ptr` or a `std::unique_ptr` to a class with no virtual functions
+  (three cases);
+- a `std::optional<std::string>`, a `std::variant<int, double>` and a
+  `std::variant<int, std::string>` that last after the call. For the length of a
+  call the Julia value goes in.
+
+The twelfth is a `std::function` member, which reads as bytes.
+
+One more needs a step by hand:
 
 - **A `std::ostream&` does not take a `std::ostringstream*`** until the pointer
   is converted by hand.
@@ -307,10 +388,15 @@ since; so were the lasting string streams at a reference to their own class.)
 
 ### Refused
 
-`std::variant<int, double>` and a fixed-extent `std::span` by value (by reference
-both take Julia values). The refusal is correct. Its advice is not: it names `-fstandalone-debug`, which these
-libraries are built with. The other refusals are of members (above), and of
-`RepliBuild.exception_object` for a class only a source file declares.
+No function is refused any more: a `std::variant<int, double>` and a fixed-extent
+`std::span` by value were, and take Julia values since the third measurement of
+2026-12-25. The four REFUSED cases are:
+
+- **Writing three members** ("Members of a live object"): a `std::string_view`, which
+  would go on pointing at the Julia string; a `std::shared_ptr`, since an assignment
+  cannot say which side owns the object; and a `const int`.
+- **`RepliBuild.exception_object` for a class only a source file declares**: the build
+  cannot name the class.
 
 ### The three errors
 
@@ -382,14 +468,12 @@ Fixed on 2026-12-02:
 - The wrapper's namespace takes the C++ library's own enums: the six-function
   chrono library exports 100 names, 78 of them `std::errc`'s enumerators.
   The vector library exports ten `std::move_iterator<…>::base` functions.
-- A `double` parameter is `::Cdouble`: `cx_make(3, 4)` is a `MethodError`
-  where an integer parameter takes any `Integer`.
 
 ## The measurement
 
 Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_type_matrix.jl`, on x86_64-linux-gnu. Probe libraries compiled with `-std=c++20 -O1 -fPIC -fstandalone-debug`; thunks compiled when the wrapper loads.
 
-392 cases: 334 works, 18 opaque, 12 not taken, 7 refused, 18 no way, 3 error.
+393 cases: 360 works, 11 opaque, 3 not taken, 4 refused, 12 no way, 3 error.
 
 | Type | make | pass by value | pass by reference | return by value | return by reference | other |
 |:--|:--|:--|:--|:--|:--|:--|
@@ -402,7 +486,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `std::chrono::milliseconds` | WORKS | WORKS | WORKS | WORKS |  |  |
 | `std::chrono::duration<double>` | WORKS |  |  |  |  |  |
 | `std::chrono::system_clock::time_point` | WORKS | WORKS |  | WORKS |  |  |
-| `std::complex<double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Complex: WORKS; a double parameter takes an Integer: NOT TAKEN |
+| `std::complex<double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Complex: WORKS; a double parameter takes an Integer: WORKS |
 | `std::complex<float>` | WORKS |  |  | WORKS |  |  |
 | `std::vector<std::complex<double>>` |  |  | WORKS | WORKS |  | takes a Julia Vector: WORKS |
 | `std::runtime_error` |  |  |  |  |  | thrown: WORKS; the next call after a throw: WORKS |
@@ -448,11 +532,11 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `a std::variant<int, std::string> member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::array<int, 3> member` |  |  |  |  |  | read: WORKS; written: WORKS; takes a Julia Tuple: WORKS |
 | `a std::complex<double> member` |  |  |  |  |  | read: WORKS; written: WORKS; takes a Julia Complex: WORKS |
-| `a std::pair<int, double> member` |  |  |  |  |  | written: WORKS; takes a Julia Pair: NOT TAKEN; read: WORKS |
+| `a std::pair<int, double> member` |  |  |  |  |  | written: WORKS; takes a Julia Pair: WORKS; read: WORKS |
 | `a std::pair<std::string, int> member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::tuple<int, std::string> member` |  |  |  |  |  | read: WORKS |
-| `a std::vector<bool> member` |  |  |  |  |  | read: NO WAY |
-| `a std::wstring member` |  |  |  |  |  | read: NO WAY |
+| `a std::vector<bool> member` |  |  |  |  |  | read: WORKS |
+| `a std::wstring member` |  |  |  |  |  | read: WORKS; written: WORKS |
 | `a std::function<int(int)> member` |  |  |  |  |  | read: NO WAY |
 | `a std::shared_ptr<Part> member` |  |  |  |  |  | read: WORKS; written: REFUSED |
 | `a struct member, and what is in it` |  |  |  |  |  | read: WORKS; written: WORKS |
@@ -466,12 +550,12 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `std::optional<double>` |  |  |  | WORKS |  |  |
 | `std::optional<std::string>` |  |  | WORKS | WORKS |  | intact after the return: WORKS; make (one that lasts): NO WAY |
 | `std::optional<std::vector<int>>` |  |  | WORKS | WORKS |  |  |
-| `std::pair<int, double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Pair or Tuple: NOT TAKEN |
+| `std::pair<int, double>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Pair or Tuple: WORKS |
 | `std::pair<std::string, int>` |  |  |  | WORKS |  | intact after the return: WORKS |
-| `std::tuple<int, double, char>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Tuple: NOT TAKEN |
+| `std::tuple<int, double, char>` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia Tuple: WORKS |
 | `std::vector<std::pair<std::string, int>>` |  |  | WORKS | WORKS |  |  |
 | `std::vector<std::tuple<int, double, std::string>>` |  |  | WORKS | WORKS |  |  |
-| `std::filesystem::path` | NO WAY | WORKS | WORKS | OPAQUE |  | takes a Julia String: NOT TAKEN; intact after the return: WORKS |
+| `std::filesystem::path` | WORKS | WORKS | WORKS | WORKS |  | takes a Julia String: WORKS; intact after the return: WORKS |
 | `std::deque<int>` | WORKS | WORKS | WORKS | WORKS |  | kept by the library, called later: WORKS; read in place: WORKS |
 | `std::list<int>` | WORKS |  | WORKS | WORKS |  | intact after the return: WORKS |
 | `std::list<std::string>` |  |  | WORKS | WORKS |  |  |
@@ -485,34 +569,34 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | `std::shared_ptr<SShape> (a class with virtual functions)` | WORKS |  | WORKS |  |  |  |
 | `std::span<const int>` | WORKS | WORKS | WORKS |  |  | takes a Julia Vector: WORKS |
 | `std::span<int>` |  | WORKS |  | WORKS |  | takes a Julia Vector: WORKS |
-| `std::span<const int, 3> (fixed extent)` |  | REFUSED | WORKS |  |  |  |
+| `std::span<const int, 3> (fixed extent)` |  | WORKS | WORKS |  |  |  |
 | `std::ostringstream` | WORKS |  | WORKS |  | OPAQUE |  |
 | `std::ostream` |  |  | ERROR, WORKS |  | OPAQUE, WORKS | takes a Julia IO: WORKS; kept by the library, called later: WORKS |
 | `std::istream` | WORKS |  | WORKS |  |  |  |
 | `std::istringstream` |  |  | WORKS |  |  |  |
 | `std::string` | WORKS | WORKS | WORKS | WORKS | WORKS, OPAQUE | kept by the library, called later: WORKS |
-| `std::string& (written by the function)` | WORKS | WORKS | WORKS |  |  | an empty CppString reads back as "": ERROR; takes a Julia String: NOT TAKEN |
+| `std::string& (written by the function)` | WORKS | WORKS | WORKS |  |  | an empty CppString reads back as "": ERROR; takes a Julia String: WORKS |
 | `a record with a std::string member` |  |  |  | OPAQUE | WORKS | written from Julia: WORKS |
 | `std::string_view` | WORKS | WORKS | WORKS | WORKS | WORKS | takes a Julia String: WORKS |
-| `std::vector<std::string_view>` |  |  | WORKS | OPAQUE |  | takes a Julia Vector: NOT TAKEN |
+| `std::vector<std::string_view>` |  |  | WORKS | WORKS |  | takes a Julia Vector: WORKS |
 | `std::unique_ptr<UNode>` | NO WAY | WORKS | WORKS | WORKS |  | pass where the object is taken: WORKS |
 | `std::unique_ptr<UCounted> (counts live objects)` | NO WAY |  |  |  |  | ended by Julia: WORKS; ended by release!: WORKS; ended by a by-value pass: WORKS |
 | `std::unique_ptr<int[]>` |  |  |  | OPAQUE |  |  |
 | `std::unique_ptr<UShape> (a class with virtual functions)` | WORKS |  |  |  |  |  |
 | `std::vector<std::unique_ptr<UCounted>>` |  |  |  | WORKS |  | ended by Julia: WORKS |
-| `std::variant<int, double>` | NO WAY | REFUSED | WORKS | REFUSED |  |  |
+| `std::variant<int, double>` |  | WORKS | WORKS | WORKS |  | make (one that lasts): NO WAY |
 | `std::variant<int, std::string>` |  | WORKS | WORKS | WORKS |  | make (one that lasts): NO WAY |
 | `std::vector<int>` | WORKS | WORKS | WORKS | WORKS | WORKS, OPAQUE | takes a Julia Vector: WORKS; kept by the library, called later: WORKS; read in place: WORKS |
 | `std::vector<double>` | WORKS |  | WORKS | WORKS |  |  |
 | `std::vector<P2> (a library struct)` | WORKS |  | WORKS | WORKS |  |  |
 | `std::vector<std::string>` | WORKS |  | WORKS | WORKS |  |  |
 | `std::vector<std::vector<int>>` | WORKS |  | WORKS | WORKS |  |  |
-| `std::vector<bool>` | NO WAY | WORKS |  | OPAQUE |  | takes a Julia Vector: NOT TAKEN |
+| `std::vector<bool>` | WORKS | WORKS |  | WORKS |  | takes a Julia Vector: WORKS |
 | `std::vector<Hue> (an enum)` |  |  | WORKS | WORKS |  |  |
 | `std::vector<VTok> (a class with a destructor)` |  |  | WORKS | WORKS |  | ended by Julia: WORKS |
-| `std::wstring` | NO WAY |  | WORKS | OPAQUE |  | takes a Julia String: NOT TAKEN; intact after the return: WORKS |
-| `std::u16string` |  |  |  | OPAQUE |  | intact after the return: WORKS |
-| `std::u8string` |  |  |  | NO WAY |  |  |
+| `std::wstring` | WORKS |  | WORKS | WORKS |  | takes a Julia String: WORKS; intact after the return: WORKS |
+| `std::u16string` |  |  |  | WORKS |  | intact after the return: WORKS |
+| `std::u8string` |  |  |  | WORKS |  |  |
 
 `make` is a value made from Julia with no function of the library making it. A cell with two words had two cases; every case is listed below with what was tried.
 
@@ -583,7 +667,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::complex<double>`, pass by value: **WORKS**
 - `std::complex<double>`, pass by reference: **WORKS**
 - `std::complex<double>`, return by value: **WORKS** — a ComplexF64 in the field `_M_value`
-- `std::complex<double>`, a double parameter takes an Integer: **NOT TAKEN** — an Int where C++ takes a double: no method cx_make(::Int64, ::Int64)
+- `std::complex<double>`, a double parameter takes an Integer: **WORKS** — an Int where C++ takes a double
 - `std::complex<float>`, make: **WORKS**
 - `std::complex<float>`, return by value: **WORKS**
 - `std::vector<std::complex<double>>`, takes a Julia Vector: **WORKS** — a Vector{ComplexF64}
@@ -719,13 +803,14 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `a std::complex<double> member`, written: **WORKS** — the wrapper's struct, from a ComplexF64
 - `a std::complex<double> member`, takes a Julia Complex: **WORKS** — a ComplexF64
 - `a std::pair<int, double> member`, written: **WORKS** — the wrapper's struct
-- `a std::pair<int, double> member`, takes a Julia Pair: **NOT TAKEN** — a Pair{Int32, Float64}: ArgumentError: a `Pair{Int32, Float64}` was given for `pr` of a C++ `Main.TmMembers.Record`, which takes a `Main.TmMembers.pair_int_double`. The member is as it was.
+- `a std::pair<int, double> member`, takes a Julia Pair: **WORKS** — a Pair{Int32, Float64}
 - `a std::pair<int, double> member`, read: **WORKS** — a pair_int_double
 - `a std::pair<std::string, int> member`, read: **WORKS** — `member(r, :spr, :first)`
 - `a std::pair<std::string, int> member`, written: **WORKS** — `setmember!(r, :spr, :first, "other")`
 - `a std::tuple<int, std::string> member`, read: **WORKS** — one element at a time, by the library's internal field names, last first (`member(r, :tup, :_M_head_impl)`); `member(r, :tup)` is the wrapper's struct, not a Tuple
-- `a std::vector<bool> member`, read: **NO WAY** — the manual lists it among what is not converted: a NTuple{40, UInt8}
-- `a std::wstring member`, read: **NO WAY** — the manual: a wide string member reads as bytes: a NTuple{32, UInt8}
+- `a std::vector<bool> member`, read: **WORKS**
+- `a std::wstring member`, read: **WORKS** — a Julia String
+- `a std::wstring member`, written: **WORKS** — `RepliBuild.setmember!`
 - `a std::function<int(int)> member`, read: **NO WAY** — the manual: a std::function member reads as bytes: a NTuple{32, UInt8}
 - `a std::shared_ptr<Part> member`, read: **WORKS** — a Ptr{Part}, the object it holds
 - `a std::shared_ptr<Part> member`, written: **REFUSED** — ArgumentError: `shared` of a C++ `Main.TmMembers.Record` cannot be written: it is a smart pointer to a C++ `Part`, and which side then owns the object is not something an assignment from Julia can say. Call a function of the library that sets it.
@@ -765,7 +850,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 ### pair_tuple
 
 - `std::pair<int, double>`, make: **WORKS** — `pair_int_double()` zeroed, then setproperties; the positional constructor also wants the padding field
-- `std::pair<int, double>`, takes a Julia Pair or Tuple: **NOT TAKEN** — a Tuple{Cint,Float64}: no method pair_sum(::Tuple{Int32, Float64})
+- `std::pair<int, double>`, takes a Julia Pair or Tuple: **WORKS** — a Tuple{Cint,Float64}
 - `std::pair<int, double>`, pass by value: **WORKS**
 - `std::pair<int, double>`, pass by reference: **WORKS**
 - `std::pair<int, double>`, return by value: **WORKS** — fields `first` and `second`
@@ -773,7 +858,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::pair<std::string, int>`, intact after the return: **WORKS**
 - `std::tuple<int, double, char>`, return by value: **WORKS** — the elements are fields in the order the library stores them (last first): _M_head_impl, _M_head_impl_1, _M_head_impl_2
 - `std::tuple<int, double, char>`, make: **WORKS** — zeroed, then setproperties on the library's internal field names
-- `std::tuple<int, double, char>`, takes a Julia Tuple: **NOT TAKEN** — a Tuple{Cint,Float64,Cchar}: no method tup_sum(::Tuple{Int32, Float64, Int8})
+- `std::tuple<int, double, char>`, takes a Julia Tuple: **WORKS** — a Tuple{Cint,Float64,Cchar}
 - `std::tuple<int, double, char>`, pass by value: **WORKS**
 - `std::tuple<int, double, char>`, pass by reference: **WORKS**
 - `std::vector<std::pair<std::string, int>>`, return by value: **WORKS** — a Vector of Pairs
@@ -783,14 +868,14 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 
 ### path
 
-- `std::filesystem::path`, make: **NO WAY** — no maker in the wrapper; `M.path()` is zeroed bytes, not a constructed path, and no field takes text
-- `std::filesystem::path`, takes a Julia String: **NOT TAKEN** — a Julia String: no method path_len(::String)
-- `std::filesystem::path`, return by value: **OPAQUE** — the C++ object, a RepliBuild.CxxObjects.Owned{path}; its text is read only through the library
-- `std::filesystem::path`, pass by reference: **WORKS** — Ref of the value the library returned
+- `std::filesystem::path`, make: **WORKS** — `M.std_filesystem_path(text)`, one that lasts
+- `std::filesystem::path`, takes a Julia String: **WORKS** — a Julia String
+- `std::filesystem::path`, return by value: **WORKS** — a Julia String; the C++ object under `_held`
+- `std::filesystem::path`, pass by reference: **WORKS** — the object the library returned, whose text `String(p)` reads
 - `std::filesystem::path`, pass by value: **WORKS** — and the std::string it returns is a Julia String
 - `std::filesystem::path`, pass by value: **WORKS** — 68 characters
 - `std::filesystem::path`, intact after the return: **WORKS**
-- `std::filesystem::path`, return by value: **OPAQUE** — operator/ result
+- `std::filesystem::path`, return by value: **WORKS** — operator/ result
 
 ### sequence
 
@@ -847,7 +932,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::span<const int>`, pass by reference: **WORKS**
 - `std::span<int>`, pass by value: **WORKS** — the library writes the Julia Vector's memory
 - `std::span<int>`, return by value: **WORKS** — a Vector{Cint}, a copy
-- `std::span<const int, 3> (fixed extent)`, pass by value: **REFUSED** — cannot call 'span_fixed' (span_fixed(std::span<int const, 3ul>)). It takes `span<const int, 3UL>` by value, and that record's layout is not in this library's DWARF, so no…
+- `std::span<const int, 3> (fixed extent)`, pass by value: **WORKS** — a Vector of exactly 3; one of 2 is an ArgumentError
 - `std::span<const int>`, pass by reference: **WORKS** — a Vector{Int} and a range, converted for the call
 - `std::span<int>`, takes a Julia Vector: **WORKS** — a Vector{Cint}, which the library writes where it is
 - `std::span<int>`, return by value: **WORKS** — the view itself, under `span_global_struct`: a pointer and a length
@@ -886,7 +971,7 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::string& (written by the function)`, make: **WORKS** — create_std_basic_string_char(), a CppString; filled by the library, read back with String(s)
 - `std::string& (written by the function)`, an empty CppString reads back as "": **ERROR** — ArgumentError: cannot convert NULL to string
 - `std::string& (written by the function)`, pass by reference: **WORKS** — through a CppString
-- `std::string& (written by the function)`, takes a Julia String: **NOT TAKEN** — a Julia String: no method pointer_arg(::DataType, ::String)
+- `std::string& (written by the function)`, takes a Julia String: **WORKS** — a `Ref` of a Julia String, which holds what the function left
 - `std::string& (written by the function)`, pass by value: **WORKS** — a CppString, passed twice
 - `a record with a std::string member`, return by reference: **WORKS** — a pointer to one the library owns: `RepliBuild.member(p, :name)` is a Julia String
 - `a record with a std::string member`, return by value: **OPAQUE** — the record is defined in a source file, so the wrapper does not hold it: `name` is the string's bytes, a NTuple{32, UInt8}
@@ -902,8 +987,8 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::string_view`, return by value: **WORKS** — a String; the view itself under `_struct`
 - `std::string_view`, return by value: **WORKS** — a view into the caller's String, read as text
 - `std::string_view`, return by reference: **WORKS** — const std::string_view& is a String
-- `std::vector<std::string_view>`, return by value: **OPAQUE** — a Vector{basic_string_view_char_std_char_traits_char}: each a pointer and a length, read by hand
-- `std::vector<std::string_view>`, takes a Julia Vector: **NOT TAKEN** — a Vector{String}: no method convert(::DataType, ::String)
+- `std::vector<std::string_view>`, return by value: **WORKS** — a Vector{String}; the C++ vector itself under `_held`
+- `std::vector<std::string_view>`, takes a Julia Vector: **WORKS** — a Vector{String}
 - `std::vector<std::string_view>`, pass by reference: **WORKS** — a Vector of views built by hand
 
 ### unique_ptr
@@ -925,9 +1010,9 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 
 ### variant
 
-- `std::variant<int, double>`, make: **NO WAY** — no maker in the wrapper; `M.variant_int_double()` is an empty struct
-- `std::variant<int, double>`, return by value: **REFUSED** — cannot call 'var_make' (var_make(int)). It returns `variant<int, double>` by value, and that record's layout is not in this library's DWARF, so no call could pass it corr…
-- `std::variant<int, double>`, pass by value: **REFUSED** — cannot call 'var_index' (var_index(std::variant<int, double>)). It takes `variant<int, double>` by value, and that record's layout is not in this library's DWARF, so no c…
+- `std::variant<int, double>`, make (one that lasts): **NO WAY** — no maker in the wrapper; a Julia value goes in for the length of a call, and only the library's `var_make_held` gives an object to keep
+- `std::variant<int, double>`, return by value: **WORKS** — the value it holds
+- `std::variant<int, double>`, pass by value: **WORKS** — an Int and a Float64
 - `std::variant<int, double>`, pass by reference: **WORKS** — an Int and a Float64
 - `std::variant<int, std::string>`, return by value: **WORKS** — the value it holds
 - `std::variant<int, std::string>`, pass by reference: **WORKS** — an Int and a String
@@ -967,9 +1052,9 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 - `std::vector<std::vector<int>>`, make: **WORKS** — a Vector of Vectors is the value: no constructor function is needed
 - `std::vector<std::vector<int>>`, pass by reference: **WORKS** — std::vector<std::vector<int>>& the library fills: the caller's Vector{Vector{Cint}}
 - `std::vector<std::vector<int>>`, return by value: **WORKS** — a Vector{Vector{Cint}}
-- `std::vector<bool>`, make: **NO WAY** — no maker in the wrapper; not in [types] templates
-- `std::vector<bool>`, takes a Julia Vector: **NOT TAKEN** — a Vector{Bool}: no method pointer_arg(::DataType, ::Vector{Bool})
-- `std::vector<bool>`, return by value: **OPAQUE** — the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{40, UInt8}}: std::vector<bool> packs its elements into bits and is no array of them
+- `std::vector<bool>`, make: **WORKS** — a Vector{Bool} is the value: no constructor function is needed
+- `std::vector<bool>`, takes a Julia Vector: **WORKS** — a Vector{Bool}
+- `std::vector<bool>`, return by value: **WORKS** — a Vector{Bool}
 - `std::vector<bool>`, pass by value: **WORKS** — the object the library returned, passed twice
 - `std::vector<Hue> (an enum)`, pass by reference: **WORKS** — values of the wrapper's enum, and integers
 - `std::vector<Hue> (an enum)`, return by value: **WORKS** — values of the wrapper's enum
@@ -979,15 +1064,15 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 
 ### wide_string
 
-- `std::wstring`, make: **NO WAY** — no maker in the wrapper; no Julia value is converted either: wide strings are not decoded in either direction
-- `std::wstring`, takes a Julia String: **NOT TAKEN** — a Julia String: no method pointer_arg(::DataType, ::String)
-- `std::wstring`, return by value: **OPAQUE** — comes back as the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{32, UInt8}}; the characters are not decoded
-- `std::wstring`, return by value: **OPAQUE** — 40 characters
+- `std::wstring`, make: **WORKS** — `M.std_wstring(text)`, one that lasts
+- `std::wstring`, takes a Julia String: **WORKS** — a Julia String
+- `std::wstring`, return by value: **WORKS** — a Julia String; the C++ object under `_held`
+- `std::wstring`, return by value: **WORKS** — 40 characters
 - `std::wstring`, pass by reference: **WORKS** — Ref of the object the library returned
 - `std::wstring`, intact after the return: **WORKS**
-- `std::u16string`, return by value: **OPAQUE** — the C++ object, a RepliBuild.CxxObjects.Owned{NTuple{32, UInt8}}
+- `std::u16string`, return by value: **WORKS** — a Julia String, and one is taken
 - `std::u16string`, intact after the return: **WORKS**
-- `std::u8string`, return by value: **NO WAY** — comes back as a RepliBuild.CxxObjects.Owned{NTuple{32, UInt8}}, and no function of the library takes one to read it
+- `std::u8string`, return by value: **WORKS** — a Julia String
 
 ## What the coverage tool says of the same wrappers
 
@@ -1011,12 +1096,12 @@ Measured 2026-12-25 with RepliBuild 5.0.0 on Julia 1.13.5 by `test/tools/cpp_typ
 | tm_path | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 2/0/0/1/0 | 5.0.0 |
 | tm_sequence | 27/27 | 100.0 | 0 | 27 | 0 | 0 | 0 |  | 7/0/0/0/0 | 5.0.0 |
 | tm_shared_ptr | 16/16 | 100.0 | 0 | 16 | 0 | 0 | 0 |  | 4/0/0/3/0 | 5.0.0 |
-| tm_span | 5/6 | 83.33 | 0 | 5 | 1 | 0 | 0 |  | 3/0/0/1/0 | 5.0.0 |
+| tm_span | 6/6 | 100.0 | 0 | 6 | 0 | 0 | 0 |  | 4/0/0/0/0 | 5.0.0 |
 | tm_stream | 12/12 | 100.0 | 0 | 12 | 0 | 0 | 2 |  | 1/0/0/4/0 | 5.0.0 |
 | tm_string | 12/12 | 100.0 | 0 | 12 | 0 | 0 | 0 |  | 1/0/0/0/0 | 5.0.0 |
 | tm_string_view | 8/8 | 100.0 | 0 | 8 | 0 | 0 | 0 |  | 1/0/0/0/0 | 5.0.0 |
 | tm_unique_ptr | 17/17 | 100.0 | 0 | 17 | 0 | 0 | 2 |  | 3/0/0/4/0 | 5.0.0 |
-| tm_variant | 5/7 | 71.43 | 0 | 5 | 2 | 0 | 0 |  | 0/0/0/2/0 | 5.0.0 |
+| tm_variant | 7/7 | 100.0 | 0 | 7 | 0 | 0 | 0 |  | 2/1/2/1/0 | 5.0.0 |
 | tm_vector | 43/43 | 100.0 | 0 | 43 | 0 | 0 | 3 |  | 2/0/0/1/0 | 5.0.0 |
 | tm_wide_string | 9/9 | 100.0 | 0 | 9 | 0 | 0 | 0 |  | 0/0/0/0/0 | 5.0.0 |
 
@@ -1024,18 +1109,13 @@ libraries measured: 23 of 23 rows
 surface (unique mangled, net of exclusions, not-exported and earlier-bound): 322
 expected drops (several C++ entry points behind one Julia method, by design): 12
 callable (surface less expected): 310
-bound:   307/310 = 99.03%  (tier 3: 0, tier 2: 307)
-traps:   3   dropped: 0   unexported: 0
+bound:   310/310 = 100.0%  (tier 3: 0, tier 2: 310)
+traps:   0   dropped: 0   unexported: 0
 pure virtuals (no symbol, called through the vtable): 2 bound of 2 in the surface
 thunks in a manifest nothing invokes: 0   thunks invoked outside the surface (STL members): 0
-types:   fields 69, blobs 9, byte records (unions/bitfields) 6, opaque 33, imported 0, owners (Managed/factory) 13
+types:   fields 72, blobs 10, byte records (unions/bitfields) 8, opaque 31, imported 0, owners (Managed/factory) 13
 
 misses by cause (count, then the first symbols):
-  3  trap: by-value record with no layout
-        per library: tm_variant 2, tm_span 1
-        tm_span  span_fixed(std::span<int const, 3ul>)
-        tm_variant  var_make(int)
-        tm_variant  var_index(std::variant<int, double>)
 
 expected drops (not misses):
   8  constructor variant (C1/C2: one Julia method per constructor)
@@ -1054,9 +1134,5 @@ expected drops (not misses):
   1  rvalue-reference overload beside its lvalue twin (not emitted)
         tm_members  Record::Record(Record&&)
 
-trapped records (functions each blocks):
-  2  variant<int, double>
-  1  span<const int, 3UL>
-
-cpp coverage: 307/310 (99.03%), traps 3, dropped 0, expected 12
+cpp coverage: 310/310 (100.0%), traps 0, dropped 0, expected 12
 ```
