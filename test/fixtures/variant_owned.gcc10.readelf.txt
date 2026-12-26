@@ -1,0 +1,1143 @@
+Contents of the .debug_info section:
+
+  Compilation Unit @ offset 0:
+ <0><c>: Abbrev Number: 1 (DW_TAG_compile_unit)
+    <0>   DW_AT_producer    : (indexed string: 0): clang, libstdc++ of GCC 10.2.0
+    <0>   DW_AT_language    : 33	(C++14)
+ <1><2b>: Abbrev Number: 1 (DW_TAG_namespace)
+    <2b>   DW_AT_name              : (indexed string: 0): std
+ <2><51>: Abbrev Number: 1 (DW_TAG_namespace)
+    <51>   DW_AT_name              : (indexed string: 0): __detail
+ <3><53>: Abbrev Number: 1 (DW_TAG_namespace)
+    <53>   DW_AT_name              : (indexed string: 0): __variant
+ <4><55>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <55>   DW_AT_calling_convention: 4	(pass by ref)
+    <55>   DW_AT_name              : (indexed string: 0): _Variant_storage<false, int, vo::Owner>
+    <55>   DW_AT_byte_size         : 8
+    <55>   DW_AT_decl_file         : 1
+ <5><5c>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <5c>   DW_AT_type              : <0x2c48>
+    <5c>   DW_AT_name              : (indexed string: 0): __trivially_destructible
+    <5c>   DW_AT_const_value       : 0
+ <5><70>: Abbrev Number: 1 (DW_TAG_member)
+    <70>   DW_AT_name              : (indexed string: 0): _M_u
+    <70>   DW_AT_type              : <0x124>
+    <70>   DW_AT_decl_file         : 1
+    <70>   DW_AT_data_member_location: 0
+ <5><7a>: Abbrev Number: 1 (DW_TAG_member)
+    <7a>   DW_AT_name              : (indexed string: 0): _M_index
+    <7a>   DW_AT_type              : <0x84>
+    <7a>   DW_AT_decl_file         : 1
+    <7a>   DW_AT_data_member_location: 4
+ <5><84>: Abbrev Number: 1 (DW_TAG_typedef)
+    <84>   DW_AT_type              : <0x2ee>
+    <84>   DW_AT_name              : (indexed string: 0): __index_type
+    <84>   DW_AT_decl_file         : 1
+ <5><f55>: Abbrev Number: 0
+ <4><124>: Abbrev Number: 1 (DW_TAG_union_type)
+    <124>   DW_AT_calling_convention: 5	(pass by value)
+    <124>   DW_AT_name              : (indexed string: 0): _Variadic_union<int, vo::Owner>
+    <124>   DW_AT_byte_size         : 4
+    <124>   DW_AT_decl_file         : 1
+ <5><138>: Abbrev Number: 1 (DW_TAG_member)
+    <138>   DW_AT_name              : (indexed string: 0): _M_first
+    <138>   DW_AT_type              : <0x1a3>
+    <138>   DW_AT_decl_file         : 1
+    <138>   DW_AT_data_member_location: 0
+ <5><142>: Abbrev Number: 1 (DW_TAG_member)
+    <142>   DW_AT_name              : (indexed string: 0): _M_rest
+    <142>   DW_AT_type              : <0x21b>
+    <142>   DW_AT_decl_file         : 1
+    <142>   DW_AT_data_member_location: 0
+ <5><f124>: Abbrev Number: 0
+ <4><1a3>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1a3>   DW_AT_calling_convention: 5	(pass by value)
+    <1a3>   DW_AT_name              : (indexed string: 0): _Uninitialized<int, true>
+    <1a3>   DW_AT_byte_size         : 4
+    <1a3>   DW_AT_decl_file         : 1
+ <5><1a9>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1a9>   DW_AT_type              : <0x2991>
+    <1a9>   DW_AT_name              : (indexed string: 0): _Type
+ <5><1af>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1af>   DW_AT_type              : <0x2c48>
+    <1af>   DW_AT_const_value       : 1
+ <5><1b5>: Abbrev Number: 1 (DW_TAG_member)
+    <1b5>   DW_AT_name              : (indexed string: 0): _M_storage
+    <1b5>   DW_AT_type              : <0x2991>
+    <1b5>   DW_AT_decl_file         : 1
+    <1b5>   DW_AT_data_member_location: 0
+ <5><f1a3>: Abbrev Number: 0
+ <4><21b>: Abbrev Number: 1 (DW_TAG_union_type)
+    <21b>   DW_AT_calling_convention: 5	(pass by value)
+    <21b>   DW_AT_name              : (indexed string: 0): _Variadic_union<vo::Owner>
+    <21b>   DW_AT_byte_size         : 4
+    <21b>   DW_AT_decl_file         : 1
+ <5><22a>: Abbrev Number: 1 (DW_TAG_member)
+    <22a>   DW_AT_name              : (indexed string: 0): _M_first
+    <22a>   DW_AT_type              : <0x26b>
+    <22a>   DW_AT_decl_file         : 1
+    <22a>   DW_AT_data_member_location: 0
+ <5><234>: Abbrev Number: 1 (DW_TAG_member)
+    <234>   DW_AT_name              : (indexed string: 0): _M_rest
+    <234>   DW_AT_type              : <0x2e4>
+    <234>   DW_AT_decl_file         : 1
+    <234>   DW_AT_data_member_location: 0
+ <5><f21b>: Abbrev Number: 0
+ <4><26b>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <26b>   DW_AT_calling_convention: 5	(pass by value)
+    <26b>   DW_AT_name              : (indexed string: 0): _Uninitialized<vo::Owner, false>
+    <26b>   DW_AT_byte_size         : 4
+    <26b>   DW_AT_decl_file         : 1
+ <5><271>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <271>   DW_AT_type              : <0x2998>
+    <271>   DW_AT_name              : (indexed string: 0): _Type
+ <5><277>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <277>   DW_AT_type              : <0x2c48>
+    <277>   DW_AT_const_value       : 0
+ <5><27d>: Abbrev Number: 1 (DW_TAG_member)
+    <27d>   DW_AT_name              : (indexed string: 0): _M_storage
+    <27d>   DW_AT_type              : <0x2c7f>
+    <27d>   DW_AT_decl_file         : 1
+    <27d>   DW_AT_data_member_location: 0
+ <5><f26b>: Abbrev Number: 0
+ <4><2e4>: Abbrev Number: 1 (DW_TAG_union_type)
+    <2e4>   DW_AT_calling_convention: 5	(pass by value)
+    <2e4>   DW_AT_name              : (indexed string: 0): _Variadic_union<>
+    <2e4>   DW_AT_byte_size         : 1
+    <2e4>   DW_AT_decl_file         : 1
+ <4><2ee>: Abbrev Number: 1 (DW_TAG_typedef)
+    <2ee>   DW_AT_type              : <0xf17>
+    <2ee>   DW_AT_name              : (indexed string: 0): __select_index<int, vo::Owner>
+    <2ee>   DW_AT_decl_file         : 1
+ <4><2f7>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2f7>   DW_AT_calling_convention: 4	(pass by ref)
+    <2f7>   DW_AT_name              : (indexed string: 0): _Variant_base<int, vo::Owner>
+    <2f7>   DW_AT_byte_size         : 8
+    <2f7>   DW_AT_decl_file         : 1
+ <5><30b>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <30b>   DW_AT_type              : <0x3c7>
+    <30b>   DW_AT_data_member_location: 0
+ <5><f2f7>: Abbrev Number: 0
+ <4><3c7>: Abbrev Number: 1 (DW_TAG_typedef)
+    <3c7>   DW_AT_type              : <0x3d0>
+    <3c7>   DW_AT_name              : (indexed string: 0): _Move_assign_alias<int, vo::Owner>
+    <3c7>   DW_AT_decl_file         : 1
+ <4><3d0>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <3d0>   DW_AT_calling_convention: 4	(pass by ref)
+    <3d0>   DW_AT_name              : (indexed string: 0): _Move_assign_base<false, int, vo::Owner>
+    <3d0>   DW_AT_byte_size         : 8
+    <3d0>   DW_AT_decl_file         : 1
+ <5><3d7>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <3d7>   DW_AT_type              : <0x2c48>
+    <3d7>   DW_AT_const_value       : 0
+ <5><3ea>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <3ea>   DW_AT_type              : <0x470>
+    <3ea>   DW_AT_data_member_location: 0
+ <5><f3d0>: Abbrev Number: 0
+ <4><470>: Abbrev Number: 1 (DW_TAG_typedef)
+    <470>   DW_AT_type              : <0x479>
+    <470>   DW_AT_name              : (indexed string: 0): _Copy_assign_alias<int, vo::Owner>
+    <470>   DW_AT_decl_file         : 1
+ <4><479>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <479>   DW_AT_calling_convention: 4	(pass by ref)
+    <479>   DW_AT_name              : (indexed string: 0): _Copy_assign_base<false, int, vo::Owner>
+    <479>   DW_AT_byte_size         : 8
+    <479>   DW_AT_decl_file         : 1
+ <5><480>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <480>   DW_AT_type              : <0x2c48>
+    <480>   DW_AT_const_value       : 0
+ <5><493>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <493>   DW_AT_type              : <0x519>
+    <493>   DW_AT_data_member_location: 0
+ <5><f479>: Abbrev Number: 0
+ <4><519>: Abbrev Number: 1 (DW_TAG_typedef)
+    <519>   DW_AT_type              : <0x522>
+    <519>   DW_AT_name              : (indexed string: 0): _Move_ctor_alias<int, vo::Owner>
+    <519>   DW_AT_decl_file         : 1
+ <4><522>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <522>   DW_AT_calling_convention: 4	(pass by ref)
+    <522>   DW_AT_name              : (indexed string: 0): _Move_ctor_base<false, int, vo::Owner>
+    <522>   DW_AT_byte_size         : 8
+    <522>   DW_AT_decl_file         : 1
+ <5><529>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <529>   DW_AT_type              : <0x2c48>
+    <529>   DW_AT_const_value       : 0
+ <5><53c>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <53c>   DW_AT_type              : <0x5c2>
+    <53c>   DW_AT_data_member_location: 0
+ <5><f522>: Abbrev Number: 0
+ <4><5c2>: Abbrev Number: 1 (DW_TAG_typedef)
+    <5c2>   DW_AT_type              : <0x5cb>
+    <5c2>   DW_AT_name              : (indexed string: 0): _Copy_ctor_alias<int, vo::Owner>
+    <5c2>   DW_AT_decl_file         : 1
+ <4><5cb>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <5cb>   DW_AT_calling_convention: 4	(pass by ref)
+    <5cb>   DW_AT_name              : (indexed string: 0): _Copy_ctor_base<false, int, vo::Owner>
+    <5cb>   DW_AT_byte_size         : 8
+    <5cb>   DW_AT_decl_file         : 1
+ <5><5d2>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <5d2>   DW_AT_type              : <0x2c48>
+    <5d2>   DW_AT_const_value       : 0
+ <5><5e5>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <5e5>   DW_AT_type              : <0x66b>
+    <5e5>   DW_AT_data_member_location: 0
+ <5><f5cb>: Abbrev Number: 0
+ <4><66b>: Abbrev Number: 1 (DW_TAG_typedef)
+    <66b>   DW_AT_type              : <0x55>
+    <66b>   DW_AT_name              : (indexed string: 0): _Variant_storage_alias<int, vo::Owner>
+    <66b>   DW_AT_decl_file         : 1
+ <4><674>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <674>   DW_AT_calling_convention: 5	(pass by value)
+    <674>   DW_AT_name              : (indexed string: 0): _Variant_base<int, double>
+    <674>   DW_AT_byte_size         : 16
+    <674>   DW_AT_decl_file         : 1
+ <5><689>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <689>   DW_AT_type              : <0x73f>
+    <689>   DW_AT_data_member_location: 0
+ <5><f674>: Abbrev Number: 0
+ <4><73f>: Abbrev Number: 1 (DW_TAG_typedef)
+    <73f>   DW_AT_type              : <0x749>
+    <73f>   DW_AT_name              : (indexed string: 0): _Move_assign_alias<int, double>
+    <73f>   DW_AT_decl_file         : 1
+ <4><749>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <749>   DW_AT_calling_convention: 5	(pass by value)
+    <749>   DW_AT_name              : (indexed string: 0): _Move_assign_base<true, int, double>
+    <749>   DW_AT_byte_size         : 16
+    <749>   DW_AT_decl_file         : 1
+ <5><751>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <751>   DW_AT_type              : <0x2c48>
+    <751>   DW_AT_const_value       : 1
+ <5><764>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <764>   DW_AT_type              : <0x793>
+    <764>   DW_AT_data_member_location: 0
+ <5><f749>: Abbrev Number: 0
+ <4><793>: Abbrev Number: 1 (DW_TAG_typedef)
+    <793>   DW_AT_type              : <0x79d>
+    <793>   DW_AT_name              : (indexed string: 0): _Copy_assign_alias<int, double>
+    <793>   DW_AT_decl_file         : 1
+ <4><79d>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <79d>   DW_AT_calling_convention: 5	(pass by value)
+    <79d>   DW_AT_name              : (indexed string: 0): _Copy_assign_base<true, int, double>
+    <79d>   DW_AT_byte_size         : 16
+    <79d>   DW_AT_decl_file         : 1
+ <5><7a5>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <7a5>   DW_AT_type              : <0x2c48>
+    <7a5>   DW_AT_const_value       : 1
+ <5><7b8>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <7b8>   DW_AT_type              : <0x7e7>
+    <7b8>   DW_AT_data_member_location: 0
+ <5><f79d>: Abbrev Number: 0
+ <4><7e7>: Abbrev Number: 1 (DW_TAG_typedef)
+    <7e7>   DW_AT_type              : <0x7f1>
+    <7e7>   DW_AT_name              : (indexed string: 0): _Move_ctor_alias<int, double>
+    <7e7>   DW_AT_decl_file         : 1
+ <4><7f1>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <7f1>   DW_AT_calling_convention: 5	(pass by value)
+    <7f1>   DW_AT_name              : (indexed string: 0): _Move_ctor_base<true, int, double>
+    <7f1>   DW_AT_byte_size         : 16
+    <7f1>   DW_AT_decl_file         : 1
+ <5><7f9>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <7f9>   DW_AT_type              : <0x2c48>
+    <7f9>   DW_AT_const_value       : 1
+ <5><80c>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <80c>   DW_AT_type              : <0x83b>
+    <80c>   DW_AT_data_member_location: 0
+ <5><f7f1>: Abbrev Number: 0
+ <4><83b>: Abbrev Number: 1 (DW_TAG_typedef)
+    <83b>   DW_AT_type              : <0x845>
+    <83b>   DW_AT_name              : (indexed string: 0): _Copy_ctor_alias<int, double>
+    <83b>   DW_AT_decl_file         : 1
+ <4><845>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <845>   DW_AT_calling_convention: 5	(pass by value)
+    <845>   DW_AT_name              : (indexed string: 0): _Copy_ctor_base<true, int, double>
+    <845>   DW_AT_byte_size         : 16
+    <845>   DW_AT_decl_file         : 1
+ <5><84d>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <84d>   DW_AT_type              : <0x2c48>
+    <84d>   DW_AT_const_value       : 1
+ <5><860>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <860>   DW_AT_type              : <0x88f>
+    <860>   DW_AT_data_member_location: 0
+ <5><f845>: Abbrev Number: 0
+ <4><88f>: Abbrev Number: 1 (DW_TAG_typedef)
+    <88f>   DW_AT_type              : <0x899>
+    <88f>   DW_AT_name              : (indexed string: 0): _Variant_storage_alias<int, double>
+    <88f>   DW_AT_decl_file         : 1
+ <4><899>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <899>   DW_AT_calling_convention: 5	(pass by value)
+    <899>   DW_AT_name              : (indexed string: 0): _Variant_storage<true, int, double>
+    <899>   DW_AT_byte_size         : 16
+    <899>   DW_AT_decl_file         : 1
+ <5><8a1>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <8a1>   DW_AT_type              : <0x2c48>
+    <8a1>   DW_AT_name              : (indexed string: 0): __trivially_destructible
+    <8a1>   DW_AT_const_value       : 1
+ <5><8b5>: Abbrev Number: 1 (DW_TAG_member)
+    <8b5>   DW_AT_name              : (indexed string: 0): _M_u
+    <8b5>   DW_AT_type              : <0x961>
+    <8b5>   DW_AT_decl_file         : 1
+    <8b5>   DW_AT_data_member_location: 0
+ <5><8bf>: Abbrev Number: 1 (DW_TAG_member)
+    <8bf>   DW_AT_name              : (indexed string: 0): _M_index
+    <8bf>   DW_AT_type              : <0x8c9>
+    <8bf>   DW_AT_decl_file         : 1
+    <8bf>   DW_AT_data_member_location: 8
+ <5><8c9>: Abbrev Number: 1 (DW_TAG_typedef)
+    <8c9>   DW_AT_type              : <0xaae>
+    <8c9>   DW_AT_name              : (indexed string: 0): __index_type
+    <8c9>   DW_AT_decl_file         : 1
+ <5><f899>: Abbrev Number: 0
+ <4><961>: Abbrev Number: 1 (DW_TAG_union_type)
+    <961>   DW_AT_calling_convention: 5	(pass by value)
+    <961>   DW_AT_name              : (indexed string: 0): _Variadic_union<int, double>
+    <961>   DW_AT_byte_size         : 8
+    <961>   DW_AT_decl_file         : 1
+ <5><976>: Abbrev Number: 1 (DW_TAG_member)
+    <976>   DW_AT_name              : (indexed string: 0): _M_first
+    <976>   DW_AT_type              : <0x1a3>
+    <976>   DW_AT_decl_file         : 1
+    <976>   DW_AT_data_member_location: 0
+ <5><980>: Abbrev Number: 1 (DW_TAG_member)
+    <980>   DW_AT_name              : (indexed string: 0): _M_rest
+    <980>   DW_AT_type              : <0x9e2>
+    <980>   DW_AT_decl_file         : 1
+    <980>   DW_AT_data_member_location: 0
+ <5><f961>: Abbrev Number: 0
+ <4><9e2>: Abbrev Number: 1 (DW_TAG_union_type)
+    <9e2>   DW_AT_calling_convention: 5	(pass by value)
+    <9e2>   DW_AT_name              : (indexed string: 0): _Variadic_union<double>
+    <9e2>   DW_AT_byte_size         : 8
+    <9e2>   DW_AT_decl_file         : 1
+ <5><9f2>: Abbrev Number: 1 (DW_TAG_member)
+    <9f2>   DW_AT_name              : (indexed string: 0): _M_first
+    <9f2>   DW_AT_type              : <0xa35>
+    <9f2>   DW_AT_decl_file         : 1
+    <9f2>   DW_AT_data_member_location: 0
+ <5><9fc>: Abbrev Number: 1 (DW_TAG_member)
+    <9fc>   DW_AT_name              : (indexed string: 0): _M_rest
+    <9fc>   DW_AT_type              : <0x2e4>
+    <9fc>   DW_AT_decl_file         : 1
+    <9fc>   DW_AT_data_member_location: 0
+ <5><f9e2>: Abbrev Number: 0
+ <4><a35>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <a35>   DW_AT_calling_convention: 5	(pass by value)
+    <a35>   DW_AT_name              : (indexed string: 0): _Uninitialized<double, true>
+    <a35>   DW_AT_byte_size         : 8
+    <a35>   DW_AT_decl_file         : 1
+ <5><a3c>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <a3c>   DW_AT_type              : <0x2f7a>
+    <a3c>   DW_AT_name              : (indexed string: 0): _Type
+ <5><a42>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <a42>   DW_AT_type              : <0x2c48>
+    <a42>   DW_AT_const_value       : 1
+ <5><a48>: Abbrev Number: 1 (DW_TAG_member)
+    <a48>   DW_AT_name              : (indexed string: 0): _M_storage
+    <a48>   DW_AT_type              : <0x2f7a>
+    <a48>   DW_AT_decl_file         : 1
+    <a48>   DW_AT_data_member_location: 0
+ <5><fa35>: Abbrev Number: 0
+ <4><aae>: Abbrev Number: 1 (DW_TAG_typedef)
+    <aae>   DW_AT_type              : <0xf17>
+    <aae>   DW_AT_name              : (indexed string: 0): __select_index<int, double>
+    <aae>   DW_AT_decl_file         : 1
+ <4><f53>: Abbrev Number: 0
+ <3><f51>: Abbrev Number: 0
+ <2><eed>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <eed>   DW_AT_calling_convention: 5	(pass by value)
+    <eed>   DW_AT_name              : (indexed string: 0): integral_constant<unsigned char, (unsigned char)'\x02'>
+    <eed>   DW_AT_byte_size         : 1
+    <eed>   DW_AT_decl_file         : 1
+ <3><ef3>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <ef3>   DW_AT_type              : <0x2cfd>
+    <ef3>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><ef9>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <ef9>   DW_AT_type              : <0x2cfd>
+    <ef9>   DW_AT_name              : (indexed string: 0): __v
+    <ef9>   DW_AT_const_value       : 2
+ <3><f17>: Abbrev Number: 1 (DW_TAG_typedef)
+    <f17>   DW_AT_type              : <0x2cfd>
+    <f17>   DW_AT_name              : (indexed string: 0): value_type
+    <f17>   DW_AT_decl_file         : 1
+ <3><feed>: Abbrev Number: 0
+ <2><10cb>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <10cb>   DW_AT_calling_convention: 4	(pass by ref)
+    <10cb>   DW_AT_name              : (indexed string: 0): _Optional_base<std::variant<int, vo::Owner>, false, false>
+    <10cb>   DW_AT_byte_size         : 12
+    <10cb>   DW_AT_decl_file         : 1
+ <3><10d2>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <10d2>   DW_AT_type              : <0x114d>
+    <10d2>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><10d8>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <10d8>   DW_AT_type              : <0x2c48>
+    <10d8>   DW_AT_const_value       : 0
+ <3><10de>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <10de>   DW_AT_type              : <0x2c48>
+    <10de>   DW_AT_const_value       : 0
+ <3><10e4>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <10e4>   DW_AT_type              : <0x13bc>
+    <10e4>   DW_AT_data_member_location: 0
+ <3><10ea>: Abbrev Number: 1 (DW_TAG_member)
+    <10ea>   DW_AT_name              : (indexed string: 0): _M_payload
+    <10ea>   DW_AT_type              : <0x141d>
+    <10ea>   DW_AT_decl_file         : 1
+    <10ea>   DW_AT_data_member_location: 0
+ <3><f10cb>: Abbrev Number: 0
+ <2><114d>: Abbrev Number: 1 (DW_TAG_class_type)
+    <114d>   DW_AT_calling_convention: 4	(pass by ref)
+    <114d>   DW_AT_name              : (indexed string: 0): variant<int, vo::Owner>
+    <114d>   DW_AT_byte_size         : 8
+    <114d>   DW_AT_decl_file         : 1
+ <3><1161>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1161>   DW_AT_type              : <0x2f7>
+    <1161>   DW_AT_data_member_location: 0
+ <3><1167>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1167>   DW_AT_type              : <0x1301>
+    <1167>   DW_AT_data_member_location: 0
+ <3><116d>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <116d>   DW_AT_type              : <0x138a>
+    <116d>   DW_AT_data_member_location: 0
+ <3><f114d>: Abbrev Number: 0
+ <2><1301>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1301>   DW_AT_calling_convention: 5	(pass by value)
+    <1301>   DW_AT_name              : (indexed string: 0): _Enable_default_constructor<true, std::variant<int, vo::Owner> >
+    <1301>   DW_AT_byte_size         : 1
+    <1301>   DW_AT_decl_file         : 1
+ <3><1307>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1307>   DW_AT_type              : <0x2c48>
+    <1307>   DW_AT_name              : (indexed string: 0): _Switch
+    <1307>   DW_AT_const_value       : 1
+ <3><130e>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <130e>   DW_AT_type              : <0x114d>
+    <130e>   DW_AT_name              : (indexed string: 0): _Tag
+ <3><f1301>: Abbrev Number: 0
+ <2><138a>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <138a>   DW_AT_calling_convention: 5	(pass by value)
+    <138a>   DW_AT_name              : (indexed string: 0): _Enable_copy_move<true, true, true, true, std::variant<int, vo::Owner> >
+    <138a>   DW_AT_byte_size         : 1
+    <138a>   DW_AT_decl_file         : 1
+ <3><1390>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1390>   DW_AT_type              : <0x2c48>
+    <1390>   DW_AT_name              : (indexed string: 0): _Copy
+    <1390>   DW_AT_const_value       : 1
+ <3><1397>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1397>   DW_AT_type              : <0x2c48>
+    <1397>   DW_AT_name              : (indexed string: 0): _CopyAssignment
+    <1397>   DW_AT_const_value       : 1
+ <3><139e>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <139e>   DW_AT_type              : <0x2c48>
+    <139e>   DW_AT_name              : (indexed string: 0): _Move
+    <139e>   DW_AT_const_value       : 1
+ <3><13a5>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <13a5>   DW_AT_type              : <0x2c48>
+    <13a5>   DW_AT_name              : (indexed string: 0): _MoveAssignment
+    <13a5>   DW_AT_const_value       : 1
+ <3><13ac>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <13ac>   DW_AT_type              : <0x114d>
+    <13ac>   DW_AT_name              : (indexed string: 0): _Tag
+ <3><f138a>: Abbrev Number: 0
+ <2><13bc>: Abbrev Number: 1 (DW_TAG_class_type)
+    <13bc>   DW_AT_calling_convention: 5	(pass by value)
+    <13bc>   DW_AT_name              : (indexed string: 0): _Optional_base_impl<std::variant<int, vo::Owner>, std::_Optional_base<std::variant<int, vo::Owner>, false, false> >
+    <13bc>   DW_AT_byte_size         : 1
+    <13bc>   DW_AT_decl_file         : 1
+ <3><13c3>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <13c3>   DW_AT_type              : <0x114d>
+    <13c3>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><13c9>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <13c9>   DW_AT_type              : <0x10cb>
+    <13c9>   DW_AT_name              : (indexed string: 0): _Dp
+ <3><f13bc>: Abbrev Number: 0
+ <2><141d>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <141d>   DW_AT_calling_convention: 4	(pass by ref)
+    <141d>   DW_AT_name              : (indexed string: 0): _Optional_payload<std::variant<int, vo::Owner>, false, false, false>
+    <141d>   DW_AT_byte_size         : 12
+    <141d>   DW_AT_decl_file         : 1
+ <3><1424>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1424>   DW_AT_type              : <0x114d>
+    <1424>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><142a>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <142a>   DW_AT_type              : <0x2c48>
+    <142a>   DW_AT_const_value       : 0
+ <3><1430>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1430>   DW_AT_type              : <0x2c48>
+    <1430>   DW_AT_const_value       : 0
+ <3><1436>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1436>   DW_AT_type              : <0x2c48>
+    <1436>   DW_AT_const_value       : 0
+ <3><143c>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <143c>   DW_AT_type              : <0x14a7>
+    <143c>   DW_AT_data_member_location: 0
+ <3><f141d>: Abbrev Number: 0
+ <2><14a7>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <14a7>   DW_AT_calling_convention: 4	(pass by ref)
+    <14a7>   DW_AT_name              : (indexed string: 0): _Optional_payload<std::variant<int, vo::Owner>, true, false, false>
+    <14a7>   DW_AT_byte_size         : 12
+    <14a7>   DW_AT_decl_file         : 1
+ <3><14ae>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <14ae>   DW_AT_type              : <0x114d>
+    <14ae>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><14b4>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <14b4>   DW_AT_type              : <0x2c48>
+    <14b4>   DW_AT_const_value       : 1
+ <3><14ba>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <14ba>   DW_AT_type              : <0x2c48>
+    <14ba>   DW_AT_const_value       : 0
+ <3><14c0>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <14c0>   DW_AT_type              : <0x2c48>
+    <14c0>   DW_AT_const_value       : 0
+ <3><14c6>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <14c6>   DW_AT_type              : <0x1531>
+    <14c6>   DW_AT_data_member_location: 0
+ <3><f14a7>: Abbrev Number: 0
+ <2><1531>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1531>   DW_AT_calling_convention: 4	(pass by ref)
+    <1531>   DW_AT_name              : (indexed string: 0): _Optional_payload_base<std::variant<int, vo::Owner> >
+    <1531>   DW_AT_byte_size         : 12
+    <1531>   DW_AT_decl_file         : 1
+ <3><1537>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1537>   DW_AT_type              : <0x114d>
+    <1537>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><153d>: Abbrev Number: 1 (DW_TAG_member)
+    <153d>   DW_AT_name              : (indexed string: 0): _M_payload
+    <153d>   DW_AT_type              : <0x1546>
+    <153d>   DW_AT_decl_file         : 1
+    <153d>   DW_AT_data_member_location: 0
+ <3><1546>: Abbrev Number: 1 (DW_TAG_union_type)
+    <1546>   DW_AT_calling_convention: 4	(pass by ref)
+    <1546>   DW_AT_name              : (indexed string: 0): _Storage<std::variant<int, vo::Owner>, false>
+    <1546>   DW_AT_byte_size         : 8
+    <1546>   DW_AT_decl_file         : 1
+ <4><154c>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <154c>   DW_AT_type              : <0x114d>
+    <154c>   DW_AT_name              : (indexed string: 0): _Up
+ <4><1552>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1552>   DW_AT_type              : <0x2c48>
+    <1552>   DW_AT_const_value       : 0
+ <4><1558>: Abbrev Number: 1 (DW_TAG_member)
+    <1558>   DW_AT_name              : (indexed string: 0): _M_empty
+    <1558>   DW_AT_type              : <0x1581>
+    <1558>   DW_AT_decl_file         : 1
+    <1558>   DW_AT_data_member_location: 0
+ <4><1561>: Abbrev Number: 1 (DW_TAG_member)
+    <1561>   DW_AT_name              : (indexed string: 0): _M_value
+    <1561>   DW_AT_type              : <0x114d>
+    <1561>   DW_AT_decl_file         : 1
+    <1561>   DW_AT_data_member_location: 0
+ <4><f1546>: Abbrev Number: 0
+ <3><1581>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1581>   DW_AT_calling_convention: 5	(pass by value)
+    <1581>   DW_AT_name              : (indexed string: 0): _Empty_byte
+    <1581>   DW_AT_byte_size         : 1
+    <1581>   DW_AT_decl_file         : 1
+ <3><1587>: Abbrev Number: 1 (DW_TAG_member)
+    <1587>   DW_AT_name              : (indexed string: 0): _M_engaged
+    <1587>   DW_AT_type              : <0x2c48>
+    <1587>   DW_AT_decl_file         : 1
+    <1587>   DW_AT_data_member_location: 8
+ <3><f1531>: Abbrev Number: 0
+ <2><1671>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1671>   DW_AT_calling_convention: 5	(pass by value)
+    <1671>   DW_AT_name              : (indexed string: 0): _Optional_base<std::variant<int, double>, true, true>
+    <1671>   DW_AT_byte_size         : 24
+    <1671>   DW_AT_decl_file         : 1
+ <3><1679>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1679>   DW_AT_type              : <0x16f9>
+    <1679>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><167f>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <167f>   DW_AT_type              : <0x2c48>
+    <167f>   DW_AT_const_value       : 1
+ <3><1685>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1685>   DW_AT_type              : <0x2c48>
+    <1685>   DW_AT_const_value       : 1
+ <3><168b>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <168b>   DW_AT_type              : <0x195f>
+    <168b>   DW_AT_data_member_location: 0
+ <3><1691>: Abbrev Number: 1 (DW_TAG_member)
+    <1691>   DW_AT_name              : (indexed string: 0): _M_payload
+    <1691>   DW_AT_type              : <0x19c6>
+    <1691>   DW_AT_decl_file         : 1
+    <1691>   DW_AT_data_member_location: 0
+ <3><f1671>: Abbrev Number: 0
+ <2><16f9>: Abbrev Number: 1 (DW_TAG_class_type)
+    <16f9>   DW_AT_calling_convention: 5	(pass by value)
+    <16f9>   DW_AT_name              : (indexed string: 0): variant<int, double>
+    <16f9>   DW_AT_byte_size         : 16
+    <16f9>   DW_AT_decl_file         : 1
+ <3><170e>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <170e>   DW_AT_type              : <0x674>
+    <170e>   DW_AT_data_member_location: 0
+ <3><1714>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1714>   DW_AT_type              : <0x18b7>
+    <1714>   DW_AT_data_member_location: 0
+ <3><171a>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <171a>   DW_AT_type              : <0x1935>
+    <171a>   DW_AT_data_member_location: 0
+ <3><f16f9>: Abbrev Number: 0
+ <2><18b7>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <18b7>   DW_AT_calling_convention: 5	(pass by value)
+    <18b7>   DW_AT_name              : (indexed string: 0): _Enable_default_constructor<true, std::variant<int, double> >
+    <18b7>   DW_AT_byte_size         : 1
+    <18b7>   DW_AT_decl_file         : 1
+ <3><18be>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <18be>   DW_AT_type              : <0x2c48>
+    <18be>   DW_AT_name              : (indexed string: 0): _Switch
+    <18be>   DW_AT_const_value       : 1
+ <3><18c5>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <18c5>   DW_AT_type              : <0x16f9>
+    <18c5>   DW_AT_name              : (indexed string: 0): _Tag
+ <3><f18b7>: Abbrev Number: 0
+ <2><1935>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1935>   DW_AT_calling_convention: 5	(pass by value)
+    <1935>   DW_AT_name              : (indexed string: 0): _Enable_copy_move<true, true, true, true, std::variant<int, double> >
+    <1935>   DW_AT_byte_size         : 1
+    <1935>   DW_AT_decl_file         : 1
+ <3><193c>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <193c>   DW_AT_type              : <0x2c48>
+    <193c>   DW_AT_name              : (indexed string: 0): _Copy
+    <193c>   DW_AT_const_value       : 1
+ <3><1943>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1943>   DW_AT_type              : <0x2c48>
+    <1943>   DW_AT_name              : (indexed string: 0): _CopyAssignment
+    <1943>   DW_AT_const_value       : 1
+ <3><194a>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <194a>   DW_AT_type              : <0x2c48>
+    <194a>   DW_AT_name              : (indexed string: 0): _Move
+    <194a>   DW_AT_const_value       : 1
+ <3><1951>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1951>   DW_AT_type              : <0x2c48>
+    <1951>   DW_AT_name              : (indexed string: 0): _MoveAssignment
+    <1951>   DW_AT_const_value       : 1
+ <3><1958>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1958>   DW_AT_type              : <0x16f9>
+    <1958>   DW_AT_name              : (indexed string: 0): _Tag
+ <3><f1935>: Abbrev Number: 0
+ <2><195f>: Abbrev Number: 1 (DW_TAG_class_type)
+    <195f>   DW_AT_calling_convention: 5	(pass by value)
+    <195f>   DW_AT_name              : (indexed string: 0): _Optional_base_impl<std::variant<int, double>, std::_Optional_base<std::variant<int, double>, true, true> >
+    <195f>   DW_AT_byte_size         : 1
+    <195f>   DW_AT_decl_file         : 1
+ <3><1967>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1967>   DW_AT_type              : <0x16f9>
+    <1967>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><196d>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <196d>   DW_AT_type              : <0x1671>
+    <196d>   DW_AT_name              : (indexed string: 0): _Dp
+ <3><f195f>: Abbrev Number: 0
+ <2><19c6>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <19c6>   DW_AT_calling_convention: 5	(pass by value)
+    <19c6>   DW_AT_name              : (indexed string: 0): _Optional_payload<std::variant<int, double>, true, true, true>
+    <19c6>   DW_AT_byte_size         : 24
+    <19c6>   DW_AT_decl_file         : 1
+ <3><19ce>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <19ce>   DW_AT_type              : <0x16f9>
+    <19ce>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><19d4>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <19d4>   DW_AT_type              : <0x2c48>
+    <19d4>   DW_AT_const_value       : 1
+ <3><19da>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <19da>   DW_AT_type              : <0x2c48>
+    <19da>   DW_AT_const_value       : 1
+ <3><19e0>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <19e0>   DW_AT_type              : <0x2c48>
+    <19e0>   DW_AT_const_value       : 1
+ <3><19e6>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <19e6>   DW_AT_type              : <0x19fa>
+    <19e6>   DW_AT_data_member_location: 0
+ <3><f19c6>: Abbrev Number: 0
+ <2><19fa>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <19fa>   DW_AT_calling_convention: 5	(pass by value)
+    <19fa>   DW_AT_name              : (indexed string: 0): _Optional_payload_base<std::variant<int, double> >
+    <19fa>   DW_AT_byte_size         : 24
+    <19fa>   DW_AT_decl_file         : 1
+ <3><1a01>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1a01>   DW_AT_type              : <0x16f9>
+    <1a01>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><1a07>: Abbrev Number: 1 (DW_TAG_member)
+    <1a07>   DW_AT_name              : (indexed string: 0): _M_payload
+    <1a07>   DW_AT_type              : <0x1a10>
+    <1a07>   DW_AT_decl_file         : 1
+    <1a07>   DW_AT_data_member_location: 0
+ <3><1a10>: Abbrev Number: 1 (DW_TAG_union_type)
+    <1a10>   DW_AT_calling_convention: 5	(pass by value)
+    <1a10>   DW_AT_name              : (indexed string: 0): _Storage<std::variant<int, double>, true>
+    <1a10>   DW_AT_byte_size         : 16
+    <1a10>   DW_AT_decl_file         : 1
+ <4><1a17>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1a17>   DW_AT_type              : <0x16f9>
+    <1a17>   DW_AT_name              : (indexed string: 0): _Up
+ <4><1a1d>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1a1d>   DW_AT_type              : <0x2c48>
+    <1a1d>   DW_AT_const_value       : 1
+ <4><1a23>: Abbrev Number: 1 (DW_TAG_member)
+    <1a23>   DW_AT_name              : (indexed string: 0): _M_empty
+    <1a23>   DW_AT_type              : <0x1a42>
+    <1a23>   DW_AT_decl_file         : 1
+    <1a23>   DW_AT_data_member_location: 0
+ <4><1a2c>: Abbrev Number: 1 (DW_TAG_member)
+    <1a2c>   DW_AT_name              : (indexed string: 0): _M_value
+    <1a2c>   DW_AT_type              : <0x16f9>
+    <1a2c>   DW_AT_decl_file         : 1
+    <1a2c>   DW_AT_data_member_location: 0
+ <4><f1a10>: Abbrev Number: 0
+ <3><1a42>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1a42>   DW_AT_calling_convention: 5	(pass by value)
+    <1a42>   DW_AT_name              : (indexed string: 0): _Empty_byte
+    <1a42>   DW_AT_byte_size         : 1
+    <1a42>   DW_AT_decl_file         : 1
+ <3><1a48>: Abbrev Number: 1 (DW_TAG_member)
+    <1a48>   DW_AT_name              : (indexed string: 0): _M_engaged
+    <1a48>   DW_AT_type              : <0x2c48>
+    <1a48>   DW_AT_decl_file         : 1
+    <1a48>   DW_AT_data_member_location: 16
+ <3><f19fa>: Abbrev Number: 0
+ <2><1b90>: Abbrev Number: 1 (DW_TAG_class_type)
+    <1b90>   DW_AT_calling_convention: 4	(pass by ref)
+    <1b90>   DW_AT_name              : (indexed string: 0): optional<std::variant<int, vo::Owner> >
+    <1b90>   DW_AT_byte_size         : 12
+    <1b90>   DW_AT_decl_file         : 1
+ <3><1b98>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1b98>   DW_AT_type              : <0x114d>
+    <1b98>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><1b9e>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1b9e>   DW_AT_type              : <0x10cb>
+    <1b9e>   DW_AT_data_member_location: 0
+ <3><1ba4>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1ba4>   DW_AT_type              : <0x1ce7>
+    <1ba4>   DW_AT_data_member_location: 0
+ <3><f1b90>: Abbrev Number: 0
+ <2><1ce7>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1ce7>   DW_AT_calling_convention: 5	(pass by value)
+    <1ce7>   DW_AT_name              : (indexed string: 0): _Enable_copy_move<true, true, true, true, std::optional<std::variant<int, vo::Owner> > >
+    <1ce7>   DW_AT_byte_size         : 1
+    <1ce7>   DW_AT_decl_file         : 1
+ <3><1cee>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1cee>   DW_AT_type              : <0x2c48>
+    <1cee>   DW_AT_name              : (indexed string: 0): _Copy
+    <1cee>   DW_AT_const_value       : 1
+ <3><1cf5>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1cf5>   DW_AT_type              : <0x2c48>
+    <1cf5>   DW_AT_name              : (indexed string: 0): _CopyAssignment
+    <1cf5>   DW_AT_const_value       : 1
+ <3><1cfc>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1cfc>   DW_AT_type              : <0x2c48>
+    <1cfc>   DW_AT_name              : (indexed string: 0): _Move
+    <1cfc>   DW_AT_const_value       : 1
+ <3><1d03>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1d03>   DW_AT_type              : <0x2c48>
+    <1d03>   DW_AT_name              : (indexed string: 0): _MoveAssignment
+    <1d03>   DW_AT_const_value       : 1
+ <3><1d0a>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1d0a>   DW_AT_type              : <0x1b90>
+    <1d0a>   DW_AT_name              : (indexed string: 0): _Tag
+ <3><f1ce7>: Abbrev Number: 0
+ <2><1d11>: Abbrev Number: 1 (DW_TAG_class_type)
+    <1d11>   DW_AT_calling_convention: 5	(pass by value)
+    <1d11>   DW_AT_name              : (indexed string: 0): optional<std::variant<int, double> >
+    <1d11>   DW_AT_byte_size         : 24
+    <1d11>   DW_AT_decl_file         : 1
+ <3><1d19>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1d19>   DW_AT_type              : <0x16f9>
+    <1d19>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><1d1f>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1d1f>   DW_AT_type              : <0x1671>
+    <1d1f>   DW_AT_data_member_location: 0
+ <3><1d25>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <1d25>   DW_AT_type              : <0x1e68>
+    <1d25>   DW_AT_data_member_location: 0
+ <3><f1d11>: Abbrev Number: 0
+ <2><1e68>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <1e68>   DW_AT_calling_convention: 5	(pass by value)
+    <1e68>   DW_AT_name              : (indexed string: 0): _Enable_copy_move<true, true, true, true, std::optional<std::variant<int, double> > >
+    <1e68>   DW_AT_byte_size         : 1
+    <1e68>   DW_AT_decl_file         : 1
+ <3><1e6f>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1e6f>   DW_AT_type              : <0x2c48>
+    <1e6f>   DW_AT_name              : (indexed string: 0): _Copy
+    <1e6f>   DW_AT_const_value       : 1
+ <3><1e76>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1e76>   DW_AT_type              : <0x2c48>
+    <1e76>   DW_AT_name              : (indexed string: 0): _CopyAssignment
+    <1e76>   DW_AT_const_value       : 1
+ <3><1e7d>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1e7d>   DW_AT_type              : <0x2c48>
+    <1e7d>   DW_AT_name              : (indexed string: 0): _Move
+    <1e7d>   DW_AT_const_value       : 1
+ <3><1e84>: Abbrev Number: 1 (DW_TAG_template_value_param)
+    <1e84>   DW_AT_type              : <0x2c48>
+    <1e84>   DW_AT_name              : (indexed string: 0): _MoveAssignment
+    <1e84>   DW_AT_const_value       : 1
+ <3><1e8b>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <1e8b>   DW_AT_type              : <0x1d11>
+    <1e8b>   DW_AT_name              : (indexed string: 0): _Tag
+ <3><f1e68>: Abbrev Number: 0
+ <2><2588>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2588>   DW_AT_calling_convention: 4	(pass by ref)
+    <2588>   DW_AT_name              : (indexed string: 0): pair<int, std::variant<int, vo::Owner> >
+    <2588>   DW_AT_byte_size         : 12
+    <2588>   DW_AT_decl_file         : 1
+ <3><258f>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <258f>   DW_AT_type              : <0x2991>
+    <258f>   DW_AT_name              : (indexed string: 0): _T1
+ <3><2596>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <2596>   DW_AT_type              : <0x114d>
+    <2596>   DW_AT_name              : (indexed string: 0): _T2
+ <3><259d>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <259d>   DW_AT_type              : <0x261d>
+    <259d>   DW_AT_data_member_location: 0
+ <3><25a4>: Abbrev Number: 1 (DW_TAG_member)
+    <25a4>   DW_AT_name              : (indexed string: 0): first
+    <25a4>   DW_AT_type              : <0x2991>
+    <25a4>   DW_AT_decl_file         : 1
+    <25a4>   DW_AT_data_member_location: 0
+ <3><25ae>: Abbrev Number: 1 (DW_TAG_member)
+    <25ae>   DW_AT_name              : (indexed string: 0): second
+    <25ae>   DW_AT_type              : <0x114d>
+    <25ae>   DW_AT_decl_file         : 1
+    <25ae>   DW_AT_data_member_location: 4
+ <3><f2588>: Abbrev Number: 0
+ <2><261d>: Abbrev Number: 1 (DW_TAG_class_type)
+    <261d>   DW_AT_calling_convention: 5	(pass by value)
+    <261d>   DW_AT_name              : (indexed string: 0): __pair_base<int, std::variant<int, vo::Owner> >
+    <261d>   DW_AT_byte_size         : 1
+    <261d>   DW_AT_decl_file         : 1
+ <3><2624>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <2624>   DW_AT_type              : <0x2991>
+    <2624>   DW_AT_name              : (indexed string: 0): _U1
+ <3><262b>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <262b>   DW_AT_type              : <0x114d>
+    <262b>   DW_AT_name              : (indexed string: 0): _U2
+ <3><f261d>: Abbrev Number: 0
+ <2><2712>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2712>   DW_AT_calling_convention: 5	(pass by value)
+    <2712>   DW_AT_name              : (indexed string: 0): pair<int, std::variant<int, double> >
+    <2712>   DW_AT_byte_size         : 24
+    <2712>   DW_AT_decl_file         : 1
+ <3><2719>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <2719>   DW_AT_type              : <0x2991>
+    <2719>   DW_AT_name              : (indexed string: 0): _T1
+ <3><2720>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <2720>   DW_AT_type              : <0x16f9>
+    <2720>   DW_AT_name              : (indexed string: 0): _T2
+ <3><2727>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <2727>   DW_AT_type              : <0x27a7>
+    <2727>   DW_AT_data_member_location: 0
+ <3><272e>: Abbrev Number: 1 (DW_TAG_member)
+    <272e>   DW_AT_name              : (indexed string: 0): first
+    <272e>   DW_AT_type              : <0x2991>
+    <272e>   DW_AT_decl_file         : 1
+    <272e>   DW_AT_data_member_location: 0
+ <3><2738>: Abbrev Number: 1 (DW_TAG_member)
+    <2738>   DW_AT_name              : (indexed string: 0): second
+    <2738>   DW_AT_type              : <0x16f9>
+    <2738>   DW_AT_decl_file         : 1
+    <2738>   DW_AT_data_member_location: 8
+ <3><f2712>: Abbrev Number: 0
+ <2><27a7>: Abbrev Number: 1 (DW_TAG_class_type)
+    <27a7>   DW_AT_calling_convention: 5	(pass by value)
+    <27a7>   DW_AT_name              : (indexed string: 0): __pair_base<int, std::variant<int, double> >
+    <27a7>   DW_AT_byte_size         : 1
+    <27a7>   DW_AT_decl_file         : 1
+ <3><27ae>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <27ae>   DW_AT_type              : <0x2991>
+    <27ae>   DW_AT_name              : (indexed string: 0): _U1
+ <3><27b5>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <27b5>   DW_AT_type              : <0x16f9>
+    <27b5>   DW_AT_name              : (indexed string: 0): _U2
+ <3><f27a7>: Abbrev Number: 0
+ <2><284e>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <284e>   DW_AT_calling_convention: 4	(pass by ref)
+    <284e>   DW_AT_name              : (indexed string: 0): pair<std::variant<int, double>, vo::Owner>
+    <284e>   DW_AT_byte_size         : 24
+    <284e>   DW_AT_decl_file         : 1
+ <3><2855>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <2855>   DW_AT_type              : <0x16f9>
+    <2855>   DW_AT_name              : (indexed string: 0): _T1
+ <3><285c>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <285c>   DW_AT_type              : <0x2998>
+    <285c>   DW_AT_name              : (indexed string: 0): _T2
+ <3><2863>: Abbrev Number: 1 (DW_TAG_inheritance)
+    <2863>   DW_AT_type              : <0x28e3>
+    <2863>   DW_AT_data_member_location: 0
+ <3><286a>: Abbrev Number: 1 (DW_TAG_member)
+    <286a>   DW_AT_name              : (indexed string: 0): first
+    <286a>   DW_AT_type              : <0x16f9>
+    <286a>   DW_AT_decl_file         : 1
+    <286a>   DW_AT_data_member_location: 0
+ <3><2874>: Abbrev Number: 1 (DW_TAG_member)
+    <2874>   DW_AT_name              : (indexed string: 0): second
+    <2874>   DW_AT_type              : <0x2998>
+    <2874>   DW_AT_decl_file         : 1
+    <2874>   DW_AT_data_member_location: 16
+ <3><f284e>: Abbrev Number: 0
+ <2><28e3>: Abbrev Number: 1 (DW_TAG_class_type)
+    <28e3>   DW_AT_calling_convention: 5	(pass by value)
+    <28e3>   DW_AT_name              : (indexed string: 0): __pair_base<std::variant<int, double>, vo::Owner>
+    <28e3>   DW_AT_byte_size         : 1
+    <28e3>   DW_AT_decl_file         : 1
+ <3><28ea>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <28ea>   DW_AT_type              : <0x16f9>
+    <28ea>   DW_AT_name              : (indexed string: 0): _U1
+ <3><28f1>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <28f1>   DW_AT_type              : <0x2998>
+    <28f1>   DW_AT_name              : (indexed string: 0): _U2
+ <3><f28e3>: Abbrev Number: 0
+ <2><f2b>: Abbrev Number: 0
+ <1><2991>: Abbrev Number: 1 (DW_TAG_base_type)
+    <2991>   DW_AT_name              : (indexed string: 0): int
+    <2991>   DW_AT_encoding          : 5	(signed)
+    <2991>   DW_AT_byte_size         : 4
+ <1><2996>: Abbrev Number: 1 (DW_TAG_namespace)
+    <2996>   DW_AT_name              : (indexed string: 0): vo
+ <2><2998>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2998>   DW_AT_calling_convention: 4	(pass by ref)
+    <2998>   DW_AT_name              : (indexed string: 0): Owner
+    <2998>   DW_AT_byte_size         : 4
+    <2998>   DW_AT_decl_file         : 2
+ <3><299e>: Abbrev Number: 1 (DW_TAG_member)
+    <299e>   DW_AT_name              : (indexed string: 0): n
+    <299e>   DW_AT_type              : <0x2991>
+    <299e>   DW_AT_decl_file         : 2
+    <299e>   DW_AT_data_member_location: 0
+ <3><f2998>: Abbrev Number: 0
+ <2><29e7>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <29e7>   DW_AT_low_pc            : (index: 0): 0
+    <29e7>   DW_AT_high_pc           : 0xc6
+    <29e7>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo8make_ownEi
+    <29e7>   DW_AT_name              : (indexed string: 0): make_own
+    <29e7>   DW_AT_decl_file         : 2
+    <29e7>   DW_AT_type              : <0x2be3>
+    <29e7>   DW_AT_external          : 1
+ <3><29f9>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <29f9>   DW_AT_name              : (indexed string: 0): w
+    <29f9>   DW_AT_decl_file         : 2
+    <29f9>   DW_AT_type              : <0x2991>
+ <3><f29e7>: Abbrev Number: 0
+ <2><2a06>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2a06>   DW_AT_low_pc            : (index: 0x5): 0xd0
+    <2a06>   DW_AT_high_pc           : 0x80
+    <2a06>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo8make_numEi
+    <2a06>   DW_AT_name              : (indexed string: 0): make_num
+    <2a06>   DW_AT_decl_file         : 2
+    <2a06>   DW_AT_type              : <0x2bec>
+    <2a06>   DW_AT_external          : 1
+ <3><2a18>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2a18>   DW_AT_name              : (indexed string: 0): w
+    <2a18>   DW_AT_decl_file         : 2
+    <2a18>   DW_AT_type              : <0x2991>
+ <3><f2a06>: Abbrev Number: 0
+ <2><2a58>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2a58>   DW_AT_low_pc            : (index: 0xa): 0x170
+    <2a58>   DW_AT_high_pc           : 0x17
+    <2a58>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo8take_ownESt7variantIJiNS_5OwnerEEE
+    <2a58>   DW_AT_name              : (indexed string: 0): take_own
+    <2a58>   DW_AT_decl_file         : 2
+    <2a58>   DW_AT_type              : <0x2991>
+    <2a58>   DW_AT_external          : 1
+ <3><2a6a>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2a6a>   DW_AT_name              : (indexed string: 0): v
+    <2a6a>   DW_AT_decl_file         : 2
+    <2a6a>   DW_AT_type              : <0x2be3>
+ <3><f2a58>: Abbrev Number: 0
+ <2><2a98>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2a98>   DW_AT_low_pc            : (index: 0xc): 0x1e0
+    <2a98>   DW_AT_high_pc           : 0x1b
+    <2a98>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo12take_own_refERKSt7variantIJiNS_5OwnerEEE
+    <2a98>   DW_AT_name              : (indexed string: 0): take_own_ref
+    <2a98>   DW_AT_decl_file         : 2
+    <2a98>   DW_AT_type              : <0x2991>
+    <2a98>   DW_AT_external          : 1
+ <3><2aaa>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2aaa>   DW_AT_name              : (indexed string: 0): v
+    <2aaa>   DW_AT_decl_file         : 2
+    <2aaa>   DW_AT_type              : <0x430a>
+ <3><f2a98>: Abbrev Number: 0
+ <2><2ab7>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2ab7>   DW_AT_low_pc            : (index: 0xd): 0x200
+    <2ab7>   DW_AT_high_pc           : 0x4f
+    <2ab7>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo8take_numESt7variantIJidEE
+    <2ab7>   DW_AT_name              : (indexed string: 0): take_num
+    <2ab7>   DW_AT_decl_file         : 2
+    <2ab7>   DW_AT_type              : <0x2f7a>
+    <2ab7>   DW_AT_external          : 1
+ <3><2ac9>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2ac9>   DW_AT_name              : (indexed string: 0): v
+    <2ac9>   DW_AT_decl_file         : 2
+    <2ac9>   DW_AT_type              : <0x2bec>
+ <3><f2ab7>: Abbrev Number: 0
+ <2><2af6>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2af6>   DW_AT_low_pc            : (index: 0xf): 0x2b0
+    <2af6>   DW_AT_high_pc           : 0x44
+    <2af6>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo12take_opt_ownESt8optionalISt7variantIJiNS_5OwnerEEEE
+    <2af6>   DW_AT_name              : (indexed string: 0): take_opt_own
+    <2af6>   DW_AT_decl_file         : 2
+    <2af6>   DW_AT_type              : <0x2991>
+    <2af6>   DW_AT_external          : 1
+ <3><2b08>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2b08>   DW_AT_name              : (indexed string: 0): v
+    <2b08>   DW_AT_decl_file         : 2
+    <2b08>   DW_AT_type              : <0x1b90>
+ <3><f2af6>: Abbrev Number: 0
+ <2><2b16>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2b16>   DW_AT_low_pc            : (index: 0x12): 0x300
+    <2b16>   DW_AT_high_pc           : 0x4d
+    <2b16>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo12take_opt_numESt8optionalISt7variantIJidEEE
+    <2b16>   DW_AT_name              : (indexed string: 0): take_opt_num
+    <2b16>   DW_AT_decl_file         : 2
+    <2b16>   DW_AT_type              : <0x2f7a>
+    <2b16>   DW_AT_external          : 1
+ <3><2b28>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2b28>   DW_AT_name              : (indexed string: 0): v
+    <2b28>   DW_AT_decl_file         : 2
+    <2b28>   DW_AT_type              : <0x1d11>
+ <3><f2b16>: Abbrev Number: 0
+ <2><2b35>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2b35>   DW_AT_low_pc            : (index: 0x15): 0x350
+    <2b35>   DW_AT_high_pc           : 0xc
+    <2b35>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo13take_pair_ownESt4pairIiSt7variantIJiNS_5OwnerEEEE
+    <2b35>   DW_AT_name              : (indexed string: 0): take_pair_own
+    <2b35>   DW_AT_decl_file         : 2
+    <2b35>   DW_AT_type              : <0x2991>
+    <2b35>   DW_AT_external          : 1
+ <3><2b47>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2b47>   DW_AT_name              : (indexed string: 0): v
+    <2b47>   DW_AT_decl_file         : 2
+    <2b47>   DW_AT_type              : <0x2588>
+ <3><f2b35>: Abbrev Number: 0
+ <2><2b55>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2b55>   DW_AT_low_pc            : (index: 0x16): 0x360
+    <2b55>   DW_AT_high_pc           : 0xc
+    <2b55>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo13take_pair_numESt4pairIiSt7variantIJidEEE
+    <2b55>   DW_AT_name              : (indexed string: 0): take_pair_num
+    <2b55>   DW_AT_decl_file         : 2
+    <2b55>   DW_AT_type              : <0x2991>
+    <2b55>   DW_AT_external          : 1
+ <3><2b67>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2b67>   DW_AT_name              : (indexed string: 0): v
+    <2b67>   DW_AT_decl_file         : 2
+    <2b67>   DW_AT_type              : <0x2712>
+ <3><f2b55>: Abbrev Number: 0
+ <2><2b74>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2b74>   DW_AT_low_pc            : (index: 0x17): 0x370
+    <2b74>   DW_AT_high_pc           : 0xd
+    <2b74>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo14take_pair_bothESt4pairISt7variantIJidEENS_5OwnerEE
+    <2b74>   DW_AT_name              : (indexed string: 0): take_pair_both
+    <2b74>   DW_AT_decl_file         : 2
+    <2b74>   DW_AT_type              : <0x2991>
+    <2b74>   DW_AT_external          : 1
+ <3><2b86>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2b86>   DW_AT_name              : (indexed string: 0): v
+    <2b86>   DW_AT_decl_file         : 2
+    <2b86>   DW_AT_type              : <0x284e>
+ <3><f2b74>: Abbrev Number: 0
+ <2><2b94>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2b94>   DW_AT_low_pc            : (index: 0x18): 0x380
+    <2b94>   DW_AT_high_pc           : 0xd
+    <2b94>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo14take_holds_ownENS_8HoldsOwnE
+    <2b94>   DW_AT_name              : (indexed string: 0): take_holds_own
+    <2b94>   DW_AT_decl_file         : 2
+    <2b94>   DW_AT_type              : <0x2991>
+    <2b94>   DW_AT_external          : 1
+ <3><2ba6>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2ba6>   DW_AT_name              : (indexed string: 0): v
+    <2ba6>   DW_AT_decl_file         : 2
+    <2ba6>   DW_AT_type              : <0x2bf5>
+ <3><f2b94>: Abbrev Number: 0
+ <2><2bb4>: Abbrev Number: 1 (DW_TAG_subprogram)
+    <2bb4>   DW_AT_low_pc            : (index: 0x19): 0x390
+    <2bb4>   DW_AT_high_pc           : 0xd
+    <2bb4>   DW_AT_linkage_name      : (indexed string: 0): _ZN2vo14take_holds_numENS_8HoldsNumE
+    <2bb4>   DW_AT_name              : (indexed string: 0): take_holds_num
+    <2bb4>   DW_AT_decl_file         : 2
+    <2bb4>   DW_AT_type              : <0x2991>
+    <2bb4>   DW_AT_external          : 1
+ <3><2bc6>: Abbrev Number: 1 (DW_TAG_formal_parameter)
+    <2bc6>   DW_AT_name              : (indexed string: 0): v
+    <2bc6>   DW_AT_decl_file         : 2
+    <2bc6>   DW_AT_type              : <0x2c11>
+ <3><f2bb4>: Abbrev Number: 0
+ <2><2be3>: Abbrev Number: 1 (DW_TAG_typedef)
+    <2be3>   DW_AT_type              : <0x114d>
+    <2be3>   DW_AT_name              : (indexed string: 0): Own
+    <2be3>   DW_AT_decl_file         : 2
+ <2><2bec>: Abbrev Number: 1 (DW_TAG_typedef)
+    <2bec>   DW_AT_type              : <0x16f9>
+    <2bec>   DW_AT_name              : (indexed string: 0): Num
+    <2bec>   DW_AT_decl_file         : 2
+ <2><2bf5>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2bf5>   DW_AT_calling_convention: 4	(pass by ref)
+    <2bf5>   DW_AT_name              : (indexed string: 0): HoldsOwn
+    <2bf5>   DW_AT_byte_size         : 12
+    <2bf5>   DW_AT_decl_file         : 2
+ <3><2bfc>: Abbrev Number: 1 (DW_TAG_member)
+    <2bfc>   DW_AT_name              : (indexed string: 0): v
+    <2bfc>   DW_AT_type              : <0x2be3>
+    <2bfc>   DW_AT_decl_file         : 2
+    <2bfc>   DW_AT_data_member_location: 0
+ <3><2c06>: Abbrev Number: 1 (DW_TAG_member)
+    <2c06>   DW_AT_name              : (indexed string: 0): tag
+    <2c06>   DW_AT_type              : <0x2991>
+    <2c06>   DW_AT_decl_file         : 2
+    <2c06>   DW_AT_data_member_location: 8
+ <3><f2bf5>: Abbrev Number: 0
+ <2><2c11>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2c11>   DW_AT_calling_convention: 5	(pass by value)
+    <2c11>   DW_AT_name              : (indexed string: 0): HoldsNum
+    <2c11>   DW_AT_byte_size         : 24
+    <2c11>   DW_AT_decl_file         : 2
+ <3><2c18>: Abbrev Number: 1 (DW_TAG_member)
+    <2c18>   DW_AT_name              : (indexed string: 0): v
+    <2c18>   DW_AT_type              : <0x2bec>
+    <2c18>   DW_AT_decl_file         : 2
+    <2c18>   DW_AT_data_member_location: 0
+ <3><2c22>: Abbrev Number: 1 (DW_TAG_member)
+    <2c22>   DW_AT_name              : (indexed string: 0): tag
+    <2c22>   DW_AT_type              : <0x2991>
+    <2c22>   DW_AT_decl_file         : 2
+    <2c22>   DW_AT_data_member_location: 16
+ <3><f2c11>: Abbrev Number: 0
+ <2><f2996>: Abbrev Number: 0
+ <1><2c48>: Abbrev Number: 1 (DW_TAG_base_type)
+    <2c48>   DW_AT_name              : (indexed string: 0): bool
+    <2c48>   DW_AT_encoding          : 2	(boolean)
+    <2c48>   DW_AT_byte_size         : 1
+ <1><2c7d>: Abbrev Number: 1 (DW_TAG_namespace)
+    <2c7d>   DW_AT_name              : (indexed string: 0): __gnu_cxx
+ <2><2c7f>: Abbrev Number: 1 (DW_TAG_structure_type)
+    <2c7f>   DW_AT_calling_convention: 5	(pass by value)
+    <2c7f>   DW_AT_name              : (indexed string: 0): __aligned_membuf<vo::Owner>
+    <2c7f>   DW_AT_byte_size         : 4
+    <2c7f>   DW_AT_decl_file         : 1
+ <3><2c85>: Abbrev Number: 1 (DW_TAG_template_type_param)
+    <2c85>   DW_AT_type              : <0x2998>
+    <2c85>   DW_AT_name              : (indexed string: 0): _Tp
+ <3><2c8b>: Abbrev Number: 1 (DW_TAG_member)
+    <2c8b>   DW_AT_name              : (indexed string: 0): _M_storage
+    <2c8b>   DW_AT_type              : <0x2cef>
+    <2c8b>   DW_AT_decl_file         : 1
+    <2c8b>   DW_AT_alignment         : 4
+    <2c8b>   DW_AT_data_member_location: 0
+ <3><f2c7f>: Abbrev Number: 0
+ <2><f2c7d>: Abbrev Number: 0
+ <1><2cef>: Abbrev Number: 1 (DW_TAG_array_type)
+    <2cef>   DW_AT_type              : <0x2cfd>
+ <2><2cf5>: Abbrev Number: 1 (DW_TAG_subrange_type)
+    <2cf5>   DW_AT_type              : <0x2d02>
+    <2cf5>   DW_AT_count             : 4
+ <2><f2cef>: Abbrev Number: 0
+ <1><2cfd>: Abbrev Number: 1 (DW_TAG_base_type)
+    <2cfd>   DW_AT_name              : (indexed string: 0): unsigned char
+    <2cfd>   DW_AT_encoding          : 8	(unsigned char)
+    <2cfd>   DW_AT_byte_size         : 1
+ <1><2d02>: Abbrev Number: 1 (DW_TAG_base_type)
+    <2d02>   DW_AT_name              : (indexed string: 0): __ARRAY_SIZE_TYPE__
+    <2d02>   DW_AT_byte_size         : 8
+    <2d02>   DW_AT_encoding          : 7	(unsigned)
+ <1><2f7a>: Abbrev Number: 1 (DW_TAG_base_type)
+    <2f7a>   DW_AT_name              : (indexed string: 0): double
+    <2f7a>   DW_AT_encoding          : 4	(float)
+    <2f7a>   DW_AT_byte_size         : 8
+ <1><430a>: Abbrev Number: 1 (DW_TAG_reference_type)
+    <430a>   DW_AT_type              : <0x4310>
+ <1><4310>: Abbrev Number: 1 (DW_TAG_const_type)
+    <4310>   DW_AT_type              : <0x2be3>
+ <1><fc>: Abbrev Number: 0
