@@ -131,7 +131,7 @@ if requires("overloads of one name, live", :libJLCS, :clangxx)
         # With nothing beside them the const char* position is untyped, as before.
         @test types("od_Label_Label") == sort!(["Any, Any", "Any, $STD"])
         # Told apart by the second argument: the const char* one keeps strings.
-        @test types("od_pick") == sort!(["Kind, Integer", "$CU, Integer", "$STD, Cdouble"])
+        @test types("od_pick") == sort!(["Kind, Integer", "$CU, Integer", "$STD, $(RepliBuild.Wrapper._REAL_PARAMS[:noninteger])"])
     end
 
     @testset "called from Julia" begin
