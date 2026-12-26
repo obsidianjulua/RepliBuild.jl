@@ -49,6 +49,7 @@ probe("a_string_position_refuses_every_other_class") do p
     everywhere(p, "string_ref", M.fr_string_ref)
     everywhere(p, "string_ptr", M.fr_string_ptr)
     everywhere(p, "string_ref_plain", M.fr_string_ref_plain)
+    everywhere(p, "string_ptr_plain", M.fr_string_ptr_plain)
     everywhere(p, "string_cref", M.fr_string_cref; E = MethodError)
     refused(p, "a held vector", () -> M.fr_string_ref(M.std_vector_int([1, 2])))
     e = refused(p, "the message", () -> M.fr_string_ref(padded))

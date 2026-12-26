@@ -48,6 +48,7 @@ long string_ref(std::string& s) { return static_cast<long>(s.size()); }
 long string_cref(const std::string& s) { return static_cast<long>(s.size()); }
 long string_ptr(std::string* s) { return static_cast<long>(s->size()); }
 long string_ref_plain(std::string& s) noexcept { return static_cast<long>(s.size()); }
+long string_ptr_plain(std::string* s) noexcept { return static_cast<long>(s->size()); }
 long ints_ref(std::vector<int>& v) { return word(&v); }
 long ostream_ref(std::ostream& o) { return word(&o); }
 long boxes_ref(std::shared_ptr<Box>& p) { return word(&p); }

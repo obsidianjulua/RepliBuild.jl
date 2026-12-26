@@ -233,7 +233,7 @@ probe("julia_vector_is_copied_into_a_std_vector") do p
 end
 
 probe("ref_to_a_julia_object_is_not_c_data") do p
-    refused!(p, "a Ref{String} for `std::string&`", () -> M.str_append(Ref("abc"), "def"))
+    refused!(p, "a Ref{Symbol} for `std::string&`", () -> M.str_append(Ref(:abc), "def"))
     refused!(p, "a Ref{Vector} for `const int*`", () -> M.sum_ints(Ref(Cint[1, 2]), 2))
     refused!(p, "a Ref{Any} for `const Vec3*`", () -> M.Vec3_length(Ref{Any}(1)))
     s = M.ManagedSquare(M.square_new(1, 2))

@@ -320,7 +320,7 @@ end
                                         "std::list<int, std::allocator<int> >"]
     # (`<list>` has the allocator its name spells: a container's row leaves `<memory>` out.)
     @test rows[2]["headers"] == ["<list>"] && rows[2]["ret"] == true && rows[2]["bytes"] == 24
-    @test [r["headers"] for r in p["candidates"] if r["key"] == wide][end] == ["<memory>", "<string>"]
+    @test [r["headers"] for r in p["candidates"] if r["key"] == wide][end] == ["<string>"]
     # It is kept beside the cap, however many functions return the type.
     many = Any[_ou_fn("_ZN3own1f$(i)Ev", "own::f$(i)()", vec) for i in 1:9]
     q = _OU.plan(many, structs, abi)["candidates"]

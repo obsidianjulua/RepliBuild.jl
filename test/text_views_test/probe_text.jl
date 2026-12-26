@@ -99,13 +99,15 @@ end
 probe("not_a_view") do p
     # Same members, no view: a String is refused, in Julia, before any call.
     for (what, f) in (("a record of a pointer and a number", () -> M.txt_entry_hash("key")),
-                      ("a class that owns its characters", () -> M.txt_owner_length("owned")),
-                      ("a view of bytes that are not char", () -> M.txt_bytes_length("bytes")),
-                      ("a view of wide characters", () -> M.txt_wide_length("wide")))
+                      ("a view of bytes that are not char", () -> M.txt_bytes_length("bytes")))
         e = raised(f)
         e isa MethodError || push!(p, "$what: got $(repr(e))")
     end
-    # ...and each still takes what it took.
+    # A class that owns its characters and a view of wide ones are text of another
+    # kind (test_text_positions_live.jl): a String is built into one.
+    check(p, "a class that owns its characters", M.txt_owner_length("owned"), 5)
+    check(p, "a view of wide characters", M.txt_wide_length("widé"), 4)
+    # ...and the record still takes what it took.
     k = "key"
     E = M.Entry
     check(p, "the record", GC.@preserve(k, M.txt_entry_hash(E((T <: Ptr ? Base.unsafe_convert(T, pointer(k)) : T(40) for T in fieldtypes(E))...))), 43)
@@ -175,8 +177,9 @@ probe("a_reference_to_a_string") do p
     # A free function, and a string with its own allocator.
     check(p, "a free function", lib("greeting")(), "hello from the library, in more characters than a short string holds")
     check(p, "its own allocator", lib("Named_tag")(n), "a tag that is longer than the short buffer of a string")
-    # Not text: a reference the caller may write through, a pointer, a wide string.
-    for f in ("Named_name_writable", "Named_name_address", "Named_wide")
+    check(p, "a wide one", lib("Named_wide")(n), "wide")
+    # Not text: a reference the caller may write through, a pointer.
+    for f in ("Named_name_writable", "Named_name_address")
         r = lib(f)(n)
         r isa Ptr || push!(p, "$f: got a $(typeof(r))")
     end

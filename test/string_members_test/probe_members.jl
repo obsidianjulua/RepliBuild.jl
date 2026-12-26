@@ -98,8 +98,9 @@ probe("which_members_are_text") do p
     # A string with its own allocator is read the same way.
     check(p, "own allocator", s.title, LONG)
     check(p, "a plain member beside it", s.level, Cint(3))
-    # Not text: a wide string, an array of strings, a pointer to a string.
-    check(p, "a wide string is its bytes", typeof(s.wide), NTuple{sizeof(s.wide), UInt8})
+    # A wide string is text of its own kind (test_text_positions_live.jl).
+    check(p, "a wide string is a String", s.wide isa String, true)
+    # Not text: an array of strings, a pointer to a string.
     check(p, "an array of strings is its bytes", typeof(s.tags), NTuple{sizeof(s.tags), UInt8})
     check(p, "a pointer to a string is an address", typeof(s.linked), Ptr{Cvoid})
     check(p, "…which the library reads", s.linked != C_NULL, true)
