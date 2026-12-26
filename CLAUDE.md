@@ -4906,10 +4906,13 @@ the test named when you touch the area.
   own is padding (`_Storage`'s `_Empty_byte`, the memberless union that ends
   `std::variant`'s chain, a fixed-extent `std::span`'s extent, laid over its
   pointer, a `std::monostate`; in a struct, a library's own empty record is
-  kept). A union with no member is an empty record too, and is dropped only
-  from a record C++ passes by value: a variant that is not plain data crosses
-  by its address, held as its bytes, and a layout would send it down the
-  path of a library class (`_lend`). Readers then
+  kept). A union with no member is an empty record too. **A record C++ passes
+  by its address gains no layout by such a drop, its own or a part's**
+  (`owes`, `by_reference`): a variant that is not plain data is held as its
+  bytes, and a layout would send it down the path of a library class
+  (`_lend`). Ask the record laid out, never the union inside, which is plain
+  in the C++17 mode of libstdc++ 14 and older (what CI has; the dev box's 16
+  differs). Readers then
   see members at offsets, as for any record. A record that stays out though it is
   defined here says which part stopped it (`record_abi`'s `layout_stopped`), and
   its refusal repeats that (`thunk_crossings`' `unlaid_trap`) instead of advising
@@ -6281,6 +6284,11 @@ and no case kills the process. Still open:
   needs the pointer converted by hand at a `std::ostream&`. (A reference to a
   smart pointer takes `Ref` of its bytes, and a `std::function*` return is
   typed, since 2026-11-24: the Generators invariants.)
+- **A library's own by-reference class template named `variant` cannot be
+  handed back by value** (found 2026-12-25). `returned_std_function_bytes`
+  goes by the name, so its return is held as bytes, while a by-value position
+  takes the struct its layout gives: a `MethodError`. A standard variant
+  passed by its address has no layout, so both sides agree on the bytes.
 - **`create_std_basic_string_char()` is zeroed memory** (its method table has
   no constructor), so `String(s)` on a new one is an error (a module's
   `std_string(text)` makes a working one since 2026-12-12, the JLCS

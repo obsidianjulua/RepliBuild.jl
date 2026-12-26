@@ -1224,11 +1224,17 @@ a fixed-extent `std::span`'s extent, laid over its pointer
 holds it, in a struct. No convention gives such a member a class, and where it
 has a byte of its own that byte is padding, which every reader lays out from
 the offsets around it. In a struct a library's own empty record is kept: it
-has an entry, and it is the library's name for a part. A memberless union
-(`empty_unions`) is dropped only from a record C++ passes by value
-(`by_reference` names the others): a `std::variant` holding a `std::string`
-crosses by its address and is held as its bytes, so it needs no layout here,
-and with one it would be taken for a class the thunk makes a temporary of.
+has an entry, and it is the library's name for a part.
+
+**A record C++ passes by its address (`by_reference`) gains no layout that
+way**: where it, or any part it holds at any depth, is whole only because a
+memberless union (`empty_unions`) or a struct's empty member was dropped, it
+stays out. A `std::variant` holding a `std::string` crosses by its address and
+is held as its bytes, so it needs no layout, and with one it would be taken for
+a class the thunk makes a temporary of. The question is each record's own
+convention, never that of the union inside: libstdc++ 16's union has the
+destructor, and in the C++17 mode of 14 and older the union is plain and only
+`_Variant_storage` around it is not.
 
 **A toolchain enum with no enumerators** (`std::byte`, `std::align_val_t`;
 `toolchain_defs["__enum__<name>"]`) comes back the same way, as
@@ -1258,13 +1264,11 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
     # The members a definition contributes: all of them, less the empty records
     # (see above).
     empty_record(t) = any(c -> c in empty_records, _scope_suffixes(something(_by_value_record_name(t), "")))
-    addressed = Base.IdSet{Any}()
-    for (k, d) in toolchain_defs
-        k in by_reference && push!(addressed, d)
-    end
-    kept_union(def, t) = def in addressed && any(c -> c in empty_unions, _scope_suffixes(String(t)))
-    holds_nothing(def, t) = empty_record(t) && !kept_union(def, t) &&
-                            (is_union(def) || _key_in(String(t), struct_defs) === nothing)
+    holds_nothing(def, t) = empty_record(t) && (is_union(def) || _key_in(String(t), struct_defs) === nothing)
+    # A dropped member that a record passed by its address may not owe its
+    # layout to: all but a struct among a union's (`_Empty_byte`).
+    address_bars(def, t) = holds_nothing(def, t) &&
+                           (!is_union(def) || any(c -> c in empty_unions, _scope_suffixes(String(t))))
     own_members(def) = [m for m in get(def, "members", ()) if !holds_nothing(def, get(m, "c_type", ""))]
 
     # The type `t` holds in place: `nothing` for a pointer, reference or function
@@ -1283,15 +1287,27 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
 
     # What stops each record looked at: `nothing` where its layout is whole.
     verdict = Dict{String,Union{Nothing,String}}()
+    # The records whole only because of such a member, their own or a part's.
+    owes = Set{String}()
     function complete(key::String, stack::Vector{String})
         haskey(verdict, key) && return verdict[key] === nothing
         key in stack && return false   # nothing holds itself by value; a cycle is a misparse
         push!(stack, key)
-        why = stopping_part(toolchain_defs[key], stack)
+        def = toolchain_defs[key]
+        why = stopping_part(def, stack)
         pop!(stack)
+        if why === nothing &&
+           (any(m -> address_bars(def, String(get(m, "c_type", ""))), get(def, "members", ())) ||
+            any(t -> (k = _key_in(something(held(t), ""), toolchain_defs); k !== nothing && k in owes), parts(def)))
+            push!(owes, key)
+            key in by_reference &&
+                (why = "C++ passes it by its address, and a part of it is an empty record")
+        end
         verdict[key] = why
         return why === nothing
     end
+    parts(def) = Iterators.flatten(((String(get(m, "c_type", "")) for m in get(def, "members", ())),
+                                    (String(get(b, "type", "")) for b in get(def, "base_classes", ()))))
     function stopping_part(def, stack)
         get(def, "conflict", false) == true && return "different types here share its name"
         for m in own_members(def)
@@ -1311,7 +1327,6 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
     # Why the part of type `t` has no layout, after "its member `x` is a `T`".
     function inner_reason(t::String)
         e = something(held(t), t)
-        empty_record(e) && return ", an empty union in a record C++ passes by its address"
         tk = _key_in(e, toolchain_defs)
         tk === nothing && _key_in(e, struct_defs) === nothing && return ", which this library's DWARF does not define"
         why = tk === nothing ? nothing : get(verdict, tk, nothing)
