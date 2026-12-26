@@ -508,6 +508,9 @@ include("Runtime/CxxOverrides.jl")
 # A Julia vector where C++ takes or returns an array (a `std::vector`), copied
 # each way by the functions the build compiled for the type; wrappers name it.
 include("Runtime/CxxArrays.jl")
+# A Julia `Pair` or `Tuple` where C++ takes a `std::pair` or a `std::tuple` of plain
+# data, element by element where the build's compiler said each is; wrappers name it.
+include("Runtime/CxxTuples.jl")
 # A Julia vector's own memory behind a C++ view of elements (`std::span`);
 # wrappers name it.
 include("Runtime/CxxViews.jl")

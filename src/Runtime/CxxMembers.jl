@@ -23,6 +23,7 @@ import Libdl
 import ..CxxObjects
 import ..CxxObjects: read_member, write_member!, write_field!, record_type, held_type, _refuse_write, _refuse_member
 import ..CxxArrays
+import ..CxxTuples
 import ..CxxContainers
 import ..StdStrings
 
@@ -65,6 +66,12 @@ and which the build's compiler says is a `J`: a `std::array` (a tuple) or a `std
 (a number). It is written from a `J`, or from the bytes as before.
 """
 struct Bytes{J,F} end
+"""
+A `std::pair` or a `std::tuple` of plain data the wrapper has no struct for, so that it reads
+as its bytes, `F`: written from a `Pair` or a tuple (`L`, its `CxxTuples.Layout`), or from the
+bytes as before.
+"""
+struct Packed{L,F} end
 "`Field{F}` for a member C++ does not copy as its bytes, or of a type the wrapper cannot name: it reads as its field does, and is not written, for `why`."
 struct Object{F}
     why::String
@@ -116,6 +123,8 @@ record_type(a::ReadOnly) = record_type(a.access)
 held_type(::Field{F}) where {F} = F
 record_type(::Bytes) = nothing
 held_type(::Bytes{J,F}) where {J,F} = F
+record_type(::Packed) = nothing
+held_type(::Packed{L,F}) where {L,F} = F
 held_type(::Object{F}) where {F} = F
 held_type(::Characters{F}) where {F} = F
 held_type(::Cell{E}) where {E} = Cvoid
@@ -136,6 +145,7 @@ function _load(::Type{F}, p::Ptr{Cvoid}) where {F}
 end
 read_member(::Field{F}, p::Ptr{Cvoid}) where {F} = _load(F, p)
 read_member(::Bytes{J,F}, p::Ptr{Cvoid}) where {J,F} = _load(F, p)
+read_member(::Packed{L,F}, p::Ptr{Cvoid}) where {L,F} = _load(F, p)
 read_member(::Object{F}, p::Ptr{Cvoid}) where {F} = _load(F, p)
 read_member(a::Text, p::Ptr{Cvoid}) = StdStrings.read_string(p, a.reader)
 read_member(a::Elements{J}, p::Ptr{Cvoid}) where {J} = CxxArrays.read(J, a.shape, p)
@@ -214,6 +224,12 @@ write_member!(::Field{F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {F} = _store!
 write_member!(::Bytes{J,F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {J,F} =
     x isa F ? _store!(F, p, x, T, name) : _store!(J, p, x, T, name)
 
+function write_member!(::Packed{L,F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {L,F}
+    x isa F && return _store!(F, p, x, T, name)
+    CxxTuples._is_value(L, x) || _refuse_value(T, name, x, "a `$(CxxTuples._shown(L))`")
+    return CxxTuples.write!(L, p, x)
+end
+
 function _store!(::Type{F}, p::Ptr{Cvoid}, x, T, name::Symbol) where {F}
     if isbitstype(F)
         unsafe_store!(Ptr{F}(p), _value(F, x, T, name))
@@ -235,6 +251,12 @@ function _value(::Type{F}, x, T, name::Symbol) where {F}
     # The wrapper's struct of a `std::array` or a `std::complex`: from the tuple or the number it is.
     J = CxxArrays.twin(F)
     J === F || return reinterpret(F, _value(J, x, T, name))
+    # ...and of a `std::pair` or a `std::tuple`: element by element.
+    L = CxxTuples.layout(F)
+    if L !== nothing
+        CxxTuples._is_value(L, x) || _refuse_value(T, name, x, "a `$(CxxTuples._shown(L))`")
+        return CxxTuples.value(F, L, x)
+    end
     if F <: Tuple
         (x isa Union{Tuple,AbstractVector} && length(x) == fieldcount(F)) || _refuse_value(T, name, x, "$(fieldcount(F)) values (`$F`)")
         y = Tuple(x)

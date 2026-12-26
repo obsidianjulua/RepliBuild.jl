@@ -181,7 +181,7 @@ helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
 _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :cell ? CELL_HELPERS :
-                 row_kind(r) === :seen || _seen_fixed(r) ? () :
+                 row_kind(r) in (:seen, :tuple) || _seen_fixed(r) ? () :
                  (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
                  get(r, "string", false) == true ? ("end", "copy", "move", "string") :
                  get(r, "function", false) == true ? ("end", "copy", "move", "fnmake", "fncall") :
@@ -193,8 +193,9 @@ _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :exception ? ("excas",) :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `container`, `cell`, `seen`, `pointer` it is marked, else plain."
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `tuple` (which has no function at all, `OwnershipTuples.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `container`, `cell`, `seen`, `pointer` it is marked, else plain."
 row_kind(r) = get(r, "exception", false) == true ? :exception :
+              get(r, "tuple", false) == true ? :tuple :
               get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
               get(r, "view", false) == true ? :view :
@@ -266,6 +267,7 @@ const STREAM_HELPERS = ("strmnew", "strmbase", "strmdata", "strmclear", "strmend
 include("OwnershipContainers.jl")
 include("OwnershipMembers.jl")
 include("OwnershipViews.jl")
+include("OwnershipTuples.jl")
 include("OwnershipLosses.jl")
 
 # A smart pointer by name: what the standard library calls one.
@@ -620,6 +622,9 @@ What the data members of the library's records hold by value (a container, a str
 smart pointer, an atomic) is asked about last (`_add_member_rows!`): a type with a row
 keeps it, any other gets one marked `member_only`. `elsewhere` has the records a linked
 library defines, whose members are its own wrapper's.
+
+A pair or a tuple by value, by a reference or as a member (`tuple_key`) has a row of facts
+beside whatever row its type has (`_add_tuple_rows!`).
 """
 function plan(functions, structs, record_abi; demangle = Compiler._demangle, strings = String[],
               template_headers = String[], pointers = Tuple{String,String,Vector{String}}[],
@@ -1085,6 +1090,8 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     _add_stream_rows!(candidates, skipped, rows, structs, record_abi, demangle,
                       f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), named_headers)
     _add_member_rows!(candidates, skipped, structs, record_abi, demangle, headers_of, named_headers, elsewhere)
+    _add_tuple_rows!(candidates, skipped, rows, structs, record_abi, demangle,
+                     f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), headers_of, named_headers, elsewhere)
     return Dict{String,Any}("candidates" => candidates, "skipped" => skipped)
 end
 
@@ -2589,7 +2596,8 @@ row and `RB_OWN_ARRAY_FIXED_ROW` for an `array` row whose leaf may be a fixed
 array (after `FIXED_PREAMBLE`, likewise; `states_fixed`), and `RB_OWN_PTR_ROW`
 for a `pointer` row (after `PTR_PREAMBLE`, likewise), `RB_OWN_LIST_ROW` for
 a `list` row (after `LIST_PREAMBLE`, likewise), `RB_OWN_CTR_ROW` for a
-`container` row (after `CONTAINER_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
+`container` row (after `CONTAINER_PREAMBLE`, likewise), `RB_OWN_TUPLE_ROW` for a `tuple`
+row (after `TUPLE_PREAMBLE`, likewise), and `RB_OWN_STREAM_ROW` for a
 `stream` row (after `STREAM_PREAMBLE`, likewise). A member's rows are written after
 `MEMBER_PREAMBLE`: `RB_OWN_CELL_ROW`, `RB_OWN_SEEN_ROW` (with a fixed array's facts on
 the same line, where the member is one), `RB_OWN_PTR_SEEN_ROW`, and a
@@ -2639,6 +2647,10 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, CONTAINER_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :tuple, rows)
+        print(io, TUPLE_PREAMBLE)
+        println(io)
+    end
     if any(r -> row_kind(r) === :pointer, rows)
         print(io, PTR_PREAMBLE)
         println(io)
@@ -2672,7 +2684,7 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
               kind === :exception ? "RB_OWN_EXC_ROW" :
-              kind === :stream ? "RB_OWN_STREAM_ROW" :
+              kind === :stream ? "RB_OWN_STREAM_ROW" : kind === :tuple ? "RB_OWN_TUPLE_ROW" :
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" :
               kind === :cell ? "RB_OWN_CELL_ROW" : kind === :seen ? "RB_OWN_SEEN_ROW" : seen_ptr(r) ? "RB_OWN_PTR_SEEN_ROW" :
               kind === :container ? "RB_OWN_CTR_ROW" : kind === :pointer ? "RB_OWN_PTR_ROW" : "RB_OWN_ROW"
@@ -2692,7 +2704,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_)?ROW\((\d+),", line)
+        m = match(r"^RB_OWN_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|TUPLE_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -3457,6 +3469,8 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     ctr_stated = ctr_facts(ir_path)
     ctr_named = isempty(ctr_stated) ? Dict{Int,Vector{String}}() : ctr_types(ir_path; demangle)
     not_containers = get!(() -> Dict{String,Any}[], plan, "not_containers")
+    tup_stated = tuple_facts(ir_path)
+    tup_named = isempty(tup_stated) ? Dict{Int,Vector{String}}() : tuple_types(ir_path; demangle)
     cell_stated = cell_facts(ir_path)
     cell_named = isempty(cell_stated) ? Dict{Int,String}() : cell_types(ir_path; demangle)
     (defined, _) = isfile(ir_path) ? Compiler._ir_defined_declared(ir_path) : (Set{String}(), Set{String}())
@@ -3556,6 +3570,12 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
             ((pf & PTR_IS) != 0 && t !== nothing) &&
                 (r["ptr"] = Dict{String,Any}("type" => t, "via" => (pf & PTR_GET) != 0 ? "get" : "operator->",
                                              "const" => (pf & PTR_CONST) != 0))
+        end
+        # A `tuple` row: whether the compiler says the type is a pair or a tuple of
+        # plain data (the name only nominated it), and where each element is.
+        if row_kind(r) === :tuple
+            why = _tuple_refusal!(r, tup_stated, tup_named, f.size, f.align)
+            why === nothing || return why
         end
         # An exception row: whether the compiler says the class is a
         # `std::exception`, and whether the unit can catch one at all.
@@ -3697,6 +3717,10 @@ reason.
 entry as in `arrays`; and the ones asked about that are none, each with the reason
 (`elem_view_metadata!`).
 
+`tuples` and `not_tuples`, only where there is one: the types the compiler says are a pair or
+a tuple of plain data, with where each element is, and the ones asked about that are none
+(`tuple_metadata!`).
+
 `members`, only where a member was asked about: the convention's `version`, `types`, the
 answers for the types data members have (`file_member!`), and `skipped`, the rest with
 why. A type only a member has is in no table above.
@@ -3720,7 +3744,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     members = Dict{String,Any}()
     filed = Dict{String,String}()        # a row's key => the key its answers are under
     for r in get(plan, "rows", Any[])
-        (haskey(r, "flags") && row_kind(r) !== :exception) || continue
+        (haskey(r, "flags") && !(row_kind(r) in (:exception, :tuple))) || continue
         id = Int(r["id"])
         flags = Int(r["flags"])
         if get(r, "view_is", false) == true && get(r, "member_only", false) != true
@@ -3822,7 +3846,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
                                      if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) &&
-                                        !_is_member_key(s["key"])];
+                                        !_is_member_key(s["key"]) && !_is_tuple_key(s["key"])];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
     isempty(views) || (out["views"] = views)
@@ -3855,6 +3879,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     isempty(streams) || (out["streams"] = streams)
     isempty(not_streams) || (out["not_streams"] = not_streams)
     elem_view_metadata!(out, elem_views, plan)
+    tuple_metadata!(out, plan)
     let m = members_metadata(members, plan)
         m === nothing || (out["members"] = m)
     end
