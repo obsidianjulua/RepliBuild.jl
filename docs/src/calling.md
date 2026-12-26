@@ -2314,7 +2314,7 @@ struct for it:
 | C++ | Julia |
 |:----|:------|
 | `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second`; a parameter takes a `Pair` ([std::pair and std::tuple](@ref "std::pair and std::tuple")) |
-| `std::array<double, 2>` | `array_double_2UL` |
+| `std::array<double, 2>` | A tuple, `NTuple{2, Float64}`, both ways; the struct `array_double_2UL` is returned by `<name>_struct` ([std::array](@ref "std::array")) |
 | `std::tuple<…>` | A struct of its contents; a parameter takes a tuple |
 | `std::complex<double>` | `complex_double`; a parameter takes a `ComplexF64` ([std::complex](@ref "std::complex")) |
 | `std::string_view` | A `String`, both ways ([std::string_view](@ref "std::string_view")) |
