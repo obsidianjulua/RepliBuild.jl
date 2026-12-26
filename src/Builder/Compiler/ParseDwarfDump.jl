@@ -2570,6 +2570,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     decl_files_of = Dict{String,Vector{String}}()                    # headers, per bare name
     member_files_of = Dict{String,Vector{String}}()                  # where its members are defined
     record_facts = Dict{String,Dict{String,Any}}()   # → record_abi, see below
+    empty_unions = Set{String}()                     # the unions with no member among them
     destructor_by_name = Dict{String,String}()       # → record_abi's string_layout
     constructors_by_name = Dict{String,Vector{String}}()
     methods_by_name = Dict{String,Vector{String}}()
@@ -2625,6 +2626,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                         sc === nothing || (facts_entry["scope"] = sc)
                     end
                     _merge_record_facts!(record_facts, String(struct_name), facts_entry)
+                    facts_entry["empty"] && type_info["kind"] == "union" && push!(empty_unions, String(struct_name))
                 end
 
                 # Resolve member types to Julia types
@@ -3036,7 +3038,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     empty_records = Set{String}(k for (k, f) in record_facts
                                 if get(f, "empty", false) == true && _definition_byte_size(f) == 1)
     unlaid = Dict{String,String}()     # toolchain record → what stopped its layout
-    _promote_toolchain_records!(struct_defs, toolchain_defs, toolchain_seeds; empty_records, stopped = unlaid)
+    _promote_toolchain_records!(struct_defs, toolchain_defs, toolchain_seeds; empty_records, empty_unions, stopped = unlaid,
+                               by_reference = Set{String}(k for (k, f) in record_facts if get(f, "pass", nothing) == "reference"))
 
     # ---- Repair by-value AGGREGATE return types that resolved to `Any` ----
     #

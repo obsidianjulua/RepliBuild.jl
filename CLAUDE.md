@@ -4795,8 +4795,10 @@ the test named when you touch the area.
   own is padding (`_Storage`'s `_Empty_byte`, the memberless union that ends
   `std::variant`'s chain, a fixed-extent `std::span`'s extent, laid over its
   pointer, a `std::monostate`; in a struct, a library's own empty record is
-  kept). A union with no member is an empty record like any other
-  (`record_facts`' `empty`). Readers then
+  kept). A union with no member is an empty record too, and is dropped only
+  from a record C++ passes by value: a variant that is not plain data crosses
+  by its address, held as its bytes, and a layout would send it down the
+  path of a library class (`_lend`). Readers then
   see members at offsets, as for any record. A record that stays out though it is
   defined here says which part stopped it (`record_abi`'s `layout_stopped`), and
   its refusal repeats that (`thunk_crossings`' `unlaid_trap`) instead of advising

@@ -23,6 +23,8 @@
 #   * a union never counted as empty (`record_facts`): every variant loses its layout;
 #   * `holds_nothing` true in a union alone: the span, the pair, `emptyfirst` and
 #     the variant of a monostate lose theirs;
+#   * `kept_union` always false: `variant<int, Owner>` gets a layout, and in
+#     test_containers_live.jl a held `variant<int, std::string, Tag>` is refused by value;
 #   * no `empty` mark on a library record's member: `Marked` is refused.
 
 using Test
@@ -79,8 +81,9 @@ _vl_mem(name, type, off) = _vl_node("member", :name => name, :type => type, :dat
 _vl_inh(type, off = 0; virtual = false) =
     _vl_node("inheritance", :type => type, :data_member_location => off, (virtual ? (:virtuality => "1\t(virtual)",) : ())...)
 _vl_alias(id, name, type) = _vl_node("typedef", :id => id, :name => name, :type => type)
-_vl_rec(id, name, size, parts...; tag = "structure_type", file = 1) =
-    _vl_node(tag, :id => id, :calling_convention => "5\t(pass by value)", :name => name, :byte_size => size, :decl_file => file;
+const _VL_BYVAL, _VL_BYREF = "5\t(pass by value)", "4\t(pass by reference)"
+_vl_rec(id, name, size, parts...; tag = "structure_type", file = 1, pass = _VL_BYVAL) =
+    _vl_node(tag, :id => id, :calling_convention => pass, :name => name, :byte_size => size, :decl_file => file;
              kids = Any[parts...])
 _vl_fn(name, mangled, ret, params...) =
     _vl_node("subprogram", :low_pc => "0x1000", :high_pc => "0x10", :linkage_name => "(indirect string, offset: 0x0): $mangled",
@@ -89,18 +92,18 @@ _vl_fn(name, mangled, ret, params...) =
 
 const _VL_U = "union_type"
 # `std::variant<A, B>` as libstdc++ writes it, `last` being the union that ends the chain.
-_vl_variant(id, (a, an, as), (b, bn, bs), size, index_at, pre; last = _vl_rec(Symbol(pre, :end), "_Variadic_union<true>", 1; tag = _VL_U)) = Any[
-    _vl_rec(id, "variant<$an, $bn>", size, _vl_inh(Symbol(pre, :vb)), _vl_inh(Symbol(pre, :ecm)); tag = "class_type"),
+_vl_variant(id, (a, an, as), (b, bn, bs), size, index_at, pre; pass = _VL_BYVAL, last = _vl_rec(Symbol(pre, :end), "_Variadic_union<true>", 1; tag = _VL_U)) = Any[
+    _vl_rec(id, "variant<$an, $bn>", size, _vl_inh(Symbol(pre, :vb)), _vl_inh(Symbol(pre, :ecm)); tag = "class_type", pass),
     _vl_rec(Symbol(pre, :ecm), "_Enable_copy_move<true, true, true, true, std::variant<$an, $bn> >", 1),
-    _vl_rec(Symbol(pre, :vb), "_Variant_base<$an, $bn>", size, _vl_inh(Symbol(pre, :alias))),
+    _vl_rec(Symbol(pre, :vb), "_Variant_base<$an, $bn>", size, _vl_inh(Symbol(pre, :alias)); pass),
     _vl_alias(Symbol(pre, :alias), "_Move_assign_alias<$an, $bn>", Symbol(pre, :vs)),
     _vl_rec(Symbol(pre, :vs), "_Variant_storage<true, $an, $bn>", size,
-            _vl_mem("_M_u", Symbol(pre, :u1), 0), _vl_mem("_M_index", Symbol(pre, :idx), index_at)),
+            _vl_mem("_M_u", Symbol(pre, :u1), 0), _vl_mem("_M_index", Symbol(pre, :idx), index_at); pass),
     _vl_alias(Symbol(pre, :idx), "__index_type", :uchar),
     _vl_rec(Symbol(pre, :u1), "_Variadic_union<true, $an, $bn>", index_at,
-            _vl_mem("_M_first", Symbol(pre, :ua), 0), _vl_mem("_M_rest", Symbol(pre, :u2), 0); tag = _VL_U),
+            _vl_mem("_M_first", Symbol(pre, :ua), 0), _vl_mem("_M_rest", Symbol(pre, :u2), 0); tag = _VL_U, pass),
     _vl_rec(Symbol(pre, :u2), "_Variadic_union<true, $bn>", bs,
-            _vl_mem("_M_first", Symbol(pre, :ub), 0), _vl_mem("_M_rest", Symbol(pre, :end), 0); tag = _VL_U),
+            _vl_mem("_M_first", Symbol(pre, :ub), 0), _vl_mem("_M_rest", Symbol(pre, :end), 0); tag = _VL_U, pass),
     last,
     _vl_rec(Symbol(pre, :ua), "_Uninitialized<$an, true>", as, _vl_mem("_M_storage", a, 0)),
     _vl_rec(Symbol(pre, :ub), "_Uninitialized<$bn, true>", bs, _vl_mem("_M_storage", b, 0)),
@@ -112,6 +115,8 @@ const _VL_STD = Any[
     _vl_variant(:id_t, (:int, "int", 4), (:dbl, "double", 8), 16, 8, :a_)...,
     _vl_variant(:fd_t, (:flt, "float", 4), (:dbl, "double", 8), 16, 8, :b_)...,
     _vl_variant(:mi_t, (:mono, "std::monostate", 1), (:int, "int", 4), 8, 4, :c_)...,
+    # Not plain data: C++ passes it by its address.
+    _vl_variant(:is_t, (:int, "int", 4), (:own, "Owner", 8), 16, 8, :d_; pass = _VL_BYREF)...,
     _vl_rec(:mono, "monostate", 1),
     _vl_rec(:span3, "span<int, 3UL>", 8, _vl_mem("_M_ptr", :intp, 0), _vl_mem("_M_extent", :ext, 0); tag = "class_type"),
     _vl_rec(:ext, "__extent_storage<3UL>", 1),
@@ -130,9 +135,10 @@ const _VL_LIB = Any[
     _vl_node("pointer_type", :id => :intp, :type => :int),
     _vl_node("ptr_to_member_type", :id => :ptm, :type => :int, :containing_type => :flag),
     _vl_rec(:flag, "Flag", 1; file = 2),
+    _vl_rec(:own, "Owner", 8, _vl_mem("p", :intp, 0); file = 2, pass = _VL_BYREF),
     _vl_rec(:marked, "Marked", 8, _vl_mem("x", :int, 0), _vl_mem("m", :mono, 4); file = 2),
     _vl_rec(:cell, "Cell", 24, _vl_mem("v", :id_t, 0), _vl_mem("tag", :int, 16); file = 2),
-    (_vl_fn("take_$t", "_Z6take_$t", :int, t) for t in (:id_t, :fd_t, :mi_t, :span3, :pim, :pif, :mixed, :held, :gone, :fnlike, :marked, :cell))...,
+    (_vl_fn("take_$t", "_Z6take_$t", :int, t) for t in (:id_t, :fd_t, :mi_t, :is_t, :span3, :pim, :pif, :mixed, :held, :gone, :fnlike, :marked, :cell))...,
 ]
 
 # In the order clang wrote it, and with every definition after what names it reversed.
@@ -162,6 +168,11 @@ _vl_crossing(ctype, sd, abi) = _VL_FG.thunk_crossings(
             @test classes("variant<std::monostate, int>") == (:regs, [:int])
             @test _vl_layout(sd["_Uninitialized<std::monostate, true>"]) == []
 
+            # One that is not plain data stays C++'s own: no layout, by its address.
+            @test !haskey(sd, "variant<int, Owner>")
+            @test _vl_crossing("variant<int, Owner>", sd, abi).params[1][1] === :indirect
+            @test _VL_FG.returned_std_function_bytes("variant<int, Owner>", abi) == 16
+
             # ── an empty record in a struct: over another member, after one, before one
             @test _vl_layout(sd["span<int, 3UL>"]) == [("_M_ptr", "int*", "0x0")]
             @test classes("span<int, 3UL>") == (:regs, [:int])
@@ -190,7 +201,7 @@ _vl_crossing(ctype, sd, abi) = _VL_FG.thunk_crossings(
                   "its member `part` is a `only_declared`, which this library's DWARF does not define"
             @test abi["method_box<int>"]["layout_stopped"] ==
                   "its member `_M_member_pointer` has a type RepliBuild does not read (a pointer to a member is one)"
-            @test count(f -> haskey(f, "layout_stopped"), values(abi)) == 3
+            @test count(f -> haskey(f, "layout_stopped"), values(abi)) == 4      # and `variant<int, Owner>`
         end
     end
 end

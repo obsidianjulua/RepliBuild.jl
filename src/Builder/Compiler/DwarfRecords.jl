@@ -1176,7 +1176,8 @@ function _laid_out_from_bases(def::AbstractDict, lookup, own_members)
 end
 
 """
-    _promote_toolchain_records!(struct_defs, toolchain_defs, seed_types; empty_records, stopped) -> Vector{String}
+    _promote_toolchain_records!(struct_defs, toolchain_defs, seed_types; empty_records, empty_unions,
+                                by_reference, stopped) -> Vector{String}
 
 Put back into `struct_defs` the toolchain records the library holds or passes by
 value, and return their keys, sorted. Each one is marked `"toolchain" => true`.
@@ -1223,7 +1224,11 @@ a fixed-extent `std::span`'s extent, laid over its pointer
 holds it, in a struct. No convention gives such a member a class, and where it
 has a byte of its own that byte is padding, which every reader lays out from
 the offsets around it. In a struct a library's own empty record is kept: it
-has an entry, and it is the library's name for a part.
+has an entry, and it is the library's name for a part. A memberless union
+(`empty_unions`) is dropped only from a record C++ passes by value
+(`by_reference` names the others): a `std::variant` holding a `std::string`
+crosses by its address and is held as its bytes, so it needs no layout here,
+and with one it would be taken for a class the thunk makes a temporary of.
 
 **A toolchain enum with no enumerators** (`std::byte`, `std::align_val_t`;
 `toolchain_defs["__enum__<name>"]`) comes back the same way, as
@@ -1245,6 +1250,7 @@ which …"), for the refusal of the functions that cross it.
 """
 function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::AbstractDict,
                                      seed_types; empty_records = Set{String}(),
+                                     empty_unions = Set{String}(), by_reference = Set{String}(),
                                      stopped::AbstractDict = Dict{String,String}())::Vector{String}
     isempty(toolchain_defs) && return String[]
     promotable(k) = !(k in INTERNAL_TYPE_BLOCKLIST) && stl_container_size(k) == 0
@@ -1252,7 +1258,13 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
     # The members a definition contributes: all of them, less the empty records
     # (see above).
     empty_record(t) = any(c -> c in empty_records, _scope_suffixes(something(_by_value_record_name(t), "")))
-    holds_nothing(def, t) = empty_record(t) && (is_union(def) || _key_in(String(t), struct_defs) === nothing)
+    addressed = Base.IdSet{Any}()
+    for (k, d) in toolchain_defs
+        k in by_reference && push!(addressed, d)
+    end
+    kept_union(def, t) = def in addressed && any(c -> c in empty_unions, _scope_suffixes(String(t)))
+    holds_nothing(def, t) = empty_record(t) && !kept_union(def, t) &&
+                            (is_union(def) || _key_in(String(t), struct_defs) === nothing)
     own_members(def) = [m for m in get(def, "members", ()) if !holds_nothing(def, get(m, "c_type", ""))]
 
     # The type `t` holds in place: `nothing` for a pointer, reference or function
@@ -1299,6 +1311,7 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
     # Why the part of type `t` has no layout, after "its member `x` is a `T`".
     function inner_reason(t::String)
         e = something(held(t), t)
+        empty_record(e) && return ", an empty union in a record C++ passes by its address"
         tk = _key_in(e, toolchain_defs)
         tk === nothing && _key_in(e, struct_defs) === nothing && return ", which this library's DWARF does not define"
         why = tk === nothing ? nothing : get(verdict, tk, nothing)
