@@ -34,9 +34,16 @@ pull requests.
 - [x] The type matrix on the code being released: 393 cases, 360 work, none
       wrong, none crashing (`docs/updates/CPP_TYPE_MATRIX.md`; 157 of 223
       at 5.0.0).
-- [ ] The Hub rebuilt on the code being released, with every red read
-      (oneDNN left out).
-- [ ] CI green on the release commit, the push: every cell.
+- [x] The Hub rebuilt on the code being released, with every red read
+      (oneDNN left out). **2026-12-26**, `hub_sweep.jl` as a rebuild on
+      `main` at `975c2a70` (#282's merge; this branch changes no source
+      file): 63 packages, 63 clean, none with a problem. Every package with
+      compiled thunks has its thunks library. Before the run, imath's deep
+      test had two lines that pinned the refusal of a real number at a
+      `float` parameter; they are updated in the Hub (110 of 110).
+- [ ] CI green on the release commit, the push: every cell. (On
+      `975c2a70`, the push: 7 of 7, with the whole dev suite on each of its
+      four cells.)
 - [ ] The registration.
 
 ## 5.0.0
