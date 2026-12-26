@@ -15,15 +15,22 @@
 # and the refusal repeats that, with no advice to build with a flag that changes
 # nothing.
 #
-# The DWARF here is written by the test, in GNU readelf's format, in the shape
-# clang 23 gives for libstdc++ 16 (bases through typedefs, the index a typedef).
+# The DWARF is of two kinds. The test writes the shape clang 23 gives for
+# libstdc++ 16 (bases through typedefs, the index a typedef), in GNU readelf's
+# format. fixtures/variant_owned.gcc10.readelf.txt is clang's own, for the C++17
+# mode of an older libstdc++ (14 and before), where the union inside a variant
+# that is not plain data is plain itself: read as the union's question and not
+# the variant's, `variant<int, Owner>` got a layout there and nowhere else
+# (test/tools/gen_variant_dwarf_fixture.jl).
 # No toolchain needed. test_variant_value_live.jl calls the real thing.
 #
 # Negative checks (2026-12-25), each undone:
 #   * a union never counted as empty (`record_facts`): every variant loses its layout;
 #   * `holds_nothing` true in a union alone: the span, the pair, `emptyfirst` and
 #     the variant of a monostate lose theirs;
-#   * `kept_union` always false: `variant<int, Owner>` gets a layout, and in
+#   * the question asked of the record holding the union instead of the one laid
+#     out: only the vendored dump's testsets fail, in both orders;
+#   * not asked at all: `variant<int, Owner>` gets a layout in every one, and in
 #     test_containers_live.jl a held `variant<int, std::string, Tag>` is refused by value;
 #   * no `empty` mark on a library record's member: `Marked` is refused.
 
@@ -202,6 +209,77 @@ _vl_crossing(ctype, sd, abi) = _VL_FG.thunk_crossings(
             @test abi["method_box<int>"]["layout_stopped"] ==
                   "its member `_M_member_pointer` has a type RepliBuild does not read (a pointer to a member is one)"
             @test count(f -> haskey(f, "layout_stopped"), values(abi)) == 4      # and `variant<int, Owner>`
+        end
+    end
+end
+
+# The dump with every definition after what names it: the children of the unit and
+# of each namespace, in reverse.
+function _vl_reversed(text)
+    lines = split(chomp(text), '\n')
+    first_die = findfirst(l -> startswith(l, " <0>"), lines)
+    head = r"^ <(\d+)><[0-9a-f]+>: Abbrev Number: (\d+)(?: \(DW_TAG_(\w+)\))?"
+    # A block is a DIE with its attributes: (depth, tag or nothing, lines).
+    blocks = Tuple{Int,Union{Nothing,String},Vector{String}}[]
+    for l in lines[first_die:end]
+        m = match(head, l)
+        m === nothing ? push!(last(blocks)[3], l) :
+            push!(blocks, (parse(Int, m.captures[1]), m.captures[3] === nothing ? nothing : String(m.captures[3]), String[l]))
+    end
+    out = String[]
+    function put(i)                      # the DIE at `i` and its children; the index after them
+        (depth, tag, ls) = blocks[i]
+        append!(out, ls)
+        groups, i = Vector{String}[], i + 1
+        while i <= length(blocks) && blocks[i][1] > depth && blocks[i][2] !== nothing
+            at = length(out)
+            i = put(i)
+            push!(groups, splice!(out, at+1:length(out)))
+        end
+        tag in ("compile_unit", "namespace") && reverse!(groups)
+        foreach(g -> append!(out, g), groups)
+        if i <= length(blocks) && blocks[i][2] === nothing && blocks[i][1] == depth + 1
+            append!(out, blocks[i][3])
+            i += 1
+        end
+        return i
+    end
+    @assert put(1) == length(blocks) + 1
+    return join([lines[1:first_die-1]; out], '\n') * "\n"
+end
+
+@testset "whether it is plain data is the record's own answer, whatever its union is" begin
+    dump = read(joinpath(@__DIR__, "fixtures", "variant_owned.gcc10.readelf.txt"), String)
+    turned = _vl_reversed(dump)
+    @test turned != dump && sort(split(turned, '\n')) == sort(split(dump, '\n'))
+    files = [Dict(1 => "/usr/include/c++/10/variant", 2 => "/work/owned.cpp")]
+    for (order, text) in (("in order", dump), ("reversed", turned))
+        @testset "$order" begin
+            (_, sd, _, _, abi) = _VL_C.parse_dwarf_dump(text; file_tables = files)
+            # The shape the dump is here for: no `bool` on the union, and the one
+            # inside a variant that is not plain is passed by value.
+            @test occursin("_Variadic_union<int, vo::Owner>", text) && !occursin("_Variadic_union<false", text)
+            num, own = "variant<int, double>", "variant<int, vo::Owner>"
+            both = "pair<std::variant<int, double>, vo::Owner>"
+            for k in (num, "optional<std::$num >", "pair<int, std::$num >")
+                @test (k, get(get(sd, k, Dict()), "toolchain", false)) == (k, true)
+                @test (k, _vl_crossing(k, sd, abi).trap) == (k, nothing)
+            end
+            @test _VL_FG.sysv_record_abi(num, sd).classes == [:int, :int]
+            @test _vl_layout(sd[num])[1][2] == "_Variadic_union<int, double>"
+            # Not plain data: no layout, for it or for a standard record around it,
+            # nor for one passed by its address around a plain one.
+            for k in (own, "optional<std::$own >", "pair<int, std::$own >", both)
+                @test (k, haskey(sd, k), abi[k]["pass"]) == (k, false, "reference")
+                @test (k, _vl_crossing(k, sd, abi).params[1][1]) == (k, :indirect)
+                @test haskey(abi[k], "layout_stopped")
+            end
+            @test !any(k -> occursin("vo::Owner", k), keys(sd))
+            @test _VL_FG.returned_std_function_bytes(own, abi) == 8
+            @test abi[both]["layout_stopped"] == "C++ passes it by its address, and a part of it is an empty record"
+            # A library's own record has its entry either way.
+            @test _vl_layout(sd["HoldsOwn"]) == [("v", own, "0x0"), ("tag", "int", "0x8")]
+            @test _vl_layout(sd["HoldsNum"]) == [("v", num, "0x0"), ("tag", "int", "0x10")]
         end
     end
 end

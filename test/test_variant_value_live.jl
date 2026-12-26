@@ -12,7 +12,10 @@
 #   * a span of exactly three elements, chrono's durations, a pair with a
 #     monostate, and std::expected where the standard library has it;
 #   * the registers the build states for each are the ones in the `define` line
-#     this compiler writes.
+#     this compiler writes;
+#   * a variant that is not plain data has no layout here and crosses by its
+#     address, in C++17, where an older libstdc++ describes it another way
+#     (src/owned.cpp, a project of its own).
 #
 # Needs clang++ and libJLCS.
 #
@@ -37,17 +40,17 @@ const VVL_PROBES = ["every_alternative", "the_object_itself", "from_a_compiled_f
                     "in_a_record", "a_member_function", "refused_values", "a_view_of_three", "other_records"]
 
 # Regenerated each run: it holds absolute, machine-local paths.
-function vvl_toml(aot::Bool)
-    path = joinpath(VVL_DIR, "replibuild.toml")
+function vvl_toml(aot::Bool; name = "vv", root = VVL_DIR, src = VVL_SRC, flags = VVL_FLAGS, include = joinpath(VVL_DIR, "include"))
+    path = joinpath(root, "replibuild.toml")
     write(path, """
     [project]
-    name = "vv"
-    root = "$(escape_string(VVL_DIR))"
+    name = "$name"
+    root = "$(escape_string(root))"
 
     [compile]
-    flags = $(repr(VVL_FLAGS))
-    source_files = ["$(escape_string(VVL_SRC))"]
-    include_dirs = ["$(escape_string(joinpath(VVL_DIR, "include")))"]
+    flags = $(repr(flags))
+    source_files = ["$(escape_string(src))"]
+    include_dirs = ["$(escape_string(include))"]
     aot_thunks = $(aot)
 
     [link]
@@ -155,6 +158,31 @@ if requires("standard records that hold an empty record, live", :libJLCS, :clang
         end
         vvl_check_probe(run_isolated(`$(joinpath(VVL_DIR, "probe_variants.jl")) $wrapper aot`; timeout = 900),
                         ["aot_thunks_resolved"; VVL_PROBES])
+    end
+
+    @testset "one that is not plain data has no layout, and crosses by its address" begin
+        dir = mktempdir()
+        src = cp(joinpath(VVL_DIR, "src", "owned.cpp"), joinpath(dir, "owned.cpp"))
+        toml_path = vvl_toml(false; name = "vo", root = dir, src, flags = ["-std=c++17", "-fPIC", "-fstandalone-debug"])
+        wrapper = redirect_stdout(devnull) do
+            RepliBuild.build(toml_path)
+            RepliBuild.wrap(toml_path)
+        end
+        meta = RepliBuild._read_json(joinpath(dirname(wrapper), "compilation_metadata.json"))
+        (sd, abi) = (meta["struct_definitions"], meta["record_abi"])
+        num, own = "variant<int, double>", "variant<int, vo::Owner>"
+        for (k, laid_out, pass) in ((num, true, "value"), ("optional<std::$num >", true, "value"), ("pair<int, std::$num >", true, "value"),
+                                    (own, false, "reference"), ("optional<std::$own >", false, "reference"),
+                                    ("pair<int, std::$own >", false, "reference"), ("pair<std::$num, vo::Owner>", false, "reference"))
+            @test (k, haskey(sd, k), abi[k]["pass"]) == (k, laid_out, pass)
+        end
+        # The wrapper has a struct with bytes for the one and a name for the other.
+        T(k) = RepliBuild.Wrapper._sanitize_cpp_type_name(k)
+        code = read(wrapper, String)
+        @test occursin(Regex("\\nstruct $(T(num))\\n\\s+\\w+::"), code)
+        @test !occursin(Regex("\\nstruct $(T(own))\\n"), code) && !occursin("STRUCT_SIZES[:$(T(own))]", code)
+        vvl_check_probe(run_isolated(`$(joinpath(VVL_DIR, "probe_owned.jl")) $wrapper`; timeout = 900),
+                        ["not_plain_data", "held_by_its_bytes", "plain_data_beside_it"])
     end
 end
 end # requires
