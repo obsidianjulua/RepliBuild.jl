@@ -496,7 +496,7 @@ const _LOST_TO_HEADERS = r"the unit did not compile|the unit would define|undecl
 function members_metadata(types::AbstractDict, plan::AbstractDict)
     skipped = Dict{String,Any}[]
     for s in get(plan, "skipped", Any[])
-        _is_member_key(s["key"]) || continue
+        (_is_member_key(s["key"]) && !_is_tuple_key(s["key"])) || continue
         key = String(chopprefix(String(s["key"]), _MEMBER_KEY))
         (haskey(types, key) || any(x -> x["key"] == key, skipped)) && continue
         push!(skipped, Dict{String,Any}("key" => key, "reason" => String(s["reason"])))

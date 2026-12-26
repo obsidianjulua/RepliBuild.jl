@@ -1395,6 +1395,51 @@ convert.(ComplexF64, M.cm_ramp(3))       # std::vector<std::complex<double>> ram
 
 Vectors, numbers and complex members get this on a re-wrap.
 
+## std::pair and std::tuple
+
+A function that takes a `std::pair` of plain data takes a Julia `Pair`, or a tuple of
+two; one that takes a `std::tuple` takes a tuple. No TOML entry is needed.
+
+```julia
+M.tp_pair_sum(3 => 2.5)                  # double pair_sum(std::pair<int, double>)
+M.tp_pair_sum((3, 2.5))                  # the same
+M.tp_tup_sum((1, 2.5, 3))                # double tup_sum(std::tuple<int, double, char>)
+
+r = Ref(3 => 2.5)
+M.tp_pair_swap_in(r, 4)                  # void pair_swap_in(std::pair<int, double>&, int)
+r[]                                      # 7 => 5.0
+
+p = M.tp_pair_make(3, 2.5)               # pair_int_double: std::pair<int, double> pair_make(int, double)
+convert(Pair, p)                         # 3 => 2.5
+convert(Tuple, M.tp_tup_make(1, 2.5, 3)) # (1, 2.5, 3), in C++'s order: std::tuple<int, double, char> tup_make(int, double, char)
+```
+
+- Each element is converted to the type C++ takes, and one that does not fit is an
+  error before any C++ runs. An element is a number, a `Bool`, an enum (or its
+  integer), a pointer, a complex number, a struct of the library that is plain data,
+  or another such pair or tuple. A tuple of another length is refused.
+- By value, by `const&` and by `&&` a `Pair` or a tuple goes as it is. A parameter the
+  function writes takes a `Ref` of one, which holds the result after the call,
+  converted back to the `Ref`'s own type. A `Pair` or a tuple itself is an
+  `ArgumentError` there that says so.
+- **What a function returns is the wrapper's struct**, as it was. `convert` gives the
+  `Pair` or the tuple, and the struct goes wherever one is taken. Read a tuple through
+  `convert`, never through the struct's fields: their names and their order are the
+  C++ standard library's own. A pointer to one (from a function that returns
+  `const std::tuple<…>&`) is read with `convert(Tuple, unsafe_load(p))`.
+- Beside another function of the same name, a value goes where it went before. Two
+  functions that take pairs of other elements, or tuples of as many, each take only
+  their own element types exactly: `Cint(1) => 2.0`. Where both would take the value
+  (a tuple of two, beside `std::pair<int, double>` and `std::tuple<int, double>`), and
+  beside a function that takes any pointer there, neither does: pass the struct,
+  `convert(M.tuple_int_double, (1, 2.0))`.
+- Not converted: a pair or a tuple with a string, a container or any other element that
+  is not plain data, one of references, and a pointer to one. Inside a container each
+  of those with a string is a `Pair` or a tuple already
+  ([Maps, sets, lists and optionals](@ref)).
+
+A library built by an earlier RepliBuild gets this on a rebuild, not on a re-wrap.
+
 ## Maps, sets, lists and optionals
 
 Every other C++ container is a Julia collection too, without a line in the
@@ -1431,8 +1476,8 @@ M.lib_take_any(5)                        # int take_any(const std::variant<int, 
   from a function is yours: changing it changes nothing in C++.
 - **They nest, to any depth.** `std::map<std::string, std::vector<int>>` is a
   `Dict{String, Vector{Int32}}`. A `std::pair` inside a container is a `Pair`
-  and a `std::tuple` a tuple; one that a function takes or returns by itself is
-  a struct, as before ([Standard types passed by value](@ref)).
+  and a `std::tuple` a tuple; for one that a function takes or returns by itself see
+  [std::pair and std::tuple](@ref "std::pair and std::tuple").
 - An element is a number, a `Bool`, an enum, a pointer, a string, a struct of
   the library that is plain data, or an object. Numbers are converted, and one
   that does not fit is an error before any C++ runs. An enum's elements are
@@ -1560,8 +1605,8 @@ or a pointer the library gave you. A name after a name goes into a struct held b
 | a number, an enum, a pointer, an array, a struct of plain data | its value | a value of its type |
 | `std::array<T, N>` | the wrapper's struct; `convert(NTuple{N, T}, x)` is the tuple | a tuple, a vector of `N`, or the struct |
 | `std::complex<T>` | the wrapper's struct; `convert(ComplexF64, x)` is the number | a complex number, or the struct |
-| `std::pair<A, B>` | the wrapper's struct, with fields `first` and `second` | that struct, when both are plain data |
-| `std::tuple<…>` | the wrapper's struct | that struct, when all are plain data |
+| `std::pair<A, B>` | the wrapper's struct, with fields `first` and `second` | when both are plain data, a `Pair`, a tuple of two, or that struct |
+| `std::tuple<…>` | the wrapper's struct; `convert(Tuple, x)` is the tuple | when all are plain data, a tuple, or that struct |
 
 - **What you read is a copy**, as the member is now. Changing it changes nothing in
   C++ until you write it back. A pointer read from a smart pointer is good for as
@@ -1577,12 +1622,14 @@ or a pointer the library gave you. A name after a name goes into a struct held b
   would point at a Julia string's memory after the call is over), a struct that has one of the
   first two, or a member of a class C++ does not copy as plain bytes. For the last,
   write that object's own members, by a longer path.
-- **A `std::pair` member is not a Julia `Pair`**, to read or to write. Read and write its
-  halves by name, which works whatever they are:
+- **A `std::pair` member's halves have names**, which works whatever they are:
   `RepliBuild.member(r, :pr, :first)`, `RepliBuild.setmember!(r, :pr, :second, 2.5)`.
-- **A `std::tuple` member has no names for its elements**: C++ gives none. Neither a
-  Julia tuple goes in, nor does one come out. To read or change one, call a
-  function of the library with the object, or with `RepliBuild.memberptr(r, :tup)`.
+  One of plain data also takes a `Pair` whole, `RepliBuild.setmember!(r, :pr, 1 => 2.5)`,
+  and reads as `convert(Pair, RepliBuild.member(r, :pr))`.
+- **A `std::tuple` member has no names for its elements**: C++ gives none. One of plain
+  data takes a tuple whole, and reads as `convert(Tuple, RepliBuild.member(r, :tup))`. To
+  read or change any other, call a function of the library with the object, or with
+  `RepliBuild.memberptr(r, :tup)`.
 - **A struct you copied out of C++ has no members to read this way**
   (`unsafe_load(p)`, `r[]`): what a container or a string owns is not in the copy.
   That is an `ArgumentError` too. Use the object or the pointer.
@@ -2140,9 +2187,9 @@ struct for it:
 
 | C++ | Julia |
 |:----|:------|
-| `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second` |
+| `std::pair<double, double>` | `pair_double_double`, with fields `first` and `second`; a parameter takes a `Pair` ([std::pair and std::tuple](@ref "std::pair and std::tuple")) |
 | `std::array<double, 2>` | `array_double_2UL` |
-| `std::tuple<…>` | A struct of its contents |
+| `std::tuple<…>` | A struct of its contents; a parameter takes a tuple |
 | `std::complex<double>` | `complex_double`; a parameter takes a `ComplexF64` ([std::complex](@ref "std::complex")) |
 | `std::string_view` | A `String`, both ways ([std::string_view](@ref "std::string_view")) |
 

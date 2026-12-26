@@ -400,7 +400,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                              late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
                 nexc = count(r -> Own.row_kind(r) === :exception, oplan["rows"])
-                nown = count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only")), oplan["rows"]) - nexc
+                nown = count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only", "tuple")), oplan["rows"]) - nexc
                 (nown > 0 || nexc == 0) &&
                     println("  ownership: $nown type(s) " *
                             "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
@@ -434,6 +434,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 nctr > 0 && println("  ownership: $(nctr) type(s) that may be a container (a map, a set, a list, an optional, a ",
                                     "library's own), $(count(r -> haskey(r, "part_name"), oplan["rows"])) type(s) inside one: asking the ",
                                     "compiler, and compiling functions that read, build and assign one")
+                ntup = count(r -> Own.row_kind(r) === :tuple, oplan["rows"])
+                ntup > 0 && println("  ownership: $(ntup) type(s) that may be a pair or a tuple of plain data: asking the compiler ",
+                                    "what each element is and where")
                 nmem = count(r -> get(r, "member", false) == true, oplan["rows"])
                 nmem > 0 && println("  ownership: $(nmem) type(s) the members of the library's records have (containers, strings, ",
                                     "smart pointers, atomics), $(count(r -> get(r, "member_only", false) == true, oplan["rows"])) of them no ",

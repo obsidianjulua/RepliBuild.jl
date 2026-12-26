@@ -649,7 +649,7 @@ If you are asked to work on it:
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
   file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
-  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
+  `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
   the order there matters. A new runtime module goes in this folder; the change map
@@ -4333,6 +4333,33 @@ the test named when you touch the area.
 
   (`test_complex_members.jl`, devtests `test_complex_members_live.jl` on
   `test/complex_members_test`.)
+- **A pair or a tuple is made element by element where the compiler says each is,
+  never by a field's name and never by its bytes** (2026-12-25,
+  `Builder/OwnershipTuples.jl`, `Runtime/CxxTuples.jl`,
+  `Wrapper/Cpp/TuplesCpp.jl`). A `std::pair` of plain data takes a `Pair` or a
+  tuple of two, a `std::tuple` a tuple, by value and by any reference.
+  - **A name only nominates** (`OwnershipUnit.tuple_key`). A `tuple` row states
+    facts and compiles nothing: `tup_facts` has each element's offset, asked of a
+    value the compiler makes at compile time. Its key is never a type's
+    (`tuple `, `member tuple `), so the row a crossing gave the type is not
+    touched. C++ copies one as its bytes where it is trivially
+    copy-constructible: neither standard type is trivially copyable, and
+    libstdc++'s tuple is passed by address.
+  - **It has no `CxxArrays.twin`**: a `Tuple`'s bytes are another order. The
+    struct says `CxxTuples.layout`, and whatever takes a struct's Julia value
+    asks that too (`CxxMembers._value`).
+  - A written one is copied in and back (`CxxTuples.Out`, one of `out_syms`),
+    into the `Ref`'s own type, once the call has returned.
+  - **A position takes a value only as `_tuple_positions` leaves it**, asked of
+    every argument as it is spelled without them (`spellings`), after which the
+    overload question is asked again. A new kind of position that takes a Julia
+    tuple in a way its strict spelling does not say is added to `tuples_at` there.
+  - `TUPLE_VERSION` and `CxxTuples.CONVENTION` are one number, refused by name at
+    wrap outside `SERVED`. Metadata without `ownership.tuples` wraps as it did:
+    a package gets this on a rebuild.
+
+  (`test_tuples.jl`, devtests `test_tuples_live.jl` on `test/tuples_test`, whose
+  `tp::pair`, `tp::tuple` and `std::tuple<int&, int&>` only look like one.)
 - **A list of initial values is known by what it has, and the object says
   which of its two words is which** (2026-12-23, `OwnershipUnit.LIST_PREAMBLE`,
   `CxxArrays.list_arg`). A `std::initializer_list<T>` taken by value, by
@@ -6480,6 +6507,14 @@ DWARF-resolved destructors — **is** built.)
   - **Complex numbers, what is left** (2026-12-25): one returned, alone or in a
     vector, is the wrapper's struct (`convert(ComplexF64, z)`), and a
     `std::complex<double>*` takes no `Vector{ComplexF64}`.
+  - **Pairs and tuples, what is left** (2026-12-25): one returned is the
+    wrapper's struct (`convert(Pair, x)`); one with a string, a container or any
+    other element that is not plain data, at a position or a member of its own
+    (the `pair` and `tuple` forms of `CxxContainers` read and build one inside a
+    container; taking them at a position means `container_key` naming them there,
+    returns kept out, and `_container_param_spelling`'s rules for the two forms);
+    one whose value cannot be made at compile time (an element with no `constexpr`
+    default constructor); a pointer to one; one inside a `std::function`'s signature.
   - **Views, what is left** (2026-12-23): one by a reference that is not `const`;
     one returned by `const&`; a `std::span<T, N>` by value (no layout: an empty member);
     a member. `f(span<const T>)` beside `f(span<T>)`: a vector goes to neither, as in C++.
