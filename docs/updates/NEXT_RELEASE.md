@@ -1,6 +1,18 @@
 # Before the next registration
 
-## For the release after 5.0.0
+## 5.1.0
+
+`main` is 5.0.0 plus #257 to #283, and none of that is in a registered
+version. **The version is 5.1.0** (John, 2026-12-26). How RepliBuild is
+called does not change, and a wrapper name that moves keeps its old form
+(`<name>_held`, `<name>_ptr`, `<name>_struct`). Two things a user can meet,
+both stated in the release notes: after a rebuild some C++ functions return
+a Julia value where they returned a handle, and a `[graph]` recipe with
+entries in a top-level `[types]` table, which were ignored without a word,
+is an error naming the table to move them to. The notes are
+`docs/src/release-notes.md` and `CHANGELOG.md`, compiled from the merged
+pull requests.
+
 
 - [x] Publish libJLCS 4.0.0: release `jlcs-v4.0.0` and its entries in
       `Artifacts.toml` (the steps are in `deps/jlcs_jll/README.md`).
@@ -11,13 +23,28 @@
       (2026-12-23): four C API functions, and no change to an op, an attribute
       or a thunk's convention. Until it is published an install with no local
       build of the dialect refuses the 3.0.2 it would download.
-- [ ] Say in the release notes what happens to a package with compiled
-      thunks (`aot_thunks = true`): it keeps working. The library's soname is
-      `libJLCS.so.4`, so a thunks library linked against `libJLCS.so.3` is
-      not used; the wrapper compiles its thunks each time it loads and warns
-      once. Wrap it again to make loading fast. One without
-      `compilation_metadata.json` beside its library still refuses to load
-      until it is wrapped again.
+- [x] Say in the release notes what happens to a package with compiled
+      thunks (`aot_thunks = true`): it keeps working (#275). The library's
+      soname is `libJLCS.so.4`, so a thunks library linked against
+      `libJLCS.so.3` is not used; the wrapper compiles its thunks each time
+      it loads and warns once. Wrap it again to make loading fast. One
+      without `compilation_metadata.json` beside its library still refuses
+      to load until it is wrapped again. **Said** in the 5.1.0 section of
+      `docs/src/release-notes.md`, under "A new `libJLCS`, 4.0.0".
+- [x] The type matrix on the code being released: 393 cases, 360 work, none
+      wrong, none crashing (`docs/updates/CPP_TYPE_MATRIX.md`; 157 of 223
+      at 5.0.0).
+- [x] The Hub rebuilt on the code being released, with every red read
+      (oneDNN left out). **2026-12-26**, `hub_sweep.jl` as a rebuild on
+      `main` at `975c2a70` (#282's merge; this branch changes no source
+      file): 63 packages, 63 clean, none with a problem. Every package with
+      compiled thunks has its thunks library. Before the run, imath's deep
+      test had two lines that pinned the refusal of a real number at a
+      `float` parameter; they are updated in the Hub (110 of 110).
+- [ ] CI green on the release commit, the push: every cell. (On
+      `975c2a70`, the push: 7 of 7, with the whole dev suite on each of its
+      four cells.)
+- [ ] The registration.
 
 ## 5.0.0
 

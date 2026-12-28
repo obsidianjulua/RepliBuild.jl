@@ -4,6 +4,320 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
+## v5.1.0 (not yet registered)
+
+Version 5.0.0 → 5.1.0; Julia compat `1.13` (CI tests 1.13 and 1.14); Linux
+x86-64. The JLCS dialect is ABI 4 (libJLCS 4.0.0, release `jlcs-v4.0.0`).
+
+Everything merged since 5.0.0, #257 to #282, under the pull requests' own
+headings, newest first.
+
+### 2026-12-25: Julia values at the positions that still took none (#282)
+
+Any real number at a C++ `float`/`double` parameter; a `Pair` or `Tuple` at `std::pair`/`std::tuple`; a `Ref` of a string at a `std::string&` the function writes; strings at vectors of string views, at `std::filesystem::path` and at wide and UTF strings, and back; `Vector{Bool}` and `BitVector` at `std::vector<bool>`; a plain-data `std::variant` and a fixed-extent `std::span` by value. Tests: `test_real_params*.jl`, `test_tuples*.jl`, `test_text_positions*.jl`, `test_value_elements*.jl`, `test_variant_layout.jl`, `test_variant_value_live.jl`.
+
+### 2026-12-25: the C++ type matrix with the six gaps closed (#281)
+
+`docs/updates/CPP_TYPE_MATRIX.md` records 392 cases, 334 working and 3 errors, against 323 and 5 that morning.
+
+### 2026-12-25: Julia complex numbers at `std::complex`, and `std::array` members as tuples (#280)
+
+A Julia `Complex` goes where C++ takes a `std::complex` by value, by reference, or as the element of a vector, list or span. A `std::array` member converts to its tuple and `setmember!` takes one. The manual's member and maker tables are corrected. Tests: `test_complex_members.jl`, `test_complex_members_live.jl`.
+
+### 2026-12-25: a smart pointer at a reference to its object, and string streams by reference (#279)
+
+A `shared_ptr`/`unique_ptr` passes where C++ takes `T&` or `const T&`. A lasting `std_ostringstream()` / `std_istringstream(x)` passes at a reference to its own class, and `std::ostringstream&` / `std::istringstream&` take a Julia `IO`. Tests: `test_taken_refs.jl`, `test_taken_refs_live.jl`.
+
+### 2026-12-25: a container C++ cannot copy is held, ended and read in place (#278)
+
+A returned `std::vector<std::unique_ptr<T>>`, and any type whose copy does not compile, is held by Julia and ended once instead of leaking; `RepliBuild.elements` reads it in place, also as a member. Reading such a member with `RepliBuild.member` is now an error where it gave raw bytes. Tests: `test_uncopyable.jl`, `test_uncopyable_live.jl`.
+
+### 2026-12-25: the C++ type matrix measured again (#277)
+
+`docs/updates/CPP_TYPE_MATRIX.md` records 392 cases, 323 working, against 223 and 157 for registered 5.0.0; the probes try Julia collections, views, streams, makers, members and the exception's class. Seven open findings are listed in CLAUDE.md.
+
+### 2026-12-25: a rebuild keeps the package loadable (#276)
+
+A package that has a wrapper keeps it through a rebuild: the new library, thunks, metadata and wrapper are written beside it and replace the old set together when `wrap` finishes. A failed build or wrap leaves the old set untouched. After `build` alone the new library waits for `wrap`, and `build` and `info` print where; `REPLIBUILD_REBUILD=inplace` restores the old behaviour for a script. Generated wrappers ask RepliBuild where their set is, so a process loading during the swap gets one complete set. Tests: `test_output_sets.jl`, `test_rebuild_keeps_live.jl`.
+
+### 2026-12-25: a wrapper with thunks of another dialect loads (#275)
+
+A package with compiled thunks keeps working across a dialect ABI change: its thunks library is not used, the wrapper compiles its thunks each time it loads and warns once, and wrapping it again makes loading fast. Before, it refused to load until wrapped again. Only dialects whose thunk conventions are unchanged are served (`JITManager.SERVED_DIALECTS`). Tests: `test_thunks_other_dialect.jl`, `test_thunks_other_dialect_live.jl`.
+
+### 2026-12-24: overloads on containers are told apart by what they hold (#274)
+
+- `Wrapper/Cpp/ContainersCpp.jl` (`_container_overload_positions`, `_container_beside`, `_container_part`): a sequence of objects no longer gives way to any `std::vector` array whatever its elements; the element types pick. A `Managed<X>` is an element or value wherever a held `X` is.
+- `Runtime/CxxObjects.jl`: an object Julia holds goes to the overload of the C++ type it was built as. Fixed on the way: a `Ref` of a held container at a by-value position was read as the container itself, a wrong value with no error.
+- `GeneratorCpp.jl`: an array whose bytes go to a `const char*` overload still takes its own C++ objects. `vector<unsigned char>&&` is its own overload beside another element type, and is still dropped beside its own `const&` twin.
+- Tests: `test_container_overloads_live.jl` on the new fixture (every argument kind against every overload set, four neuterings each failing it); `test_containers.jl`, `test_vectors.jl` and `test_vectors_live.jl` extended, the last two for the method count of two array overloads.
+
+#### Checked on re-wrapped copies of thirteen Hub packages
+
+abseil, bullet3, Jolt, jsoncpp, llama.cpp, pugixml, re2, reactphysics3d, simdjson, spdlog, toml++ and yaml-cpp: every test result as on `main`. tinygltf: the three lines its deep test has about exactly this (two pin the old refusal, one is the broken marker for it) change as predicted, and with them edited the copy gives 142 passing and 2 broken.
+
+#### Limits
+
+- A concrete element type that matches no overload (`Vector{Int}` for `int`) is still a `MethodError`.
+- Not run: the full unit and dev suites locally (CI runs them); AOT thunks on the new fixture (tinygltf's copy uses them).
+
+### 2026-12-24: the held-elements probe settles the collector before it counts (#273)
+
+- The probe takes a process-wide count of live C++ objects, reads a container in place, and expects the count unchanged. A model an earlier case left for the collector can be finalized between the two readings; the count then falls by that model's eight objects, which is the failure seen. Nothing was copied and nothing leaked: the count went down, not up.
+- Both places in `test/held_elements_test/probe_held.jl` that take the count now run the collector first (`collected()`), so only this case's own objects move it.
+- Test only; no source change. `test_held_elements_live.jl` passes locally (23 of 23, Julia 1.13.5). The failing cell's timing was not reproduced locally: the cause is read from the numbers in its log.
+
+### 2026-12-24: an object of one class is refused where C++ takes another (#272)
+
+- `src/Runtime/CxxClasses.jl` is the one place that decides; `JITManager.pointer_arg`, `CxxObjects._position_address` and by-value arguments ask it. Each wrapper lists its classes (`_RB_CLASSES`: C++ name, bases with offsets, bases it has no struct for), and a position with no Julia type carries the C++ name (`Ptr{Declared{:var"…"}}` where it was `Ptr{Opaque}`).
+- **Refused**, as an `ArgumentError` out of line: an owning object (`Managed<X>`, a held object, a factory's object, a lasting string or container, a Julia-implemented object) and a `Ref` of another type, where the mismatch is certain. An object of the position's own class costs no check.
+- **Still passes**: a raw `Ptr` of any element type, unadjusted, on both call paths. It is the caller's word, as `Ptr{Cvoid}` is, and Julia's own convention at a `ccall`; address arithmetic on a typed pointer keeps its type. Also an older wrapper, a class only declared, and a base nothing describes.
+- A string object Julia holds (`std_string(…)`, a `CppString`) goes to `f(std::string&)` where it stands beside `f(const std::string&)`. Neither overload is dropped.
+- **`RepliBuild.memberptr(x, path...)`** (new public name beside `member` and `setmember!`): the address of a member, typed as the wrapper's struct where it has one. A class held by value passes at its own methods and at pointer and reference positions; a reference member gives the address of what it refers to. Refused: a struct copied out of C++, a bitfield, a path through a container, a null pointer, a released object.
+- Tests: `test_foreign_objects.jl`, `test_foreign_objects_live.jl` on `test/foreign_ref_test`; the members tests extended. Negative checks: the relation always unknown, names always equal, the object check returning 0, no class table, no string twins, no member type information.
+
+#### Checked on re-wrapped copies of eight Hub packages
+
+abseil, bullet3, Jolt, llama.cpp, pugixml, simdjson, spdlog and tinygltf: every test result is the same as on `main`, and none of their calls is newly refused. A first version of this change refused a typed pointer of another class and failed Jolt's test, which reaches the `BodyManager` held inside a `PhysicsSystem` by pointer arithmetic; that is what settled the raw-pointer rule above.
+
+#### Limits
+
+- C++'s implicit conversions (`padded_string` to its view) are not modelled: the error says to make the converted object and pass that.
+- A raw typed `Ptr{Derived}` at a second base's `T*` passes unadjusted, as before; owning objects and `Ref`s are adjusted.
+- A `const Base&` whose base has no struct in the wrapper (`const std::exception&`) still refuses a derived `Managed` object with a `MethodError`; the pointer form takes it.
+- `member` on a reference member still reads its 8 raw bytes; `memberptr` is the way to what it refers to.
+- One memory-growth check in `test_members_live.jl` read 40.03 MB against a 40 MB limit on Julia 1.14 with the new probe case. Growth levels off after the first rounds, so the check now warms up before measuring; that it is not a leak is a judgement from the curve, not a proof.
+- Not run: the full unit and dev suites locally (CI runs them).
+
+### 2026-12-24: a text argument is held until a returned `char*` is a Julia `String` (#271)
+
+- The body is `s_c = cstring_arg(s); return (GC.@preserve s_c begin ptr = ccall(…); ptr == C_NULL ? nothing : Base.unsafe_string(ptr) end)`, through #270's `_within_call`, moved to `Wrapper/Utils/CStrings.jl` since both generators use it. `_text_arguments` decides what is held: every argument passed as a byte pointer. The `[wrap.varargs]` path uses the same helper; a string in the tail is first bound to a named copy.
+- **No GC frame holds a root across the foreign call**, the rule a function that leaves by `longjmp` needs: `code_llvm` has no `gcframe` for `String`, `Ptr{UInt8}`, `Ptr{Cvoid}`, `Cstring` and integer arguments, for two strings, or for a pointer buffer beside a `String`, on Julia 1.13 and 1.14, also when the wrapper is inlined into a callback. `GC.@preserve` holds only what the `ccall` already roots. Shapes that had a frame before keep it at the same size.
+- Every function that returns `char*` and takes a byte-pointer argument changes text; one with no such argument is byte for byte the same, and so is `<name>_ptr` apart from a docstring sentence.
+- Tests: `test_cstring_return_live.jl` on `test/cstring_return_c_test` and `test/cstring_return_cpp_test` (child processes, 40 MB strings); `test_cstring_arg_roots.jl` asserts no frame on the new text; `test_longjmp_wrappers_live.jl` gains 200 jumps out of a function that returns text. With the fix neutered 30 of 54 live checks and 7 of 73 unit checks fail.
+
+#### Checked on rebuilt copies of four Hub packages
+
+| Package | Wrappers that change | Tests |
+|:--|--:|:--|
+| lua | 14 | `test_deep` 192 of 192, `test` 103 of 103 |
+| sqlite | 22 | `test_deep` 138 of 138, `test` 121 of 121 |
+| curl | 18 | `test_deep` 243 of 243, `test` 30 of 30 |
+| wasm3 | 7 | `test_deep` 35 of 35, `test` 48 of 48 |
+
+lua is the package whose deep test died in the collector when a wrapper once held a root across a call that `longjmp`s. Across the Hub about 157 of 453 plain-call `char*` wrappers change on a re-wrap (counted from the wrappers on disk).
+
+#### Limits
+
+- The same hole for a `char*` that points into an argument that is not text (`name(const struct rec*)` given `Ref(r)`, a buffer at a `void*`) is open and listed under Open problems; three million calls with a 64-byte record showed no wrong answer. Holding those too changes many getters.
+- Not run: the full unit and dev suites locally (CI runs them).
+
+### 2026-12-24: a return read through an address is read before the call's temporaries end (#270)
+
+- One mechanism in `GeneratorCpp.jl` (`_within_call`, `_reference_body`) for the string, vector and fixed-array wrappers: the call, a kept Julia error thrown, the null check and the read, an out-vector written back, then the temporaries ended, all inside one `try` and one `GC.@preserve`. A call that throws still ends the temporaries.
+- `Wrapper/Utils/CStrings.jl` (`_cstring_block`) does the same for a `char*` return through a thunk, the `[wrap.cstring_owned]` free included. Also fixed there: a `char*` into a `std::string_view` argument and a `const std::array&` into a tuple's own copy, which were read once the argument was no longer held.
+- Only a function whose return is read through an address and whose call builds or holds something for an argument changes text. Re-wrapped with both generators on the same builds: `string_members`, `string_keep`, `vectors`, `stdarray` and `sret_inplace` fixtures are identical apart from timestamps; `text_views` changes in one function.
+- Documented as the caller's lifetime to manage: `<name>_ptr`, a returned `std::string_view` struct, a `const int&` returned as `Ptr{Cint}`.
+- Tests: `test_ref_returns.jl` (unit: the emitted order, run on stand-ins), `test_ref_returns_live.jl` on `test/ref_return_test` (dev, through the JIT and through AOT thunks, with an allocator that overwrites freed blocks). With the fix neutered 18 of 36 live checks fail. Julia 1.13 and 1.14.
+
+#### In the Hub
+
+Read off the wrappers on disk: seven affected functions, five in POCO Foundation (`Message::get` and `operator[]` among them) and two in Abseil. A POCO copy re-wrapped with this branch against the Hub's own build keeps its deep test result (86 of 95, 9 broken, as on `main`), and its wrapper differs in exactly those bodies.
+
+#### Found on the way, not fixed here
+
+On the plain-`ccall` path of both generators, a `char*` return that points into its own string argument is read when that argument is no longer rooted: `unsafe_string` allocates before it copies. The emitted lines over libc's `strchr` with a 3 MB string segfault. The fix is a `GC.@preserve` over the read that must give a `String` argument no GC frame (the rule for functions that `longjmp`), touches many C wrappers, and is its own change. It is listed under Open problems in `CLAUDE.md`.
+
+#### Limits
+
+- The open container pull requests add more returns of this kind (a container by `const&`, a view of elements returned over an argument); they take the same mechanism when this lands.
+- Not run: the full unit and dev suites locally (CI runs them).
+
+### 2026-12-23: graph mode, a class's owning type passes in a later library's functions (#269)
+
+- The owner's `type_manifest.json` already recorded `managed`; `_apply_type_imports!` dropped it before the generator saw the entry. It is carried through now, with `managed_ref`: whether the owning type has the `Ref{X}` conversion a plain call's reference position needs (a class made with `new`), read off the owner's own wrapper text.
+- The importer binds `const ManagedX = <owner>.ManagedX` in its import section, unless it binds that name already: then no alias and a `wrap:` line, and the class still passes, the signature spelling the owner's type in full. The importer never emits an owning type of its own for an imported class.
+- `_managed_ref` and `_sig_owners` accept an imported class, in the function loop and in the overload prediction alike.
+- A manifest without the new key behaves as before, so an owner wrapped earlier is not touched. A single-library wrapper is byte for byte the same.
+- Tests: `test_cross_library_types.jl` (unit) and `test_cross_library_types_live.jl` on `test/xlib_test` (which gains `Tank` and `Keg`), on Julia 1.13 and 1.14; with the fix neutered 8 and 10 checks fail.
+
+#### Checked on a rebuilt copy of the Hub's abseil
+
+Every test result as on `main` (`test_deep` 73 of 89 with 16 broken, `test` 25 of 25). Re-wrapped against the Hub's own build, the wrappers differ in what this adds: for example `MutexLock(mu)` in the libraries after `synchronization` takes `Union{Ref{Mutex}, ManagedMutex}` where it took `Ref{Mutex}`, and those libraries bind `ManagedMutex` and `ManagedCrcCordState` to the owner's.
+
+#### Limits
+
+- A class with a release function that is not made with `new`: `const X&` still refuses its owning type, in a later library as in its own.
+- Where `wrap` reports dropped duplicate methods, the line may show an internal mark in place of the owning type's name (by reading; the wrapper text is clean, and abseil's has none).
+- #267 touches the same closure (`heap_owned`): keep both when the second of the two lands.
+- Not run: the full unit and dev suites locally (CI runs them).
+
+### 2026-12-23: views of elements take a Julia vector and come back as one (#268)
+
+- Nominated by the name `span<…>` or by a record's declarations (a constructor from a pointer and a count, `data()`, `size()`); the compiler's answer decides, and a class that owns its elements is none. A view is an array's row: no new compiled function and no new convention (`Builder/OwnershipViews.jl`, `Runtime/CxxViews.jl`, `Wrapper/Cpp/ViewsCpp.jl`).
+- A view of `const T` views a vector of exactly `T` in place and converts any other for the call. A view the library writes through takes only a `Vector{T}`, a `Memory{T}` or a contiguous view of one; anything else is an `ArgumentError`. A `std::span<T, N>` given another length is an `ArgumentError` before the call.
+- Beside a `std::vector`, a pointer to the same elements, a list of initial values or a container at that position, the vector goes where it went before.
+
+### 2026-12-23: a held container read in place, and containers that last (#268)
+
+- `RepliBuild.elements` (new public name): an `AbstractVector`, `AbstractDict` or `AbstractSet` over the object, or a counted sequence (`Runtime/CxxElements.jl`).
+- Two more functions on each container row: `ctrdata` (the count, and the address where the elements are contiguous) and `ctrfind` (the type's own `find`). `CONTAINER_VERSION` is 2; a library built at 1 is still served.
+- One maker per carried type (`Wrapper/Cpp/MakersCpp.jl`), named as the string and stream makers are; two types with one name get neither, with a `wrap:` line.
+- A container returned by a reference that is not `const` is described too.
+
+### 2026-12-24: a view of characters comes back as text (#268)
+
+- A function returning a type the build calls a view of characters (`std::string_view`, fmt's, a library's own) by value or by `const&` returns a `String`, read by a function the unit compiles from the type's own `data()` and `size()` (`replibuild_own_viewread_<n>`), inside the call, before any temporary it may point into ends. View rows get a convention number (`VIEW_VERSION` 2); a library built before keeps returning the struct, with a line saying to rebuild.
+- A data member of such a type reads as a `String` through `RepliBuild.member` and `held.field`; `setmember!` on one is refused (the view would point at Julia's characters after the call).
+- Merged in: the fix for #265's CI reds, through #266.
+
+### 2026-12-24: the stack's reference returns are read before the call's temporaries end (#268)
+
+- #270 is merged into this branch (its `_within_call`), and the returns this stack adds go through it: a container by `const&` (a map, set or list returned over its own argument crashed, an optional gave wrong text), a view of elements over an argument (wrong values), and a view of characters, which was inside the call already but read before a kept Julia error was thrown.
+- Only a function with such a return and an argument built for the call changes text: six of eight fixtures re-wrap byte for byte.
+- `test_ref_returns_live.jl` gains six probes (JIT and AOT), each negative-checked. At this tip: 2,852 of 2,852 in a grouped pass of 15 unit files, 1,143 of 1,143 in a grouped pass of 13 dev files. No Hub package was re-wrapped for this change.
+
+#### Tests
+
+`test_element_views.jl`, `test_held_elements.jl` (unit); `test_element_views_live.jl`, `test_held_elements_live.jl` (dev). On the merged branch: the pkg suite, 2,202 of 2,202 in a grouped pass of eleven unit files, 614 of 614 in a grouped pass of seven dev files (Julia 1.13); each half's own files on 1.14.0-beta1 before the merge. Negative checks: caching a container's address reads freed memory; the "is it a view" refusal neutered accepts a class that owns its elements.
+
+#### Checked on rebuilt copies of ten Hub packages
+
+abseil, Jolt, jsoncpp, llama.cpp, pugixml, re2, reactphysics3d, tinygltf, toml++ and yaml-cpp, in the same directories as #266's check. Every result is the same as on #266 except abseil's deep test, whose broken check for a Julia vector at `absl::Span<char>` passes. Rebuild times did not grow.
+
+With text views, checked on six copies on a scratch branch that merges every open pull request: llama.cpp and pugixml keep their results; abseil's `Status::message()` returns `"bad thing"`; a Julia spdlog sink reads `RepliBuild.member(msg, :payload)` as `"hello from spdlog"`; the new reds in abseil, simdjson and toml++ are Hub tests that decode a returned `string_view` by its fields. At this tip: the pkg suite, 3,213 of 3,213 in a grouped pass of 18 unit files and 1,278 of 1,278 in a grouped pass of 16 dev files.
+
+Called from Julia on the copies:
+- abseil: `CopyCordToSpan(cord, buf)` with a `Vector{UInt8}` fills it with `"hello world"`; a range there is refused.
+- tinygltf: `elements(model, :nodes)` and a node's `translation` read in place, `tr[2] = 20.0` seen by `member`; a buffer's bytes summed with no allocation; `elements(prim, :attributes)["POSITION"]`; `std_vector_double([1.0, 2.0])` assigned to a member.
+
+#### Limits
+
+- Views of elements: one by a reference that is not `const`, one returned by reference, and one that is a data member are not carried. `std::span<T, N>` by value is the refusal it was. `std::span<const char>` and `absl::Span<const char>` take bytes, not a `String`.
+- Views of characters: one inside a container (`std::vector<std::string_view>`, a map key) is still its struct, and so is one handed directly to a Julia function by a `std::function` or a virtual function.
+- An address the wrapper hands back unread (`<name>_ptr`, `<name>_struct`, a `T&` or `T*` container, a returned stream) is not good after the call when it points into an argument made from a Julia value. `span<const T>` beside `span<T>` as overloads: a vector goes to neither.
+- Read in place: no writing or inserting a map's entry; no maker for an optional, a variant or a tuple; a container type that appears only as a returned `T*` stays `Ptr{Cvoid}`; a loop over a map, set or list reads its values once at the start.
+- A maker's name carries the element type's full C++ name and can be very long (tinygltf's vector of `nlohmann::basic_json<…>`).
+- Not run: the full unit and dev suites locally (CI runs them), graph mode beyond abseil, libc++.
+
+### 2026-12-23: a C++ class's virtual functions implemented in Julia (#267)
+
+- **Build** (`Builder/OverrideUnit.jl`, beside the forced unit, so one more compile and no extra link): per class a subclass whose overrides call a C function pointer held in the object, or the class's own version where there is none; one function per constructor call; a deleter. The library's compiler lays out the object and its vtable. A library that does not link with the unit is linked without it.
+- **Smart pointers**: for each `std::shared_ptr<B>` or `std::unique_ptr<B>` a function, member or constructor takes and each implementable class that is `B` or derives from it, a maker. A `shared_ptr` gets the subclass's own delete; a `unique_ptr` is refused where `B`'s destructor is not virtual. The ownership unit now also describes a smart pointer the library takes only by reference.
+- **The class's own version**: `<Class>_<f>_base` for every overridable function that is not pure, protected ones included; not exported, named in the owning type's docstring.
+- **Wrapper** (`Wrapper/Cpp/VirtualOverrides.jl`): one plain C function per signature, one description per class, a `Managed<X>` with one more field. **Runtime**: `Runtime/CxxOverrides.jl`; `JITManager` keeps an error for the running call (`KeptError`).
+- Tests: `test_virtual_overrides.jl` (unit), `test_virtual_overrides_live.jl` on `test/virtual_override_test` (dev: a last owner dropped on a library thread, collections while the library holds the object, destruction counters), both on Julia 1.13 and 1.14.
+
+#### Checked on rebuilt copies of seven Hub packages
+
+| Package | Result |
+|:--|:--|
+| llama.cpp, pugixml, reactphysics3d, spdlog, yaml-cpp | every test result as on `main` |
+| bullet3 | `test.jl` counts compiled sources: 157 with the new unit, where it pins 156 |
+| POCO (a graph) | its broken check that nothing makes a Julia `Runnable` passes |
+
+Called from Julia on the POCO copy: a `ManagedRunnable(run = f)` started on 50 `Poco::Thread`s and joined each time; an error thrown by the Julia function on a POCO thread came back as that error. On reactphysics3d: an event listener, a raycast callback and an allocator.
+
+#### Limits
+
+- **spdlog on this base has no implementable sink a logger can take**: its forced and ownership units fall away on `main`, which #259 fixes. Merged with #259 in a scratch clone, a Julia sink given to a `logger` received `(3, "hello from spdlog")`, its flush ran once and its functions were released once.
+- A virtual function that returns a smart pointer (`clone()` returning a `unique_ptr`) is not a Julia function, and a pure one refuses its class.
+- `std::unique_ptr<B>&&` has no way in; a `unique_ptr` with a deleter of its own is not made.
+- A container of smart pointers (a vector or a list of initial values of Julia-implemented objects) is not made from Julia.
+- A plain `Managed` object at a `const std::shared_ptr<B>&` is refused; `RepliBuild.shared(x)` passes.
+- Virtual operators get no `_base` function.
+- Not run: the full unit and dev suites locally (CI runs them), libc++.
+
+### 2026-12-23: the members of a live C++ object are read and written as Julia values (#266)
+
+- The ownership unit gives every type a data member of a library record holds by value (a container, a string, a smart pointer, an atomic) a row: a type some function already names keeps its row, any other gets one filed only under `ownership.members`. New compiled functions: `cellload`/`cellstore` for an atomic, `settext` for a string, `setobj` for an array; containers use the existing assign function.
+- The parser records per member `readonly` (`const` or reference, read off the DIE chain), `nontrivial` and `type_scope`. They take no part in which definition of a type is kept.
+- The wrapper writes one `CxxObjects.members(::Type{T})` method per record that needs one. `MEMBER_VERSION` equals `CxxMembers.CONVENTION`, and another version is refused by name at wrap.
+- If the members' headers cost a call its row, or the relink fails, the unit is made again without members: a member never costs a call.
+- Tests: `test_members.jl` (unit), `test_members_live.jl` on `test/members_test` (dev), both on Julia 1.13 and 1.14.
+
+#### Checked on rebuilt copies of ten Hub packages
+
+abseil (a graph), Jolt, jsoncpp, llama.cpp, pugixml, re2, reactphysics3d, tinygltf, toml++ and yaml-cpp, rebuilt and tested in the same directories as #265's check. Every result is the same as on #265 except tinygltf's deep test, whose helpers decode a vector member's 24 bytes by hand: `member(model, :meshes)` is a `Vector` now, and its `@test_broken … isa AbstractVector` passes. On that copy, called from Julia: mesh, node and buffer members, a `Dict` of attributes, and `setmember!` of a string and of a vector of strings.
+
+| Package | Rows in the unit, before | after | Unit compile, before | after | Rebuild, before | after |
+|:--|--:|--:|--:|--:|--:|--:|
+| Jolt | 365 | 389 | 2.7 s | 2.7 s | 807 s | 795 s |
+| llama.cpp | 40 | 286 | 3.4 s | 6.6 s | 1491 s | 1512 s |
+| tinygltf | 26 | 83 | 1.0 s | 1.5 s | | |
+| yaml-cpp | 20 | 48 | 0.8 s | 1.0 s | | |
+
+#### Limits
+
+- The metadata has no access for data members, so a private member is read and written like a public one.
+- A struct with only plain members gets no line (so such libraries do not move), and a `char name[16]` in one is refused by `setmember!`.
+- A wrapper from before this does not know which plain members are `const`: rebuild before writing.
+- `shared_ptr<const std::string>` reads as `Ptr{Cvoid}`.
+- A `std::function` member is not read or written.
+- The relink retry without members has not been exercised by any package or fixture; the header case is live-tested.
+- Not run: the full unit and dev suites locally (CI runs them), libc++.
+
+### 2026-12-23: C++ containers cross as Julia collections (#265)
+
+- Sequences, sets, maps, multimaps, `std::optional`, `std::variant`, and pairs and tuples inside them, are Julia `Vector`, `Set`, `Dict`, `Union{T, Nothing}`, the held alternative, `Pair` and `Tuple`, at parameters (by value and by reference, out-parameters included) and returns, nested to any depth, for standard types and a library's own.
+- A vector of class objects is a `Vector` of held objects; an enum element is the wrapper's enum, in existing vectors too.
+- A changed return keeps its old form under `<name>_held` or `<name>_ptr`.
+- Tests: `test_containers.jl`, `test_containers_live.jl`.
+
+### 2026-12-23: ref-qualified members, constructor templates, hidden friends, and one bad member of a template (#264)
+
+- A member with a ref-qualifier is forced like any other; of a `const&` / `&&` pair the wrapper calls the `const&` one.
+- `[types] instantiate` accepts a ref-qualifier after a parameter list, a constructor template's instance as `ns::C::C(params)`, and a hidden friend as a function of its namespace.
+- A member of a `[types] templates` specialization that does not compile is dropped alone with its reason.
+- A class declared in a source file is found through a named header that also declares it.
+- Tests: `test_member_gaps_live.jl`, `test_partial_templates_live.jl`, `test_source_declared_live.jl`.
+
+### 2026-12-23: a C++ exception arrives with its class and its object (#263)
+
+- `CxxException` carries `type` (the dynamic class) and the thrown object; `RepliBuild.exception_object(e, T)` gives it as a class of the wrapper, so the library's own members can be called on it. `showerror` prints the class.
+- libJLCS keeps the exception at its catch site and gains four C API functions. Dialect ABI 4, libJLCS 4.0.0: a new published library is needed, and compiled thunk libraries are wrapped again.
+- Tests: `test_exceptions.jl`, `test_exceptions_live.jl`.
+
+### 2026-12-23: a stream parameter takes a Julia IO (#262)
+
+- `std::ostream&` takes any `IO` (written when the call returns); `std::istream&` takes an `IO`, a `String` or bytes.
+- A constructor refuses a Julia `IO` and takes a lasting stream from the module's `std_ostringstream()` / `std_istringstream(text)`; `take!` reads an output one.
+- An `operator<<` or `>>` that returns the stream it was given returns the caller's `IO`.
+- Tests: `test_streams.jl`, `test_streams_live.jl`.
+
+### 2026-12-23: a list of initial values takes a Julia vector or tuple (#261)
+
+- A `std::initializer_list<T>` parameter (by value, `const&`, `&&`) takes an `AbstractVector` or a `Tuple`, nested to any depth; elements are plain data, `std::complex`, `std::string`, or copies of any class the build can copy and end, each ended after the call.
+- Beside an overload that takes a Julia vector at the position, a tuple picks the list.
+- The design for mapping the remaining containers is `docs/updates/CONTAINER_MAPPING.md`; this is its first step.
+- Tests: `test_init_list.jl`, `test_init_list_live.jl`.
+
+### 2026-12-23: a graph recipe states templates and header-only functions per library (#260)
+
+- `[graph.types.<target>]` carries `templates`, `template_headers`, `records` and `instantiate` for one library of a `[graph]` project, with the meaning they have under `[types]` in a plain recipe.
+- A top-level `[types]` with entries in a graph recipe is an error for every key (before: an error for `instantiate`, silence for `templates` and `records`).
+- A template instance the build made is no longer taken for a type private to a source file, so a dependent library imports it instead of emitting its own.
+- Tests: `test_graph_types.jl`, `test_graph_types_live.jl`.
+
+### 2026-12-23: one row or one header no longer costs a library its generated units (#259)
+
+- The forced unit tries default-argument, `new` and delete rows alone when a compile error names no row (a defaulted copy constructor over a move-only element; a protected destructor under `delete`), as it did constructors and members, instead of skipping every row.
+- A header that defines the library's own functions and does not compile by itself (an `-inl.h` compiled once into the library) is judged in the unit's own include block, in the forced and the ownership unit, instead of being kept and the unit refused whole.
+- Headers are asked alone only when the include block does not compile; the error reported for a row is an `error:` line.
+- Found on the Hub's spdlog, which had no forced rows and no ownership types. Tests: `test_heap_row_alone_live.jl`, `test_inl_header_live.jl`, `test_forced_unit_definitions.jl`.
+
+### 2026-12-23: Base can read and write arrays of over-aligned records (#258)
+
+- `reinterpret(UInt8, v)` of an array of a record declared `@over_aligned` was a `MethodError`, and above 16 bytes `write`, `read!`, `unsafe_copyto!` and reads through `pointer(v)` could be an `ArgumentError`. A conversion to a pointer of another element type, and `pointer` of an array or `Memory` of the record, are now Base's own and unchecked; a position that takes the record is checked as before.
+- Found on the Hub's boostmultiprecision (11 deep-test checks). Test: `test_over_aligned_records.jl`.
+
+### 2026-12-22: llvmcall is opt-in for every language (#257)
+
+`[link] enable_lto` defaults to `false` for C as it did for C++, and `scaffold_package` writes `false`. A C recipe written by hand without the line is a `ccall` wrapper after a rebuild. The whole-module check refuses a library it cannot open. No wired test or dev fixture exercises llvmcall. Tests: the edited unit files, `fixture:c_test`.
+
+### 2026-12-22: one reading of a metadata number (#257)
+
+`_metadata_int` replaces thirteen copies of the hex-or-decimal parse; `PackageRegistry` uses `Compiler._get_git_head`. No generated output changes. Tests: `test_metadata_int.jl`.
+
 ## v5.0.0 (2026-12-20)
 
 Version 4.6.0 → 5.0.0; Julia compat `1.13` (CI tests 1.13 and 1.14). Julia
