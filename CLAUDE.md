@@ -6157,6 +6157,22 @@ Where the time goes was measured on Jolt, the largest Hub package
   points. What it costs a real package is not measured. Do not gate
   anything new on a member's access until this is settled
   (`_const_shadowed` does not).
+- **`Binutils_jll` is held at 2.47.0 or older** (2026-12-29, `Project.toml`'s
+  compat `"2.41 - 2.47.0"`). On Julia 1.13 `detect_libstdcxx_version` answers
+  `nothing` once the module `CompilerSupportLibraries_jll` is loaded
+  (JuliaLang/julia#63967; the fix, #66079, is open and marked for backport), so
+  the host platform loses its `libstdcxx_version` tag. `Binutils_jll` 2.47.1 is
+  built with `LazyJLLWrappers` and has a platform augmentation, and such a JLL
+  compares the platform it was precompiled with to the live one in its
+  `__init__` and raises. So `using SparseArrays; using RepliBuild` was an
+  `InitError` on a fresh install, 5.0.0 included; RepliBuild first worked, and
+  Julia 1.14 does not show it. Only a JLL with BOTH properties does this: of a
+  fresh resolve's JLLs, `Bzip2_jll` and `Libiconv_jll` use `LazyJLLWrappers`
+  too and load fine. Lift the cap when a Julia 1.13 release has the fix and CI
+  runs it; `test_load_order.jl` loads RepliBuild after that module in a child
+  and goes red on whichever dependency brings it back. The repository's own
+  Manifest is gitignored and can hold an older build: reproduce on a fresh
+  environment, never on the checkout's.
 - **Registered 3.2–4.1.x still allow LLVM.jl 10 in General** (`["3 - 4.1"] LLVM =
   "9 - 10"` in `R/RepliBuild/Compat.toml`), although none of them handles it:
   their static promotion and Tier 1 code makes the reads 4.2.1 fixed. 3.0–3.1
