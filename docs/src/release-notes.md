@@ -162,6 +162,15 @@ calls that change" below before running old code against a new wrapper.
   the package again to make loading fast. One whose folder has no
   `compilation_metadata.json` beside its library does not load until it is
   wrapped again.
+- **RepliBuild loads after any other package, on Julia 1.13.** On a fresh
+  install, `using SparseArrays` (or Enzyme, Flux, or anything else that
+  loads Julia's compiler support libraries) before `using RepliBuild` stopped
+  with `InitError: Cached host platform … != live host platform`; loading
+  RepliBuild first worked. The cause is in Julia 1.13 itself
+  ([JuliaLang/julia#63967](https://github.com/JuliaLang/julia/issues/63967))
+  and shows through a newer build of the tools package RepliBuild uses for
+  `readelf` and `nm`. This release stays on the build before it. It affects
+  5.0.0 too: if you meet it there, update, or load RepliBuild first.
 - **New and changed `replibuild.toml` keys:**
   - **`[graph.types.<target>]`** (new) carries `templates`,
     `template_headers`, `records` and `instantiate` for one library of a
