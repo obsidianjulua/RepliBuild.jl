@@ -182,10 +182,19 @@ probe("a_wrong_value_changes_nothing") do p
     raised(() -> setmember!(r, :attrs, Dict("a" => 1, "b" => 2^40))) isa InexactError || push!(p, "a map's value that does not fit")
     refused(p, "no value", () -> setmember!(r, :id), "name the member to write")
     # Halfway: the second element's copy throws, and the first is ended.
-    (parts, before) = ([lib("make_part")(1, "fine"), lib("make_part")(2, "boom")], live())
-    e = raised(() -> setmember!(r, :parts, parts))
+    parts = [lib("make_part")(1, "fine"), lib("make_part")(2, "boom")]
+    # The counts are the whole process's, and a collection can run between the
+    # two readings. So what earlier cases and the refusals above left for the
+    # collector is ended before the first reading, and `parts`, which nothing
+    # uses after the call, is held until the second: ended in between, either
+    # would be counted as ended with nothing made.
+    collected()
+    GC.@preserve parts begin
+        before = live()
+        e = raised(() -> setmember!(r, :parts, parts))
+        after = live()
+    end
     e isa Exception || push!(p, "an element that cannot be copied: no error")
-    after = live()
     check(p, "copies made are ended", after[1] - before[1], after[2] - before[2])
     check(p, "C++ has what it had", describe(r), was)
 end
