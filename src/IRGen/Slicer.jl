@@ -1,9 +1,10 @@
 #!/usr/bin/env julia
 # Slicer.jl — per-function bitcode slicing for the llvmcall LTO path (M2)
 #
-# A slice is a tiny LLVM module holding exactly ONE definition — the target
-# function, verbatim from the post-promotion `<name>_abi.ll` — plus `declare`
-# lines for everything the target references. At JIT time the declarations
+# A slice is a tiny LLVM module holding the target function, verbatim from the
+# post-promotion `<name>_abi.ll`, the bodies of the library's own functions it
+# calls where taking them in changes nothing but what Julia's compiler can see
+# (below), and `declare` lines for everything else. At JIT time the declarations
 # resolve against the RTLD_GLOBAL-loaded `.so` (ORC process-symbol lookup), so
 # every mutable datum keeps its single copy in the `.so` (static-promotion
 # contract, `_promote_statics_libllvm`), and `Base.llvmcall` embeds kilobytes
@@ -25,6 +26,13 @@
 #   function only declared          → declare (libc and friends: the library
 #                                     binds them through the process as well)
 #   function promoted to `__rb_*`   → declare (already a unique name)
+#   library function CALLED, body   → embed as an internal copy, and walk its
+#     in the module                   body by these same rules (`_embeddable`,
+#                                     `_closure`); left a declaration when
+#                                     that would refuse the slice, add a
+#                                     hazard, take its address, or pass the
+#                                     budget. Its globals stay declarations, so
+#                                     every mutable datum still has one copy.
 #   mutable global                  → declare (never embed — cJSON class)
 #   internal constant, unnamed_addr → embed   (no symbol exists, and only the
 #                                     contents are observable, so a second copy
@@ -70,7 +78,17 @@ export SliceResult, slice_library, slice_function, sliced
 # actually cleared.
 # 6: a slice declares the library's own exported symbols by their `__rb_` alias.
 # A v5 entry declares the public name, which binds through the whole process.
-const SLICER_VERSION = "6"
+# 7: a slice carries the bodies of the library functions it calls. A v6 entry
+# only declares them.
+const SLICER_VERSION = "7"
+
+"""
+How many instructions of called functions one slice may take in. A callee
+that would pass it stays a declaration, as before version 7. The whole linked
+module embedded per call is the failure this tier's slices exist to avoid, so
+a slice stays a slice: the bodies near the target, not the library.
+"""
+const EMBED_INSTRUCTION_BUDGET = 2000
 
 struct SliceResult
     name::String
@@ -81,7 +99,11 @@ struct SliceResult
     n_declared_globals::Int
     n_embedded_constants::Int
     declares::Vector{String}           # symbols the JIT must resolve (M3 pre-flight)
+    n_embedded_fns::Int                # called functions whose bodies the slice holds
 end
+
+SliceResult(name, ir, hazards, refusal, n_fns, n_gvs, n_consts, declares) =
+    SliceResult(name, ir, hazards, refusal, n_fns, n_gvs, n_consts, declares, 0)
 
 "Whether a usable slice was produced."
 sliced(r::SliceResult) = r.ir !== nothing
@@ -231,135 +253,256 @@ end
 
 # ── closure walk ─────────────────────────────────────────────────────────────
 
+# What one walk has reached so far. A callee's body is walked on a fork
+# (`_fork`), so a callee that turns out not to be embeddable leaves no trace.
+mutable struct _Walk
+    target_name::String
+    alias_of::Dict{String,String}
+    reached_fns::Set{String}
+    reached_gvs::Set{String}
+    embedded_gvs::Set{String}
+    renames::Dict{String,String}
+    hazards::Set{Symbol}
+    refusal::Union{Nothing,String}
+    seen::Set{UInt}                # visited constant/value refs
+    gv_queue::Vector{Any}          # embedded globals whose initializers still need walking
+    called::Vector{String}         # functions with a body, called directly, in first-reach order
+    addr_taken::Set{String}        # functions used as anything but a call's callee
+end
+
+_Walk(target_name, alias_of) =
+    _Walk(target_name, alias_of, Set{String}(), Set{String}(), Set{String}(),
+          Dict{String,String}(), Set{Symbol}(), nothing, Set{UInt}(), Any[],
+          String[], Set{String}())
+
+# The state a callee's body is tried on: everything reached so far, and no
+# hazard, refusal or candidate of its own yet.
+_fork(w::_Walk) =
+    _Walk(w.target_name, w.alias_of, copy(w.reached_fns), copy(w.reached_gvs),
+          copy(w.embedded_gvs), copy(w.renames), Set{Symbol}(), nothing,
+          copy(w.seen), Any[], String[], copy(w.addr_taken))
+
+# An exported definition is a name the process may already hold from another
+# library, so the slice may only bind it through its alias.
+function _bind_via_alias!(w::_Walk, name::String)
+    startswith(name, "__rb_") && return         # promoted: already unique
+    alias = get(w.alias_of, name, nothing)
+    if alias === nothing
+        w.refusal = "reached exported definition '$name', which has no `__rb_` " *
+                    "alias in the module. A slice declaring the public name " *
+                    "binds through the whole process, where a library loaded " *
+                    "earlier may define it (Julia ships zlib, zstd, pcre2, …). " *
+                    "Rebuild so promotion adds the aliases (delete " *
+                    ".replibuild_cache/project_hash), or exclude this function."
+    else
+        w.renames[name] = alias
+    end
+    return
+end
+
+# One value reached from the body of `body_name`. `callee` says it was reached
+# as the function a call instruction calls, the one use that needs no address.
+function _visit!(w::_Walk, v, body_name::String, callee::Bool=false)
+    w.refusal === nothing || return
+    kind = LLVM.API.LLVMGetValueKind(v)
+    if kind == LLVM.API.LLVMFunctionValueKind
+        # Before the `seen` test: a function met first as a callee can be met
+        # again as an address, and the other way round.
+        name = LLVM.name(v)
+        callee || push!(w.addr_taken, name)
+        if callee && !LLVM.isdeclaration(v) && !startswith(name, "llvm.") &&
+           name != w.target_name && !(name in w.called)
+            push!(w.called, name)
+        end
+    end
+    ref = UInt(Base.unsafe_convert(LLVM.API.LLVMValueRef, v))
+    ref in w.seen && return
+    push!(w.seen, ref)
+
+    if kind == LLVM.API.LLVMFunctionValueKind
+        name = LLVM.name(v)
+        name == w.target_name && return
+        push!(w.reached_fns, name)
+        if name in SETJMP_FAMILY || _has_enum_attr(v, "returns_twice")
+            push!(w.hazards, :setjmp_family)
+        end
+        if !startswith(name, "llvm.") && _is_vararg(v)
+            push!(w.hazards, :varargs_callee)
+        end
+        if !startswith(name, "llvm.") && !LLVM.isdeclaration(v) && _is_local_linkage(v)
+            w.refusal = "reached internal-linkage function '$name' — module is not " *
+                        "static-promoted (slice from <name>_abi.ll, not _opt.ll)"
+        elseif !startswith(name, "llvm.") && _is_exported_definition(v)
+            _bind_via_alias!(w, name)
+        end
+        _is_weak_linkage(v) && push!(w.hazards, :weak)
+    elseif kind == LLVM.API.LLVMGlobalVariableValueKind
+        name = LLVM.name(v)
+        name in w.reached_gvs && return
+        push!(w.reached_gvs, name)
+        _is_weak_linkage(v) && push!(w.hazards, :weak)
+        is_const = _is_global_constant(v)
+        if is_const && _is_local_linkage(v) && _addr_insignificant(v)
+            # no symbol exists and the address is dead → embed; its
+            # initializer contributes edges
+            push!(w.embedded_gvs, name)
+            push!(w.gv_queue, v)
+        elseif is_const && _is_local_linkage(v)
+            w.refusal = "reached address-significant internal constant " *
+                        "'$name' — it carries no `unnamed_addr`, so its " *
+                        "address is observable, and embedding would give " *
+                        "the slice a second copy at a different address " *
+                        "than the .so's. Promote it (a declared symbol " *
+                        "keeps one copy) or exclude this function."
+        elseif !is_const && _is_local_linkage(v)
+            w.refusal = "reached internal-linkage mutable global '$name' — module " *
+                        "is not static-promoted (slice from <name>_abi.ll)"
+        elseif _is_exported_definition(v)
+            _bind_via_alias!(w, name)
+        end
+        # non-local (declared) globals: initializer will be dropped, no edges
+    elseif kind == LLVM.API.LLVMGlobalAliasValueKind
+        w.refusal = "reached global alias '$(LLVM.name(v))' — alias slicing unbuilt"
+    elseif kind == LLVM.API.LLVMGlobalIFuncValueKind
+        w.refusal = "reached ifunc '$(LLVM.name(v))' — ifunc slicing unbuilt"
+    elseif kind == LLVM.API.LLVMBlockAddressValueKind
+        # blockaddress(@fn, %bb): fine when fn is the function whose body this
+        # is (the body stays); fatal otherwise (the table would point into a
+        # body the slice does not hold, or holds as another copy).
+        ba_fn = first(LLVM.operands(v))
+        if LLVM.name(ba_fn) != body_name
+            w.refusal = "blockaddress into '$(LLVM.name(ba_fn))' — jump table " *
+                        "into a function the slice would declare"
+        end
+    elseif kind == LLVM.API.LLVMInlineAsmValueKind
+        push!(w.hazards, :inline_asm)
+    elseif kind == LLVM.API.LLVMInstructionValueKind
+        # An instruction used as an operand is one of this body's own, walked
+        # in its turn by `_walk_body!`, which alone knows which operand of a
+        # call is the callee.
+    elseif v isa LLVM.User
+        # constant expressions / aggregates — recurse the constant DAG
+        for op in LLVM.operands(v)
+            _visit!(w, op, body_name)
+        end
+    end
+    return
+end
+
+const _CALL_OPCODES = (LLVM.API.LLVMCall, LLVM.API.LLVMInvoke, LLVM.API.LLVMCallBr)
+
+# Every value the body of `f` reaches, then the constant DAG of the globals
+# that walk embedded. In a call instruction the callee is the last operand.
+function _walk_body!(w::_Walk, f)
+    body_name = LLVM.name(f)
+    for bb in LLVM.blocks(f), inst in LLVM.instructions(bb)
+        w.refusal === nothing || break
+        ops = LLVM.operands(inst)
+        n = length(ops)
+        is_call = LLVM.API.LLVMGetInstructionOpcode(inst) in _CALL_OPCODES
+        for (k, op) in enumerate(ops)
+            _visit!(w, op, body_name, is_call && k == n)
+        end
+    end
+    while w.refusal === nothing && !isempty(w.gv_queue)
+        gv = popfirst!(w.gv_queue)
+        init = LLVM.initializer(gv)
+        init === nothing && continue
+        _visit!(w, init, body_name)
+    end
+    return
+end
+
+_instruction_count(f) =
+    sum((length(collect(LLVM.instructions(bb))) for bb in LLVM.blocks(f)); init = 0)
+
 """
-Declarations-only dependence closure: the target's instruction operands, plus
-the transitive constant DAG of every *embedded* (internal constant) global.
-Reached functions get their bodies deleted and reached mutable globals get
-their initializers dropped, so neither contributes further edges.
+Whether the body of the reached function `f` may be taken into the slice at
+all; `_closure` then tries it. A plain external definition, called and never
+used as an address (the slice's copy has another address than the library's),
+that the library cannot be given another body for at link time (weak), and
+that is no variadic function, no `returns_twice` one and has no personality.
+"""
+function _embeddable(f, name::String, w::_Walk)
+    LLVM.isdeclaration(f) && return false
+    startswith(name, "llvm.") && return false
+    name in w.addr_taken && return false
+    LLVM.linkage(f) == LLVM.API.LLVMExternalLinkage || return false
+    _is_vararg(f) && return false
+    (name in SETJMP_FAMILY || _has_enum_attr(f, "returns_twice")) && return false
+    LLVM.API.LLVMHasPersonalityFn(f) != 0 && return false
+    return true
+end
+
+# Hazards a callee's body may bring into the slice. `:varargs_callee` is one
+# the dispatch always allows (a call of printf through a declaration). Every
+# other is a reason the target would lose its slice, and the callee's body is
+# not worth that: it stays a declaration and runs in the library.
+const _EMBED_ALLOWED_HAZARDS = Set([:varargs_callee])
+
+"""
+The dependence closure of the target: its instruction operands, the transitive
+constant DAG of every *embedded* (internal constant) global, and the bodies of
+the library functions it calls, where a body can be taken in (`embed`).
+
+A called function is tried in the order it was first reached, on a fork of the
+walk. Its body is kept when walking it by these same rules refuses nothing,
+adds no hazard the dispatch gates on, takes the address of no function whose
+body the slice holds (its own included), and fits what is left of
+`EMBED_INSTRUCTION_BUDGET`. Otherwise it is left as it was before bodies were
+taken in at all: a declaration, with its body deleted, contributing no edges.
+So a target that sliced without this slices with it, and with the same
+hazards but for `:varargs_callee`. Reached mutable globals get their
+initializers dropped either way.
 
 `alias_of` is the module's exported-alias map (`_claim_rb_aliases!`). A reached
 function or global the library defines and exports under its own name must have
 an entry, which `renames` then maps it to (`name => alias`): the slice declares
-the alias, never the public name. One without an entry refuses the slice.
+the alias, never the public name. One without an entry refuses the slice. A
+function whose body is kept is renamed to nothing: it is a local copy.
 
-Returns `(reached_fns, reached_gvs, embedded_gvs, renames, hazards, refusal)`
-where the sets hold names. `refusal` is `nothing` when the closure is sliceable.
+Returns `(reached_fns, reached_gvs, embedded_gvs, embedded_fns, renames,
+hazards, refusal)` where the sets hold names. `refusal` is `nothing` when the
+closure is sliceable.
 """
-function _closure(mod, target, alias_of::Dict{String,String})
-    reached_fns = Set{String}()
-    reached_gvs = Set{String}()
-    embedded_gvs = Set{String}()
-    renames = Dict{String,String}()
-    hazards = Set{Symbol}()
-    refusal = Ref{Union{Nothing,String}}(nothing)
+function _closure(mod, target, alias_of::Dict{String,String}, embed::Bool=true)
+    w = _Walk(LLVM.name(target), alias_of)
+    _walk_body!(w, target)
 
-    # An exported definition is a name the process may already hold from
-    # another library, so the slice may only bind it through its alias.
-    bind_via_alias!(v, name) = begin
-        startswith(name, "__rb_") && return         # promoted: already unique
-        alias = get(alias_of, name, nothing)
-        if alias === nothing
-            refusal[] = "reached exported definition '$name', which has no `__rb_` " *
-                        "alias in the module. A slice declaring the public name " *
-                        "binds through the whole process, where a library loaded " *
-                        "earlier may define it (Julia ships zlib, zstd, pcre2, …). " *
-                        "Rebuild so promotion adds the aliases (delete " *
-                        ".replibuild_cache/project_hash), or exclude this function."
-        else
-            renames[name] = alias
+    embedded_fns = Set{String}()
+    if embed && w.refusal === nothing
+        fns = LLVM.functions(mod)
+        budget = EMBED_INSTRUCTION_BUDGET
+        queue = copy(w.called)
+        tried = Set{String}()
+        i = 1
+        while i <= length(queue)
+            name = queue[i]
+            i += 1
+            name in tried && continue
+            push!(tried, name)
+            f = fns[name]
+            _embeddable(f, name, w) || continue
+            n = _instruction_count(f)
+            n <= budget || continue
+            t = _fork(w)
+            _walk_body!(t, f)
+            t.refusal === nothing || continue
+            issubset(t.hazards, _EMBED_ALLOWED_HAZARDS) || continue
+            name in t.addr_taken && continue
+            isdisjoint(t.addr_taken, embedded_fns) || continue
+            # Kept. The fork becomes the walk.
+            union!(t.hazards, w.hazards)
+            append!(queue, t.called)
+            w = t
+            push!(embedded_fns, name)
+            delete!(w.renames, name)
+            budget -= n
         end
     end
 
-    target_name = LLVM.name(target)
-    seen = Set{UInt}()  # visited constant/value refs
-
-    gv_queue = Any[]   # embedded globals whose initializers still need walking
-
-    visit(v) = begin
-        refusal[] === nothing || return
-        ref = UInt(Base.unsafe_convert(LLVM.API.LLVMValueRef, v))
-        ref in seen && return
-        push!(seen, ref)
-
-        kind = LLVM.API.LLVMGetValueKind(v)
-        if kind == LLVM.API.LLVMFunctionValueKind
-            name = LLVM.name(v)
-            name == target_name && return
-            push!(reached_fns, name)
-            if name in SETJMP_FAMILY || _has_enum_attr(v, "returns_twice")
-                push!(hazards, :setjmp_family)
-            end
-            if !startswith(name, "llvm.") && _is_vararg(v)
-                push!(hazards, :varargs_callee)
-            end
-            if !startswith(name, "llvm.") && !LLVM.isdeclaration(v) && _is_local_linkage(v)
-                refusal[] = "reached internal-linkage function '$name' — module is not " *
-                            "static-promoted (slice from <name>_abi.ll, not _opt.ll)"
-            elseif !startswith(name, "llvm.") && _is_exported_definition(v)
-                bind_via_alias!(v, name)
-            end
-            _is_weak_linkage(v) && push!(hazards, :weak)
-        elseif kind == LLVM.API.LLVMGlobalVariableValueKind
-            name = LLVM.name(v)
-            name in reached_gvs && return
-            push!(reached_gvs, name)
-            _is_weak_linkage(v) && push!(hazards, :weak)
-            is_const = _is_global_constant(v)
-            if is_const && _is_local_linkage(v) && _addr_insignificant(v)
-                # no symbol exists and the address is dead → embed; its
-                # initializer contributes edges
-                push!(embedded_gvs, name)
-                push!(gv_queue, v)
-            elseif is_const && _is_local_linkage(v)
-                refusal[] = "reached address-significant internal constant " *
-                            "'$name' — it carries no `unnamed_addr`, so its " *
-                            "address is observable, and embedding would give " *
-                            "the slice a second copy at a different address " *
-                            "than the .so's. Promote it (a declared symbol " *
-                            "keeps one copy) or exclude this function."
-            elseif !is_const && _is_local_linkage(v)
-                refusal[] = "reached internal-linkage mutable global '$name' — module " *
-                            "is not static-promoted (slice from <name>_abi.ll)"
-            elseif _is_exported_definition(v)
-                bind_via_alias!(v, name)
-            end
-            # non-local (declared) globals: initializer will be dropped, no edges
-        elseif kind == LLVM.API.LLVMGlobalAliasValueKind
-            refusal[] = "reached global alias '$(LLVM.name(v))' — alias slicing unbuilt"
-        elseif kind == LLVM.API.LLVMGlobalIFuncValueKind
-            refusal[] = "reached ifunc '$(LLVM.name(v))' — ifunc slicing unbuilt"
-        elseif kind == LLVM.API.LLVMBlockAddressValueKind
-            # blockaddress(@fn, %bb): fine when fn is the target (its body stays);
-            # fatal otherwise (the table would point into a deleted body).
-            ba_fn = first(LLVM.operands(v))
-            if LLVM.name(ba_fn) != target_name
-                refusal[] = "blockaddress into '$(LLVM.name(ba_fn))' — jump table " *
-                            "into a function the slice would declare"
-            end
-        elseif kind == LLVM.API.LLVMInlineAsmValueKind
-            push!(hazards, :inline_asm)
-        elseif v isa LLVM.User
-            # constant expressions / aggregates — recurse the constant DAG
-            for op in LLVM.operands(v)
-                visit(op)
-            end
-        end
-    end
-
-    for bb in LLVM.blocks(target), inst in LLVM.instructions(bb)
-        refusal[] === nothing || break
-        for op in LLVM.operands(inst)
-            visit(op)
-        end
-    end
-    while refusal[] === nothing && !isempty(gv_queue)
-        gv = popfirst!(gv_queue)
-        init = LLVM.initializer(gv)
-        init === nothing && continue
-        visit(init)
-    end
-
-    return reached_fns, reached_gvs, embedded_gvs, renames, collect(hazards), refusal[]
+    return w.reached_fns, w.reached_gvs, w.embedded_gvs, embedded_fns, w.renames,
+           collect(w.hazards), w.refusal
 end
 
 # ── extraction ───────────────────────────────────────────────────────────────
@@ -368,7 +511,7 @@ end
 Extract one target from a clone of the promoted module. The clone is consumed.
 Returns a `SliceResult`.
 """
-function _extract!(mod, target_name::String)
+function _extract!(mod, target_name::String, embed::Bool=true)
     # Locate the target
     target = nothing
     for f in LLVM.functions(mod)
@@ -402,17 +545,24 @@ function _extract!(mod, target_name::String)
     # below find their names free.
     alias_of = _claim_rb_aliases!(mod)
 
-    reached_fns, reached_gvs, embedded_gvs, renames, closure_hazards, refusal =
-        _closure(mod, target, alias_of)
+    reached_fns, reached_gvs, embedded_gvs, embedded_fns, renames, closure_hazards, refusal =
+        _closure(mod, target, alias_of, embed)
     refusal === nothing || return _refuse(target_name, refusal, closure_hazards)
     append!(hazards, closure_hazards)
 
-    # Functions: reached defs → declarations; unreached defs → internalize+DCE.
+    # Functions: a called function whose body is kept → a local copy; other
+    # reached defs → declarations; unreached defs → internalize+DCE.
     for f in collect(LLVM.functions(mod))
         name = LLVM.name(f)
         name == target_name && continue
         LLVM.isdeclaration(f) && continue
-        if name in reached_fns
+        if name in embedded_fns
+            # Internal: the library keeps its own, and nothing outside the
+            # slice may bind this one. Local linkage takes default visibility.
+            LLVM.API.LLVMSetVisibility(f, LLVM.API.LLVMDefaultVisibility)
+            LLVM.API.LLVMSetDLLStorageClass(f, LLVM.API.LLVMDefaultStorageClass)
+            LLVM.linkage!(f, LLVM.API.LLVMInternalLinkage)
+        elseif name in reached_fns
             LLVM.API.LLVMFunctionDeleteBody(f)  # C++ deleteBody: safe, sets external
             if LLVM.API.LLVMHasPersonalityFn(f) != 0
                 # LLVM 20 folded the Extra `*2` NULL-tolerant setter into
@@ -489,6 +639,8 @@ function _extract!(mod, target_name::String)
     n_decl_fns = length(decl_fns)
     n_decl_gvs = length(decl_gvs)
     n_embed = count(g -> !LLVM.isdeclaration(g), collect(LLVM.globals(mod)))
+    n_embed_fns = count(f -> !LLVM.isdeclaration(f) && LLVM.name(f) != target_name,
+                        collect(LLVM.functions(mod)))
     declares = sort!(filter(n -> !startswith(n, "llvm."), vcat(decl_fns, decl_gvs)))
 
     ir = string(mod)
@@ -498,7 +650,7 @@ function _extract!(mod, target_name::String)
     ir = replace(ir, r"^!llvm\.(module\.flags|ident)[^\n]*\n"m => "")
 
     return SliceResult(target_name, ir, hazards, nothing,
-                       n_decl_fns, n_decl_gvs, n_embed, declares)
+                       n_decl_fns, n_decl_gvs, n_embed, declares, n_embed_fns)
 end
 
 # ── public API ───────────────────────────────────────────────────────────────
@@ -573,7 +725,12 @@ unaffected. A failure on the module as a whole (reading, parsing, the shared
 prep) still throws, because no target can be sliced from it.
 """
 function slice_library(abi_ll::String; targets::Vector{String},
-                       cache_dir::Union{Nothing,String}=nothing)
+                       cache_dir::Union{Nothing,String}=nothing,
+                       embed_callees::Bool=true)
+    # The cache holds the slices this tier writes by default. The other kind is
+    # asked for only as a fallback (a slice too large with its callees' bodies).
+    embed_callees || cache_dir === nothing ||
+        error("Slicer: slices without their callees' bodies are not cached")
     isfile(abi_ll) || error("slice source not found: $abi_ll")
     src_bytes = read(abi_ll)
     results = Dict{String,SliceResult}()
@@ -615,7 +772,7 @@ function slice_library(abi_ll::String; targets::Vector{String},
             for t in to_compute
                 clone = _clone(master, src_text)
                 r = try
-                    _extract!(clone, t)
+                    embed_callees ? _extract!(clone, t) : _extract!(clone, t, false)
                 catch e
                     e isa InterruptException && rethrow()
                     _refuse(t, _error_reason(e, catch_backtrace()), [:slicer_error])
@@ -685,7 +842,8 @@ function _cache_load(key_dir::String, target::String)
                            get(meta, "n_declared_fns", 0),
                            get(meta, "n_declared_globals", 0),
                            get(meta, "n_embedded_constants", 0),
-                           String[String(s) for s in get(meta, "declares", String[])])
+                           String[String(s) for s in get(meta, "declares", String[])],
+                           get(meta, "n_embedded_fns", 0))
     catch
         return nothing  # corrupt entry → recompute
     end
@@ -714,6 +872,7 @@ function _cache_store(key_dir::String, r::SliceResult)
             "n_declared_fns" => r.n_declared_fns,
             "n_declared_globals" => r.n_declared_globals,
             "n_embedded_constants" => r.n_embedded_constants,
+            "n_embedded_fns" => r.n_embedded_fns,
             "declares" => r.declares,
         ), 2)
     end

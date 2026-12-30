@@ -454,6 +454,21 @@ function _tier1_slice_prepass(config::RepliBuildConfig, functions, dwarf_structs
     allowed_hazards = _tier1_allowed_hazards(tier1.allow_setjmp)
     max_bytes = tier1.max_slice_kb * 1024
 
+    # A slice that is too large with the bodies of the functions it calls is
+    # taken without them, as every slice was before the Slicer took them in:
+    # the bodies are for what Julia's compiler can see, never worth the slice.
+    fat = sort!([name for (name, r) in results
+                 if Slicer.sliced(r) && r.n_embedded_fns > 0 && length(r.ir) > max_bytes])
+    if !isempty(fat)
+        lean = try
+            Slicer.slice_library(abi_ll; targets=fat, embed_callees=false)
+        catch e
+            e isa InterruptException && rethrow()
+            nothing
+        end
+        lean === nothing || merge!(results, lean)
+    end
+
     accepted = Set{String}()
     errored_names = String[]
     n_refused = 0; n_hazard = 0; n_oversize = 0
@@ -493,6 +508,9 @@ function _tier1_slice_prepass(config::RepliBuildConfig, functions, dwarf_structs
             (demoted == 0 ? "" :
              " ($n_refused refused, $n_errored errored, $n_hazard hazard-gated, " *
              "$n_oversize oversize, $n_unresolved unresolved-symbol → ccall)"))
+    n_with_bodies = count(name -> results[name].n_embedded_fns > 0, accepted)
+    n_with_bodies == 0 ||
+        println("  tier1: $n_with_bodies of them hold the bodies of library functions they call")
     return Dict{String,String}(name => results[name].ir for name in accepted)
 end
 

@@ -370,7 +370,21 @@ If you are asked to work on it:
   since 2026-12-22; `true` for C before) embeds the whole
   linked module per call. It segfaults at library scale and duplicates file-local
   statics, so it is parked. `[wrap.tier1] enable` gives per-function
-  declarations-only slices (`src/IRGen/Slicer.jl`) bound to the `.so` by symbol.
+  slices (`src/IRGen/Slicer.jl`) bound to the `.so` by symbol. Since
+  2026-12-29 (John: "fix the slices so enzyme gets through called C
+  functions") a slice also holds the bodies of the library functions its
+  target calls, as internal copies, so the compiler and Enzyme see through
+  the call. **A body is taken in only where that changes nothing else**
+  (`_closure`, `_embeddable`): it is walked on a fork by the slice's own
+  rules, and stays a declaration when that would refuse the slice, add a
+  hazard other than `:varargs_callee`, use the address of a function the
+  slice holds a copy of, or pass `EMBED_INSTRUCTION_BUDGET`. Globals are
+  never taken in, so mutable state keeps one copy. A slice over
+  `max_slice_kb` with bodies is sliced again without them
+  (`embed_callees = false`, never cached). So every target that sliced
+  before slices now. `_walk_body!` alone knows which operand of a call is
+  the callee: `_visit!` must not walk into an instruction it meets as an
+  operand, or every callee reads as address-taken.
 - All llvmcall emission lives in `src/Wrapper/C/Tier1C.jl`. Registry emission is keyed
   on **what was emitted**, not on the config flag. Acceptance is weaker than emission,
   and slice files and `TIER1_FUNCTIONS` are derived from the final chunks. A
