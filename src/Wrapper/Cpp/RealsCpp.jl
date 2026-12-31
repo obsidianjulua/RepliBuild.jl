@@ -147,3 +147,48 @@ _free_real_kinds(functions, struct_types, is_enum) = map(functions) do f
                    for (i, p) in enumerate(get(f, "parameters", Any[]))]
     (name, injected ? vcat(:none, kinds) : kinds)
 end
+
+# ── Integers the metadata spells by their width ──────────────────────────────
+#
+# `unsigned char`, `signed char` and `uint8_t` to `int64_t` are `UInt8` to `Int64` in
+# the metadata, where `int` is `Cint` (`_INTEGER_CTYPES`, always `::Integer`).
+const _FIXED_INTEGER_CTYPES = ("Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64")
+
+"""
+    _fixed_integer_positions(functions, struct_types, what_at, others) -> Dict{String,Set{Int}}
+
+For each mangled symbol, the positions of `func["parameters"]` that are an integer of
+`_FIXED_INTEGER_CTYPES` by value and take any `Integer`, converted in the body with a
+range check as an `int` is. `what_at(func, i)` is `(_real_kind, ccall type)` of parameter
+`i`; `others` as `_real_param_levels` takes them.
+
+One keeps its own type, as every one did until 2026-12-31, where another function of the
+name and number of arguments takes an integer there as anything else: another width, a
+`bool`, an enum, an optional. `f(5)` beside `f(unsigned char)` and `f(int)` is the
+`int` one's and `f(0x05)` the other's: both relaxed they would be one signature, and both
+told apart by width `f(5)` would reach neither. A pointer, text or a floating type there
+takes no integer, and changes nothing.
+"""
+function _fixed_integer_positions(functions, struct_types, what_at, others = Dict{Tuple{String,Int},Vector{Vector{Symbol}}}())
+    no_integer = in((:none, :Float32, :Float64))
+    groups = Dict{Tuple{String,Int},Vector{Tuple{String,Int,Vector{Tuple{Symbol,String}}}}}()
+    for func in functions
+        (jname, listed, injected) = _overload_receiver(func, struct_types)
+        ps = get(func, "parameters", Any[])
+        whats = Tuple{Symbol,String}[(i == 1 && listed) ? (:none, "") : what_at(func, i)
+                                     for i in eachindex(ps) if get(ps[i], "name", "") != "varargs..."]
+        injected && pushfirst!(whats, (:none, ""))
+        push!(get!(() -> Tuple{String,Int,Vector{Tuple{Symbol,String}}}[], groups, (jname, length(whats))),
+              (String(get(func, "mangled", get(func, "name", ""))), injected ? 1 : 0, whats))
+    end
+    out = Dict{String,Set{Int}}()
+    for ((jname, n), members) in groups, j in 1:n
+        taken = unique(String[m[3][j][2] for m in members if !no_integer(m[3][j][1])])
+        (length(taken) == 1 && taken[1] in _FIXED_INTEGER_CTYPES) || continue
+        all(k -> no_integer(k[j]), get(others, (jname, n), Vector{Symbol}[])) || continue
+        for (mangled, skip, whats) in members
+            no_integer(whats[j][1]) || push!(get!(() -> Set{Int}(), out, mangled), j - skip)
+        end
+    end
+    return out
+end

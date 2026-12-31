@@ -78,7 +78,7 @@ filter(l -> occursin("Safety Trap", l), readlines("julia/Mathlib.jl"))
 
 | C | Julia |
 |:--|:------|
-| `int`, `long`, `size_t`, … | Pass any `Integer`. It is converted, and checked for range. |
+| `int`, `long`, `size_t`, `uint8_t`, `unsigned char`, … | Pass any `Integer`. It is converted, and checked for range. |
 | `int32_t`, `uint8_t`, … | `Int32`, `UInt8`, … |
 | `char` by value | Pass any `Integer` from -128 to 255. A `char` result is a `Cchar`. |
 | `double`, `float` | Pass any `Real`: `2`, `1//3`, `pi`. It is rounded to the C type, and a value too large for a `float` is `Inf`. In a C++ wrapper, overloads can narrow this (see [Overloads](#Overloads-and-default-arguments)). |
@@ -662,6 +662,9 @@ must pass the right type:
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
   `Int64(1)`);
+- a `uint8_t`, `unsigned char` or other fixed-width integer beside an overload that
+  takes an integer, a `bool` or an enum takes its exact type: with `f(uint8_t)`
+  and `f(int)`, `f(0x05)` calls the first and `f(5)` the second;
 - where one overload takes a `double` or a `float` and another an integer, an
   integer goes to the second and any other real number (`1.5`, `1.5f0`, `3//2`,
   `pi`) to the first. Beside a `bool` the first takes the same, `true` and

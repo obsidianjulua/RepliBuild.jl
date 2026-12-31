@@ -8980,7 +8980,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(empty!(spellings)))
     # What a `double` or `float` position takes of Julia's real numbers, asked of every
     # function of the name as the loop spells it (`_real_levels`).
-    real_levels = _real_param_levels(dispatch_functions, struct_types, (f, i) -> begin
+    _number_at = (f, i) -> begin
         p = f["parameters"][i]
         (m, c, ct) = (String(get(f, "mangled", "")), String(get(p, "c_type", "")), _ct_of(p))
         s = get(spellings, m, nothing)          # (a variadic function has none: its C type)
@@ -8990,7 +8990,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         anything = ap !== nothing ? (_is_container(ap) && ap.form in ("optional", "variant") ? :number : :none) :
                    (_function_param(c) !== nothing || startswith(ct, r"Ptr\{|Ref\{") || ct == "Cstring") ? :none : :number
         _real_kind(s === nothing ? ct : s.types[i+s.shift], ct; is_enum = _sig_is_enum, anything)
-    end, proxy_kinds)
+    end
+    real_levels = _real_param_levels(dispatch_functions, struct_types, _number_at, proxy_kinds)
+    # The `uint8_t`-like positions that take any integer (`_fixed_integer_positions`).
+    fixed_integers = _fixed_integer_positions(dispatch_functions, struct_types,
+                                              (f, i) -> (_number_at(f, i), _ct_of(f["parameters"][i])), proxy_kinds)
     # A method proxy hands the raw function `obj.handle`, an untyped pointer,
     # which a strict receiver does not take: there it hands over `obj`, the
     # owning object, which the receiver's spelling names (`_sig_owners`).
@@ -9274,6 +9278,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 jt = String(get(p, "julia_type", "Any"))
                 real_level = get(get(real_levels, mangled, _NO_LEVELS), pi - (this_injected ? 1 : 0), nothing)
                 real_level === nothing || return merge(p, Dict{String,Any}("real_type" => _real_param_spelling(jt, real_level)))
+                pi - (this_injected ? 1 : 0) in get(fixed_integers, mangled, _NO_POSITIONS) &&
+                    return merge(p, Dict{String,Any}("real_type" => "Integer"))
                 (get(p, "name", "") == "varargs..." || !occursin(r"::|[<>]", jt)) && return p
                 q = copy(p)
                 q["julia_type"] = _resolve_forward_ptr(_ccall_param_type(jt, String(get(p, "c_type", ""))),
@@ -9488,7 +9494,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # converted in the body as an integer is.
             real_level = get(get(real_levels, mangled, _NO_LEVELS), raw_i, nothing)
             real_level === nothing || (julia_param_types[end] = _real_param_spelling(actual_c_type, real_level))
-            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES || real_level !== nothing)
+            # So does an `unsigned char`, a `signed char` or an `intN_t` with any integer
+            # (`_fixed_integer_positions`).
+            fixed_integer = raw_i in get(fixed_integers, mangled, _NO_POSITIONS)
+            fixed_integer && (julia_param_types[end] = "Integer")
+            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES || real_level !== nothing || fixed_integer)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
             # What the Tier 2 body converts a pointer argument to. A `std::string`
             # the wrapper builds is passed by the address `string_arg` gives.
