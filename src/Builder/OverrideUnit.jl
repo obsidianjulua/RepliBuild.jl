@@ -408,12 +408,7 @@ _is_self(p, type) = strip(replace(String(p), r"\bconst\b|&" => "")) == type
 
 # A parameter's type, usable in a declarator whatever its spelling. Never through
 # an alias template: that is a typedef to the debug information (`over_id<double>`).
-_ids(params) = String["decltype(replibuild_force::over_id<$(_source_spelling(p))>())" for p in params]
-
-# A `va_list` parameter is, on x86-64, a pointer to a type of the compiler's own,
-# which the demangler names and no source can: here what an lvalue of the
-# compiler's `va_list` decays to (no typedef is named, as above).
-_source_spelling(p) = p == "__va_list_tag*" ? "decltype(+replibuild_force::over_val<__builtin_va_list&>())" : p
+_ids(params) = String["decltype(replibuild_force::over_id<$p>())" for p in Compiler._source_types(params)]
 
 # The base's own version of method `m`, called with `args`.
 _base_call(m, args) = "this->$(m["decl"])::$(m["name"])($(join(args, ", ")))"

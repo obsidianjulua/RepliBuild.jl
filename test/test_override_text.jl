@@ -64,6 +64,16 @@ _ot_error(thrown) = (id = thrown[]; thrown[] = 0;
     end
 end
 
+@testset "A string where C++ may write, or where it is no text" begin
+    for R in (Ptr{Cchar}, Ptr{UInt8}, Ptr{Int8}), x in ("text", SubString("a text", 3)), f in (_OT_CF._result, _OT_CO._given)
+        t = _OT_CF.Texts()
+        e = try f(R, x, t) catch e e end
+        @test e isa ArgumentError && occursin("give back `pointer(buf)`", e.msg) && t.kept === nothing
+        @test f(R, R(16), t) == R(16)
+    end
+    @test _OT_CO._given(Ptr{UInt8}, nothing, _OT_CF.Texts()) == C_NULL
+end
+
 # ── A std::string to fill ────────────────────────────────────────────────────
 # C++'s string is stood in for by {pointer, count} over memory this file counts:
 # a constructor (or a builder that can refuse) and a destructor as C functions.
@@ -168,8 +178,22 @@ end
     m(ps) = Dict{String,Any}("name" => "logv", "symbol" => "s", "demangled" => "n::L::logv", "decl" => "n::L",
                              "parameters" => ps, "const" => false, "lvalue" => false, "pure" => true)
     line = OU.method_line(0, 0, m(["char const*", "__va_list_tag*"]))
-    @test !occursin("__va_list_tag", line) && count("over_val<__builtin_va_list&>", line) > 1
+    @test !occursin("__va_list_tag", line) && count("__builtin_va_list*", line) > 1
     @test occursin("auto logv(decltype(replibuild_force::over_id<char const*>()) a0, ", line)
     # Nothing else is respelled.
     @test OU._ids(["int", "n::T*"]) == ["decltype(replibuild_force::over_id<$t>())" for t in ("int", "n::T*")]
+end
+
+@testset "...in every line of the forced unit, and nowhere else" begin
+    C = RepliBuild.Compiler
+    row(; kw...) = merge(Dict{String,Any}("id" => 1, "type" => "n::R", "name" => "plus", "const" => false, "omitted" => 1,
+        "symbol" => "_ZN1n1R4plusEP13__va_list_tagi", "parameters" => ["__va_list_tag*"], "full" => ["__va_list_tag*", "int"]),
+        Dict{String,Any}(String(k) => v for (k, v) in kw))
+    code(line) = first(split(line, "   // "))
+    for line in (C._inline_method_line(0, row()), C._inline_method_line(0, row(by_call = true)), C._default_argument_line(row(); probe = true),
+                 C._default_argument_line(row(static = true)), C._default_argument_line(row(ctor = true)), C._heap_line(row()))
+        @test !occursin("__va_list_tag", code(line)) && occursin("__builtin_va_list*", line)
+    end
+    # The row itself keeps the demangler's spelling: it names the function.
+    @test C._method_spelling("n::R::plus(__va_list_tag*, int)").parameters == ["__va_list_tag*", "int"]
 end

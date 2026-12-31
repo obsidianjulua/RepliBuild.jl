@@ -11,6 +11,8 @@ static std::function<const char*(int)> kept_function;
 static std::string text(const char* p) { return p ? p : "(null)"; }
 
 Named::~Named() {}
+int fill_buffer(Named& n) { char* p = n.buffer(); if (!p) return -1; *p = 'x'; return 1; }
+int first_byte(const Named& n) { const unsigned char* p = n.bytes(); return p ? *p : -1; }
 std::string greet(const Named& n) { return "hello " + text(n.name()); }
 bool same_address(const Named& n) { const char* a = n.name(); return a == n.name(); }
 void keep_name(const Named& n) { kept = n.name(); }
@@ -67,5 +69,6 @@ static int first_args(Logger* l, ...) {
 }
 void log_line(Logger& l, int n, double x, const std::string& s) { log_args(l, "n=%d x=%.2f s=%s", n, x, s.c_str()); }
 int first_of(Logger& l, int n) { return first_args(&l, n); }
+int reader_base(const Reader& r) { return r.base; }
 
 }  // namespace ot

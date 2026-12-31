@@ -3823,7 +3823,8 @@ the test named when you touch the area.
     it** (2026-12-31, `CxxFunctions.Texts`: one per `Holder` and per
     `CxxOverrides.Slot`), each different text once, until C++ lets go of the
     function. Never replace or free one at a later call: C++ compares two
-    results, keeps one, and calls from several threads.
+    results, keeps one, and calls from several threads. At a `char*` that is
+    not `const` and at `unsigned`/`signed char` a string is refused.
     (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Metadata without `function` facts wraps as it did: a package gets this
     on a rebuild, not a re-wrap.
@@ -3872,8 +3873,9 @@ the test named when you touch the area.
     overridden.** Nothing in Julia reads or writes a vtable. One class member is
     one line of the unit, compiled or dropped with its message; a function no C
     call carries keeps the class's version, and a pure one refuses the class.
-    A parameter type the demangler names and no source can is respelled in one
-    place (`_source_spelling`: `va_list`'s `__va_list_tag*`).
+    A parameter type the demangler names and no source can (`va_list`'s
+    `__va_list_tag*`) is respelled by `Compiler._source_types`, which every
+    line of this unit and of the forced unit takes its parameters through.
   - **The call is the `std::function` unit's** (`FN_PREAMBLE`, included whole,
     and `CxxFunctions.c_type`): no second copy of the text, error or code
     rules. `OverrideUnit.VERSION` and `CxxOverrides.CONVENTION` are one number,

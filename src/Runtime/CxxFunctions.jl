@@ -486,6 +486,14 @@ _result(::Type{R}, r) where {R} = convert(R, r)::R
 _result(::Type{R}, r, ::Texts) where {R} = _result(R, r)
 _result(::Type{Cstring}, r::AbstractString, t::Texts) = _keep_text(t, r)
 _result(::Type{Cstring}, ::Nothing, ::Texts) = Cstring(C_NULL)
+# A `char*` C++ may write to (or free), and characters that are not plain `char`:
+# a Julia string is neither, and its address would be one nothing holds.
+_result(::Type{P}, r::AbstractString, ::Texts) where {P<:Union{Ptr{UInt8},Ptr{Int8}}} = _refuse_returned_text(r)
+
+@noinline _refuse_returned_text(r) = throw(ArgumentError(
+    "a `$(nameof(typeof(r)))` cannot be given back where C++ declares a `char*` that is not `const`, or a pointer to " *
+    "`unsigned char` or `signed char`: C++ may write to what it points at, and nothing would keep the string alive. Make " *
+    "a buffer, `buf = Vector{UInt8}(\"text\\0\")`, keep it for as long as C++ may use it, and give back `pointer(buf)`."))
 
 # An argument as the Julia function gets it: text C++ lent is a `String`, a
 # copy, since the characters are C++'s only until the call returns.

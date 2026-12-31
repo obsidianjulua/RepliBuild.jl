@@ -9,7 +9,8 @@
 #     as long as C++ holds the function;
 #   * a `std::string` a Julia function is given to fill is read and written
 #     through the module's `std_string(address)`, and stays C++'s;
-#   * a class whose virtual function takes a `va_list` can be implemented.
+#   * a class whose virtual function takes a `va_list` can be implemented,
+#     and an inline member that takes one is wrapped.
 #
 # Needs clang++ and libJLCS. test_override_text.jl holds the rules.
 # =============================================================================
@@ -62,6 +63,6 @@ if requires("text between C++ and Julia functions, live", :libJLCS, :clangxx)
     for name in sort!(collect(keys(verdicts)))
         @test (name, verdicts[name]) == (name, "PASS")
     end
-    @test length(verdicts) == count("\nprobe(\"", read(joinpath(OTL_DIR, "probe.jl"), String)) > 24
+    @test length(verdicts) == count("\nprobe(\"", read(joinpath(OTL_DIR, "probe.jl"), String)) > 26
 end
 end # requires

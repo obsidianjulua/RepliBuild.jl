@@ -2179,6 +2179,11 @@ M.ManagedComparator(Name = () -> "my order", Compare = f)  # virtual const char*
 - A function that returns a new text at every call therefore keeps them all. Where
   that is too much memory, return a pointer to characters you keep yourself.
 - A string with a zero byte in it is an `ArgumentError`, as for any `const char*`.
+- Where the return type is a `char*` that is not `const`, or a pointer to `unsigned
+  char` or `signed char`, a string is an `ArgumentError`: C++ may write there. Return
+  `pointer(buf)` of a byte buffer you keep.
+- Only strings are kept. An array, a `Ref` or a pointer you return is yours to keep
+  for as long as C++ may use it.
 
 An object's address passes to any wrapper function that takes the object, and
 reads as the wrapper's struct where there is one:

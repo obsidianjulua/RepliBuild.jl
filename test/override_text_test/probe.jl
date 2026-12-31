@@ -77,6 +77,16 @@ probe("a std::function the library keeps") do
     same((r, CF.alive()), ("label-4,label-5", 0))
 end
 
+probe("a string is refused where C++ may write, and a kept buffer passes") do
+    buf = UInt8[0x61, 0x00]
+    named(; kw...) = T.ManagedNamed(; name = () -> "n", kw...)
+    refused(f) = (e = thrown(f); e isa ArgumentError && occursin("may write", e.msg))
+    a = refused(() -> T.ot_fill_buffer(named(buffer = () -> fresh(1))))
+    b = refused(() -> T.ot_first_byte(named(bytes = () -> fresh(1))))
+    r = GC.@preserve buf (T.ot_first_byte(named(bytes = () -> pointer(buf))), T.ot_fill_buffer(named(buffer = () -> pointer(buf))))
+    same((a, b, r, buf[1], T.ot_first_byte(named(bytes = () -> nothing))), (true, true, (0x61, 1), UInt8('x'), -1))
+end
+
 # ── a std::string to fill ────────────────────────────────────────────────────
 
 const LONG = "a text longer than the short buffer of any std::string there is, 1234567890"
@@ -155,6 +165,12 @@ end
 probe("a function given for one that takes a va_list alone") do
     l = T.ManagedLogger(logv = logv, first = ap -> ap == C_NULL ? 0 : 5)
     same(T.ot_first_of(l, 42), 5)
+end
+
+probe("a class's inline members take the va_list, and a default beside it") do
+    r = Ref(T.Reader(100))
+    read(f) = T.ot_first_of(T.ManagedLogger(logv = logv, first = f), 7)
+    same((read(ap -> T.ot_Reader_next(r, ap)), read(ap -> T.ot_Reader_plus(r, ap)), read(ap -> T.ot_Reader_plus(r, ap, 20))), (107, 12, 27))
 end
 
 println("PROBE_DONE")

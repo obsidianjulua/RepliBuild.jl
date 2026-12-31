@@ -236,6 +236,7 @@ end
 _given(::Type{R}, r, t::Texts) where {R} = _result(R, r, t)
 _given(::Type{R}, r::Base.Enum, ::Texts) where {R<:Integer} = R(Integer(r))
 _given(::Type{Cvoid}, _, ::Texts) = nothing
+_given(::Type{P}, r::AbstractString, t::Texts) where {P<:Union{Ptr{UInt8},Ptr{Int8}}} = _result(P, r, t)
 _given(::Type{P}, r, ::Texts) where {P<:Ptr} = r === nothing ? P(C_NULL) : r isa Ptr ? P(r) : P(JITManager.pointer_arg(P, r).ptr)
 
 """

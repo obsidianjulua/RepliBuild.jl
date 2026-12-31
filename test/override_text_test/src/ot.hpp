@@ -13,7 +13,11 @@ public:
     virtual ~Named();
     virtual const char* name() const = 0;
     virtual const char* label(int id) { return id < 0 ? nullptr : "own"; }
+    virtual char* buffer() { return nullptr; }                       // C++ writes to it
+    virtual const unsigned char* bytes() const { return nullptr; }
 };
+int fill_buffer(Named& n);                         // writes "x" to buffer(); -1 for none
+int first_byte(const Named& n);                    // of bytes(); -1 for none
 std::string greet(const Named& n);                 // "hello " and the name; "(null)" for none
 bool same_address(const Named& n);                 // two calls of name() give one address
 void keep_name(const Named& n);                    // the pointer, not the text
@@ -47,5 +51,12 @@ public:
 };
 void log_line(Logger& l, int n, double x, const std::string& s);   // "n=%d x=%.2f s=%s"
 int first_of(Logger& l, int n);
+// Inline members nothing calls, one with a default argument.
+struct Reader {
+    int base;
+    int next(std::va_list ap) const { return base + va_arg(ap, int); }
+    int plus(std::va_list ap, int extra = 5) { return va_arg(ap, int) + extra; }
+};
+int reader_base(const Reader& r);
 
 }  // namespace ot
