@@ -3213,6 +3213,12 @@ the test named when you touch the area.
   `getEnumDeclIntegerType`), never through `Clang.value`, which read a
   negative enumerator of an `int` enum as unsigned (`-1` as 4294967295).
   (`test_header_enum_provenance.jl`.)
+  **A C project's headers are parsed as C, and one nothing was read from is
+  said** (2026-12-31): the language is `[wrap] language`, never the file's
+  name; a header C refuses by itself is then tried as C++, as all were up to
+  5.1.0, so none that was read is lost. `_report_unread_headers` names the
+  rest in a `wrap:` line with the first error. (`test_c_header_walk.jl`,
+  devtests `test_c_header_walk_live.jl`.)
   **An anonymous enum's constants are bound** (2026-12-06,
   `anon_enum_constants`, `_anon_enum_constants_chunk`, both generators).
   `enum { A, B = 4 };` has no type to emit; the walk keeps its constants in

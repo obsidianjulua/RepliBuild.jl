@@ -1682,7 +1682,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         empty_header_types
     elseif !isempty(headers)
         try
-            ClangJLBridge.extract_header_types(headers, include_dirs; late)
+            ClangJLBridge.extract_header_types(headers, include_dirs; late, language = config.wrap.language == :c ? :c : :cpp)
         catch e
             @warn "Clang.jl header extraction failed, falling back to DWARF-only wrapping" exception=e
             empty_header_types
@@ -1697,7 +1697,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         end
         if !isempty(discovered_headers)
             try
-                ClangJLBridge.extract_header_types(discovered_headers, include_dirs; late)
+                ClangJLBridge.extract_header_types(discovered_headers, include_dirs; late,
+                                                   language = config.wrap.language == :c ? :c : :cpp)
             catch e
                 @warn "Clang.jl header extraction failed, falling back to DWARF-only wrapping" exception=e
                 empty_header_types
