@@ -2,17 +2,21 @@
 # Containers a library fills through a pointer, live (2026-12-31; the Hub's re2)
 #
 # `void words(std::vector<std::string>* out)` takes an object only C++ can make. Where
-# nothing else named the type the wrapper had nothing to make one with. Built,
-# wrapped and called in a child:
+# nothing else named the type the wrapper had nothing to make one with. Built twice from
+# one source, thunks compiled at load and ahead of time, and called in a child each:
 #
 #   * a maker for a type a pointer alone names: filled, read, kept, ended once;
-#   * a pointer position takes what it took: no Julia vector, no object of another type.
+#   * a pointer position takes what it took: no Julia vector, no object of another type;
+#   * `create_std_…` (`[types] templates`) works in a wrapper with ahead-of-time thunks,
+#     where it raised "JIT not initialized", and starts no JIT there.
 #
 # Needs clang++ and libJLCS.
 #
 # Negative checks (2026-12-31), each undone:
 #   * the loop over `behind` in `OwnershipUnit.plan` made empty: 3 cases fail in each mode
-#     (no `std_vector_std_string`, no `std_vector_int`).
+#     (no `std_vector_std_string`, no `std_vector_int`);
+#   * the call of `_aot_lookup` taken out of `_lookup_cached`: "the_factories" fails, in
+#     the wrapper with ahead-of-time thunks alone.
 # =============================================================================
 
 using Test
@@ -30,7 +34,7 @@ const PCL_PROBES = ["thunks_from", "filled_through_a_pointer", "kept_and_ended_o
 
 if requires("containers behind a pointer, live", :libJLCS, :clangxx)
 @testset "Containers behind a pointer, live" begin
-@testset "thunks: $mode" for mode in ("jit",)
+@testset "thunks: $mode" for mode in ("jit", "aot")
     dir = joinpath(PCL_DIR, "build", mode)           # (`build/` is not tracked)
     ispath(dir) && RepliBuild._rm_tree(dir)
     mkpath(dir)

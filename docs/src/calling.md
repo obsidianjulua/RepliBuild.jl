@@ -2012,7 +2012,7 @@ shapes_total_area(v)                  # double total_area(const std::vector<doub
 ```
 
 `std::vector`, `std::string`, `std::map` and `std::unordered_map` are
-supported this way.
+supported this way, with `aot_thunks = true` too.
 
 ### Objects returned by value
 

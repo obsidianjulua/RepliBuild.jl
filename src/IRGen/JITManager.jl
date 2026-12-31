@@ -328,6 +328,21 @@ function _engine_lookup(eng::LibraryEngine, name::String)::Ptr{Cvoid}
     return p == C_NULL ? MLIRNative.lookup(eng.jit_engine, "_" * name) : p
 end
 
+# The thunks libraries this process has open (`open_thunks_library`). A container a
+# `create_std_…` factory made (`STLWrappers`) finds its methods' thunks by name, and
+# in a wrapper with ahead-of-time thunks they are in one of these, with no engine
+# anywhere. Under `GLOBAL_JIT.lock`.
+const _AOT_LIBRARIES = Ptr{Cvoid}[]
+
+# `name` in an open thunks library, or `C_NULL`. Under `GLOBAL_JIT.lock`.
+function _aot_lookup(name::String)::Ptr{Cvoid}
+    for handle in _AOT_LIBRARIES
+        p = Libdl.dlsym(handle, name; throw_error = false)
+        p === nothing || return p
+    end
+    return C_NULL
+end
+
 """
     _lookup_cached(func_name::String) -> Ptr{Cvoid}
 
@@ -364,6 +379,7 @@ Slow path: JIT engine lookup + copy-on-write Dict swap under lock.
             ptr = _engine_lookup(eng, func_name)
             ptr != C_NULL && break
         end
+        ptr == C_NULL && (ptr = _aot_lookup(func_name))
         if ptr == C_NULL && endswith(func_name, "_thunk")
             # The thunk exists under its in-place name: the wrapper predates
             # by-reference returns built in the caller's buffer.
@@ -450,6 +466,9 @@ _stale_inplace_message(name::AbstractString) =
     "thunk `$(name)` not found, but `$(name)_inplace` is: this wrapper was generated " *
     "before RepliBuild built by-reference returns in the caller's buffer, and calls " *
     "the thunk with the old shape. Re-wrap it with the RepliBuild now loaded."
+
+# A call by name with no engine ready: fine where a thunks library is open to look in.
+@noinline _no_engine() = lock(() -> isempty(_AOT_LIBRARIES), GLOBAL_JIT.lock) ? _jit_not_initialized_error() : nothing
 
 @noinline function _jit_not_initialized_error()
     msg = "JIT not initialized."
@@ -1353,7 +1372,7 @@ that the old generic fallback incurred on every call.
     (setup, ptrs, preserve_args) = _arg_marshal_plan(args)
 
     quote
-        (@atomic GLOBAL_JIT.initialized) || _jit_not_initialized_error()
+        (@atomic GLOBAL_JIT.initialized) || _no_engine()
         fptr = _lookup_cached(func_name)
         $(setup...)
         inner_ptrs = Ptr{Cvoid}[$(ptrs...)]
@@ -1373,7 +1392,7 @@ end
     (setup, ptrs, preserve_args) = _arg_marshal_plan(args)
 
     quote
-        (@atomic GLOBAL_JIT.initialized) || _jit_not_initialized_error()
+        (@atomic GLOBAL_JIT.initialized) || _no_engine()
         fptr = _lookup_cached(func_name)
         $(setup...)
         inner_ptrs = Ptr{Cvoid}[$(ptrs...)]
@@ -1612,6 +1631,9 @@ function open_thunks_library(thunks_path::AbstractString)
         catch
         end
         error(_second_jlcs_message(thunks_path, jlcs, brought))
+    end
+    lock(GLOBAL_JIT.lock) do
+        handle in _AOT_LIBRARIES || push!(_AOT_LIBRARIES, handle)
     end
     return handle
 end

@@ -2,19 +2,24 @@
 # Containers a library names only through a pointer (2026-12-31; the Hub's re2)
 #
 # Which pointer parameters the build asks the compiler about so that the module has a
-# maker (`FunctionGen.pointed_container`, `OwnershipUnit.plan`). No toolchain; the live
-# half is test_pointed_containers_live.jl.
+# maker (`FunctionGen.pointed_container`, `OwnershipUnit.plan`), and a call by name in a
+# process with a thunks library and no JIT (`JITManager._aot_lookup`), which is how a
+# `create_std_…` factory finds its thunks. No toolchain; the live half is
+# test_pointed_containers_live.jl.
 #
 # Negative checks (2026-12-31), each undone:
 #   * the loop over `behind` in `OwnershipUnit.plan` made empty: 3 of the 6 checks of "the
-#     build asks about one" fail.
+#     build asks about one" fail;
+#   * `_aot_lookup` answering with `C_NULL`: 2 of the 6 of "a call by name" fail.
 # =============================================================================
 
 using Test
 using RepliBuild
+import Libdl
 
 const _PC_FG = RepliBuild.JLCSIRGenerator.FunctionGen
 const _PC_OU = RepliBuild.OwnershipUnit
+const _PC_JM = RepliBuild.JITManager
 const _PC_STR = "std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >"
 const _PC_VEC = "vector<$_PC_STR, std::allocator<$_PC_STR > >"
 
@@ -49,4 +54,27 @@ end
     # One a reference names has the rows it had, whichever function comes first.
     by_ref = _pc_fn("_Zz", "lib::total(std::vector<$_PC_STR, std::allocator<$_PC_STR > > const&)", "const $_PC_VEC&")
     @test _pc_plan(by_ptr, by_ref) == _pc_plan(by_ref)
+end
+
+@testset "a call by name where the only thunks are compiled ahead of time" begin
+    lib = Libdl.dlopen(Libdl.dlpath("libjulia"))         # any open library stands for a thunks library
+    had = copy(_PC_JM._AOT_LIBRARIES)
+    ready = @atomic _PC_JM.GLOBAL_JIT.initialized
+    try
+        empty!(_PC_JM._AOT_LIBRARIES)
+        ready || @test_throws "JIT not initialized" _PC_JM._no_engine()
+        @test _PC_JM._aot_lookup("jl_ver_major") == C_NULL
+        push!(_PC_JM._AOT_LIBRARIES, lib)
+        @test _PC_JM._no_engine() === nothing
+        @test _PC_JM._aot_lookup("jl_ver_major") == Libdl.dlsym(lib, "jl_ver_major")
+        # The one lookup every call by name goes through; a name nobody has is its error.
+        @test _PC_JM._lookup_cached("jl_ver_major") == Libdl.dlsym(lib, "jl_ver_major")
+        @test_throws "Symbol not found: _mlir_ciface_no_such_thunk" _PC_JM._lookup_cached("_mlir_ciface_no_such_thunk")
+    finally
+        append!(empty!(_PC_JM._AOT_LIBRARIES), had)
+        lock(_PC_JM.GLOBAL_JIT.lock) do
+            @atomic _PC_JM.GLOBAL_JIT.compiled_symbols =
+                filter(p -> p.first != "jl_ver_major", @atomic(_PC_JM.GLOBAL_JIT.compiled_symbols))
+        end
+    end
 end
