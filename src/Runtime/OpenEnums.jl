@@ -44,6 +44,10 @@ _basetype(::Type{<:OpenEnum{T}}) where {T<:Integer} = T
 (::Type{E})(x::Integer) where {E<:OpenEnum} = bitcast(E, convert(_basetype(E), x))
 (::Type{E})(x::E) where {E<:OpenEnum} = x
 Base.convert(::Type{E}, x::Integer) where {E<:OpenEnum} = E(x)
+# An enumerator where an integer is stored (a struct's `unsigned int flags`), as
+# C converts it: a constructor, `with` and `setproperty` all go through `convert`.
+# One the integer cannot hold is the `InexactError` it is for an argument.
+Base.convert(::Type{T}, x::OpenEnum) where {T<:Integer} = T(x)
 
 # The first declared name of a value, or `nothing`.
 function _name(x::E) where {E<:OpenEnum}

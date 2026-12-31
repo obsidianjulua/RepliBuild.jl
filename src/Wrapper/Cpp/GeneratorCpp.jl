@@ -5752,6 +5752,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # The `get_`/`set_!` functions of a bitfield record's plain members, which
     # give way to a library function of the same signature.
     bits_member_chunks = Set{String}()
+    struct_member_fields = Dict{String,Set{String}}()  # the fields of a struct that are not padding
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
@@ -7174,6 +7175,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         pad_size = byte_size - current_offset
                         push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
                     end
+                    struct_member_fields[julia_struct_name] = member_fields
                     layout_proof isa Tuple && (field_layouts[julia_struct_name] = layout_proof)
                     member_records[julia_struct_name] = _member_record(:fields, record_fields)
 
@@ -11500,6 +11502,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     _nested_type_alias_chunk(_nested_aliases) *
                     _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases)) *
                     _underscore_type_alias_chunk(_moved_aliases)
+    # A padded struct also takes its members alone (`_member_constructor_chunk`).
+    introspection *= _member_constructor_chunk(_structs, struct_member_fields, _structs * _funcs)
     # The records with a callback among their members: their docstrings say what
     # each is called with (`_callback_member_docs_chunk`). An owning factory type
     # stands for its class and has a docstring of its own.

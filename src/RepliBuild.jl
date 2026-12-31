@@ -471,6 +471,8 @@ end
 
 # The type every generated wrapper's C enums are (`OpenEnum`); wrappers name it.
 include("Runtime/OpenEnums.jl")
+# The text in a `char name[N]` member (`RepliBuild.text`).
+include("Runtime/CharArrays.jl")
 # Storage and address checks for a record C aligns above 16 bytes, which no
 # storage Julia makes is (`@over_aligned`); wrappers name it, and so does a
 # Tier 2 call (`JITManager.pointer_arg`).
@@ -576,6 +578,8 @@ using .JITManager
 # object a wrapper returned (not exported: the names are common words).
 using .CxxObjects: Owned, move, release!, isalive, member, memberptr, setmember!, pointee
 using .CxxExceptions: exception_object
+# `RepliBuild.text(x.name)`: the text in a `char name[N]` member.
+using .CharArrays: text
 using .CxxElements: elements
 # `RepliBuild.disown!(x)`: C++ deletes the object from here on, not Julia;
 # `RepliBuild.shared(x)`: a `std::shared_ptr` owns it.
