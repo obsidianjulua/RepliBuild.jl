@@ -4785,8 +4785,20 @@ the test named when you touch the area.
   (`_sysv_norm`): a `const` inside template arguments is part of the name
   (`Ptr<const double>`, Eigen's `TransposeImpl<const M, Dense>`), and cut
   there it named no record and refused the holder (2026-12-12; a re-wrap).
+  **A declarator is read outside the template arguments there too**
+  (2026-12-31, `_sysv_array`, `_sysv_type_leaves!`, both through
+  `_outside_template_args`). A `(` anywhere made a spelling no array, and an
+  enumerator argument is spelled as a cast, so `vec<4, float,
+  (glm::qualifier)0>[4]`, every GLM matrix, was no type at all: refused at 16
+  bytes or less, and `mem:8` where a SIMD member aligns it to 16 (a value from
+  the wrong stack slot, a misaligned return buffer). `Slot<int (*)(int)>` by
+  value was read as the pointer in its arguments, and `function_ptr(…)*[2]`
+  as one pointer there and in the thunk's body (`map_cpp_type`), both with no
+  error. A member that cannot be read costs a record over 16 bytes its
+  alignment silently, so a new spelling is checked there, not only at 16 or
+  less.
   (`test_sysv_record_abi.jl`, `test_sysv_live.jl`, devtests
-  `test_const_tmplarg_records_live.jl`.)
+  `test_const_tmplarg_records_live.jl`, `test_tmplarg_array_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`
   and `jlcs_abi_oracle_sysv` are test seams: nothing on the JIT or wrap path

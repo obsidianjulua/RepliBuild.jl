@@ -178,6 +178,67 @@ const _SR = Dict{String,Any}(
         @test fact("c_decl_e") == "regs:int"
     end
 
+    @testset "a cast or a declarator inside template arguments" begin
+        # `(Tag)1` in `Cell<2, (Tag)1>[2]` was read as a function pointer's
+        # paren: the member was no array, the record refused at 16 bytes or
+        # less, and stated `mem:8` where a SIMD member aligns it to 16.
+        mem(ct, size; jt = "Any", kw...) = _srrec(size, _srm("c", ct, "0x0", size; jt, kw...))
+        t = Dict{String,Any}(
+            "__enum__Tag" => Dict{String,Any}("kind" => "enum", "byte_size" => 4),
+            # { Step f; double w; } named by its argument
+            "Slot<int (*)(int)>" => _srrec(16, _srm("f", "function_ptr(int; int)*", "0x0", 8; jt = "Ptr{Cvoid}"),
+                                           _srm("w", "double", "0x8", 8)),
+            "one_slot" => mem("Slot<int (*)(int)>", 16; jt = "Slot<int (*)(int)>"),
+            "Named<(&global)>" => _srrec(8, _srm("d", "double", "0x0", 8)),
+            "one_named" => _srrec(16, _srm("n", "Named<(&global)>", "0x0", 8), _srm("i", "long", "0x8", 8)),
+            "two_steps" => mem("function_ptr(int; int)*[2]", 16; jt = "NTuple{2, Ptr{Cvoid}}"),
+            "array_ptr" => _srrec(16, _srm("p", "int (*)[4]", "0x0", 8), _srm("d", "double", "0x8", 8)))
+        args = ["(Tag)1", "(Tag)-1", "(ns::Tag)0", "(short)-3", "(char)65", "1"]     # the last is the control
+        for (i, a) in enumerate(args)
+            t["Cell<2, $a>"] = _srrec(8, _srm("v", "float[2]", "0x0", 8; jt = "NTuple{2, Cfloat}"))
+            t["Word<$a>"] = _srrec(4, _srm("i", "int", "0x0", 4; jt = "Cint"))
+            t["Vec<4, $a>"] = _srrec(16, _srm("v", "float[4]", "0x0", 16; jt = "NTuple{4, Cfloat}"),
+                                     _srm("data", "float[4]", "0x0", 16; jt = "NTuple{4, Cfloat}",
+                                          vector_size = 16, alignment = 16); kind = "union")
+            t["small$i"] = mem("Cell<2, $a>[2]", 16)
+            t["grid$i"] = mem("Word<$a>[2][2]", 16)
+            t["mixed$i"] = _srrec(16, _srm("w", "const Word<$a>[2]", "0x0", 8), _srm("d", "double", "0x8", 8))
+            t["mid$i"] = mem("Cell<2, $a>[3]", 24)
+            t["big$i"] = mem("Vec<4, $a>[2]", 32)
+            t["sub$i"] = Dict{String,Any}("kind" => "struct", "byte_size" => 32, "members" => Any[],
+                                          "base_classes" => Any[Dict{String,Any}("type" => "big$i", "offset" => 0)])
+        end
+        says(k) = (v = _SRFG.sysv_record_abi(k, t);
+                   v.kind in (:unknown, :unstated) ? v.reason : _SRFG.sysv_call_fact(v))
+        for (i, a) in enumerate(args),
+            (k, want) in ("small" => "regs:sse,sse", "grid" => "regs:int,int", "mixed" => "regs:int,sse",
+                          "mid" => "mem:8", "big" => "mem:16", "sub" => "mem:16")
+            @test (k, a, says("$k$i")) == (k, a, want)
+            @test (k, a, _SRFG.sysv_trap_reason("$k$i", t; ret = true, abi = :sysv)) == (k, a, nothing)
+        end
+        # A declarator inside the arguments is not the member's; outside it is.
+        @test says("one_slot") == "regs:int,sse"
+        @test says("one_named") == "regs:sse,int"
+        @test says("two_steps") == "regs:int,int"         # an array of function pointers was one of them
+        @test says("array_ptr") == "regs:int,sse"         # a pointer to an array is one pointer
+        @test _SRFG._sysv_array("int (*)[4]") === nothing
+        @test _SRFG._sysv_array("Cell<2, (Tag)1>[2][3]") == ("Cell<2, (Tag)1>", [2, 3])
+        @test _SRFG._sysv_array("Cell<2, (Tag)1>") === nothing
+        # And the body the thunk copies holds both pointers, not one and padding.
+        map = RepliBuild.JLCSIRGenerator.map_cpp_type
+        @test map("function_ptr(int; int)*[2]") == "!llvm.array<2 x !llvm.ptr>"
+        @test map("function_ptr(void; int[4]*)*[2][3]") == "!llvm.array<2 x !llvm.array<3 x !llvm.ptr>>"
+        @test map("function_ptr(int; int)*") == map("int (*)[4]") == "!llvm.ptr"
+        steps = _SRFG.generate_function_thunks(Any[_srfn("take_steps", "int", "two_steps")], t; abi = :sysv)
+        @test occursin("callee = @take_steps, sysv_args = [\"regs:int,int\"]", steps)
+        @test !occursin("8 x i8", steps)
+        # The generator states the slot's alignment, both ways.
+        ir = _SRFG.generate_function_thunks(Any[_srfn("take_big", "float", "long", "big1"),
+                                                _srfn("make_big", "big1")], t; abi = :sysv)
+        @test occursin("callee = @take_big, sysv_args = [\"\", \"mem:16\"]", ir)
+        @test occursin("callee = @make_big, sysv_ret = \"mem:16\"", ir)
+    end
+
     @testset "what cannot be read" begin
         u = abi("c_mystery")
         @test u.kind === :unknown

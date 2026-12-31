@@ -175,11 +175,13 @@ function _map_cpp_type(type_str::String, records)
     # these members `size = 0`, so the member record cannot supply the size
     # either; the mapped type is the only source of truth for the layout.
     #
-    # The element must be a plain type name (optionally pointer-qualified). The
-    # paren exclusion keeps `int (*)[4]` — a POINTER to an array, 8 bytes — out
-    # of this branch; it is not an array member.
-    elseif (am = match(r"^([A-Za-z_][A-Za-z0-9_ ]*?\s*\**)\s*((?:\[\d*\])+)$", type_str)) !== nothing &&
-           !contains(type_str, "(")
+    # The element must be a plain type name (optionally pointer-qualified), or
+    # the metadata's spelling of a function pointer, `function_ptr(R; P)*`:
+    # taken for one pointer, an array of two crossed a thunk with only its
+    # first (`_sysv_array` reads the same two). No other paren is let in:
+    # `int (*)[4]` is a POINTER to an array, 8 bytes, not an array member.
+    elseif (am = match(r"^((?:[A-Za-z_][A-Za-z0-9_ ]*?|function_ptr\(.*\)\s*\*)\s*\**)\s*((?:\[\d*\])+)$",
+                       type_str)) !== nothing
         elem = map_cpp_type(String(strip(String(am.captures[1]))), records)
         isempty(elem) && return "!llvm.ptr"   # T = void: no sensible element
         # Innermost dimension binds tightest: `T[4][8]` is 4 arrays of 8 T.
