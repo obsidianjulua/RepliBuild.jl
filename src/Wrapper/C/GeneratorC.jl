@@ -1833,7 +1833,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     field_setters_emitted = false  # gates the helper the field-struct setters call
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
-    # (`_layout_chunk`'s `member_keys`).
+    # (`_layout_chunk`'s `member_keys`). Also per struct of fields with two
+    # members of one field name, each member's field (`_twin_member_fields`).
     blob_member_keys = Dict{String,Dict{String,String}}()
 
     # Emit forward declarations for:
@@ -2855,8 +2856,12 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     pad_idx = 0
                     # The fields the library's own members are, so the padding
                     # this struct adds takes a name beside them (`_own_field_name`).
-                    member_fields = Set{String}(
-                        make_c_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in members)
+                    # Two members one field name would hold each keep their own
+                    # (`_twin_member_fields`).
+                    _twins = _twin_member_fields([String(get(m, "name", "unknown")) for m in members], make_c_identifier)
+                    _field_of = _member_field_namer(_twins, make_c_identifier)
+                    isempty(_twins) || (blob_member_keys[julia_struct_name] = _twins)
+                    member_fields = Set{String}(_field_of(String(get(m, "name", "unknown"))) for m in members)
                     pad_ranges = UnitRange{Int}[]
 
                     # The padding this struct writes, and whether it may leave it
@@ -2925,8 +2930,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         end
 
                         # Sanitize member name for Julia (replace invalid characters and keywords)
-                        sanitized_name = replace(member_name, '$' => '_')
-                        sanitized_name = make_c_identifier(sanitized_name)
+                        sanitized_name = _field_of(member_name)
 
                         # Sanitize member types that reference other structs with template syntax
                         # Only sanitize custom struct names, not built-in Julia types like NTuple
@@ -2997,14 +3001,14 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # this getproperty is purely additive.
                     _inject = Tuple{String,String}[]       # (C-visible name, field holding it)
                     _real_names = Set{String}(
-                        make_c_identifier(replace(String(get(m, "name", "")), '$' => '_'))
+                        _field_of(String(get(m, "name", "")))
                         for m in members if !isnothing(get(m, "name", nothing)))
                     _injected = Set{String}()
                     for member in members
                         get(member, "anonymous_member", false) == true || continue
                         _fname = get(member, "name", nothing)
                         isnothing(_fname) && continue
-                        _fname = make_c_identifier(replace(String(_fname), '$' => '_'))
+                        _fname = _field_of(String(_fname))
                         _inner = _sanitize_c_type_name(String(get(member, "julia_type", "")))
                         for _raw in _exposed_member_names(_inner, dwarf_structs, best_dwarf_key)
                             # A declared field of this struct always wins.
@@ -3015,7 +3019,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         end
                     end
                     _respelled = _member_respellings([String(get(m, "name", "unknown")) for m in members],
-                                                     first.(_inject), make_c_identifier; fields = true)
+                                                     first.(_inject), _field_of; fields = true)
                     _was_bytes = byte_size > 0 &&
                                  _holds_enum_array(struct_info, dwarf_structs, best_dwarf_key, enum_layouts)
                     let _g = _field_getproperty_chunk(julia_struct_name, _respelled, _inject;

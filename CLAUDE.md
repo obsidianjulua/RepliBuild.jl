@@ -3373,6 +3373,13 @@ the test named when you touch the area.
   nameless member (`_anon1`) steps aside the same way for a member of that
   name (`Compiler`, needs a rebuild); generators find such a member by its
   `anonymous_member` mark, never by the name.
+  **Two members the namer gives one field name each have a field**
+  (2026-12-31, `_twin_member_fields`; oneDNN's `_` and `__`): the one that
+  spells the name keeps it, the others take their C spelling. The struct
+  loops, `_layout_chunk` and `emitted_pad_ranges` read that one answer
+  (`blob_member_keys`); a new reader of a struct's field names does too. A
+  record with no such pair is named as before. (`test_member_twins.jl`,
+  devtests `test_member_twins_live.jl`.)
 - **A parameter's name is one its function can be written with**
   (2026-11-28, `Wrapper._argument_name`, `_argument_reads_as_itself`). Inside
   a wrapper function the library's parameter name means the argument, so
