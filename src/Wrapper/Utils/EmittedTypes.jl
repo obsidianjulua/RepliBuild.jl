@@ -35,8 +35,17 @@ Read off the parsed text like `_defined_type_names`, so the layout table
 (`_layout_chunk`) keys a member by the field the struct really has, never by
 a second derivation of it. Text that does not parse gives no fields.
 """
-function _emitted_struct_fields(source::AbstractString)::Dict{String,Set{String}}
-    out = Dict{String,Set{String}}()
+_emitted_struct_fields(source::AbstractString)::Dict{String,Set{String}} =
+    Dict{String,Set{String}}(k => Set{String}(first.(v)) for (k, v) in _emitted_field_lists(source))
+
+"""
+    _emitted_field_lists(source) -> Dict{String,Vector{Tuple{String,String}}}
+
+`_emitted_struct_fields` in the order the struct has them, each with its type as
+written (`""` where it has none).
+"""
+function _emitted_field_lists(source::AbstractString)::Dict{String,Vector{Tuple{String,String}}}
+    out = Dict{String,Vector{Tuple{String,String}}}()
     ex = try
         Meta.parseall(source)
     catch
@@ -50,16 +59,16 @@ function _emitted_struct_fields(source::AbstractString)::Dict{String,Set{String}
             head = x.args[2]
             head isa Expr && head.head === :(<:) && (head = head.args[1])
             head isa Symbol || return
-            names = Set{String}()
+            fields = Tuple{String,String}[]
             for f in x.args[3].args
                 f isa Expr && f.head === :const && (f = f.args[1])
                 if f isa Symbol
-                    push!(names, string(f))
+                    push!(fields, (string(f), ""))
                 elseif f isa Expr && f.head === :(::) && length(f.args) == 2 && f.args[1] isa Symbol
-                    push!(names, string(f.args[1]))
+                    push!(fields, (string(f.args[1]), string(f.args[2])))
                 end
             end
-            out[string(head)] = names
+            out[string(head)] = fields
         end
     end
     walk(ex)

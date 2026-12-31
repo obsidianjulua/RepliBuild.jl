@@ -330,6 +330,20 @@ run_with_progress(cb, C_NULL)
 
 The Julia function must be a named top-level function, not a closure.
 
+A struct can hold a callback too. Its field is a `Ptr{Cvoid}`, and the struct's
+own docstring (`?input`) shows the call for each one:
+
+```julia
+# struct input { void *user; int (*read)(void *user, unsigned at); };
+on_read(user::Ptr{Cvoid}, at::Cuint)::Cint = 0
+
+source = input(C_NULL, @cfunction(on_read, Cint, (Ptr{Cvoid}, Cuint)))
+```
+
+Some callbacks have no such line, and the docstring says why: a variadic one, or
+one that passes a struct by value in a way `@cfunction` does not. Write those in
+C.
+
 ## Memory the library allocated
 
 Free it with the library's own function. For a buffer the library got from

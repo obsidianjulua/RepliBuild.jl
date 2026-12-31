@@ -17,6 +17,10 @@ using Test
 using RepliBuild
 using Libdl
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _FP_C = RepliBuild.Compiler
 const _FP_W = RepliBuild.Wrapper
 const _FP_LIB = abspath(first(filter(p -> occursin("libjulia", basename(p)), Libdl.dllist())))
@@ -194,9 +198,12 @@ end
         checked = 0
         for lang in ("c", "cpp")
             code = _fp_generate(lang, fns)
+            lines = cfunction_examples(code)
+            @test (lang, length(lines)) == (lang, length(expected))
+            @test (lang, first.(filter(!last, lines))) == (lang, String[])
             for (pname, sig) in sort!(collect(expected))
                 m = match(Regex("\\*\\*Callback `$pname`\\*\\*: Create using `@cfunction`\\n" *
-                                "```julia\\ncallback = @cfunction\\((.*)\\) Ptr\\{Cvoid\\}\\n"), code)
+                                "```julia\\ncallback = @cfunction\\((.*)\\)\\n"), code)
                 @test (lang, pname, m === nothing ? nothing : m.captures[1]) == (lang, pname, sig)
                 checked += 1
             end

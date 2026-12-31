@@ -27,6 +27,9 @@ function parse_function_pointer_signature(fp_sig::String, registry::TypeRegistry
 
     return_type = String(strip(m.captures[1]))
     params_str = isnothing(m.captures[2]) ? nothing : String(strip(m.captures[2]))
+    params_str == "void" && (params_str = nothing)       # `R (*)(void)` takes nothing
+    # A variadic callback is none `@cfunction` can make.
+    params_str !== nothing && occursin("...", params_str) && return nothing
 
     # Map return type
     julia_return = infer_julia_type(registry, return_type, context="callback return type")
@@ -80,13 +83,15 @@ import ..Compiler: cpp_to_julia_type
 """
     _callback_typedef_signature(param, metadata) -> Union{String,Nothing}
 
-The signature a callback parameter's `@cfunction` example is built from, in
-`parse_function_pointer_signature`'s input form: the header signature
-(`function_pointer_typedefs`) of the typedef the parameter is declared with
-(`function_pointer_typedef`, recorded from DWARF). `nothing` when the parameter
-has no typedef, or the headers do not spell that typedef, and then the example
-comes from DWARF's signature (`_dwarf_callback_signature`). Both generators ask
-this.
+The header signature (`function_pointer_typedefs`) of the typedef a callback
+parameter is declared with (`function_pointer_typedef`, recorded from DWARF), in
+`parse_function_pointer_signature`'s input form. `nothing` when the parameter
+has no typedef, or the headers do not spell that typedef.
+
+Asked only for metadata from before DWARF signatures listed their parameters
+(`_callback_signature`). It is the header's text cut by regular expressions, so
+it does not know what a name in it is: `void (*)(void)` was documented as taking
+a `Cvoid`, which `@cfunction` refuses, and `unsigned char` as `Cuint`.
 
 The example used to come from whichever header typedef's name best matched the
 parameter's or the function's name. The score tied often and fell back to the
@@ -134,6 +139,16 @@ function _split_c_type_list(s::AbstractString, sep::Char)::Vector{String}
     return parts
 end
 
+# The C return type and parameter types of a DWARF signature that is one pointer
+# to a function (`function_ptr(R; P1, P2)*`), else `nothing`.
+function _dwarf_callback_parts(sig::AbstractString)::Union{Tuple{String,Vector{String}},Nothing}
+    m = match(r"^function_ptr\((.*)\)\*$", strip(sig))
+    m === nothing && return nothing
+    parts = _split_c_type_list(m.captures[1], ';')
+    length(parts) <= 2 || return nothing
+    return (parts[1], length(parts) == 2 ? _split_c_type_list(parts[2], ',') : String[])
+end
+
 """
     _dwarf_callback_signature(sig, param_type) -> Union{String,Nothing}
 
@@ -154,13 +169,11 @@ DWARF type: it has no parameter name, which `parse_function_pointer_signature`
 drops from header text as a last word, so `unsigned int` would be `unsigned`.
 """
 function _dwarf_callback_signature(sig::AbstractString, param_type)::Union{String,Nothing}
-    m = match(r"^function_ptr\((.*)\)\*$", strip(sig))
-    m === nothing && return nothing
-    parts = _split_c_type_list(m.captures[1], ';')
-    length(parts) <= 2 || return nothing
-    params = length(parts) == 2 ? _split_c_type_list(parts[2], ',') : String[]
+    parts = _dwarf_callback_parts(sig)
+    parts === nothing && return nothing
+    (c_ret, params) = parts
     "..." in params && return nothing
-    ret = parts[1] == "void" ? "Cvoid" : param_type(parts[1])
+    ret = c_ret == "void" ? "Cvoid" : param_type(c_ret)
     ret === nothing && return nothing
     jps = String[]
     for p in params
@@ -196,55 +209,206 @@ function _callback_param_type(ccall_param_type, dwarf_structs)
 end
 
 """
-    _param_docs!(arg_docs, callback_docs, param, metadata, registry, callback_param_type)
+    _CallbackTypes(param_type, names, misplaced)
+
+What a generator tells `_callback_signature` about the module it is writing.
+
+  * `param_type(c_type)`: `_callback_param_type`'s function.
+  * `names()`: every type name the module binds, enums and imports included.
+  * `misplaced(ret, params)`: the values the signature passes by value that a
+    `@cfunction` pointer would look for in another place than C puts them, one
+    phrase each ("takes `Big` by value"). `ret` and `params` are entries as a
+    function's metadata has them (`c_type`, `julia_type`), so each generator
+    answers with the verdict its own plain calls get: `@cfunction` lays a value
+    out by the rules `ccall` does.
+"""
+struct _CallbackTypes
+    param_type::Function
+    names::Function
+    misplaced::Function
+end
+
+_names_julia_type(n) = isdefined(Base, Symbol(n)) && getglobal(Base, Symbol(n)) isa Type
+
+"""
+    _callback_type_spelling(t, names) -> Union{String,Nothing}
+
+A type of a callback's signature as its `@cfunction` example names it. A
+reference is the address C++ passes (`Ref{T}` would hand the callback a copy, and
+is no return type), a pointer to a type the module does not have is `Ptr{Cvoid}`,
+and `nothing` is a type by value that neither the module nor Julia has.
+"""
+function _callback_type_spelling(t::AbstractString, names)::Union{String,Nothing}
+    t = _resolve_forward_ptr(replace(String(t), r"^Ref\{" => "Ptr{"), names)
+    for m in eachmatch(r"[A-Za-z_][A-Za-z0-9_!]*", t)
+        n = m.match
+        (n in names || _names_julia_type(n)) || return nothing
+    end
+    return t in ("Any", "Ptr{Any}") ? nothing : t
+end
+
+"""
+    _callback_signature(entry, metadata, registry, types) -> (; args, text, why)
+
+What a docstring says about a function pointer, for a function's parameter and a
+record's member alike (`entry`, its metadata). `args` are the arguments of its
+`@cfunction` example (`"my_callback, Cint, (Cint, Ptr{Cvoid},)"`), or `nothing`,
+and then `text` is the C signature where one is known and `why` the reason there
+is no example, for the user. A wrong example is worse than none: C calls the
+callback with other arguments than it reads.
+
+DWARF's signature is the compiler's own answer and is what is read, whichever
+way the callback was declared. Metadata from before it listed parameters
+(`function_pointer_parameters`) spells every one `function_ptr(R)*`, and has
+only the header text of a typedef (`_callback_typedef_signature`).
+"""
+function _callback_signature(entry, metadata, registry::TypeRegistry, types::_CallbackTypes)
+    none(text, why) = (; args = nothing, text, why = String(why))
+    c_type = String(get(entry, "c_type", ""))
+    sig = get(entry, "function_pointer_signature", startswith(c_type, "function_ptr(") ? c_type : nothing)
+    names = types.names()
+
+    if !(sig isa AbstractString && get(metadata, "function_pointer_parameters", false) === true)
+        td = _callback_typedef_signature(entry, metadata)
+        args = td === nothing ? nothing : parse_function_pointer_signature(td, registry)
+        if args !== nothing
+            # What `infer_julia_type` answers for a name it does not know, a system struct's too.
+            args = replace(args, r"\bPtr\{(_UnsafeUnknown|Any)\}" => "Ptr{Cvoid}")
+            known(n) = n in names || n == "my_callback" || _names_julia_type(n)
+            all(m -> known(m.match), eachmatch(r"[A-Za-z_][A-Za-z0-9_!]*", args)) && !occursin(r"\bAny\b", args) &&
+                return (; args, text = td, why = "")
+        end
+        text = something(td, sig, Some(nothing))
+        return none(text, text === nothing ? "" :
+                          "this package was built before the build recorded what a callback takes; rebuild it to get one")
+    end
+
+    # An array of callbacks: every element has the one signature.
+    parts = _dwarf_callback_parts(replace(String(sig), r"(\[\d*\])+$" => ""))
+    parts === nothing && return none(sig, "it is not a plain pointer to a function")
+    (c_ret, c_params) = parts
+    "..." in c_params && return none(sig, "it is variadic, and `@cfunction` makes no variadic function")
+
+    spelled(c) = (t = types.param_type(c); t === nothing ? nothing : _callback_type_spelling(t, names))
+    ret = c_ret == "void" ? "Cvoid" : spelled(c_ret)
+    params = Union{String,Nothing}[spelled(c) for c in c_params]
+    unnamed = unique(String[c for (c, t) in zip(vcat(c_ret, c_params), vcat(ret, params)) if t === nothing])
+    isempty(unnamed) ||
+        return none(sig, "this module has no type for `$(join(unnamed, "`, `"))` by value")
+    row(name, c, t) = Dict{String,Any}("name" => name, "c_type" => c, "julia_type" => t)
+    bad = unique(types.misplaced(row("", c_ret, ret), Any[row("arg$i", c, t) for (i, (c, t)) in enumerate(zip(c_params, params))]))
+    isempty(bad) ||
+        return none(sig, "it $(join(bad, " and ")), which a `@cfunction` pointer may not place where C does; " *
+                         "write the callback in C and pass the value by its address")
+    return (; args = "my_callback, $ret, " * (isempty(params) ? "()" : "($(join(params, ", ")),)"), text = sig, why = "")
+end
+
+"""
+    _callback_docs!(callback_docs, name, sig) -> String
+
+What a docstring says of one callback `name` whose `_callback_signature` is `sig`:
+the `@cfunction` example goes to `callback_docs`, or the reason there is none, and
+the answer is the rest of its line in the list of arguments or fields. The
+signature shown as text is escaped for the docstring it is written into, where `\\`
+escapes and `\$` interpolates.
+"""
+function _callback_docs!(callback_docs::Vector{String}, name::AbstractString, sig)::String
+    name = escape_string(name, '$')
+    if sig.args !== nothing
+        push!(callback_docs, """
+            **Callback `$name`**: Create using `@cfunction`
+            ```julia
+            callback = @cfunction($(sig.args))
+            ```""")
+        return " - Callback function"
+    end
+    isempty(sig.why) ||
+        push!(callback_docs, "`$name` has no `@cfunction` example: $(escape_string(sig.why, '$')).")
+    return " - Callback function " *
+           (sig.text === nothing ? "(signature unknown)" : "(signature: $(escape_string(sig.text, '$')))")
+end
+
+"The docstring section `callback_docs` make, from the blank line before it; empty without any."
+_callback_section(callback_docs)::String =
+    isempty(callback_docs) ? "" : "\n\n# Callback Signatures\n\n" * join(callback_docs, "\n\n")
+
+"""
+    _param_docs!(arg_docs, callback_docs, param, metadata, registry, callback_types)
 
 A parameter's line in a wrapper docstring's `# Arguments`, and for a callback
-its `@cfunction` example. Both generators write their docstrings through this.
-
-A callback's example comes from the header signature of the typedef it is
-declared with (`_callback_typedef_signature`), and without one from DWARF's
-signature (`_dwarf_callback_signature`, with `callback_param_type` from
-`_callback_param_type`). That needs metadata whose function-pointer signatures
-list their parameters (`function_pointer_parameters`): in older metadata every
-one is `function_ptr(R)*`, and a four-argument callback would be documented as
-taking none. Without an example the line shows the signature as text, escaped
-for the docstring it is written into, where `\\` escapes and `\$` interpolates.
+its `@cfunction` example (`_callback_signature`). Both generators write their
+docstrings through this.
 """
 function _param_docs!(arg_docs::Vector{String}, callback_docs::Vector{String}, param, metadata,
-                      registry::TypeRegistry, callback_param_type)
+                      registry::TypeRegistry, callback_types::_CallbackTypes)
     name = param["name"]
     c_type_name = get(param, "c_type", "")
     julia_type = _pointee_safe_type(param["julia_type"])     # what the signature takes, not the metadata's `Ref{Any}`
 
     # Check if this is a callback parameter (Ptr{Cvoid} from function pointer)
+    line = "- `$(name)::$(julia_type)`"
     if julia_type == "Ptr{Cvoid}" && (startswith(c_type_name, "function_ptr") || contains(c_type_name, "(*"))
-        dwarf_sig = get(param, "function_pointer_signature", nothing)
-        td_sig = _callback_typedef_signature(param, metadata)
-        julia_sig = if td_sig !== nothing
-            parse_function_pointer_signature(td_sig, registry)
-        elseif dwarf_sig isa AbstractString && get(metadata, "function_pointer_parameters", false) === true
-            _dwarf_callback_signature(dwarf_sig, callback_param_type)
-        else
-            nothing
-        end
-        fp_sig = something(td_sig, dwarf_sig, Some(nothing))
-
-        if !isnothing(julia_sig)
-            push!(arg_docs, "- `$(name)::Ptr{Cvoid}` - Callback function")
-            push!(callback_docs, """
-                **Callback `$name`**: Create using `@cfunction`
-                ```julia
-                callback = @cfunction($julia_sig) Ptr{Cvoid}
-                ```""")
-        elseif !isnothing(fp_sig)
-            push!(arg_docs, "- `$(name)::$(julia_type)` - Callback function (signature: $(escape_string(fp_sig, '$')))")
-        else
-            # No signature info available
-            push!(arg_docs, "- `$(name)::$(julia_type)` - Callback function (signature unknown)")
-        end
-    else
-        # Regular parameter
-        push!(arg_docs, "- `$(name)::$(julia_type)`")
+        line *= _callback_docs!(callback_docs, name, _callback_signature(param, metadata, registry, callback_types))
     end
+    push!(arg_docs, line)
     return nothing
+end
+
+# A member that is a function pointer, or an array of them. Never the vtable
+# pointer clang writes as one (`_vptr$X`).
+_is_callback_member(m)::Bool = m isa AbstractDict && !startswith(String(get(m, "name", "")), "_vptr") &&
+    occursin(r"^function_ptr\(.*\)\*(\[\d*\])*$", String(get(m, "c_type", "")))
+
+"""
+    _callback_member_docs_chunk(records, struct_text, metadata, registry, callback_types; kind) -> String
+
+A docstring for each record that has a function pointer among its members: its
+fields, and for each callback the `@cfunction` example a parameter of that type
+has (`_callback_signature`). A record's field is a bare `Ptr{Cvoid}` and the
+functions take the record, so nothing else in the wrapper says what such a
+callback is called with.
+
+`records` are `(julia_name, c_name, members)`, `members` pairs of the name Julia
+reads a member under and its metadata; `struct_text` is the wrapper's struct
+section, whose fields are listed as they were emitted, padding included, because
+that is what the constructor takes. A record held as bytes has no such fields and
+lists its callbacks alone. The docstring is written after the types, on the name
+alone: a signature may name a type that comes later.
+"""
+function _callback_member_docs_chunk(records, struct_text::AbstractString, metadata, registry::TypeRegistry,
+                                     callback_types::_CallbackTypes; kind::AbstractString)::String
+    isempty(records) && return ""
+    fields_of = _emitted_field_lists(struct_text)
+    io = IOBuffer()
+    for (jname, cname, members) in sort(records; by = first)
+        fields = get(fields_of, jname, nothing)
+        fields === nothing && continue
+        lines, callback_docs = String[], String[]
+        about = Dict{String,String}()
+        for (name, m) in members
+            _is_callback_member(m) || continue
+            about[name] = _callback_docs!(callback_docs, name, _callback_signature(m, metadata, registry, callback_types))
+        end
+        isempty(about) && continue
+        own = Set{String}(first.(members))
+        if any(f -> haskey(about, first(f)), fields)
+            for (f, t) in fields
+                pad = !(f in own) && occursin(r"^_pad_(\d+|tail)_*$", f)
+                push!(lines, "- `$f::$t`" * (pad ? " - padding" : get(about, f, "")))
+            end
+        else
+            for (name, _) in members
+                haskey(about, name) && push!(lines, "- `$(escape_string(name, '$'))`" * about[name])
+            end
+        end
+        print(io, "\"\"\"\n    ", jname, "\n\n", kind, " `", escape_string(replace(cname, r"[`\r\n]" => " "), '$'),
+              "`.\n\n# Fields\n", join(lines, "\n"), _callback_section(callback_docs), "\n\"\"\"\n", jname, "\n\n")
+    end
+    text = String(take!(io))
+    return isempty(text) ? "" : """
+    # =============================================================================
+    # Records that hold callbacks: what each is called with
+    # =============================================================================
+
+    """ * text
 end

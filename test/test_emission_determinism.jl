@@ -27,6 +27,10 @@ using Test
 using RepliBuild
 using Libdl
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _ED_C = RepliBuild.Compiler
 const _ED_W = RepliBuild.Wrapper
 const _ED_F = RepliBuild.JLCSIRGenerator.FunctionGen
@@ -596,8 +600,8 @@ _ed_text(parsed) = _ED_C._canonical_text(Any[parsed...])
     # typedef. `handler` (typedef) is the decoy the old scoring picked for both:
     # its name is the parameter's, and the function's name contains it.
     callback_fn = _ed_row("register_handler", "register_handler",
-        Any[_ed_p("handler", "Ptr{Cvoid}", "function_ptr(int)*";
-                  function_pointer_signature = "function_ptr(int)*",
+        Any[_ed_p("handler", "Ptr{Cvoid}", "function_ptr(int; int, void*)*";
+                  function_pointer_signature = "function_ptr(int; int, void*)*",
                   function_pointer_typedef = "progress_cb"),
             _ed_p("other", "Ptr{Cvoid}", "function_ptr(void)*";
                   function_pointer_signature = "function_ptr(void)*")], _ed_void)
@@ -665,7 +669,7 @@ _ed_text(parsed) = _ED_C._canonical_text(Any[parsed...])
             @test issorted(hpos)
         end
 
-        @testset "$lang: a callback's example comes from its own typedef, or from DWARF" begin
+        @testset "$lang: a callback's example is its own signature's, never a namesake typedef's" begin
             @test occursin("**Callback `handler`**", code)
             @test occursin("@cfunction(my_callback, Cint, (Cint, Ptr{Cvoid},))", code)
             # Never the decoy's signature. `other` has no typedef, and its
@@ -674,6 +678,7 @@ _ed_text(parsed) = _ED_C._canonical_text(Any[parsed...])
             @test !occursin("Cfloat, (Cfloat,)", code)
             @test occursin("**Callback `other`**", code)
             @test occursin("@cfunction(my_callback, Cvoid, ())", code)
+            @test last.(cfunction_examples(code)) == [true, true]
         end
     end
 
