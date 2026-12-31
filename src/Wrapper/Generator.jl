@@ -1834,8 +1834,12 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     aot_failure = Ref{Any}(nothing)
     aot_stage === nothing || (aot_stage = _recorded_aot_stage(aot_stage, aot_failure, thunks_lib_path))
     type_sanitize = _type_sanitizer(registry.language == :c ? :c : :cpp)
+    # Types and enumerators that differ only in underscores, decided once from
+    # the library's own metadata: the screen, every generation and the type
+    # manifest name them alike.
+    type_names = _type_name_plan(metadata, registry.language == :c ? :c : :cpp)
     ((wrapper_content, (needed_thunks, rename_table)), screen, wrap_metadata) =
-        _screened_generations(metadata, type_sanitize; what = module_name) do generation_metadata
+        _screened_generations(metadata, type_sanitize; what = module_name, type_names) do generation_metadata
             # A record the screen moves carries its new name in this metadata,
             # which this generation reads; `metadata` stays the library's own.
             empty!(emitted_facts)
@@ -1886,7 +1890,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
                     join(report, "\n    "))
     end
     graph_imports === nothing ||
-        (imported_names = _imported_type_names(wrap_metadata["struct_definitions"], type_sanitize))
+        (imported_names = with_type_names(() -> _imported_type_names(wrap_metadata["struct_definitions"], type_sanitize),
+                                          type_names))
 
     # Write to file
     output_dir = get_output_path(config)
@@ -1901,9 +1906,11 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # nothing was imported). Both derived from the final text and metadata.
     _write_type_manifest(output_dir,
                          _library_named_manifest!(
-                             _type_manifest(wrap_metadata, wrapper_content, emitted_facts;
-                                            module_name = module_name, language = registry.language,
-                                            library = library_path),
+                             with_type_names(type_names) do
+                                 _type_manifest(wrap_metadata, wrapper_content, emitted_facts;
+                                                module_name = module_name, language = registry.language,
+                                                library = library_path)
+                             end,
                              metadata, screen.moves))
     _write_type_imports(output_dir, type_imports)
 

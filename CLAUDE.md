@@ -2894,6 +2894,27 @@ the test named when you touch the area.
   kernel. A new caller of the derivation passes the symbol, or the proxy's
   `keep_underscores`, or it names the function the old way.
   (`test_underscore_names.jl`, devtests `test_underscore_names_live.jl`.)
+- **Two types, or two enumerators, never share a Julia name because a
+  sanitizer dropped underscores** (2026-12-31, `_type_name_plan`,
+  `Wrapper/Utils/TypeNames.jl`; the function rule's twin). `struct pt_s` and
+  `struct pt__s` were one Julia type with the larger one's fields, and nothing
+  was bound twice for a guard to see: the generators keep one definition per
+  Julia name before they emit (`best_dwarf_key`).
+  - The name spelled so keeps it, its siblings keep their own spelling, a tie
+    is bound by neither and reported (`_report_type_names`). A name with no
+    sibling does not move.
+  - Both sanitizers read the plan (`_TYPE_NAMES`), so whatever spells a type
+    outside a generation runs inside `with_type_names`: the name screen and
+    the type manifest do. An enumerator is spelled through
+    `_sanitize_enumerator`, never a type sanitizer. Never collapse `_+` again
+    on a sanitizer's answer.
+  - The names a wrapper bound while two shared one stay bound: an enumerator's
+    prefixed name (`_underscore_enumerator_aliases`), a class constant's, and
+    the `c_X`, `c_c_X` the name screen gave a set with an enum in it
+    (`_underscore_type_aliases`).
+
+  Reaches a package on a re-wrap. (`test_type_underscores.jl`, devtests
+  `test_type_underscores_live.jl` on `test/type_underscore_test`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is
