@@ -1308,19 +1308,23 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
         if Base.fieldnames(T) === (:_data,) && Base.isdefined(@__MODULE__, :setproperties)
             return setproperties(s; kw...)
         end
-        fields = Base.fieldnames(T)
-        other = Base.isdefined(@__MODULE__, :STRUCT_MEMBER_C_NAMES) ?
+        # No local function here: a call of one reads as the construction of a
+        # library type of its name (`_local_type_shadows`).
+        _rb_c = Base.isdefined(@__MODULE__, :STRUCT_MEMBER_C_NAMES) ?
             Base.get(STRUCT_MEMBER_C_NAMES, Base.nameof(T), nothing) : nothing
-        field(k) = Base.in(k, fields) || other === nothing ? k : Base.get(other, k, k)
+        _rb_at = Base.map(Base.collect(Base.keys(kw))) do k
+            i = Base.findfirst(==(k), Base.fieldnames(T))
+            i === nothing && _rb_c !== nothing ?
+                Base.findfirst(==(Base.get(_rb_c, k, k)), Base.fieldnames(T)) : i
+        end
         # A record with a setter of its own takes names that are no field
         # (a C11 anonymous member's).
-        if !Base.all(k -> Base.in(field(k), fields), Base.keys(kw)) && Base.isdefined(@__MODULE__, :setproperties) &&
+        if Base.any(Base.isnothing, _rb_at) && Base.isdefined(@__MODULE__, :setproperties) &&
            Base.hasmethod(setproperty, Base.Tuple{T, Base.Symbol, Any})
             return setproperties(s; kw...)
         end
-        vals = Any[Base.getfield(s, f) for f in fields]
-        for (k, v) in kw
-            i = Base.findfirst(==(field(k)), fields)
+        vals = Any[Base.getfield(s, f) for f in Base.fieldnames(T)]
+        for ((k, v), i) in Base.zip(kw, _rb_at)
             i === nothing && Base.throw(ArgumentError(Base.string(T) * " has no field " * Base.string(k)))
             ft = Base.fieldtype(T, i)
             vals[i] = v isa ft ? v : Base.convert(ft, v)

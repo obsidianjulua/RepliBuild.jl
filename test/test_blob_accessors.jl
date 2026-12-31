@@ -142,6 +142,8 @@ end
         (code, M) = bac_module(lang)
         @test !occursin("@pointee", code)
         @test !occursin("Left out, no accessor", code)
+        # Nothing the text calls is a local's name: a library type of that name moves.
+        @test isempty(BAC_W._local_type_shadows(code))
         (Pt, Pal, Line, Un, Hue) = (bac_g(M, s) for s in (:Pt, :Pal, :Line, :Un, :Hue))
         set = bac_g(M, :setproperty)
 
