@@ -56,7 +56,8 @@ if requires("a member declared for a call, live", :libJLCS, :clangxx)
     for order in (["re.cpp", "user.cpp", "gate.cpp"], ["user.cpp", "re.cpp", "gate.cpp"])   # the last one is wrapped
         write(toml_path, config(order))
         redirect_stdout(() -> RepliBuild.build(toml_path), devnull)
-        md = RepliBuild._read_json(joinpath(CALL_SITE_DIR, "julia", "compilation_metadata.json"))
+        out = built_output(toml_path)            # a rebuild's set, before `wrap` publishes it
+        md = RepliBuild._read_json(joinpath(out, "compilation_metadata.json"))
         rows = Dict(String(r["symbol"]) => String(r["accessibility"])
                     for c in ("RE", "Box") for r in md["record_abi"][c]["methods"])
         @testset "access, $(first(order)) first" begin
@@ -86,7 +87,7 @@ if requires("a member declared for a call, live", :libJLCS, :clangxx)
             clang_major == 23 && @test asked
         end
         # Whether this library's DWARF, read alone, lost the member's access.
-        lib = joinpath(CALL_SITE_DIR, "julia", "libcallsite.so")
+        lib = joinpath(out, "libcallsite.so")
         (_, _, _, _, abi) = RepliBuild.Compiler.extract_dwarf_return_types(lib)
         dwarf = Dict(String(r["symbol"]) => String(r["accessibility"]) for r in abi["RE"]["methods"])
         lost_somewhere |= dwarf[called[1]] == "private"
