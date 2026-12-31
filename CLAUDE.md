@@ -3117,15 +3117,27 @@ the test named when you touch the area.
   `wrapper_module_name(toml_path)`. Anything that must find the file wrap writes
   asks that, never the package name: a scaffold's `[project] name` is lowercased
   and a registry TOML names the library. Windows folds case and hides a guess.
-- **A callback's `@cfunction` example comes from the header typedef its parameter
-  is declared with** (`function_pointer_typedef`, `_callback_typedef_signature`),
-  else from its DWARF signature (`_dwarf_callback_signature`), never from a name
-  match: that documented other callbacks' signatures. The DWARF path strips exactly
-  one pointer, splits at depth 0, and spells each type through the generator's own
-  parameter step (`_ccall_param_type`), and it needs metadata marked
-  `function_pointer_parameters` (older metadata has empty lists). A variadic
-  callback, a pointer to one and an unspellable type get the signature as text,
-  escaped. Both generators document parameters through `_param_docs!`.
+- **What a docstring says of a callback has one derivation, for a function's
+  parameter and a record's member** (2026-12-30, `_callback_signature`): a
+  `@cfunction` line a user can paste, or the C signature as text and the reason
+  there is no line. Both generators write parameters through `_param_docs!` and
+  records through `_callback_member_docs_chunk`, a docstring on the type's name.
+  - The signature is DWARF's (`_dwarf_callback_parts`: one pointer stripped, split
+    at depth 0, each type through the generator's own `_ccall_param_type`). A
+    header typedef's text is read only for metadata without
+    `function_pointer_parameters`: cut by regular expressions, it gave
+    `void (*)(void)` a `Cvoid` argument and libuv's `struct sockaddr*` a type no
+    module has. Never a name match. A line names only types the module or Base
+    has (`_callback_type_spelling`).
+  - No line where it would not work: a variadic callback, a pointer to one, a
+    type the module lacks, and a value `@cfunction` would place otherwise than C
+    does. `_CallbackTypes.misplaced` is each generator's verdict on a plain call
+    crossing the same types; a new by-value refusal has to reach it.
+  - A type that has a docstring loses the field list Julia's help shows, so ours
+    lists the fields.
+
+  (`test_callback_docs.jl`, `cfunction_examples` in TestSupport, devtests
+  `test_callback_docs_live.jl`.)
 - Validate generated or bulk-edited Julia with `Meta.parseall` **and** check for
   `head in (:incomplete, :error)`. It does not throw on an unterminated file.
   `module 3x` parses as a module named `3`, so `_assert_wrapper_parses` also

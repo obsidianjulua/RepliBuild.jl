@@ -100,8 +100,8 @@ parameter declared without one (`void (*cb)(int)`).
 
 `resolve_type` resolves through the typedef, so the parameter's `c_type`
 (`function_ptr(R; P1, P2)*`) has lost the name. A docstring's `@cfunction`
-example comes from this typedef's header signature (`_callback_typedef_signature`),
-and from that `c_type` when the headers spell none (`_dwarf_callback_signature`).
+example comes from that `c_type`; the typedef's header text stands in only for
+metadata whose signatures list no parameters (`_callback_signature`).
 """
 function _function_pointer_typedef(type_ref, type_refs)
     ref = type_ref

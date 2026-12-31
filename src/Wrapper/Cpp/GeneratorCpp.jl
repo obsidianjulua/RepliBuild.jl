@@ -7925,6 +7925,36 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
     end
     _callback_type = _callback_param_type(_ccall_param_type, dwarf_structs)
+    # The type names the module binds, read off the text once, and only for a
+    # library that has a callback to document.
+    _callback_names = Ref{Union{Nothing,Set{String}}}(nothing)
+    function _callback_type_names()
+        _callback_names[] === nothing && (_callback_names[] =
+            union(_defined_type_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks), imported_jl_names))
+        return _callback_names[]
+    end
+    # What a callback passes by value that `@cfunction` would misplace
+    # (`_CallbackTypes`): what a plain call crossing the same type is refused
+    # for. A function goes to its thunk then, and a callback has none.
+    function _callback_misplaced(ret, params)::Vector{String}
+        void = Dict{String,Any}("name" => "", "c_type" => "void", "julia_type" => "Cvoid")
+        out = String[]
+        for (e, is_ret) in Iterators.flatten((((ret, true),), ((p, false) for p in params)))
+            t = String(e["julia_type"])
+            fine = if t in _callback_type_names()
+                func = Dict{String,Any}("name" => "callback", "mangled" => "callback", "is_noexcept" => true,
+                                        "parameters" => is_ret ? Any[] : Any[e], "return_type" => is_ret ? e : void)
+                !haskey(idiomatic_classes, t) &&
+                    is_ccall_safe(func, dwarf_structs; record_abi, pad_ranges = _pad_ranges) &&
+                    !_crosses_small_blob(func, dwarf_structs, record_abi, _blob_names)
+            else                                            # a scalar or an address
+                _plain_call_refusal(e, dwarf_structs, record_abi; ret = is_ret, pad_ranges = _pad_ranges) === nothing
+            end
+            fine || push!(out, "$(is_ret ? "returns" : "takes") `$t` by value")
+        end
+        return out
+    end
+    _callback_types = _CallbackTypes(_callback_type, _callback_type_names, _callback_misplaced)
 
     # Overloads that differ only in an integer parameter's width. An integer
     # parameter is annotated `::Integer` so a caller can pass any Julia
@@ -9352,7 +9382,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             callback_docs = String[]
 
             for param in params
-                _param_docs!(arg_docs, callback_docs, param, metadata, registry, _callback_type)
+                _param_docs!(arg_docs, callback_docs, param, metadata, registry, _callback_types)
             end
             # A `std::function` a Julia function is taken for: how it is called.
             for (fi, fparam) in enumerate(function_params)
@@ -9389,10 +9419,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             - `$doc_ret`"""
 
             # Add callback documentation if any
-            if !isempty(callback_docs)
-                doc_parts *= "\n\n            # Callback Signatures\n"
-                doc_parts *= join(callback_docs, "\n\n")
-            end
+            doc_parts *= _callback_section(callback_docs)
 
             doc_parts *= """
 
@@ -11270,6 +11297,28 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                   member_keys = blob_member_keys) *
                     _nested_type_alias_chunk(_nested_aliases) *
                     _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases))
+    # The records with a callback among their members: their docstrings say what
+    # each is called with (`_callback_member_docs_chunk`). An owning factory type
+    # stands for its class and has a docstring of its own.
+    if generate_docs
+        records = Tuple{String,String,Vector{Tuple{String,Any}}}[]
+        documented = Set{String}()
+        for key in sort!(String[String(k) for k in keys(dwarf_structs)])
+            info = dwarf_structs[key]
+            (info isa AbstractDict && !startswith(key, "__enum__") && _emits_type(key, info)) || continue
+            jname = String(_sanitize_cpp_type_name(key))
+            (jname in documented || haskey(idiomatic_classes, jname)) && continue
+            @isdefined(best_dwarf_key) && get(best_dwarf_key, jname, key) != key && continue
+            # As the struct loop named them, a base's members included.
+            members = haskey(member_records, jname) ?
+                Tuple{String,Any}[(String(m[1]), m[3]) for m in member_records[jname].members] :
+                Tuple{String,Any}[(String(get(m, "name", "")), m) for m in get(info, "members", [])]
+            any(m -> _is_callback_member(m[2]), members) || continue
+            push!(documented, jname)
+            push!(records, (jname, key, members))
+        end
+        introspection *= _callback_member_docs_chunk(records, _structs, metadata, registry, _callback_types; kind = "C++ type")
+    end
 
     # Also derived from the FINAL text: the thunk-address slots the emitted call
     # sites read. Must stay below the dedup for the same reason the tier table

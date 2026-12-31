@@ -2457,8 +2457,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     # If this is a function pointer, preserve the full signature
                     if startswith(c_type, "function_ptr(")
                         param_dict["function_pointer_signature"] = c_type
-                        # …and the typedef it is declared with, which is what
-                        # its docstring's `@cfunction` example comes from.
+                        # …and the typedef it is declared with.
                         fp_td = _function_pointer_typedef(type_ref, type_refs)
                         fp_td === nothing || (param_dict["function_pointer_typedef"] = fp_td)
                     end

@@ -3592,6 +3592,34 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                 int128, sret, c_safe, cleaned_c_ret)
     end
 
+    # What a callback passes by value that `@cfunction` would misplace
+    # (`_CallbackTypes`): the verdict a plain call crossing the same types gets,
+    # each refusal cut to the crossing it names.
+    function _callback_misplaced(ret, params)::Vector{String}
+        func = Dict{String,Any}("name" => "callback", "mangled" => "callback", "parameters" => params, "return_type" => ret)
+        out = JLCSIRGenerator.FunctionGen.conflict_crossings(func, dwarf_structs)
+        isempty(out) || return out
+        for (e, how) in Iterators.flatten((((ret, "returns"),), ((p, "takes") for p in params)))
+            t = String(e["julia_type"])
+            t in emitted_type_names || continue             # a scalar or an address
+            JLCSIRGenerator.FunctionGen.by_value_crossing(e["c_type"], dwarf_structs, Dict{String,Any}())[1] in (:layout, :enum) ||
+                push!(out, "$how `$t` by value, whose layout is not known here")
+        end
+        isempty(out) || return out
+        v = _c_byvalue_verdict(func, String[p["julia_type"] for p in params], ret)
+        for phrase in Iterators.flatten((v.blob_abi_offenders, v.pad_offenders, v.vector_offenders, v.slot_traps, v.int128))
+            m = match(r"^.*?\bby value\b", phrase)
+            push!(out, m === nothing ? phrase : String(m.match))
+        end
+        # A small record C returns through a hidden pointer and Julia in registers.
+        info = get(dwarf_structs, v.cleaned_c_ret, nothing)
+        info isa AbstractDict && haskey(info, "members") &&
+            _c_explicit_sret(_parse_dwarf_size(info), _rec_unaligned(info); abi) &&
+            push!(out, "returns `$(ret["julia_type"])` by value")
+        return out
+    end
+    _callback_types = _CallbackTypes(_callback_type, () -> emitted_type_names, _callback_misplaced)
+
     for func in functions
         func_name = func["name"]
         mangled = func["mangled"]
@@ -3861,7 +3889,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             callback_docs = String[]
 
             for param in params
-                _param_docs!(arg_docs, callback_docs, param, metadata, registry, _callback_type)
+                _param_docs!(arg_docs, callback_docs, param, metadata, registry, _callback_types)
             end
 
             # Build the docstring. Struct returns carry julia_type "Any" in the
@@ -3887,10 +3915,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             - `$doc_ret`"""
 
             # Add callback documentation if any
-            if !isempty(callback_docs)
-                doc_parts *= "\n\n            # Callback Signatures\n"
-                doc_parts *= join(callback_docs, "\n\n")
-            end
+            doc_parts *= _callback_section(callback_docs)
 
             doc_parts *= """
 
@@ -4729,6 +4754,24 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                   field_name = make_c_identifier,
                                   fields = _emitted_struct_fields(_structs * _unions),
                                   member_keys = blob_member_keys)
+    # The records with a callback among their members: their docstrings say what
+    # each is called with (`_callback_member_docs_chunk`).
+    if generate_docs
+        records = Tuple{String,String,Vector{Tuple{String,Any}}}[]
+        for key in sort!(String[String(k) for k in keys(dwarf_structs)])
+            info = dwarf_structs[key]
+            (info isa AbstractDict && !startswith(key, "__enum__") && _emits_type(key, info)) || continue
+            members = get(info, "members", [])
+            any(_is_callback_member, members) || continue
+            jname = String(_sanitize_c_type_name(key))
+            get(_unaligned_bdk, jname, key) == key || continue
+            # A record held as bytes is read at the names its accessors answer to.
+            keys_of = get(blob_member_keys, jname, nothing)
+            field(raw) = keys_of === nothing ? String(make_c_identifier(raw)) : String(get(keys_of, raw, raw))
+            push!(records, (jname, key, Tuple{String,Any}[(field(String(get(m, "name", ""))), m) for m in members]))
+        end
+        introspection *= _callback_member_docs_chunk(records, _structs, metadata, registry, _callback_types; kind = "C type")
+    end
 
     # The enum section last, against every other top-level name the module
     # binds, read off the text it will be written with (minus the enums and
