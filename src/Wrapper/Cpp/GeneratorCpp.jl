@@ -1377,6 +1377,10 @@ function _report_inline_constructors(plan; what::String = "constructor", graph::
         for s in skipped
             reason = String(get(s, "reason", "?"))
             # A header's failure is its own group: the row is not at fault.
+            startswith(reason, Compiler._LEFT_OUT_HEADER) ?
+                (reason = "its header does not compile, even after the library's other headers ($(_left_out_headers(reason)); " *
+                          "each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
+            # (The reason in metadata built before headers were settled.)
             startswith(reason, "its header does not compile on its own") ?
                 (reason = "its header does not compile on its own (a fragment, or one that needs another included first; " *
                           "each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
@@ -1405,6 +1409,34 @@ function _report_inline_constructors(plan; what::String = "constructor", graph::
             println("  wrap: $(length(classes)) class(es) with an inline $(what) left undefined, $reason: ",
                     show(classes))
         end
+    end
+    return
+end
+
+"The header a reason of `Compiler._left_out_reason` names."
+function _left_out_headers(reason::AbstractString)::String
+    m = match(r"\(([^:()]+): ", reason)
+    return m === nothing ? "a header" : String(m.captures[1])
+end
+
+"""
+    _report_unasked_classes(heap_meta)
+
+The wrap report's lines for the classes the build's forced unit could not ask
+the compiler about (`heap_constructors`' `skipped` rows marked `unasked`): their
+header could not be in the unit, or the unit was given up. Each may be a class
+C++ makes, and has no `Managed<X>(args...)` here.
+"""
+function _report_unasked_classes(heap_meta)
+    by_reason = Dict{String,Vector{String}}()
+    for s in get(heap_meta, "skipped", Any[])
+        (s isa AbstractDict && get(s, "unasked", false) == true) || continue
+        push!(get!(() -> String[], by_reason, String(get(s, "reason", "?"))), String(get(s, "class", "?")))
+    end
+    for reason in sort!(collect(keys(by_reason)))
+        classes = sort!(unique(by_reason[reason]))
+        println("  wrap: $(length(classes)) class(es) the build could not make an object of with C++ new, so no ",
+                "`Managed<X>(args...)`, $reason: ", join(first(classes, 8), ", "), length(classes) > 8 ? ", …" : "")
     end
     return
 end
@@ -7838,6 +7870,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         isempty(heap_unowned) || println("  wrap: $(length(heap_unowned)) class(es) made with C++ new that no Managed type ",
                                          "owns (its library's own deleter frees them, or it has none): ",
                                          join(first(sort(heap_unowned), 8), ", "), length(heap_unowned) > 8 ? ", …" : "")
+        _report_unasked_classes(heap_meta)
         isempty(plain) || println("  wrap: $(length(plain)) class(es) are plain data, made as Julia values, not with new: ",
                                   join(first(sort(String[String(x) for x in plain]), 8), ", "), length(plain) > 8 ? ", …" : "")
     end

@@ -131,7 +131,9 @@ if requires("members, live", :libJLCS, :clangxx)
         end
         own = RepliBuild._read_json(joinpath(dir, "julia", "compilation_metadata.json"))["ownership"]
         @test any(startswith("map<int, int"), keys(get(own, "containers", Dict())))
-        @test any(s -> startswith(s["key"], "vector<int") && occursin("without the types only a member has", s["reason"]), own["members"]["skipped"])
+        # The member's header leaves the unit (`Compiler._settle_include_block`), and
+        # the type, which needs none of it, is described all the same.
+        @test any(startswith("vector<int"), keys(own["members"]["types"])) && isempty(own["members"]["skipped"])
     end
 end
 end # requires

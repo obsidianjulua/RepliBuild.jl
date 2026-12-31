@@ -477,3 +477,167 @@ function _block_definers(defined, block::Vector{String}, whole::Set{String}, swe
     end
     return named
 end
+
+# How many prefixes of an include block `_append_headers!` compiles at once.
+const _PREFIX_POINTS = 8
+
+"`f(x, i)` for every element of `xs`, in parallel, in order."
+function _each_verdict(f, xs::AbstractVector)
+    out = Vector{Union{Nothing,String}}(nothing, length(xs))
+    Threads.@threads for i in eachindex(xs)
+        out[i] = f(xs[i], i)
+    end
+    return out
+end
+
+"""
+    _append_headers!(block, hs, compiles, tag) -> Vector{String}
+
+Append `hs` to `block` (which compiles) in order, less the headers at fault,
+which are returned. The header at fault is the last one of the shortest prefix
+that does not compile, found by bisecting the prefixes, a few at a time in
+parallel; what follows it is then judged without it. So a header is blamed for
+what it does where it stands, never for failing by itself.
+"""
+function _append_headers!(block::Vector{String}, hs::AbstractVector, compiles, tag::AbstractString)::Vector{String}
+    bad = String[]
+    left = String[String(h) for h in hs]
+    step = 0
+    while !isempty(left)
+        compiles(vcat(block, left), "$(tag)_$(step)") === nothing && (append!(block, left); break)
+        (lo, hi) = (0, length(left))
+        while hi - lo > 1
+            step += 1
+            points = unique(Int[lo + cld(k * (hi - lo), _PREFIX_POINTS + 1) for k in 1:_PREFIX_POINTS])
+            filter!(<(hi), points)
+            let left = left, step = step
+                verdicts = _each_verdict((n, i) -> compiles(vcat(block, left[1:n]), "$(tag)_$(step)_$(i)"), points)
+                k = findfirst(!isnothing, verdicts)
+                (lo, hi) = k === nothing ? (points[end], hi) : (k == 1 ? lo : points[k-1], points[k])
+            end
+        end
+        append!(block, left[1:lo])
+        push!(bad, left[hi])
+        left = left[hi+1:end]
+        step += 1
+    end
+    return bad
+end
+
+"""
+    _settle_include_block(compiles, groups) -> (block, left_out)
+
+An include block that compiles, of the headers of `groups` (lists, in order):
+every header that can be in it, and `left_out`, the others with the compiler's
+error (header => why). `compiles(headers, tag)` compiles exactly those headers
+in that order and answers `nothing`, or the error; `tag` names its files.
+
+A header that compiles only after another one is right where the other comes
+first, so none is left out for failing by itself: that is a hint, asked in
+parallel, of which ones to try in their place, after the headers before them.
+One that does not compile there goes behind the others (concurrencpp's
+`errors.h`, which uses a macro of a header that sorts after it), and is left out
+only when it does not compile there either.
+
+A group is settled before the next one is looked at, and a later group never
+costs an earlier one a header: a kind of row that is new to a unit puts the
+headers only it brings in a group of its own, after the rest.
+"""
+function _settle_include_block(compiles, groups)
+    block = String[]
+    behind = String[]
+    why = Dict{String,String}()
+    for (g, group) in enumerate(groups)
+        new = String[h for h in unique(String[String(h) for h in group]) if !(h in block || h in behind)]
+        isempty(new) && continue
+        if compiles(vcat(block, new), "g$(g)") === nothing
+            append!(block, new)
+        else
+            first_error = _each_verdict((h, i) -> compiles(vcat(block, [h]), "g$(g)a$(i)"), new)
+            fine = Set{String}(new[i] for i in eachindex(new) if first_error[i] === nothing)
+            in_place = _each_verdict(new) do h, i
+                h in fine ? nothing : compiles(vcat(block, String[x for x in new[1:i-1] if x in fine], [h]), "g$(g)p$(i)")
+            end
+            append!(behind, String[new[i] for i in eachindex(new) if in_place[i] !== nothing])
+            append!(behind, _append_headers!(block, String[new[i] for i in eachindex(new) if in_place[i] === nothing],
+                                             compiles, "g$(g)w"))
+        end
+        # Behind the others, as long as one more of them compiles there.
+        round = 0
+        while !isempty(behind)
+            round += 1
+            verdicts = let round = round
+                _each_verdict((h, i) -> compiles(vcat(block, [h]), "g$(g)b$(round)_$(i)"), behind)
+            end
+            foreach(i -> verdicts[i] === nothing || (why[behind[i]] = verdicts[i]), eachindex(behind))
+            fits = String[behind[i] for i in eachindex(behind) if verdicts[i] === nothing]
+            isempty(fits) && break
+            behind = vcat(String[h for h in behind if !(h in fits)],
+                          _append_headers!(block, fits, compiles, "g$(g)c$(round)"))
+        end
+    end
+    return (block, Dict{String,String}(h => why[h] for h in behind))
+end
+
+"""
+A generated unit's include block across the rounds that judge its rows
+(`_settle_block!`, `_unit_block!`): `order`, the headers as they were settled,
+where the block as planned did not compile; `known`, the last block seen to
+compile; `refused`, a smaller one that did not.
+"""
+mutable struct _UnitBlock
+    compiles::Any
+    order::Vector{String}
+    known::Vector{String}
+    refused::Vector{String}
+end
+_UnitBlock(compiles) = _UnitBlock(compiles, String[], String[], String[])
+
+_in_settled_order(u::_UnitBlock, hs) =
+    isempty(u.order) ? String[String(h) for h in hs] :
+    vcat(String[h for h in u.order if h in hs], String[h for h in hs if !(h in u.order)])
+
+"""
+    _settle_block!(u, planned, groups) -> Dict{String,String}
+
+Make `u`'s block one that compiles: `planned` where that does, and then nothing
+about the unit changes; else what `_settle_include_block` makes of `groups()`,
+whose left-out headers are returned.
+"""
+function _settle_block!(u::_UnitBlock, planned, groups)::Dict{String,String}
+    planned = _in_settled_order(u, planned)
+    u.refused = String[]
+    u.known = planned
+    (isempty(planned) || u.compiles(planned, "whole") === nothing) && return Dict{String,String}()
+    (block, bad) = _settle_include_block(u.compiles, groups())
+    u.known = block
+    u.order = copy(block)
+    return bad
+end
+
+"""
+    _unit_block!(u, hs) -> Vector{String}
+
+The include block for the headers `hs` the rows left in the unit list. A row
+that leaves can take away the header another one compiles after, so a block
+smaller than the last one that compiled is compiled first, and where it does
+not, the last one stays.
+"""
+function _unit_block!(u::_UnitBlock, hs)::Vector{String}
+    block = _in_settled_order(u, hs)
+    (block == u.known || block == u.refused) && return u.known
+    issubset(block, u.known) || return block
+    u.compiles(block, "less") === nothing ? (u.known = block) : (u.refused = block)
+    return u.known
+end
+
+"What the build says of the headers a generated unit had to leave out (header => the compiler's error)."
+_left_out_line(bad::AbstractDict)::String =
+    "left out $(length(bad)) header(s) that do not compile, in their place or after the others: " *
+    join(String["$(basename(h)) ($(bad[h]))" for h in first(sort!(collect(String, keys(bad))), 8)], "; ") *
+    (length(bad) > 8 ? "; …" : "")
+
+"Why a row is not in a generated unit whose include block had to leave its header out (`_settle_include_block`)."
+_left_out_reason(header::AbstractString, why::AbstractString) =
+    _LEFT_OUT_HEADER * " ($(basename(header)): $why)"
+const _LEFT_OUT_HEADER = "its header does not compile, in its place or after the library's other headers"

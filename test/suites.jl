@@ -355,6 +355,7 @@ const TESTS = TestFile[
     T("test_heap_objects.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     # A class with no constructor in its source, and a virtual call on a zeroed record (concurrencpp's async_lock).
     T("test_implicit_ctor.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
+    T("test_header_order.jl", :unit, [:build, :cpp, :UnitTools]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
     T("test_rust_abi.jl", :unit, [:rust, :build]),
     T("test_rust_dwarf.jl", :unit, [:rust]),
@@ -558,6 +559,9 @@ const TESTS = TestFile[
       locks = ["heap_row_alone_test"]),
     T("test_implicit_ctor_live.jl", :dev, [:build, :cpp, :dialect, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["implicit_ctor_test"]),
+    # A header that compiles only after another one (concurrencpp's errors.h), in both units.
+    T("test_header_order_live.jl", :dev, [:build, :cpp, :dialect, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
+      locks = ["header_order_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["fragment_header_test"]),
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
