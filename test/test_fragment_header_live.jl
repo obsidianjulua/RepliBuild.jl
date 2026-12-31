@@ -83,7 +83,7 @@ if requires("a fragment header in the forced unit, live", :libJLCS, :clangxx)
         for plan in (ctors, meths)
             sk = [(String(s["class"]), String(s["reason"])) for s in plan["skipped"]]
             @test length(sk) == 1 && sk[1][1] == "Wrapper"
-            @test startswith(sk[1][2], "its header does not compile on its own (wrap_begin.h: ")
+            @test startswith(sk[1][2], RepliBuild.Compiler._LEFT_OUT_HEADER * " (wrap_begin.h: ")
             # Nothing is blamed on a row.
             @test !any(r -> startswith(r[2], "does not compile"), sk)
         end

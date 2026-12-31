@@ -1423,12 +1423,28 @@ the test named when you touch the area.
     declared through the pair has the opening half as its `decl_file`)
     leaves every header after it inside its scope, so the errors land on
     rows that are fine: 1,944 of Jolt's constructors were skipped as "does
-    not compile". When the include block fails, each header is compiled
-    alone, in parallel (`check_headers!`), dropped from every row's list,
-    and a row left with none is skipped as "its header does not compile on
-    its own", which the wrap report groups apart. Row tracing is only
-    sound once the includes are. A block that compiles has no header at
-    fault, so none is asked alone then, whatever a row's error (2026-12-23).
+    not compile". Row tracing is only sound once the includes are, and a
+    block that compiles has no header at fault, whatever a row's error
+    (2026-12-23).
+    **A block that fails loses the fewest headers, and none for failing by
+    itself** (2026-12-31, `_settle_include_block`, in all three units): each
+    is judged in its place, after the ones before it; one that fails there
+    goes behind the others (concurrencpp's `errors.h`, whose macro another
+    header defines) and leaves only when it fails there too. Judged alone,
+    `result.h` left with it, and `result<bool>` its constructors and its
+    `Managed` type.
+    - **A new kind of row puts the headers only it brings in a group of its
+      own, after the others** (`header_groups`: the rows, then the
+      destructors', then the implicit constructors'), and where the unit
+      cannot be settled with such rows they leave (`drop_added!`). A block
+      that compiles as planned is written as planned.
+    - The block compiles from then on (`_unit_block!`): where a row that left
+      took the header another one compiles after, the last block stays.
+    - What is left out is said: the header by the build, its classes in
+      `wrap:` lines, those with no `Managed<X>(args...)` too (`lost_heap!`,
+      `_report_unasked_classes`).
+
+    (`test_header_order.jl`, devtests `test_header_order_live.jl`.)
   - **A row whose definition reaches, through the unit's own definitions, a
     symbol nothing the library loads with defines is skipped before the
     relink** (2026-12-10, `_unit_reach` over the probe's IR, against
@@ -1466,8 +1482,8 @@ the test named when you touch the area.
     the class's own left out. Both units ask `_record_unit_headers` (the
     ownership unit through `_record_headers`); the include block puts a
     header that only defines members last (`_include_block`, `_late_headers`:
-    `impl.h` sorts before `node.h`), and such a header is judged by itself
-    after its class's headers (`_header_context`). Where no unit of the
+    `impl.h` sorts before `node.h`), and what such a header
+    defines is judged after its class's headers (`_header_context`). Where no unit of the
     library uses a member of that header the DWARF has nothing, and the
     skip reason names the declaring header and says to name the umbrella
     header in `[wrap] shim_headers` (`_no_body_reason`); a definition
@@ -1735,7 +1751,7 @@ the test named when you touch the area.
     could use an object of (`_classes_worth_making`). Such a row is a guess
     the compiler answers: what it refuses is dropped without a word, a header
     only such rows bring goes last in the include block, and where the unit
-    cannot be settled with them they leave (`drop_implicit!`), never another
+    cannot be settled with them they leave (`drop_added!`), never another
     row. In a graph the first library that describes the class makes it.
     A class Julia can implement that has no virtual destructor keeps refusing
     a raw pointer: the `delete` such a row brings is not its deleter.
@@ -1873,7 +1889,7 @@ the test named when you touch the area.
   - **A probe that reads compiler diagnostics compiles with colour off**
     (`GraphBuild.UNIT_FLAGS`, with `-w -Wno-error`). CMake projects ask for
     `-fdiagnostics-color=always` (ROOT does), `_unit_bad_lines` then read no
-    row, and one header that did not compile alone failed the whole forced
+    row, and one header that did not compile failed the whole forced
     unit: every row of the fixture's `shapes` was lost.
   - **What a linked library exports is left to it** (`_left_to_linked`,
     `GraphMode.provided_symbols`, the plans' `linked`): a dependent's debug
@@ -3662,7 +3678,8 @@ the test named when you touch the area.
     names, and without that header the unit did not compile and the
     library was built without it (found 2026-11-27 on `sret_inplace_test`).
     The rest is the forced unit's rules: one row per line, the include
-    block checked alone, no strong definition but its own helpers, and a
+    block compiled first and settled where it fails (the headers only an
+    exception class's or a member's row brings after the others), no strong definition but its own helpers, and a
     relink that fails falls back to the library without it (`refused!`).
     Before that, a row whose helpers reach a symbol nothing the library
     loads with defines (`unreached`: `_unit_reach` over the probe's IR,

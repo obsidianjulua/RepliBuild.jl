@@ -619,8 +619,9 @@ with what their calls carry, its constructors with their functions' symbols,
 its `end_symbol`) and `skipped`. The unit is compiled whole; a row a diagnostic
 names is dropped (a method keeps the base's behaviour, unless it is pure; a
 call a header has no defaults for is dropped without a word) and the unit
-compiled again. When no row is named and the include block does not compile the
-headers are checked one by one, then the classes. A header that defines what
+compiled again. The include block is compiled first and settled where it does not
+compile (`Compiler._settle_include_block`); when no row is named the classes are
+tried one by one. A header that defines what
 the library's own unit defines leaves the unit, judged in the include block
 (`Compiler._defining_headers_in_block`): one that compiles only after another
 is not at fault. With nothing left `cpp_files` is returned as given and a stale
@@ -655,7 +656,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         keep!(c -> isempty(c["headers"]) ? "its header is in [compile] header_sources, which no other unit includes" : nothing)
     end
     umbrella = String[String(h) for h in config.wrap.shim_headers]
-    headers() = Compiler._include_block(umbrella, String[h for c in classes for h in c["headers"]], late_headers)
+    planned_headers() = Compiler._include_block(umbrella, String[h for c in classes for h in c["headers"]], late_headers)
     function compiled(hs, cs, tag; ir = nothing)
         # `local`: these run in parallel, and `generate` has names of its own.
         local p = joinpath(cache, "replibuild_over_probe$tag.cpp")
@@ -665,42 +666,29 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         rm(p; force = true)
         return (; ok = compiles, out, bad, text)
     end
-    # What is wrong with a header included by itself, or `nothing`: it does not
-    # compile, or it defines what the library's own unit defines.
-    function judged(hs, tag)
-        local hir = joinpath(cache, "replibuild_over_probe$tag.ll")
-        local h = compiled(hs, Any[], tag; ir = hir)
-        local defines = h.ok ? _foreign(hir) : String[]
-        rm(hir; force = true)
-        h.ok || return "its header does not compile on its own: $(Compiler._first_error_line(h.out))"
-        isempty(defines) || return "its header defines `$(something(Compiler._demangle(defines[1]), defines[1]))`, which the " *
-                                "library's own unit defines, and a second inclusion would define it twice"
-        return nothing
-    end
-    checked = false
-    function check_headers!()
-        checked && return false
-        checked = true
-        local kept = String[]
-        for (i, h) in enumerate(umbrella)
-            judged(vcat(kept, [h]), "_u$i") === nothing && push!(kept, h)
-        end
-        umbrella = kept
-        local hs = sort!(unique(String[h for c in classes for h in c["headers"]]))
-        local why = Vector{Union{Nothing,String}}(nothing, length(hs))
-        Threads.@threads for i in eachindex(hs)
-            why[i] = judged(vcat(umbrella, Compiler._header_context(hs[i], classes, late_headers), [hs[i]]), "_h$i")
-        end
-        local bad = Dict{String,String}(hs[i] => why[i] for i in eachindex(hs) if why[i] !== nothing)
+    # `planned_headers`, settled where that does not compile
+    # (`Compiler._settle_include_block`).
+    block = Compiler._UnitBlock((hs, tag) -> (h = compiled(hs, Any[], "_h$tag"); h.ok ? nothing : Compiler._first_error_line(h.out)))
+    headers() = Compiler._unit_block!(block, planned_headers())
+    # The headers of `bad` leave the umbrella and every class; a class left with
+    # none is refused with `reason_of` one of its headers.
+    function leave_out!(bad, reason_of)
+        filter!(h -> !haskey(bad, h), umbrella)
         keep!() do c
             local good = String[h for h in c["headers"] if !haskey(bad, h)]
-            (isempty(good) && !isempty(c["headers"])) && return bad[first(c["headers"])]
+            (isempty(good) && !isempty(c["headers"])) && return reason_of(first(c["headers"]))
             c["headers"] = good
             nothing
         end
-        return true
     end
-    block_compiles() = compiled(headers(), Any[], "_i").ok
+    function settle_headers!()
+        local bad = Compiler._settle_block!(block, planned_headers(),
+            () -> [umbrella, Compiler._include_block(String[], String[h for c in classes for h in c["headers"]], late_headers)])
+        isempty(bad) && return
+        println("  override unit: ", Compiler._left_out_line(bad))
+        leave_out!(bad, h -> Compiler._left_out_reason(h, bad[h]))
+        return
+    end
     # What the headers define that is the library's own, or `nothing` where
     # they do not compile.
     function definitions_of(hs, tag)
@@ -712,21 +700,14 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     function drop_defining!()
         local bad = Compiler._defining_headers_in_block(definitions_of, headers())
         isempty(bad) && return false
-        filter!(h -> !haskey(bad, h), umbrella)
-        keep!() do c
-            local good = String[h for h in c["headers"] if !haskey(bad, h)]
-            if isempty(good) && !isempty(c["headers"])
-                return "its header defines `$(Compiler._demangled_or_self(bad[first(c["headers"])]))`, which the " *
-                       "library's own unit defines, and a second inclusion would define it twice"
-            end
-            c["headers"] = good
-            nothing
-        end
+        leave_out!(bad, h -> "its header defines `$(Compiler._demangled_or_self(bad[h]))`, which the " *
+                             "library's own unit defines, and a second inclusion would define it twice")
+        settle_headers!()
         return true
     end
 
     ir = joinpath(cache, "replibuild_over_probe.ll")
-    block_compiles() || check_headers!()
+    settle_headers!()
     drop_defining!()
     ok = false
     alone = false
@@ -742,7 +723,6 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         unmade = Dict{Int,String}(parse(Int, m.captures[2]) => String(m.captures[1])
                                   for m in eachmatch(r"unimplemented pure virtual method '([^']+)' in 'dir_(\d+)'", r.out))
         if isempty(named)
-            !checked && !block_compiles() && check_headers!() && continue
             alone && (keep!(_ -> "the unit did not compile: $(Compiler._first_error_line(r.out))"); break)
             alone = true
             cs = classes
