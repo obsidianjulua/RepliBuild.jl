@@ -5748,7 +5748,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # ...and the members of every type emitted here, by its Julia name
     # (`_member_record`), for `_members_section`.
     member_records = Dict{String,Any}()
-    union_accessor_defs = ""  # Deferred union accessors (emitted after all struct defs)
+    union_accessor_chunks = String[]  # Deferred union accessors (emitted after all struct defs)
+    # ...and those of the kinds of member that had none up to 5.1.0
+    # (`_drop_shadowed_union_accessors!`).
+    added_union_accessors = String[]
+    # Per record that can be an anonymous member, by its Julia name: how the
+    # record around it reads and writes each name it exposes, as expressions of
+    # its value (`_union_reach`, `_record_reach`).
+    member_reach = Dict{String,Any}()
     # The `get_`/`set_!` functions of a bitfield record's plain members, which
     # give way to a library function of the same signature.
     bits_member_chunks = Set{String}()
@@ -6303,68 +6310,83 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         "Bool", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32",
                         "Int64", "UInt64", "Float32", "Float64", "Nothing"])
 
+                    # What a member that is no array is read as (`_union_member_type`).
+                    _leaf = function (t, in_array)
+                        startswith(t, "Vector{") && return nothing
+                        # An enum, under the name the module emits it with.
+                        if _is_enum_name(t)
+                            en = _sanitize_cpp_type_name(t)
+                            haskey(emitted_enum_layout, en) && return (en, 0)
+                        end
+                        # A pointer, typed as a byte blob's is once every type
+                        # is written (`_type_blob_pointers!`). Read before the
+                        # sanitizer, which folds `Ptr{Cint}` into a name nothing
+                        # binds.
+                        pm = match(r"^((?:Ptr\{)+)([^{}]+)(\}+)$", t)
+                        if pm !== nothing
+                            to = String(pm.captures[2])
+                            _stl_internal(to) && return ("Ptr{Cvoid}", 0)
+                            to in emitted_record_names && (to = _sanitize_cpp_type_name(to))
+                            return (_blob_pointer_mark(pm.captures[1] * to * pm.captures[3]), 0)
+                        end
+                        # Sanitize member type name to match struct definitions
+                        t = _sanitize_cpp_type_name(t)
+                        (t in julia_builtins || haskey(_C_PRIM_FIELD_LAYOUT, t)) && return (t, 0)
+                        # Non-pointer, non-primitive, non-emitted struct — skip.
+                        # `defined_struct_names`, not `known_struct_names`: the
+                        # accessors' annotations are eager, so a name that DWARF
+                        # mentions but no chunk declares takes the whole module
+                        # down at load, not just this accessor.
+                        t in defined_struct_names || return nothing
+                        # (An owning factory type is no element: it holds a pointer.)
+                        in_array && haskey(idiomatic_classes, t) && return nothing
+                        # A named union or a bitfield record is a `mutable
+                        # struct`: built from its bytes (abi_fuzz X5).
+                        return (t, get(jl_byte_records, t, 0))
+                    end
+
                     # Generate typed accessor functions for each union member
+                    read_members = String[]
+                    reached = Tuple{Any,String,Bool}[]      # (member, type, settable)
                     for m in members
                         m_name = get(m, "name", "")
                         m_julia_type = get(m, "julia_type", "Any")
                         if isempty(m_name) || m_julia_type == "Any"
                             continue
                         end
-
-                        # Sanitize member type name to match struct definitions
-                        m_julia_type = _sanitize_cpp_type_name(m_julia_type)
+                        member_type = _union_member_type(m_julia_type, _leaf)
+                        member_type === nothing && continue
+                        added = _array_type_parts(m_julia_type) !== nothing || startswith(m_julia_type, "Ptr{") ||
+                                haskey(emitted_enum_layout, member_type[1])
+                        added && !_new_union_accessor(m) && continue
+                        settable = !added || get(m, "nontrivial", false) != true
 
                         # Sanitize member name for Julia identifier
                         safe_m_name = replace(m_name, r"[^A-Za-z0-9_]" => "_")
-
-                        # Skip complex types (nested structs, arrays) — only primitive/pointer accessors
-                        if startswith(m_julia_type, "NTuple{") || startswith(m_julia_type, "Vector{")
-                            continue
-                        end
-
-                        # Check that Ptr{X} inner types are defined; fall back to Ptr{Cvoid} if not
-                        ptr_match = match(r"^Ptr\{(.+)\}$", m_julia_type)
-                        if !isnothing(ptr_match)
-                            inner = ptr_match.captures[1]
-                            # Recursively unwrap nested Ptr{}
-                            while (pm = match(r"^Ptr\{(.+)\}$", inner)) !== nothing
-                                inner = pm.captures[1]
-                            end
-                            if inner ∉ julia_builtins && inner ∉ defined_struct_names
-                                m_julia_type = "Ptr{Cvoid}"
-                            end
-                        elseif m_julia_type ∉ julia_builtins && m_julia_type ∉ defined_struct_names
-                            # Non-pointer, non-primitive, non-emitted struct — skip.
-                            # Both arms test `defined_struct_names`, not
-                            # `known_struct_names`: the annotations below are eager,
-                            # so a name that DWARF mentions but no chunk declares
-                            # takes the whole module down at load, not just this
-                            # accessor.
-                            continue
-                        end
-
-                        # Immutable unions have no object identity to store through.
-                        # Read and write a `Ref` of the byte tuple instead.
-                        _get_body = anon_union ?
-                            "r = Ref(u.data)\n    return GC.@preserve r unsafe_load(Ptr{$m_julia_type}(pointer_from_objref(r)))" :
-                            "return unsafe_load(Ptr{$m_julia_type}(pointer_from_objref(u)))"
-                        _set_body = anon_union ?
-                            "r = Ref(u.data)\n    GC.@preserve r unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(r)), v)\n    return $julia_struct_name(r[])" :
-                            "unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(u)), v)"
-                        union_accessor_defs *= """
-                        \"\"\"Get union member `$(_doc_member_name(m_name))` as `$m_julia_type` from `$julia_struct_name`.\"\"\"
-                        function get_$(safe_m_name)(u::$julia_struct_name)::$m_julia_type
-                            $_get_body
-                        end
-
-                        \"\"\"Set union member `$(_doc_member_name(m_name))` as `$m_julia_type` in `$julia_struct_name`.\"\"\"
-                        function set_$(safe_m_name)!(u::$julia_struct_name, v::$m_julia_type)
-                            $_set_body
-                        end
-
-                        """
+                        # Immutable unions have no object identity to store through:
+                        # their accessors read and write a `Ref` of the byte tuple.
+                        (getter, setter) = _union_accessors(julia_struct_name, safe_m_name, m_name, member_type[1];
+                                                            elem_bytes = member_type[2], held_by_value = anon_union)
+                        push!(union_accessor_chunks, getter)
+                        settable && push!(union_accessor_chunks, setter)
+                        # Nothing in the library takes an unnamed union by its name.
+                        added && !anon_union && push!(added_union_accessors, getter, setter)
+                        push!(read_members, "s === :$m_name")
+                        push!(reached, (m, member_type[1], settable))
                         push!(exports, "get_$(safe_m_name)")
-                        push!(exports, "set_$(safe_m_name)!")
+                        settable && push!(exports, "set_$(safe_m_name)!")
+                    end
+                    _note_members_left_out!(struct_chunks, length(struct_chunks), members, read_members)
+
+                    # An anonymous union answers its members' names, as a byte
+                    # blob does, and hands them to the record around it. `data`
+                    # stays its bytes.
+                    if get(struct_info, "anonymous", false) == true
+                        reach = _union_reach(reached, member_reach, m -> _member_definition_cpp(m, dwarf_structs, best_dwarf_key),
+                                             make_cpp_identifier)
+                        member_reach[julia_struct_name] = reach
+                        append!(union_accessor_chunks, _union_property_chunks(julia_struct_name, reach, make_cpp_identifier))
+                        blob_setters_emitted |= !isempty(reach)
                     end
 
                     continue
@@ -7063,12 +7085,32 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 end
                             end
                         end
+                        # An anonymous member's names, through the member.
+                        _injected = _injected_members(members, struct_info, member_reach,
+                                                      m -> _member_definition_cpp(m, dwarf_structs, best_dwarf_key),
+                                                      make_cpp_identifier)
+                        _setter_delegates = String[]
+                        let answered = _branch_names(_accessor_branches)
+                            filter!(e -> _blob_names[e.at] in answered, _injected)
+                        end
+                        for e in _injected
+                            _holder = "getproperty(x, :$(_blob_names[e.at]))"
+                            push!(_accessor_branches, """
+                                    if s === :$(e.name)
+                                        return $(e.read(_holder))
+                                    end""")
+                            e.write === nothing || push!(_setter_delegates, """
+                                    if s === :$(e.name)
+                                        return setproperty(x, :$(_blob_names[e.at]), $(e.write(_holder, "v")))
+                                    end""")
+                        end
+                        member_reach[julia_struct_name] = _record_reach(_branch_names(_accessor_branches))
                         _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches;
                                                 names = _blob_names)
                         blob_member_keys[julia_struct_name] = Dict{String,String}(
                             String(m["name"]) => n for (m, n) in zip(members, _blob_names) if n !== nothing)
                         _respelled = _member_respellings(filter(!isnothing, [get(m, "name", nothing) for m in members]),
-                                                         String[], make_cpp_identifier; fields = false)
+                                                         String[e.raw for e in _injected], make_cpp_identifier; fields = false)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
@@ -7082,8 +7124,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             end
 
                             """)
+                            push!(struct_chunks, _propertynames_chunk(julia_struct_name, _branch_names(_accessor_branches)))
                             filter!(!isempty, _setter_branches)
-                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches; respelled = _respelled)
+                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches, _setter_delegates;
+                                                             respelled = _respelled)
                             if !isempty(setter_code)
                                 push!(struct_chunks, setter_code)
                                 blob_setters_emitted = true
@@ -7194,14 +7238,30 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         push!(struct_chunks, _text_members_chunk(julia_struct_name, text_fields))
                         text_member_structs[julia_struct_name] = String[f for (f, _) in text_fields]
                     end
-                    # The setters a byte blob gets, so a record keeps them when
-                    # the struct emitter can lay it out instead.
+                    # An anonymous member's names are this record's, as in C
+                    # (GeneratorC's `_inject`), where the field that holds it has
+                    # its type.
+                    _inject = Tuple{String,String,String,String}[]
+                    _injected = _injected_members(layout_members, struct_info, member_reach,
+                                                  m -> _member_definition_cpp(m, dwarf_structs, best_dwarf_key),
+                                                  make_cpp_identifier)
+                    filter!(e -> e.write !== nothing && !last(_member_field(layout_members[e.at])), _injected)
+                    for e in _injected
+                        _f = make_cpp_identifier(replace(String(layout_members[e.at]["name"]), '$' => '_'))
+                        push!(_inject, (e.name, _f, e.read("getfield(x, :$_f)"), e.write("getfield(x, :$_f)", "v")))
+                    end
                     _respelled = _member_respellings([String(get(m, "name", "unknown")) for m in layout_members],
-                                                     String[], make_cpp_identifier; fields = true)
-                    let _g = _field_getproperty_chunk(julia_struct_name, _respelled, Tuple{String,String}[])
+                                                     String[e.raw for e in _injected], make_cpp_identifier; fields = true)
+                    let _g = _field_getproperty_chunk(julia_struct_name, _respelled, _inject)
                         isempty(_g) || push!(struct_chunks, _g)
                     end
-                    push!(struct_chunks, _field_setter_chunk(julia_struct_name; respelled = _respelled))
+                    isempty(_inject) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, first.(_inject)))
+                    member_reach[julia_struct_name] = _record_reach(vcat(
+                        String[_blob_member_name(String(get(m, "name", "unknown")), make_cpp_identifier) for m in layout_members],
+                        first.(_inject)))
+                    # The setters a byte blob gets, so a record keeps them when
+                    # the struct emitter can lay it out instead.
+                    push!(struct_chunks, _field_setter_chunk(julia_struct_name; respelled = _respelled, injected = _inject))
                     field_setters_emitted = true
                     blob_setters_emitted = true
                 else
@@ -7252,9 +7312,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         merge!(jl_layouts, pointee_layouts)       # what every type measures as, from here on
 
         push!(struct_chunks, "\n")
-        _type_blob_pointers!(struct_chunks,
-                             union(_typed_return_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks),
-                                   _imported_value_type_names(dwarf_structs, _sanitize_cpp_type_name)))
+        let names = union(_typed_return_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks),
+                          _imported_value_type_names(dwarf_structs, _sanitize_cpp_type_name))
+            foreach(c -> _type_blob_pointers!(c, names), (struct_chunks, union_accessor_chunks, added_union_accessors))
+        end
     end
 
     # =============================================================================
@@ -11424,6 +11485,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         append!(func_chunks, _container_overlap_stubs(func_chunks, describe; kinds = argument_kinds))
     end
     _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
+    _drop_shadowed_union_accessors!(union_accessor_chunks, added_union_accessors, func_chunks)
+    union_accessor_defs = join(union_accessor_chunks)
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,
     # read off the final text (`_string_beside_char_pointer`).
@@ -11489,6 +11552,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # First, right after the structs: the records whose alignment Julia's placement
     # does not give, which the wrapper's own text (`T()`'s `Ref{T}()`) and every
     # caller then place through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
+    _definition_keys = @isdefined(best_dwarf_key) ? best_dwarf_key : Dict{String,String}()
     introspection = _over_aligned_chunk(over_aligned, _structs) *
                     _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
@@ -11496,6 +11560,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                   field_name = make_cpp_identifier,
                                   fields = _emitted_struct_fields(_structs),
                                   member_keys = blob_member_keys,
+                                  member_type = m -> _member_definition_cpp(m, dwarf_structs, _definition_keys),
                                   sized = _sized_placeholders(_structs, placeholder_sizes)) *
                     _nested_type_alias_chunk(_nested_aliases) *
                     _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases)) *

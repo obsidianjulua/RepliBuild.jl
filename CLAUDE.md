@@ -2945,6 +2945,25 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_blob_accessors.jl`, devtests
   `test_blob_accessors_live.jl` on `test/blob_accessors_test`.)
+- **So does a union, and an anonymous member's names are the record's around
+  it** (2026-12-31, `Utils/BlobAccessors.jl`, both generators; tree-sitter,
+  capstone, glm).
+  - A union's accessors have one emitter (`_union_accessors`, over
+    `_blob_store_expr` and `_blob_array_branches`); each generator only says
+    what a member that is no array is read as (its `_leaf`). One that is a
+    `mutable struct` of its bytes is built from them, never `unsafe_load`ed.
+  - A kind of member that newly gets an accessor goes into
+    `added_union_accessors`: it gives way to a library function of its name and
+    number of arguments, whose calls `u::T` would take.
+  - What names an anonymous member exposes, and where, is `_exposed_members`
+    alone: reads, `setproperty`, C's `with`, `member_offset`, `propertynames`.
+    In C++ the text that reaches one is a `reach` (`UtilsCpp.jl`). A union's
+    field `data` stays its bytes.
+  - Not answered: a bitfield, here as elsewhere, and a named union's own
+    anonymous member's names (`get_U__anon1(u).x`).
+
+  Reaches a package on a re-wrap. (`test_union_members.jl`, devtests
+  `test_union_members_live.jl` on `test/union_members_test`.)
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
