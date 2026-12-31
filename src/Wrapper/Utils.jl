@@ -19,6 +19,8 @@ import ..Compiler: _pe_exported_names, _nm_dynamic_names, _runtime_defined_names
 import ..Compiler: _operator_token_at, _qualified_name_parts, _demangle
 # What an `exclude_symbols` pattern is matched against (no return type).
 import ..Compiler: _own_signature
+# Which instance of a variable template a global is.
+import ..Compiler: _variable_template_args, _demangle_many
 const _INTERNAL_TYPE_BLOCKLIST = INTERNAL_TYPE_BLOCKLIST
 
 # The shared derivations, by what they decide. Each file is part of `module Wrapper`;

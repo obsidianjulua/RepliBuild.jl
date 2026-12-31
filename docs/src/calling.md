@@ -453,6 +453,14 @@ protected static member has no accessor, and neither does a `constexpr`
 member, which has no storage to read. A global whose type is a C++ library
 type (`std::string`) has the `_ptr` accessor only.
 
+Each instance of a variable template is a variable of its own, named with its
+template arguments: `cfg::slot<int>` is `cfg_slot_int()` and `cfg::slot<cfg::Key>`
+is `cfg_slot_cfg_Key()`. An older RepliBuild gave all of them the one name
+`cfg_slot()`, which read an arbitrary one of them; that name is gone. When two
+instances come out as the same Julia name, neither has an accessor and `wrap`
+names both. An instance of a `thread_local` variable template has accessors
+that raise an error saying so.
+
 A thread-local global (`_Thread_local`, `__thread`, C++ `thread_local`) has
 one instance per thread, and its accessors read the instance of the thread
 that calls them. An address from `<name>_ptr()` belongs to that thread: use
