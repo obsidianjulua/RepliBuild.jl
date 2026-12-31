@@ -3010,6 +3010,14 @@ the test named when you touch the area.
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
+  **A C wrapper that has `setproperties` has it for every record `with` works on**
+  (2026-12-31, `_member_setter_chunk`; capstone): a new way C emits a record pushes
+  one onto `member_setters`. It refuses an unknown name with `with`'s own
+  `ArgumentError`, since `with` asks the setter about a name that is no field. A
+  library with no record that needs a setter keeps `with` alone: no new name in
+  its module. `propertynames` lists a member's C spelling beside its field's
+  (`_listed_names`). (`test_record_setters.jl`, devtests
+  `test_record_setters_live.jl` on `test/record_setters_test`.)
 - **A bitfield record's other members are read and written like any record's**
   (2026-12-30). C: the record goes through the byte blob's accessor loop, so
   a member kind added there reaches it, and its `get_<m>`/`set_<m>` call those

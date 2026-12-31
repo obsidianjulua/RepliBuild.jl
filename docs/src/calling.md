@@ -123,9 +123,19 @@ ml_vec2()                  # every field zero
 ```
 
 Structs are **immutable values**, because C passes them by value. `v.x = 9.0`
-is an error. Make a new one instead: `ml_vec2(9.0, v.y)`. Where the wrapper
-defines them, `setproperties(v; x = 9.0)` and `setproperty(v, :x, 9.0)` return
-a changed copy.
+is an error. Make a new one instead, with `ml_vec2(9.0, v.y)` or as a changed
+copy:
+
+```julia
+v = M.with(v; x = 9.0)           # any C wrapper (`M` is the module)
+v = setproperties(v; x = 9.0)    # any C++ wrapper
+v = setproperty(v, :x, 9.0)      # one member, where `setproperties` is
+```
+
+A C wrapper has `setproperties` and `setproperty` too when its library has a
+struct with an unnamed union or struct inside it, with bitfields, or with a
+layout Julia cannot give a struct (`#pragma pack`). They then work on every
+struct of the module, as `with` does.
 
 A struct whose members leave gaps between them shows the gaps as fields
 (`_pad_0`, `_pad_tail`). Give the members alone and they are zero:
@@ -193,7 +203,8 @@ A pointer to a C union, or to a type only declared, is a `Ptr{Cvoid}` there,
 and text (`char *`) is a pointer for `unsafe_string`.
 
 **A member whose C name Julia keeps for itself** has two names, and both work:
-C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`.
+C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`, and
+`propertynames(x)` (what tab completion offers) lists both.
 Members whose names differ only in underscores (`_` and `__`, `a_b` and
 `a__b`) are each read under their own C name.
 
@@ -229,7 +240,7 @@ around it, as in C. For `struct op { int kind; union { int reg; long long imm; }
 
 ```julia
 o.imm                                # read
-o = with(o; kind = 2, imm = -5)      # a changed copy, C wrapper
+o = M.with(o; kind = 2, imm = -5)    # a changed copy, C wrapper
 o = setproperties(o; imm = -5)       # the same, C or C++ wrapper
 M.member_offset(:op, :imm)           # C's offsetof(struct op, imm)
 ```
