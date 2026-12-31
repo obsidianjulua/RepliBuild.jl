@@ -1275,15 +1275,18 @@ function _crossings_differ(a, b)::Bool
 end
 
 """
-    _deleting_destructor_doc(mangled, julia_name, only_one) -> String
+    _deleting_destructor_doc(mangled, julia_name, only_one; virtual = false) -> String
 
 The sentences a deleting destructor's (D0) docstring carries after "Wrapper
 for": it frees, so the object must have come from the class's allocator and
 must not be freed again; and whether the library has a non-deleting
 destructor for the class (`<X>_destroy_<X>`), or this is the only one.
-Empty for anything else.
+`virtual`: the call goes through the object's vtable
+(`Compiler._virtual_destructor_plan`); without it, it runs this class's
+destructor whatever the object is, and says so. Empty for anything else.
 """
-function _deleting_destructor_doc(mangled::AbstractString, julia_name::AbstractString, only_one::Bool)
+function _deleting_destructor_doc(mangled::AbstractString, julia_name::AbstractString, only_one::Bool;
+                                  virtual::Bool = false)
     _is_deleting_destructor(mangled) || return ""
     destroy = replace(julia_name, "_delete_" => "_destroy_"; count = 1)
     tail = only_one ?
@@ -1292,7 +1295,9 @@ function _deleting_destructor_doc(mangled::AbstractString, julia_name::AbstractS
         "To end the object without freeing it, call `$destroy`."
     return "\n\n**The deleting destructor.** Runs the destructor and then frees the object " *
            "through the class's `operator delete`, so `this` must have come from that " *
-           "allocator (`new`, or the class's own) and must not be freed again. $tail"
+           "allocator (`new`, or the class's own) and must not be freed again. $tail" *
+           (virtual ? "" : " It runs this class's own destructor: right for an object that is exactly of this " *
+                           "class, and not for one of a class derived from it, whose destructor would be skipped.")
 end
 
 """
@@ -2399,6 +2404,61 @@ function _structor_bindings(functions, dwarf_structs)
     return (skipped, refused)
 end
 
+"The pure virtual members an object of class `cls` would still have (`record_abi`'s `pure_virtuals`): not empty for an abstract class."
+function _pure_virtuals_left(cls::AbstractString, record_abi)::Vector{String}
+    suffixes = JLCSIRGenerator.FunctionGen._scope_suffixes(cls)
+    k = findfirst(c -> haskey(record_abi, c), suffixes)
+    left = k === nothing ? nothing : get(record_abi[suffixes[k]], "pure_virtuals", nothing)
+    return left isa AbstractVector ? String[String(x) for x in left] : String[]
+end
+
+"""
+    _unbound_destructors(metadata) -> Union{Nothing,Dict{String,String}}
+
+The destructors the build made no call through the vtable for, as symbol =>
+reason (`default_arguments`' `destructors`). `nothing` for metadata from
+before the build asked, which a rebuild answers.
+"""
+function _unbound_destructors(metadata)
+    da = get(metadata, "default_arguments", nothing)
+    rows = da isa AbstractDict ? get(da, "destructors", nothing) : nothing
+    rows isa AbstractVector || return nothing
+    return Dict{String,String}(String(r["symbol"]) => String(r["reason"]) for r in rows if r isa AbstractDict)
+end
+
+"""
+    _abstract_destructor_refusals!(refused, functions, skipped, record_abi, unbound) -> Vector{String}
+
+Refuse every destructor of an abstract class that would be called by its
+symbol, adding to `refused` (symbol → reason); returns the classes, sorted.
+`skipped` holds the ones a call through the vtable stands for, which are
+right for every object.
+
+No object is exactly of an abstract class, so the class's own destructor is
+never the one to run: its `D0` (and `D1`, unoptimized) is a trap clang writes,
+and its `D1` otherwise ends the base's part of the object alone.
+"""
+function _abstract_destructor_refusals!(refused::AbstractDict, functions, skipped, record_abi, unbound)
+    classes = Set{String}()
+    for f in functions
+        v = _structor_variant(f)
+        (v === nothing || v[1] !== :dtor) && continue
+        m = String(get(f, "mangled", ""))
+        (m in skipped || haskey(refused, m)) && continue
+        cls = String(get(f, "class", ""))
+        isempty(_pure_virtuals_left(cls, record_abi)) && continue
+        why = unbound === nothing ? "This package was built before RepliBuild made that call: rebuild it (delete " *
+                                    ".replibuild_cache/project_hash) and wrap again." :
+              "The build could not make that call ($(get(unbound, m, "it was not asked for"))): end the object with the " *
+              "library's own function for it, or through the wrapper of the class it is."
+        refused[m] = "`$cls` is an abstract class, so the object is of a class derived from it, and only a call " *
+                     "through its vtable ends it. `$cls`'s own destructor is a trap that ends the process, or ends a part " *
+                     "of the object. " * why
+        push!(classes, cls)
+    end
+    return sort!(collect(classes))
+end
+
 """
     _abstract_constructor_refusals!(refused, functions, skipped, record_abi) -> Vector{String}
 
@@ -2416,7 +2476,6 @@ through `Animal_name(p)` or from inside the library (`Animal::describe()`
 calls `name()`), ends the process. Metadata without the key refuses nothing.
 """
 function _abstract_constructor_refusals!(refused::AbstractDict, functions, skipped, record_abi)
-    FG = JLCSIRGenerator.FunctionGen
     classes = Set{String}()
     for f in functions
         v = _structor_variant(f)
@@ -2424,11 +2483,8 @@ function _abstract_constructor_refusals!(refused::AbstractDict, functions, skipp
         m = String(get(f, "mangled", ""))
         (m in skipped || haskey(refused, m)) && continue
         cls = String(get(f, "class", ""))
-        suffixes = FG._scope_suffixes(cls)
-        k = findfirst(c -> haskey(record_abi, c), suffixes)
-        k === nothing && continue
-        left = get(record_abi[suffixes[k]], "pure_virtuals", nothing)
-        (left isa AbstractVector && !isempty(left)) || continue
+        left = _pure_virtuals_left(cls, record_abi)
+        isempty(left) && continue
         refused[m] = "`$cls` is an abstract class: " * join(("`$x`" for x in first(left, 3)), ", ") *
             (length(left) > 3 ? " and $(length(left) - 3) more" : "") *
             (length(left) == 1 ? " is" : " are") * " pure virtual in it, so C++ builds no object of `$cls` except " *
@@ -4820,7 +4876,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # the member's own row, which calls its symbol and so runs the class's
     # own version whatever the object is, is left out (`virtual_shadowed`).
     empty!(_NAME_SYMBOL_OF)
+    # A virtual destructor's function is the same (`ends`): `delete p` and
+    # `p->~X()` (`Compiler._virtual_destructor_plan`).
     virtual_shadowed = Set{String}()
+    virtual_ends = Dict{String,String}()       # destructor symbol => the function making its call
     for f in functions
         vd = get(f, "virtual_dispatch", nothing)
         vd isa AbstractDict || continue
@@ -4828,6 +4887,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         isempty(of) && continue
         _NAME_SYMBOL_OF[String(get(f, "mangled", ""))] = of
         push!(virtual_shadowed, of)
+        haskey(vd, "ends") && (virtual_ends[of] = String(get(f, "mangled", "")))
     end
     dwarf_structs = get(metadata, "struct_definitions", Dict())
     # By-value record facts the thunk generator reads too (see the Tier-2
@@ -4977,8 +5037,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     #   * The library's deleter function for X: no receiver (a free function or
     #     a static member), one `X*` parameter, a name that says delete, destroy
     #     or free. The library allocated the object, so its deleter knows how.
-    #   * Else X's deleting destructor (D0), which is C++ `delete` for an object
-    #     whose dynamic type is X.
+    #   * Else, for a class with a deleting destructor (D0), C++ `delete`: a
+    #     call through the object's vtable the build's compiler made
+    #     (`virtual_ends`; without one, any other function of the build that
+    #     is `delete p`). X's own D0 by its symbol is `delete` only for an
+    #     object that is exactly an X, so it stands in where the build has no
+    #     such function, and never for an abstract X, whose D0 is a trap.
     #
     # A class with neither has no entry, so no `Managed<X>` and no `<f>_safe`.
     # Its other destructors (D1, D2) end the object's lifetime and leave its
@@ -5019,7 +5083,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # rest of the emitter relies on it — so try each spelling and key on
         # whichever one actually matched.
         if contains(demangled, "~")
-            endswith(func["mangled"], "D0Ev") || continue
+            (endswith(func["mangled"], "D0Ev") && !haskey(func, "virtual_dispatch")) || continue
             cls = String(get(func, "class", ""))
             if !isempty(cls)
                 inner = _cpp_innermost_scope(cls)
@@ -5051,18 +5115,36 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         deleters[s] = func["demangled"]
         deleters_mangled[s] = func["mangled"]
     end
+    heap_meta = get(metadata, "heap_constructors", nothing)
+    heap_meta isa AbstractDict || (heap_meta = Dict{String,Any}())
+    # What ends an object whose virtual functions are Julia's, for a class
+    # Julia can implement (VirtualOverrides.jl).
+    (override_classes, override_skipped) = _override_classes(metadata, struct_types, _imported)
+    static_deletes = String[]                  # classes whose D0 is called by its symbol
     for (s, func) in d0_funcs
         haskey(deleters, s) && continue
+        d0 = String(func["mangled"])
+        ends = get(virtual_ends, d0, nothing)
+        # Metadata from before the build made these calls has others that are
+        # `delete p` of a class with a virtual destructor: the one for an
+        # object made with `new`, and an override class's.
+        ends === nothing && (ends = get(get(heap_meta, "deleters", Dict{String,Any}()), s, nothing))
+        if ends === nothing && haskey(override_classes, s) && override_classes[s]["ends_any"] == true
+            ends = override_classes[s]["end_symbol"]
+        end
+        if ends === nothing
+            isempty(_pure_virtuals_left(String(get(func, "class", "")), record_abi)) || continue
+            ends = d0
+            push!(static_deletes, s)
+        end
         deleters[s] = func["demangled"]
-        deleters_mangled[s] = func["mangled"]
+        deleters_mangled[s] = String(ends)
         push!(deleting_dtors, s)
     end
     # 3. Else the `delete` the build compiled for a class it makes with `new`
     #    (`heap_constructors.deleters`: `replibuild_force::del<X>`, C++
     #    `delete` through the class's own `operator delete`), for a class with
     #    a destructor that is not virtual, which has no deleting destructor.
-    heap_meta = get(metadata, "heap_constructors", nothing)
-    heap_meta isa AbstractDict || (heap_meta = Dict{String,Any}())
     for (cls, sym) in sort!(collect(get(heap_meta, "deleters", Dict{String,Any}())); by = first)
         cls = String(cls)
         (cls in struct_types && !_imported(cls) && !haskey(deleters, cls)) || continue
@@ -5070,9 +5152,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         deleters_mangled[cls] = String(sym)
         push!(deleting_dtors, cls)
     end
-    # 4. Else what ends an object whose virtual functions are Julia's, for a
-    #    class Julia can implement (VirtualOverrides.jl).
-    (override_classes, override_skipped) = _override_classes(metadata, struct_types, _imported)
+    # 4. Else what ends an object whose virtual functions are Julia's.
     override_only = Set{String}()              # classes with no deleter of their own
     for cls in sort!(collect(keys(override_classes)))
         haskey(deleters, cls) && continue
@@ -5174,9 +5254,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _derives_from(d, b, seen = Set{String}()) =
         !(d in seen) && (push!(seen, d); any(x -> x == b || _derives_from(x, b, seen), _base_keys(d)))
 
-    # Classes something in this library derives from. Their deleting
-    # destructor, called directly, runs only their own destructor on an object
-    # of a subclass.
+    # Classes something in this library derives from: a factory class is
+    # never made of one (a deleting destructor called by its symbol runs only
+    # its own class's destructor on an object of a subclass).
     has_subclass = Set{String}()
     for key in keys(dwarf_structs)
         union!(has_subclass, _base_keys(key))
@@ -5187,6 +5267,15 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     for n in get(metadata, "graph_subclassed", String[])
         k = _struct_key(replace(String(n), r"^(class|struct)\s+" => ""))
         k === nothing || push!(has_subclass, k)
+    end
+    let names = sort!(String[s for s in static_deletes if s in has_subclass]),
+        unbound = _unbound_destructors(metadata)
+        isempty(names) || println("  wrap: $(length(names)) class(es) others derive from are deleted by their own destructor, ",
+                                  "which skips a derived object's: ",
+                                  join((unbound === nothing ? s : "$s ($(get(unbound, String(d0_funcs[s]["mangled"]), "no call through the vtable")))"
+                                        for s in first(names, 8)), ", "),
+                                  length(names) > 8 ? ", …" : "",
+                                  unbound === nothing ? ". Rebuild the package for the call C++ makes" : "")
     end
 
     # The struct a function's pointer return names, or `nothing`.
@@ -8382,6 +8471,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # emitted, and one the library cannot back is a refusal with its declared
     # parameters, which is how the prediction sees it too.
     (structor_skipped, structor_refused) = _structor_bindings(functions, dwarf_structs)
+    foreach(m -> delete!(structor_refused, m), keys(virtual_ends))    # not called
     _declared_structor(f) = !haskey(structor_refused, String(get(f, "mangled", ""))) ? f :
         merge(f, Dict{String,Any}("parameters" => _structor_parameters(
             f, startswith(String(get(f, "name", "")), "~") ? :dtor : :ctor)[1]))
@@ -8399,6 +8489,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     "refusals (C++ builds no object of a class with a pure virtual left): ",
                                     join(first(classes, 8), ", "), length(classes) > 8 ? ", …" : "")
     end
+    # ...nor a destructor of one, unless through the vtable
+    # (`_abstract_destructor_refusals!`).
+    let classes = _abstract_destructor_refusals!(structor_refused, functions, union(structor_skipped, keys(virtual_ends)),
+                                                 record_abi, _unbound_destructors(metadata))
+        isempty(classes) || println("  wrap: the destructor wrapper(s) of $(length(classes)) abstract class(es) are refusals ",
+                                    "(no call through the vtable in the library, and the class's own destructor is never the ",
+                                    "object's): ", join(first(classes, 8), ", "), length(classes) > 8 ? ", …" : "")
+    end
     # The pure virtual member functions refused at emission, for the report.
     vtable_refusals = String[]
     # The functions refused for a `long double` or binary128 scalar by value,
@@ -8410,8 +8508,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`JLCSIRGenerator.static_virtual_call`). Named in the report and in
     # each one's docstring, never silent.
     static_virtuals = String[]
-    isempty(virtual_shadowed) ||
-        println("  wrap: $(length(virtual_shadowed)) virtual member function(s) whose call a vtable call in a thunk ",
+    isempty(virtual_ends) ||
+        println("  wrap: $(length(virtual_ends)) destructor wrapper(s) call the object's own destructor, through its vtable, ",
+                "as C++ `delete p` and `p->~X()` do")
+    length(virtual_shadowed) == length(virtual_ends) ||
+        println("  wrap: $(length(virtual_shadowed) - length(virtual_ends)) virtual member function(s) whose call a vtable call in a thunk ",
                 "does not carry (a record by value) are bound to a function the build compiled, which makes the ",
                 "call through the object's vtable")
     # Every name a function of the library is wrapped under, as the loop
@@ -9383,7 +9484,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             \"\"\"
                 $julia_name($param_sig) -> $doc_ret
 
-            Wrapper for `$demangled`$(_deleting_destructor_doc(mangled, julia_name, class_name in d0_only_classes))$(vtable_only ? _PURE_VIRTUAL_DOC : "")$(haskey(func, "virtual_dispatch") ? _VIRTUAL_DISPATCH_DOC : "")$(static_virtual ? _STATIC_VIRTUAL_DOC : "")
+            Wrapper for `$demangled`$(_deleting_destructor_doc(get(_NAME_SYMBOL_OF, mangled, mangled), julia_name, class_name in d0_only_classes; virtual = haskey(func, "virtual_dispatch")))$(vtable_only ? _PURE_VIRTUAL_DOC : "")$(haskey(func, "virtual_dispatch") ? _VIRTUAL_DISPATCH_DOC : "")$(static_virtual ? _STATIC_VIRTUAL_DOC : "")
 
             $(_arguments_doc(arg_docs))# Returns
             - `$doc_ret`"""

@@ -5,7 +5,7 @@
 """
     _drop_force_helper_records!(struct_defs, record_abi)
 
-Remove the records of namespaces `replibuild_force` and `replibuild_over`: the helpers of the units
+Remove the records of namespaces `replibuild_force`, `replibuild_over` and `replibuild_virtual`: the helpers of the units
 RepliBuild generates (`ctor_impl<true, T, A...>`, `args<A...>`). They exist
 to be instantiated, like the helper functions `extract_symbols_from_binary`
 filters, and are not the library's: as memberless records they had an entry,
@@ -19,7 +19,8 @@ function _drop_force_helper_records!(struct_defs::AbstractDict, record_abi::Abst
         scope = get(def, "scope", nothing)
         scope isa AbstractString || continue
         # `replibuild_over`: the subclasses whose virtual functions are Julia's.
-        any(n -> scope == n || startswith(scope, n * "::"), ("replibuild_force", "replibuild_over")) || continue
+        # `replibuild_virtual`: the ones a protected destructor is reached through.
+        any(n -> scope == n || startswith(scope, n * "::"), ("replibuild_force", "replibuild_over", "replibuild_virtual")) || continue
         delete!(struct_defs, name)
         delete!(record_abi, name)
     end

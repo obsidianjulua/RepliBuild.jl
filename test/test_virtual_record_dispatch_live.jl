@@ -126,8 +126,9 @@ if requires("virtual calls a vtable call does not carry, live", :libJLCS, :clang
     unit = read(joinpath(VREC_DIR, ".replibuild_cache", "replibuild_ctors.cpp"), String)
 
     @testset "the build: a function per member, standing for it" begin
+        # (The destructors have functions of the same kind: test_delete_base_live.jl.)
         dispatchers = Dict{String,Any}(String(f["virtual_dispatch"]["of"]) => f for f in md["functions"]
-                                       if haskey(f, "virtual_dispatch"))
+                                       if haskey(f, "virtual_dispatch") && !haskey(f["virtual_dispatch"], "ends"))
         @test sort!(collect(keys(dispatchers))) == sort(VREC_DISPATCHED)
         checked = 0
         for sym in VREC_DISPATCHED
@@ -144,7 +145,7 @@ if requires("virtual calls a vtable call does not carry, live", :libJLCS, :clang
         end
         @test checked == length(VREC_DISPATCHED)
         # One line each in the unit, a call on the object.
-        @test count("\nnamespace replibuild_virtual { ", unit) == length(VREC_DISPATCHED)
+        @test count("\nnamespace replibuild_virtual { auto ", unit) == length(VREC_DISPATCHED)
         @test occursin("{ return self->name(); } }", unit)
         @test occursin("// $(VREC_PURE) through the vtable", unit)
         # Not for a scalar virtual (a vtable call already), nor a class

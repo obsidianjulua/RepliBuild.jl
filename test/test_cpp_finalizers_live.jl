@@ -57,14 +57,19 @@ if requires("C++ finalizers, live", :libJLCS, :clangxx)
     wrapper = RepliBuild.wrap(toml_path)
     @test isfile(wrapper)
     code = read(wrapper, String)
+    # The build's function that calls a virtual destructor through the vtable,
+    # which is what the wrapper calls for `D0` and `D1` (test_delete_base_live.jl).
+    ends = Dict{String,String}(String(f["virtual_dispatch"]["of"]) => String(f["mangled"])
+                               for f in RepliBuild._read_json(joinpath(FINALIZER_DIR, "julia", "compilation_metadata.json"))["functions"]
+                               if haskey(f, "virtual_dispatch"))
 
     @testset "what each finalizer calls" begin
         rect = (m = match(r"mutable struct Rect\n(.*?)\n# Allow passing a Rect"s, code);
                 m === nothing ? "" : String(m.captures[1]))
-        @test occursin("ccall((:_ZN4RectD0Ev, LIBRARY_PATH), Cvoid, (Ptr{Cvoid},), o.handle)", rect)
+        @test occursin("ccall((:$(ends["_ZN4RectD0Ev"]), LIBRARY_PATH), Cvoid, (Ptr{Cvoid},), o.handle)", rect)
         @test occursin("ccall((:_Z14destroy_widgetP6Widget, LIBRARY_PATH), Cvoid, (Ptr{Cvoid},), o.handle)", code)
-        @test occursin("ccall((:_ZN4NodeD0Ev, LIBRARY_PATH), Cvoid, (Ptr{Node},), x.handle)", code)
-        @test occursin("ccall((:_ZN4LeafD0Ev, LIBRARY_PATH), Cvoid, (Ptr{Leaf},), x.handle)", code)
+        @test occursin("ccall((:$(ends["_ZN4NodeD0Ev"]), LIBRARY_PATH), Cvoid, (Ptr{Node},), x.handle)", code)
+        @test occursin("ccall((:$(ends["_ZN4LeafD0Ev"]), LIBRARY_PATH), Cvoid, (Ptr{Leaf},), x.handle)", code)
         @test occursin("ccall((:_ZN6Pooled12DeletePooledEPS_, LIBRARY_PATH), Cvoid, (Ptr{Pooled},), x.handle)", code)
         @test !occursin("ccall((:_ZN4Node10FreeMemoryEv, LIBRARY_PATH), Cvoid, (Ptr{Node},), x.handle)", code)
         # The method proxy keeps the `Rect` alive across the Tier 2 call: the
@@ -86,8 +91,8 @@ if requires("C++ finalizers, live", :libJLCS, :clangxx)
         @test !any(f -> startswith(f["mangled"], "_ZN4Leaf") && f["class"] != "Leaf", fns)
         @test !any(f -> f["mangled"] == "_ZN4LeafD2Ev" && f["demangled"] != "Leaf::~Leaf()", fns)
         destroy = (m = match(r"function Twig_destroy_Twig\(.*?\nend"s, code); m === nothing ? "" : m.match)
-        @test occursin("_ZN4TwigD", destroy) && !occursin("_ZN4LeafD", destroy)
-        @test occursin("ccall((:_ZN4TwigD0Ev, LIBRARY_PATH), Cvoid, (Ptr{Twig},), x.handle)", code)
+        @test occursin(ends["_ZN4TwigD1Ev"], destroy) && !occursin("4Leaf", destroy)
+        @test occursin("ccall((:$(ends["_ZN4TwigD0Ev"]), LIBRARY_PATH), Cvoid, (Ptr{Twig},), x.handle)", code)
     end
 
     @testset "a class whose only destructor is D0 binds delete_, which frees (-O2: Sprout)" begin
@@ -96,14 +101,14 @@ if requires("C++ finalizers, live", :libJLCS, :clangxx)
         # The shape the fixture is built for: Sprout has a D0 and no D1/D2.
         @test occursin(r"^\S+ [TW] _ZN6SproutD0Ev$"m, nm)
         @test !occursin("_ZN6SproutD1Ev", nm) && !occursin("_ZN6SproutD2Ev", nm)
-        @test occursin("_ZN6SproutD0Ev", (m = match(r"function Sprout_delete_Sprout\(.*?\nend"s, code); m === nothing ? "" : m.match))
+        @test occursin(ends["_ZN6SproutD0Ev"], (m = match(r"function Sprout_delete_Sprout\(.*?\nend"s, code); m === nothing ? "" : m.match))
         @test !occursin("function Sprout_destroy_Sprout(", code)   # the docstring names it as absent
         @test occursin("**The deleting destructor.**", code)
         # Every variant: `destroy_` is D1, the complete-object destructor (D2,
         # the base-object one, is not emitted beside it), `delete_` is D0.
-        @test occursin("_ZN4LeafD1Ev", (m = match(r"function Leaf_destroy_Leaf\(.*?\nend"s, code); m === nothing ? "" : m.match))
+        @test occursin(ends["_ZN4LeafD1Ev"], (m = match(r"function Leaf_destroy_Leaf\(.*?\nend"s, code); m === nothing ? "" : m.match))
         @test !occursin("_mlir_ciface__ZN4LeafD2Ev_thunk", code)
-        @test occursin("_ZN4LeafD0Ev", (m = match(r"function Leaf_delete_Leaf\(.*?\nend"s, code); m === nothing ? "" : m.match))
+        @test occursin(ends["_ZN4LeafD0Ev"], (m = match(r"function Leaf_delete_Leaf\(.*?\nend"s, code); m === nothing ? "" : m.match))
     end
 
     @testset "collected objects are freed" begin

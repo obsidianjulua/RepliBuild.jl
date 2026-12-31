@@ -2333,7 +2333,8 @@ the test named when you touch the area.
 - **A finalizer frees what it owns.** `Managed<X>` and the struct a factory
   function makes call the class's deleter by mangled symbol: the library's
   deleter function (no receiver by `FunctionGen._has_receiver`, one `X*`, named
-  delete/destroy/free), else D0. D1 and D2 end the lifetime without freeing
+  delete/destroy/free), else C++ `delete` where the class has a D0 (the rule
+  below). D1 and D2 end the lifetime without freeing
   and are `<X>_destroy_<X>`; D0 is `<X>_delete_<X>` (2026-11-14,
   `_is_deleting_destructor`, decided in `_julia_function_name` by the symbol
   alone), with a docstring that says it frees through the class's `operator
@@ -2349,6 +2350,31 @@ the test named when you touch the area.
   the object under the call (2026-11-10). Anything that passes a handle out of
   an owning type into Julia code, rather than straight into a `ccall`, needs
   the same. (`test_cpp_finalizers.jl`, devtests `test_cpp_finalizers_live.jl`.)
+- **An object is ended through its own destructor, by a call the build's
+  compiler makes** (2026-12-31, `Compiler._virtual_destructor_plan`; leveldb's
+  `DB`). `X`'s `D0` or `D1` called by its symbol runs `X`'s destructor whatever
+  the object is: a derived class's was skipped, and an abstract class's `D0`
+  is a trap clang writes.
+  - DWARF has no vtable slot for a destructor, so the forced unit has the
+    calls (`_destructor_line`: `delete self`, `self->~X()`), rows of the
+    default-argument list marked `virtual` and `ends`. They stand for the
+    destructor's symbol (`virtual_dispatch`), so names, `[wrap.rename]` and
+    `exclude_symbols` are the destructor's. A protected destructor is reached
+    through a class the row derives.
+  - **Whatever deletes an object asks `deleters_mangled`, whatever ends a
+    temporary asks `_collect_class_raii`**, which skips these functions: a
+    temporary is exactly its class. A new
+    emitter never picks a `D0` by its symbol itself.
+  - With no such function (a private destructor, a class no header declares,
+    metadata to rebuild) the symbol is called as before, and the wrap names
+    the classes others derive from; an abstract class's is a refusal
+    (`_abstract_destructor_refusals!`), and it has no `Managed` type. The
+    metadata's `default_arguments.destructors` has each reason.
+  - Needs a rebuild; a re-wrap alone takes `del<X>` or `replibuild_over_end_<n>`
+    for the owning type where the library has one.
+
+  (`test_delete_base.jl`, devtests `test_delete_base_live.jl` on
+  `test/delete_base_test`.)
 - **A factory class a record's field names is defined before every record**
   (2026-11-18, `_idiomatic_early_type`). The owning `mutable struct X` a
   factory makes was written after every record while the struct loop counted
@@ -6568,8 +6594,7 @@ DWARF-resolved destructors — **is** built.)
   `docs/updates/CROSS_LIBRARY_TYPES.md` 6.9): hoisting a header-only type two
   siblings use but no common dependency does (each keeps its own, reported);
   imports between Hub packages linking each other (`link_dirs`), which need
-  registry dependencies and `use()` through `Base.require`; virtual delete for
-  a `Managed<K>` whose object's dynamic type is a subclass. Also: a header
+  registry dependencies and `use()` through `Base.require`. Also: a header
   enum B's DWARF lacks is emitted from the header as `Cint` where A's DWARF
   says `unsigned int` (2026-10-31). (A class with no members of its own has an
   entry since 2026-11-14, bases included, so `graph_subclassed` sees it.)

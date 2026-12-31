@@ -864,7 +864,7 @@ function _vtable_only_plan(struct_defs::AbstractDict, record_abi::AbstractDict, 
             params = info isa AbstractDict ? get(info, "parameters", Any[]) : Any[]
             slot = get(m, "vtable_slot", nothing)
             if sig !== nothing && startswith(sig, "~")
-                skip(name, sym, "a destructor: a class's destructors are called by symbol, never through the vtable")
+                skip(name, sym, "a destructor: an object is ended by the wrapper of a destructor the library defines")
             elseif get(m, "accessibility", "public") != "public"
                 skip(name, sym, "$(m["accessibility"]): not a member a caller of the class can name")
             elseif sig === nothing
@@ -1185,6 +1185,123 @@ function _virtual_dispatch_plan(struct_defs::AbstractDict, record_abi::AbstractD
     return Dict{String,Any}("candidates" => rows)
 end
 
+# =============================================================================
+# ENDING AN OBJECT THROUGH ITS OWN DESTRUCTOR
+# -----------------------------------------------------------------------------
+# `delete p` and `p->~X()` are virtual calls where `X`'s destructor is
+# virtual. A wrapper that calls `X`'s destructor by its symbol runs `X`'s
+# whatever the object is: a subclass's destructor is skipped with no error,
+# and for an abstract `X` the deleting destructor (`D0`) is a trap clang
+# writes, since no object is exactly an `X` (leveldb's `DB`, 2026-12-31).
+# DWARF gives a virtual destructor no vtable slot (it has two), so the
+# compiler makes the call: a function of the forced unit per class and form.
+# =============================================================================
+
+"""
+    _virtual_destructor_plan(struct_defs, record_abi, functions, exclude_patterns;
+                             first_id = 0, demangle = _demangle) -> Dict
+
+`candidates`: for each class with a virtual destructor in the library's symbol
+table (`functions`), one row of the forced unit per way to end an object
+that the wrapper binds: `ends = "delete"` where the deleting destructor
+(`D0`) is there, `ends = "destroy"` where `D1` or `D2` is. A row rides with
+the virtual-call rows (`virtual`, `_default_argument_line`), names the symbol
+it stands for (`symbol`: `D0`, or `D1` before `D2`) and takes its identity on
+the second extraction. A destructor is virtual when it has a `D0`, which
+clang emits for no other, or when its declaration says so. `protected` marks
+a destructor C++ lets no caller name: its row goes through a class derived
+from the class (`_destructor_line`).
+
+`destructors`: those no row can be made for (`class`, `symbol`, `reason`),
+which the wrapper then calls by symbol, or refuses for an abstract class. A
+standard-library or toolchain class and one `[wrap] exclude_symbols` drops
+are in neither. Sorted by demangled name.
+"""
+function _virtual_destructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, functions::AbstractVector,
+                                  exclude_patterns::Vector{String}; first_id::Integer = 0,
+                                  demangle = _demangle, template_headers = String[])
+    groups = Dict{String,Dict{Char,String}}()        # demangled => variant => symbol
+    for f in functions
+        f isa AbstractDict || continue
+        sym = String(get(f, "mangled", ""))
+        m = match(r"D([012])(?:B[A-Za-z0-9_]+?)?Ev$", sym)
+        m === nothing && continue
+        dm = demangle(sym)
+        (dm === nothing || !occursin("~", dm)) && continue
+        get!(get!(() -> Dict{Char,String}(), groups, String(dm)), only(m.captures[1]), sym)
+    end
+    rows = Dict{String,Any}[]
+    skipped = Dict{String,Any}[]
+    for dm in sort!(collect(keys(groups)))
+        g = groups[dm]
+        bare = _without_abi_tags(dm)
+        k = findlast("::~", bare)
+        k === nothing && continue
+        cls = String(bare[1:prevind(bare, first(k))])
+        suffixes = _scope_suffixes(cls)
+        i = findfirst(c -> haskey(struct_defs, c), suffixes)
+        i === nothing && continue
+        name = suffixes[i]
+        def = struct_defs[name]
+        (def isa AbstractDict && get(def, "toolchain", false) != true) || continue
+        (_is_stdlib_scope(get(def, "scope", "")) || startswith(cls, "std::")) && continue
+        entry = get(record_abi, name, nothing)
+        decls = entry isa AbstractDict ? get(entry, "methods", Any[]) : Any[]
+        j = findfirst(m -> m isa AbstractDict && occursin(r"D4(?:B[A-Za-z0-9_]+?)?Ev$", String(get(m, "symbol", ""))), decls)
+        decl = j === nothing ? Dict{String,Any}() : decls[j]
+        (haskey(g, '0') || get(decl, "virtual", false) == true) || continue
+        forms = Tuple{String,String}[]
+        haskey(g, '0') && push!(forms, ("delete", g['0']))
+        (haskey(g, '1') || haskey(g, '2')) && push!(forms, ("destroy", get(g, '1', get(g, '2', ""))))
+        isempty(exclude_patterns) || filter!(forms) do (_, sym)
+            !isempty(_without_excluded_symbols(Set{String}([sym]),
+                                               [Dict{String,Any}("mangled" => sym, "demangled" => dm)], exclude_patterns))
+        end
+        sp = _method_spelling(dm)
+        headers = _record_unit_headers(def, template_headers)
+        access = String(get(decl, "accessibility", "public"))
+        why = get(def, "conflict", false) == true ? "the library has several classes of this name" :
+              sp === nothing ? "the class cannot be named outside its source file" :
+              isempty(headers) ? "no header of the library declares the class" :
+              access == "private" ? "its destructor is private" : nothing
+        for (form, sym) in forms
+            if why !== nothing
+                push!(skipped, Dict{String,Any}("class" => name, "symbol" => sym, "reason" => why))
+                continue
+            end
+            push!(rows, Dict{String,Any}(
+                "class" => name, "symbol" => sym, "type" => sp.type, "name" => sp.name, "ctor" => false,
+                "const" => false, "parameters" => String[], "full" => String[], "omitted" => 0,
+                "headers" => headers, "virtual" => true, "ends" => form, "protected" => access == "protected",
+                "demangled" => dm))
+        end
+    end
+    for (i, r) in enumerate(rows)
+        r["id"] = Int(first_id) + i - 1
+    end
+    return Dict{String,Any}("candidates" => rows, "destructors" => skipped)
+end
+
+"""
+    _unbound_destructors(planned, dplan) -> Vector
+
+The `destructors` rows of the default-argument plan after the forced unit:
+those `planned` already had, and each destructor row that is not among
+`dplan`'s `bound` ones, with the compiler's reason (`dplan`'s `ends_why`)
+where the unit gave one. A row left to a linked library is that library's.
+"""
+function _unbound_destructors(planned::AbstractDict, dplan::AbstractDict)::Vector{Any}
+    out = Any[r for r in get(planned, "destructors", Any[])]
+    kept = Set{String}(String(r["symbol"]) for k in ("bound", "linked") for r in get(dplan, k, Any[]))
+    why = get(dplan, "ends_why", Dict{String,String}())
+    for r in get(planned, "candidates", Any[])
+        (haskey(r, "ends") && !(String(r["symbol"]) in kept)) || continue
+        push!(out, Dict{String,Any}("class" => r["class"], "symbol" => r["symbol"],
+                                    "reason" => get(why, String(r["symbol"]), "the build compiled no function that makes the call")))
+    end
+    return out
+end
+
 """
     _heap_constructor_plan(struct_defs, record_abi, symbols, exclude_patterns;
                            demangle = _demangle) -> Dict
@@ -1374,6 +1491,8 @@ function _apply_default_argument_identity!(functions::AbstractVector, bound::Abs
             # (`_virtual_dispatch_plan`): the wrapper binds the member's name
             # to this function and leaves the member's own row out.
             f["virtual_dispatch"] = Dict{String,Any}("of" => target_sym)
+            # ...and a destructor's says which way it ends the object.
+            haskey(row, "ends") && (f["virtual_dispatch"]["ends"] = String(row["ends"]))
         else
             f["default_arguments"] = Dict{String,Any}("of" => target_sym, "omitted" => Int(row["omitted"]))
             # A whole call of a constructor the forced unit had nothing to
