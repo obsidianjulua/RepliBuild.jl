@@ -127,6 +127,25 @@ is an error. Make a new one instead: `ml_vec2(9.0, v.y)`. Where the wrapper
 defines them, `setproperties(v; x = 9.0)` and `setproperty(v, :x, 9.0)` return
 a changed copy.
 
+A struct whose members leave gaps between them shows the gaps as fields
+(`_pad_0`, `_pad_tail`). Give the members alone and they are zero:
+
+```julia
+op = cs_opt_mnem(3, p)     # struct { unsigned int id; const char *mnemonic; }
+```
+
+The constructor with every field, gaps included, works too. It is the only one
+where the library has a function of the struct's name that takes as many
+arguments as the struct has members; `wrap` names such structs.
+
+**The text in a `char name[32]` member** is read with `RepliBuild.text`. The
+member itself is the tuple of its bytes, as a `uint8_t raw[32]` is:
+
+```julia
+RepliBuild.text(insn.mnemonic)     # "mov", up to the first NUL
+RepliBuild.text(rec.names, 16)     # a String per row, from char names[4][16]
+```
+
 **A struct argument takes the struct. A pointer argument takes a `Ref`.**
 
 ```julia
@@ -231,7 +250,8 @@ An enum is its own type, and its values are constants in the module. As in C,
 any integer of the right size is a valid value: `ml_status(7)` works, and
 prints as `ml_status(0x00000007)` because it has no name. Values combine with
 `|`, `&` and `xor`, and an `Int` is accepted where a field or argument wants
-the enum.
+the enum. A struct's integer field takes an enum value the same way:
+`with(options(); flags = OPT_STACK)`, or `setproperties` in a C++ wrapper.
 
 An enum whose values are bit flags is a plain integer type with named
 constants. Combine them with `|`; an argument of that type in a C wrapper

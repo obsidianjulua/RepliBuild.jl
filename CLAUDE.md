@@ -2263,6 +2263,17 @@ the test named when you touch the area.
   0)` was a `MethodError`. C++ was left: its relaxed spelling of the position
   is `::Any`, which `ccall` converts and range-checks itself, and inside an
   overload set the enum stays strict. (`test_bitflag_enum_params.jl`.)
+- **A padded struct also takes its members alone, and Julia's constructor with
+  every field stays** (2026-12-31, `_member_constructor_chunk`, both
+  generators). Consumer code calls the positional constructor, so the padding
+  fields are never dropped for this; the second method fills them with zeros.
+  Which fields are padding is recorded where the struct is written
+  (`struct_member_fields`), never read off a name. No method is added where
+  the final text has another of the struct's name that takes as many
+  arguments. An enumerator goes into an integer field through `OpenEnums`'
+  `Base.convert`, and a `char[N]` member's text is `RepliBuild.text`: the field
+  keeps its tuple type. (`test_struct_values.jl`, devtests
+  `test_struct_values_live.jl`.)
 - **A by-value `char` is the host's `char`, and a bitfield has its declared
   type's sign** (2026-11-18). The metadata spells `char` as `UInt8` (pointer
   positions rely on it), so a by-value `char` parameter was `zeroext` and a
