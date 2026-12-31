@@ -511,6 +511,18 @@ If you are asked to work on it:
   and `exclude`. The superproject's `commit` pins them through its gitlinks, and a
   listed submodule off its gitlink is a hard error. A directory with its own
   `.git` is never walked as part of the root around it. (`test_dep_submodules.jl`.)
+  **Every dependency that is a source tree adds the same folders**
+  (`_dep_include_dirs`: root, `include/`, `src/`; a local one had no `src/`
+  until 2026-12-31), and marks them `compile.auto_include_dirs`. **One that
+  holds a header with a name the C library's own headers include is searched
+  after the system's for `<...>`, and as before for `"..."`**
+  (`Compiler.late_include_dirs`; the names are the compiler's answer): zelda3's
+  `src/features.h` was glibc's `<features.h>` in every file. Never demote on
+  any other name: libuv, pcre2 and simdjson include their own `<uv.h>`, and an
+  installed copy would win. A folder the recipe names is never demoted. **Every
+  compile and probe takes its include path from `Compiler.include_args(config)`**,
+  never from `"-I$d"` over `get_include_dirs`.
+  (`test_include_shadow.jl`, devtests `test_include_shadow_live.jl`.)
   A `type = "archive"` dependency is a tarball pinned by a required `sha256`,
   fetched through `Pkg.PlatformEngines.download_verify_unpack` into the deps
   cache and walked like a clone from `subdir` (or its single top directory);

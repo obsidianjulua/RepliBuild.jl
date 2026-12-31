@@ -71,6 +71,11 @@ struct CompileConfig
     # (`Compiler.generate_header_sources`), and no other generated unit includes
     # one. Include spellings, resolved through `include_dirs`; never rooted.
     header_sources::Vector{String}
+    # The entries of `include_dirs` a dependency put there and the recipe did
+    # not name (`DependencyResolver._dep_include_dirs`). Such a folder may hold
+    # a header named like one of the C library's, and is then searched after
+    # the system's (`Compiler.late_include_dirs`). Never from the TOML.
+    auto_include_dirs::Vector{String}
 end
 
 """Nested struct for [link] section"""
@@ -624,7 +629,7 @@ directory during `build`, and that is the root only while `root = "."`.
 function _rooted_compile_paths(c::CompileConfig, root::AbstractString)::CompileConfig
     rooted(p) = isabspath(p) ? p : normpath(joinpath(root, p))
     return CompileConfig(map(rooted, c.source_files), map(rooted, c.include_dirs),
-                         c.flags, c.defines, c.parallel, c.aot_thunks, c.visibility, c.header_sources)
+                         c.flags, c.defines, c.parallel, c.aot_thunks, c.visibility, c.header_sources, c.auto_include_dirs)
 end
 
 """The `[platform.<name>]` key for the running host, or `nothing` for any other OS."""
@@ -780,7 +785,8 @@ function parse_compile_config(data::Dict)::CompileConfig
         get(compile, "parallel", true),
         get(compile, "aot_thunks", false),
         vis,
-        String[String(strip(h)) for h in get(compile, "header_sources", String[])]
+        String[String(strip(h)) for h in get(compile, "header_sources", String[])],
+        String[]
     )
 end
 
@@ -1623,7 +1629,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         ProjectConfig(project_name, project_root, uuid4()),
         PathsConfig("src", "include", "julia", "build", ".replibuild_cache"),
         DiscoveryConfig(true, true, 10, ["build", ".git", ".cache"], true),
-        CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[]),
+        CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[], String[]),
         LinkConfig("2", false, String[], String[], false, true),
         BinaryConfig(:shared, "", false),
         WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}()),
@@ -1952,7 +1958,8 @@ function merge_compile_flags(config::RepliBuildConfig, additional_flags::Vector{
         config.compile.parallel,
         config.compile.aot_thunks,
         config.compile.visibility,
-        config.compile.header_sources
+        config.compile.header_sources,
+        config.compile.auto_include_dirs
     )
 
     return RepliBuildConfig(
@@ -1977,7 +1984,8 @@ function with_source_files(config::RepliBuildConfig, source_files::Vector{String
         config.compile.parallel,
         config.compile.aot_thunks,
         config.compile.visibility,
-        config.compile.header_sources
+        config.compile.header_sources,
+        config.compile.auto_include_dirs
     )
 
     return RepliBuildConfig(
@@ -2006,7 +2014,8 @@ function with_aot_thunks(config::RepliBuildConfig, enabled::Bool)::RepliBuildCon
         config.compile.parallel,
         enabled,
         config.compile.visibility,
-        config.compile.header_sources
+        config.compile.header_sources,
+        config.compile.auto_include_dirs
     )
     return RepliBuildConfig(
         config.project, config.paths, config.discovery,
@@ -2038,7 +2047,8 @@ function with_include_dirs(config::RepliBuildConfig, include_dirs::Vector{String
         config.compile.parallel,
         config.compile.aot_thunks,
         config.compile.visibility,
-        config.compile.header_sources
+        config.compile.header_sources,
+        config.compile.auto_include_dirs
     )
 
     return RepliBuildConfig(
@@ -2065,7 +2075,8 @@ function with_discovery_results(config::RepliBuildConfig;
         config.compile.parallel,
         config.compile.aot_thunks,
         config.compile.visibility,
-        config.compile.header_sources
+        config.compile.header_sources,
+        config.compile.auto_include_dirs
     )
 
     return RepliBuildConfig(
@@ -2159,6 +2170,39 @@ get_source_files(c::RepliBuildConfig) = c.compile.source_files
 
 """Get all include directories (from config)"""
 get_include_dirs(c::RepliBuildConfig) = c.compile.include_dirs
+
+"""Get the include directories a dependency added that the recipe did not name"""
+get_auto_include_dirs(c::RepliBuildConfig) = c.compile.auto_include_dirs
+
+"""
+    include_args(dirs, late, flags = String[]) -> Vector{String}
+
+The compiler arguments that search `dirs`, in order, for headers. With no
+`late` folder that is one `-I` each.
+
+A `late` folder (one of `dirs`) is searched as before for `#include "x.h"` and
+only after the system's folders for `#include <x.h>` (`-idirafter`). `-iquote`
+folders come before every `-I` one, so to keep the order of a quoted include
+all of `dirs` are stated that way, behind the `-I` folders `flags` carries,
+which precede these arguments on the command line.
+"""
+function include_args(dirs::AbstractVector, late::AbstractVector, flags::AbstractVector = String[])
+    isempty(late) && return String["-I$d" for d in dirs]
+    args = String[]
+    for (i, f) in enumerate(flags)
+        startswith(f, "-I") || continue
+        d = f == "-I" ? get(flags, i + 1, "") : f[3:end]
+        isempty(d) || push!(args, "-iquote", d)
+    end
+    for d in dirs
+        push!(args, "-iquote", d)
+    end
+    append!(args, "-I$d" for d in dirs if !(d in late))
+    for d in dirs
+        d in late && push!(args, "-idirafter", d)
+    end
+    return args
+end
 
 """
 The flags every translation unit is compiled with — `[compile] flags` plus whatever
@@ -2327,7 +2371,7 @@ export RepliBuildConfig,
        merge_compile_flags, with_source_files, with_include_dirs, with_discovery_results,
        get_output_path, get_build_path, get_cache_path,
        get_library_name, get_module_name,
-       is_stage_enabled, get_source_files, get_include_dirs, get_compile_flags,
+       is_stage_enabled, get_source_files, get_include_dirs, get_auto_include_dirs, get_compile_flags,
        is_parallel_enabled, is_cache_enabled,
        validate_config, validate_config!,
        print_config

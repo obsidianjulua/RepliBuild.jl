@@ -291,7 +291,7 @@ function compile_single_to_ir(config::RepliBuildConfig, cpp_file::String,
         ["-S", "-emit-llvm"],  # Emit LLVM IR
         base_flags,
         _template_tu_compile_flags(cpp_file),
-        ["-I$dir" for dir in get_include_dirs(config)],
+        include_args(config),
         ["-D$k=$v" for (k, v) in config.compile.defines],
         ["-o", ir_file, cpp_file]
     )
@@ -426,6 +426,148 @@ function compile_to_ir(config::RepliBuildConfig, cpp_files::Vector{String})
         println()
     end
     return ir_files
+end
+
+# =============================================================================
+# INCLUDE PATH
+# =============================================================================
+
+# The headers whose names a dependency's folder must not take from the system's:
+# ISO C's, and the POSIX ones nearly every C file reaches. What THEY include
+# (`features.h`, `bits/…`) comes from the compiler, not from this list. Names
+# outside both (`regex.h`, `error.h`, `zlib.h`) are left alone on purpose: a
+# library that brings its own copy of one means its own.
+const _C_LIBRARY_HEADERS = split("""
+    assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h limits.h locale.h
+    math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h stdbool.h stddef.h stdint.h
+    stdio.h stdlib.h stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h wchar.h wctype.h
+    pthread.h unistd.h sys/stat.h sys/time.h sys/types.h""")
+const _CXX_LIBRARY_HEADERS = split("""
+    algorithm any array atomic bit bitset charconv chrono codecvt compare complex concepts
+    condition_variable deque exception execution filesystem forward_list fstream functional future
+    initializer_list iomanip ios iosfwd iostream istream iterator limits list locale map memory
+    memory_resource mutex new numbers numeric optional ostream queue random ranges ratio regex
+    scoped_allocator set shared_mutex span sstream stack stdexcept streambuf string string_view
+    system_error thread tuple type_traits typeindex typeinfo unordered_map unordered_set utility
+    valarray variant vector version""")
+
+const _SYSTEM_HEADER_NAMES = Dict{Vector{String},Vector{String}}()
+const _SYSTEM_HEADER_NAMES_LOCK = ReentrantLock()
+
+"The flags of `flags` that say which system headers a compile finds."
+function _system_header_flags(flags::AbstractVector)::Vector{String}
+    out = String[]
+    i = 1
+    while i <= length(flags)
+        f = String(flags[i])
+        if f in ("-target", "-isysroot", "--sysroot") && i < length(flags)
+            push!(out, f, String(flags[i + 1]))
+            i += 1
+        elseif any(p -> startswith(f, p), ("-std=", "-stdlib=", "--sysroot=", "-isysroot", "--target=",
+                                           "-nostd", "-nobuiltininc", "--gcc-toolchain=")) || f in ("-m32", "-m64")
+            push!(out, f)
+        end
+        i += 1
+    end
+    return out
+end
+
+"""
+    _system_header_names(language, flags) -> Vector{String}
+
+Every name by which the C library's (for `:cpp`, the C++ library's too) own
+headers are included: the standard ones and all they include in turn, as the
+build's compiler finds them with `flags`. Asked of the compiler once per
+process and flags. Empty where it finds no system headers (`-nostdinc`) or
+could not be asked.
+"""
+function _system_header_names(language::Symbol, flags::AbstractVector)::Vector{String}
+    c = language === :c
+    sysflags = _system_header_flags(flags)
+    key = vcat(String(language), sysflags)
+    lock(_SYSTEM_HEADER_NAMES_LOCK) do
+        haskey(_SYSTEM_HEADER_NAMES, key) && return _SYSTEM_HEADER_NAMES[key]
+        names = mktempdir() do dir
+            unit = joinpath(dir, c ? "replibuild_headers.c" : "replibuild_headers.cpp")
+            deps = joinpath(dir, "replibuild_headers.d")
+            headers = c ? _C_LIBRARY_HEADERS : vcat(_CXX_LIBRARY_HEADERS, _C_LIBRARY_HEADERS)
+            write(unit, join("#if __has_include(<$h>)\n#include <$h>\n#endif\n" for h in headers))
+            args = vcat(sysflags, ["-w", "-v", "-E", "-M", "-MF", deps, unit])
+            (out, rc) = try
+                c ? _clang_for_c_bucket("clang", args) : BuildBridge.execute("clang++", args)
+            catch
+                ("", 1)
+            end
+            (rc == 0 && isfile(deps)) || return nothing
+            _header_names(out, read(deps, String))
+        end
+        names === nothing && return String[]
+        return _SYSTEM_HEADER_NAMES[key] = names
+    end
+end
+
+"""
+The names by which the files of the Makefile rule `deps` (`-M`) are included,
+relative to the `#include <...>` folders the compiler listed in `verbose` (`-v`).
+"""
+function _header_names(verbose::AbstractString, deps::AbstractString)::Vector{String}
+    m = match(r"#include <\.\.\.> search starts here:\n(.*?)End of search list"s, verbose)
+    m === nothing && return String[]
+    dirs = [rstrip(normpath(String(strip(l))), '/') * "/" for l in split(m[1], '\n') if !isempty(strip(l))]
+    names = Set{String}()
+    for tok in split(replace(deps, "\\\n" => " "))
+        isabspath(tok) || continue
+        file = normpath(String(tok))
+        for d in dirs
+            startswith(file, d) && push!(names, file[(ncodeunits(d) + 1):end])
+        end
+    end
+    return sort!(collect(names))
+end
+
+"The first of `names` that `dir` holds a header of, unless that header is a wrapper of the system's own."
+function _shadowed_system_header(dir::AbstractString, names::AbstractVector)::Union{Nothing,String}
+    for n in names
+        p = joinpath(dir, n)
+        # `#include_next` says the file is meant to be found first and to bring
+        # the system's in itself.
+        isfile(p) && !occursin("include_next", read(p, String)) && return String(n)
+    end
+    return nothing
+end
+
+"""
+    late_include_dirs(config) -> Vector{String}
+
+The include folders searched for `#include <x.h>` only after the system's:
+those a dependency added by itself (`auto_include_dirs`) that hold a header
+with a name the C library's own headers include. With `-I`, a project's
+`src/features.h` was what `<stdio.h>` got for `<features.h>`, and no file that
+includes a libc header compiled. `#include "features.h"` finds the project's
+as before (`ConfigurationManager.include_args`).
+
+A folder the recipe names in `[compile] include_dirs` is never one: that is how
+a recipe asks for its own header first.
+"""
+function late_include_dirs(config::RepliBuildConfig)::Vector{String}
+    auto = get_auto_include_dirs(config)
+    isempty(auto) && return String[]
+    names = _system_header_names(config.wrap.language === :c ? :c : :cpp, get_compile_flags(config))
+    return String[d for d in get_include_dirs(config) if d in auto && _shadowed_system_header(d, names) !== nothing]
+end
+
+"""The arguments that give a compile of this project its include path, for every unit and probe of the build."""
+include_args(config::RepliBuildConfig)::Vector{String} =
+    ConfigurationManager.include_args(get_include_dirs(config), late_include_dirs(config), get_compile_flags(config))
+
+"Say which folders are searched after the system's, and how a recipe asks otherwise."
+function _announce_late_include_dirs(config::RepliBuildConfig)
+    for d in late_include_dirs(config)
+        n = _shadowed_system_header(d, _system_header_names(config.wrap.language === :c ? :c : :cpp,
+                                                            get_compile_flags(config)))
+        println("  includes: $d holds a $n, a name of the C library's headers: <$n> is the system's, " *
+                "\"$n\" the project's (list the folder in [compile] include_dirs to search it first)")
+    end
 end
 
 "The compiler the shim TU is really built with — JLL clang for C (version-locked to

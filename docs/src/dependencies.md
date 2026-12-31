@@ -78,8 +78,8 @@ Three things are particular to a local folder:
 - **Tests and examples are compiled unless you exclude them.** Only folders
   named `build`, `.git` and `.cache` are skipped. A git or archive dependency
   skips `tests/` and `examples/` by itself; a local folder does not.
-- **Headers are searched in the folder and in its `include/`.** Not in its
-  `src/`. If the library's sources include headers from `src/` or anywhere
+- **Headers are searched in the folder, its `include/` and its `src/`**, as for
+  a git repository. If the library's sources include headers from anywhere
   else, add that folder to `[compile] include_dirs`.
 - **Compiled libraries found inside it are linked.** A `libfoo.a` or
   `libfoo.so` anywhere in the folder adds its folder to the link search path
@@ -117,6 +117,12 @@ files.
   together.
 - **Headers** are searched in the clone's top folder, its `include/` and its
   `src/`.
+- **A header named like one of the C library's** (`src/features.h`,
+  `src/time.h`) does not get in the way: `#include "time.h"` in the library
+  finds its own, `#include <time.h>` finds the system's. The build prints a
+  line naming the folder. If the library means its own file by
+  `#include <time.h>`, list the folder in `[compile] include_dirs`, and it is
+  searched first. This holds for archives and local folders too.
 - **Folders named** `test`, `tests`, `testes`, `example`, `examples`,
   `fuzzing`, `build`, `doc` and `docs` are skipped. Name anything else that is
   not the library in `exclude`
@@ -172,7 +178,7 @@ where they are installed.
 | Found again on each build | No | Yes | Yes |
 | Folders skipped without being asked | (none; the list is explicit) | `build`, `.git`, `.cache` | `test`, `tests`, `testes`, `example`, `examples`, `fuzzing`, `build`, `doc`, `docs`, `.git` |
 | `exclude` applies | No: delete the line from `source_files` | Yes | Yes |
-| Headers searched in | `include_dirs` only | The folder, `include/` | The top folder, `include/`, `src/` |
+| Headers searched in | `include_dirs` only | The folder, `include/`, `src/` | The top folder, `include/`, `src/` |
 | Compiled libraries inside are linked | No | Yes | No |
 | Checked against | Nothing | Nothing | `commit` / `sha256` |
 

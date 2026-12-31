@@ -87,6 +87,7 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
     end
 
     println("  sources: $(length(cpp_files))  includes: $(length(get_include_dirs(config)))")
+    _announce_late_include_dirs(config)
 
     # Step 1: Compile C++ → IR
     ir_files = compile_to_ir(config, cpp_files)

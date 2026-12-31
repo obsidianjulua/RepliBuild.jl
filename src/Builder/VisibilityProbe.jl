@@ -46,7 +46,7 @@
 module VisibilityProbe
 
 using ..ConfigurationManager
-using ..Compiler: _clang_for_c_bucket, generate_macro_shims, generate_header_sources, _is_vtable_only
+using ..Compiler: Compiler, _clang_for_c_bucket, generate_macro_shims, generate_header_sources, _is_vtable_only
 using ..DependencyResolver
 import .._read_json
 
@@ -195,7 +195,7 @@ function visibility_probe(toml_path::AbstractString; metadata::Union{Nothing,Str
             """)
 
         base  = vcat(ConfigurationManager.get_compile_flags(config), ["-fvisibility=hidden"])
-        incs  = ["-I$d" for d in ConfigurationManager.get_include_dirs(config)]
+        incs  = Compiler.include_args(config)
         defs  = ["-D$k=$v" for (k, v) in config.compile.defines]
 
         total = 0

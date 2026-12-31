@@ -420,8 +420,19 @@ function _recheckout_dep(name::AbstractString, dep, dep_path::AbstractString, ma
 end
 
 """
-Add one source root of a git dependency: the include heuristic (the root,
-`include/`, `src/`), then every `.c`/`.cpp`/`.cc`/`.cxx` under it outside the
+    _dep_include_dirs(root) -> Vector{String}
+
+The folders a dependency's source root adds to the include path: the root, its
+`include/` and its `src/`, those that exist. One answer for every dependency
+that is a source tree (git, archive, local, a submodule): a local one left
+`src/` out, so the same tree had two include paths by how it was named.
+"""
+_dep_include_dirs(root::AbstractString) =
+    String[d for d in (root, joinpath(root, "include"), joinpath(root, "src")) if d == root || isdir(d)]
+
+"""
+Add one source root of a git dependency: its include folders
+(`_dep_include_dirs`), then every `.c`/`.cpp`/`.cc`/`.cxx` under it outside the
 skipped directories and `exclude`. `exclude` matches a file's path relative to
 `dep_path`, the dependency's root, so a submodule's files are named as the
 dependency's tree shows them (`libs/math/…`), whichever root found them.
@@ -433,11 +444,7 @@ root of its own, and one fetched before its entry was removed adds nothing.
 function _collect_git_dep_root!(includes::Vector{String}, sources::Vector{String},
                                 root::AbstractString, dep_path::AbstractString,
                                 exclude::AbstractVector)
-    push!(includes, root)
-    for subdir in ("include", "src")
-        d = joinpath(root, subdir)
-        isdir(d) && push!(includes, d)
-    end
+    append!(includes, _dep_include_dirs(root))
 
     # Find all .cpp/.c files under the root (ignoring tests/examples typically)
     for (dir, dirs, files) in walkdir(root)
@@ -452,6 +459,8 @@ function _collect_git_dep_root!(includes::Vector{String}, sources::Vector{String
     end
     return nothing
 end
+
+_same_dir_key(d::AbstractString) = isdir(d) ? realpath(d) : rstrip(normpath(abspath(d)), '/')
 
 """
     _dep_excluded(dep_path, file_path, exclude) -> Bool
@@ -605,6 +614,7 @@ function resolve_dependencies(config::RepliBuildConfig)::RepliBuildConfig
     end
 
     extra_includes = String[]
+    auto_includes = String[]   # those of them a source tree added by itself
     extra_sources = String[]
     extra_link_dirs = String[]
     extra_link_libs = String[]
@@ -702,6 +712,7 @@ function resolve_dependencies(config::RepliBuildConfig)::RepliBuildConfig
             # The dependency root and each fetched submodule are source roots alike.
             for root in vcat([dep_path], [_dep_subpath(dep_path, s) for s in _dep_submodules(dep)])
                 _collect_git_dep_root!(extra_includes, extra_sources, root, dep_path, dep.exclude)
+                append!(auto_includes, _dep_include_dirs(root))
             end
 
         elseif dep.type == "system"
@@ -744,10 +755,8 @@ function resolve_dependencies(config::RepliBuildConfig)::RepliBuildConfig
                 continue
             end
             
-            push!(extra_includes, dep_path)
-            if isdir(joinpath(dep_path, "include"))
-                push!(extra_includes, joinpath(dep_path, "include"))
-            end
+            append!(extra_includes, _dep_include_dirs(dep_path))
+            append!(auto_includes, _dep_include_dirs(dep_path))
             
             # Find all .cpp files in the local dep
             for (root, dirs, files) in walkdir(dep_path)
@@ -787,11 +796,17 @@ function resolve_dependencies(config::RepliBuildConfig)::RepliBuildConfig
                 continue
             end
             _collect_git_dep_root!(extra_includes, extra_sources, root, root, dep.exclude)
+            append!(auto_includes, _dep_include_dirs(root))
 
         else
             @warn "Unknown dependency type: $(dep.type) for $name"
         end
     end
+
+    # A folder the recipe names in `include_dirs` is searched as the recipe says,
+    # however it spells it.
+    named = Set(_same_dir_key(d) for d in config.compile.include_dirs)
+    filter!(d -> !(_same_dir_key(d) in named), auto_includes)
 
     # Merge into a new CompileConfig and LinkConfig
     # Use unique to prevent duplicates
@@ -803,7 +818,8 @@ function resolve_dependencies(config::RepliBuildConfig)::RepliBuildConfig
         config.compile.parallel,
         config.compile.aot_thunks,
         config.compile.visibility,
-        config.compile.header_sources
+        config.compile.header_sources,
+        unique(vcat(config.compile.auto_include_dirs, auto_includes))
     )
     
     new_link = ConfigurationManager.LinkConfig(

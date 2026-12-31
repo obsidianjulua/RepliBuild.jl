@@ -265,7 +265,7 @@ when it gives no answer.
 """
 function _string_probe(config::RepliBuildConfig, spellings::AbstractVector{<:AbstractString})
     text = _string_probe_text(spellings)
-    flags = vcat(get_compile_flags(config), ["-I$dir" for dir in get_include_dirs(config)],
+    flags = vcat(get_compile_flags(config), include_args(config),
                  ["-D$k=$v" for (k, v) in config.compile.defines],
                  ["-g", "-fstandalone-debug"], Sys.iswindows() ? String[] : ["-fPIC"], ["-shared"])
     # Which `clang++` runs follows the toolchain environment, so it is part of the key.

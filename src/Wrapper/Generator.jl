@@ -1384,7 +1384,8 @@ function wrap_with_clang(config::RepliBuildConfig, library_path::String, headers
     # Build config for ClangJLBridge
     clang_config = Dict(
         "project" => Dict("name" => config.project.name),
-        "compile" => Dict("include_dirs" => config.compile.include_dirs),
+        "compile" => Dict("include_dirs" => config.compile.include_dirs,
+                          "late_include_dirs" => Compiler.late_include_dirs(config)),
         "binding" => Dict(
             "use_ccall_macro" => false,
             "add_doc_strings" => generate_docs,
@@ -1619,6 +1620,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # Rust has no C headers — skip Clang.jl header extraction entirely
     # use_clang_jl = false skips AST-based extraction (DWARF-only path)
     include_dirs = get(metadata, "include_dirs", String[])
+    late = get(metadata, "late_include_dirs", String[])
     empty_header_types = Dict("enums" => Dict(), "anon_enum_constants" => Tuple{String,String,Int128}[],
                               "constants" => Dict(), "typedefs" => Dict(), "structs" => String[])
 
@@ -1680,7 +1682,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         empty_header_types
     elseif !isempty(headers)
         try
-            ClangJLBridge.extract_header_types(headers, include_dirs)
+            ClangJLBridge.extract_header_types(headers, include_dirs; late)
         catch e
             @warn "Clang.jl header extraction failed, falling back to DWARF-only wrapping" exception=e
             empty_header_types
@@ -1695,7 +1697,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         end
         if !isempty(discovered_headers)
             try
-                ClangJLBridge.extract_header_types(discovered_headers, include_dirs)
+                ClangJLBridge.extract_header_types(discovered_headers, include_dirs; late)
             catch e
                 @warn "Clang.jl header extraction failed, falling back to DWARF-only wrapping" exception=e
                 empty_header_types

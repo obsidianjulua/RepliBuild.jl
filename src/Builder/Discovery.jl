@@ -681,7 +681,8 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         true,                                    # parallel
         false,                                   # aot_thunks
         :default,                                # visibility
-        String[]                                 # header_sources
+        String[],                                # header_sources
+        String[]                                 # auto_include_dirs
     )
 
     link_config = ConfigurationManager.LinkConfig(

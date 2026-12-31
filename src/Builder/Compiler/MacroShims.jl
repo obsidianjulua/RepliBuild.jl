@@ -100,7 +100,7 @@ function verify_shim_headers(config::RepliBuildConfig, shim_file::String)
     isfile(shim_file) || return
 
     probe    = _probe_compiler(config.wrap.language)
-    incflags = ["-I$dir" for dir in get_include_dirs(config)]
+    incflags = include_args(config)
     # -I/-D carried in [compile].flags steer which header wins and which #if branch
     # of it the shim sees; the [compile].defines table feeds the same resolution.
     userID   = filter(f -> startswith(f, "-I") || startswith(f, "-D"),

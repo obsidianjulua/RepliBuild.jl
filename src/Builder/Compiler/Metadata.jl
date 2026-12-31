@@ -383,6 +383,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         "source_files" => source_files,
         "include_dirs" => [abspath(d) for d in get_include_dirs(config)],
         "compile_flags" => get_compile_flags(config),
+        # Those searched after the system's folders, for the wrap's header walk;
+        # no key where there are none, which is nearly every library.
+        (isempty(late_include_dirs(config)) ? () :
+            ("late_include_dirs" => [abspath(d) for d in late_include_dirs(config)],))...,
 
         # Symbols and functions
         "symbols" => symbols,

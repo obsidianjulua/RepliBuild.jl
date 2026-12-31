@@ -5,6 +5,7 @@
 module ClangJLBridge
 
 import ..PROJECT_ROOT
+import ..ConfigurationManager: include_args
 
 using Clang.Generators
 using Clang
@@ -85,9 +86,7 @@ function generate_bindings_clangjl(config::Dict, lib_path::String, headers::Vect
     args = get_default_args()
 
     # Add include directories
-    for dir in include_dirs
-        push!(args, "-I$dir")
-    end
+    append!(args, include_args(include_dirs, get(compile, "late_include_dirs", String[])))
 
     # Add compile flags (but filter out incompatible ones)
     for flag in compile_flags
@@ -299,7 +298,7 @@ function generate_from_config(config_file::String; lib_path::String="", headers:
 end
 
 """
-    extract_header_types(headers::Vector{String}, include_dirs::Vector{String}) -> Dict
+    extract_header_types(headers::Vector{String}, include_dirs::Vector{String}; late = String[]) -> Dict
 
 Extract supplementary type information from C/C++ headers using Clang.jl.
 
@@ -318,7 +317,7 @@ Dictionary with:
 - `structs`: Vector{String} - struct names found in headers
 - `function_pointers`: Dict{String, Dict} - function pointer typedef signatures
 """
-function extract_header_types(headers::Vector{String}, include_dirs::Vector=String[])
+function extract_header_types(headers::Vector{String}, include_dirs::Vector=String[]; late::Vector=String[])
     if isempty(headers)
         return Dict(
             "enums" => Dict{String,Vector{Tuple{String,Int}}}(),
@@ -341,7 +340,7 @@ function extract_header_types(headers::Vector{String}, include_dirs::Vector=Stri
     )
 
     # ── Enum extraction via Clang.jl AST (accurate, ignores comments) ──
-    _extract_enums_via_ast!(result, headers, include_dirs)
+    _extract_enums_via_ast!(result, headers, include_dirs; late)
 
     # ── Struct / function-pointer / typedef extraction (regex, works fine) ──
     for header in headers
@@ -410,7 +409,7 @@ clang_visitChildren can segfault when libclang's internal TU state is corrupted
 (observed when build() and wrap() share a process), and signals can't be caught
 by Julia's try/catch.
 """
-function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_dirs::Vector)
+function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_dirs::Vector; late::Vector=String[])
     isempty(headers) && return
 
     # Serialize the extraction to a subprocess to isolate libclang crashes.
@@ -423,9 +422,7 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
     include_dirs = $(repr(Vector{String}(include_dirs)))
 
     flags = String["-xc++", "-std=c++17"]
-    for dir in include_dirs
-        push!(flags, "-I\$(abspath(dir))")
-    end
+    append!(flags, $(repr(include_args(map(abspath, include_dirs), map(abspath, late)))))
 
     try
         libclang_dir = dirname(dirname(Clang.LibClang.libclang))
