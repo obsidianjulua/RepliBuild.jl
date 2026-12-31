@@ -35,7 +35,8 @@ probe("read_what_c_wrote") do p
     want(p, "text", String(collect(UInt8, Iterators.takewhile(!iszero, get_("text", put(G.val_put_text))))), "hello")
     want(p, "two", map(xy, get_("two", put(G.val_put_two))), ((1, 2), (3, 4)))
     want(p, "ks", get_("ks", put(G.val_put_ks)), (G.S_RED, G.S_NONE, G.S_BLUE))
-    want(p, "grid", get_("grid", put(G.val_put_grid)), ((0, 1, 2), (10, 11, 12)))
+    # Two dimensions are one tuple in C's order, as in a struct's field.
+    want(p, "grid", get_("grid", put(G.val_put_grid)), (0, 1, 2, 10, 11, 12))
     want(p, "qs", map(q -> unsafe_load(Ptr{Cint}(q)), get_("qs", put(G.val_put_ptrs))), (41, 42))
     want(p, "d", get_("d", G.val_make(2.25)), 2.25)
 end
@@ -56,7 +57,7 @@ probe("c_reads_what_julia_wrote") do p
     q = first(get_("qs", put(G.val_put_ptrs))) + sizeof(Cint)
     rows = [("i", -5), ("b", 200), ("d", 5), ("k", 2), ("p", P(8, 9)), ("v", (1, 0.25)), ("two", (P(1, 2), P(3, 4))),
             ("ks", (G.S_BLUE, G.S_RED, 0)), ("n", num("f", 0.5)), ("ns", (num("f", 0.5), num("i", 6))),
-            ("grid", ((1, 2, 3), (-4, 5, 6))), ("q", q)]
+            ("grid", (1, 2, 3, -4, 5, 6)), ("q", q)]
     for (i, (m, v)) in enumerate(rows)
         G.val_check(Ref(set_(m, v)), i - 1) == 1 || push!(p, "C does not read what set $m wrote")
     end
