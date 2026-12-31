@@ -5526,6 +5526,25 @@ the test named when you touch the area.
   child must get it empty, not inherit the parent's value. On Windows the merge is
   case-insensitive (`_overlay_env`). (`test_llvm_env_isolation.jl`.)
 
+- **A closure a generated unit runs in several threads assigns only
+  variables of its own** (2026-12-31). The units judge headers in parallel
+  (`Threads.@threads` in `drop_headers!`, `Compiler._each_verdict`,
+  `_defining_headers_in_block`, `_alone_verdicts`), each compile made by a
+  closure of the unit's `generate`. In Julia a closure that assigns a name
+  its enclosing function also assigns shares that one variable, so with
+  every thread: the ownership unit's `definitions_of` wrote `(ok, _) = …`,
+  `generate` has an `ok` further down, and a header was judged by another
+  header's compile. The Hub's GLM lost `std::vector<vec3>`,
+  `std::array<vec2, 3>` and `std::string` on some builds and not on others
+  (8 of 20 runs of its reproduction on 8 threads, none on 1); registered
+  5.1.0 has the defect. A closure reachable from a threaded loop declares
+  what it assigns `local`, or uses names the function does not.
+  `test_threaded_closures.jl` walks the parsed source of the three units for
+  one that does not: a new unit with a threaded check is added to its list,
+  and a new helper that runs its argument in threads to `PARALLEL_CALLS`
+  there. A build that describes fewer types on one run than on another is
+  this class before it is anything else: rerun with `JULIA_NUM_THREADS=1`.
+
 - **`llvm-dwarfdump` is the system's first, and a bundled copy only from
   LLVM 20** (2026-11-17, `Tools.PROVIDERS`: `system_first`, `min_llvm`).
   `DWARFParser` reads the type NAMES the dumper prints, and they reach the

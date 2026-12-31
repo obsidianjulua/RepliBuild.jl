@@ -3317,7 +3317,12 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     end
     # What the headers define that is the library's own, or `nothing` where
     # they do not compile.
+    # Runs in several threads at once (`drop_headers!`,
+    # `Compiler._defining_headers_in_block`), so everything it assigns is its
+    # own: unmarked, `ok` was this function's `ok` below, one variable for
+    # every thread, and a header was judged by another header's compile.
     definitions_of(hs, tag) = begin
+        local p, ir, ok, found
         p = joinpath(cache_dir, "replibuild_own_probe_$(tag).cpp")
         ir = joinpath(cache_dir, "replibuild_own_probe_$(tag).ll")
         (ok, _) = Compiler._unit_probe(config, p, unit_text(hs, Any[]); ir = ir)

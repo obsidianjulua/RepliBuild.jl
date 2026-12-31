@@ -360,6 +360,8 @@ const TESTS = TestFile[
     # A class with no constructor in its source, and a virtual call on a zeroed record (concurrencpp's async_lock).
     T("test_implicit_ctor.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_header_order.jl", :unit, [:build, :cpp, :UnitTools]),
+    # The closures a generated unit runs in threads share no variable with it (GLM lost types at random).
+    T("test_threaded_closures.jl", :unit, [:build, :cpp, :ForcedUnit, :UnitTools]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
     T("test_rust_abi.jl", :unit, [:rust, :build]),
     T("test_rust_dwarf.jl", :unit, [:rust]),
