@@ -26,7 +26,8 @@ end
 probe(() -> M.guarded(4) == 9 + 1 + 6, "guarded")
 probe(() -> M.from_header(4) == 12, "from_header")
 probe("named_closure") do
-    M.cl_with_named(Ref(M.Named(M.Twice(ntuple(_ -> 0x00, sizeof(M.Twice))), 7)), 5) == 17
+    n = M.setproperty(M.Named(), :bias, Cint(7))
+    M.cl_with_named(Ref(n), 5) == 17
 end
 # The exported instance over the header's closure is still called, with the
 # struct under its name without a directory.
