@@ -193,12 +193,19 @@ function _sysv_julia_scalar(jt::AbstractString, size::Int)
 end
 
 # Element type and count of a C array spelling, or `nothing`. A dimension with
-# no bound (`T[]`, a flexible array member) counts as 0.
+# no bound (`T[]`, a flexible array member) counts as 0. A `(` in the element
+# is a declarator (`int (*)[4]`, a pointer to an array) only outside template
+# arguments: inside them it is part of the element's name, an enumerator or a
+# narrow integer the compiler spells as a cast (`Cell<2, (Tag)1>[2]`, every GLM
+# matrix) or a function type. The metadata's own `function_ptr(R; P)*` is an
+# element like any pointer.
 function _sysv_array(t::AbstractString)
     m = match(r"^(.*?)\s*((?:\[\d*\])+)$", t)
-    (m === nothing || occursin("(", String(m.captures[1]))) && return nothing
+    m === nothing && return nothing
+    elem = String(m.captures[1])
+    occursin("(", _outside_template_args(elem)) && !startswith(elem, "function_ptr(") && return nothing
     dims = [isempty(d.captures[1]) ? 0 : parse(Int, d.captures[1]) for d in eachmatch(r"\[(\d*)\]", String(m.captures[2]))]
-    return (String(strip(m.captures[1])), dims)
+    return (String(strip(elem)), dims)
 end
 
 # The element of an `NTuple{N, T}` Julia spelling, else `"Any"`.
@@ -222,12 +229,17 @@ function _sysv_type_leaves!(out::Vector{_SysVLeaf}, c_type::AbstractString, juli
     unknown(why) = (push!(out, _SysVLeaf(bit, 8 * max(size, 0), :unknown, 1, false, "$what: $why")); nothing)
 
     (isempty(t) || t == "unknown") && return unknown("its type is not in the metadata")
-    if endswith(t, "*") || endswith(t, "&") || occursin("(*", t) || occursin("(&", t) || startswith(t, "function_ptr")
+    # The array first: `function_ptr(…)*[2]` is two pointers. A declarator is
+    # read outside the template arguments, as everywhere: `Slot<int (*)(int)>`
+    # is the record of that name, not the pointer inside it.
+    arr = _sysv_array(t)
+    outer = _outside_template_args(t)
+    if arr === nothing && (endswith(t, "*") || endswith(t, "&") || occursin(r"\([*&]", outer) ||
+                           startswith(t, "function_ptr"))
         push!(out, _SysVLeaf(bit, 64, :int, 8, false, what))
         return 8
     end
 
-    arr = _sysv_array(t)
     if arr !== nothing
         elem, dims = arr
         if any(==(0), dims)
