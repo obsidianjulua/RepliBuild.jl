@@ -29,7 +29,7 @@ template <class T> void del(T* p) { delete p; }
 "One heap row's line in the unit: a function that makes the object with `new`."
 function _heap_line(f::AbstractDict)::String
     id = Int(f["id"])
-    params = String[String(p) for p in f["parameters"]]
+    params = _source_types(f["parameters"])
     decl = join(["replibuild_force::id<$p> a$(i - 1)" for (i, p) in enumerate(params)], ", ")
     args = join(["static_cast<replibuild_force::id<$p>&&>(a$(i - 1))" for (i, p) in enumerate(params)], ", ")
     t = String(f["type"])
@@ -107,7 +107,7 @@ namespace `replibuild_virtual` (`v<id>`).
 function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
     haskey(f, "ends") && return _destructor_line(f)
     id = Int(f["id"])
-    params = String[String(p) for p in f["parameters"]]
+    params = _source_types(f["parameters"])
     decl = join(["replibuild_force::id<$p> a$(i - 1)" for (i, p) in enumerate(params)], ", ")
     args = join(["static_cast<replibuild_force::id<$p>&&>(a$(i - 1))" for (i, p) in enumerate(params)], ", ")
     self = (get(f, "const", false) == true ? "const " : "") * String(f["type"]) * "* self"
@@ -116,7 +116,7 @@ function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
     if get(f, "ctor", false) == true
         return "namespace replibuild_default { void d$(id)($sig) { ::new (static_cast<void*>(self)) $(f["type"])($args); } }" * tail
     end
-    full = join(String[String(p) for p in get(f, "full", params)], ", ")
+    full = join(_source_types(get(f, "full", f["parameters"])), ", ")
     if get(f, "static", false) == true
         call = "$(f["type"])::$(f["name"])($args)"
         member = "replibuild_force::plainfn<$full>::f(&$(f["type"])::$(f["name"]))"
@@ -223,7 +223,7 @@ template, so the address deduces no return type) names the member through a
 call (`_pick_definition`).
 """
 function _inline_method_line(i::Integer, f::AbstractDict)::String
-    params = join(String[String(p) for p in f["parameters"]], ", ")
+    params = join(_source_types(f["parameters"]), ", ")
     ref = _row_ref(f)
     sel = _member_selector(get(f, "const", false) == true, ref)
     helper = isempty(ref) ? "args" : "refargs"
@@ -339,7 +339,7 @@ function _inline_ctor_unit_text(headers::AbstractVector, forced::AbstractVector,
         println(io)
     end
     for f in forced
-        params = String[String(p) for p in f["parameters"]]
+        params = _source_types(f["parameters"])
         args = join(vcat([String(f["type"])], params), ", ")
         sig = join(vcat(["void*"], params), ", ")
         println(io, "template void replibuild_force::ctor<$args>($sig);   // $(f["symbol"])")

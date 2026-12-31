@@ -431,6 +431,19 @@ function _inline_constructor_plan(struct_defs::AbstractDict, record_abi::Abstrac
 end
 
 """
+    _source_types(params) -> Vector{String}
+
+Parameter types as the demangler prints them, spelled as a generated unit can
+write them. A `va_list` parameter is, on x86-64, a pointer to a type of the
+compiler's own (`__va_list_tag*`), which no source can name: it is what an lvalue
+of the compiler's `va_list` decays to, and no typedef is named, since one would
+reach the debug information. The rows keep the demangler's spelling, which
+names functions and is matched against symbols; only a unit's text takes this.
+"""
+_source_types(params) = String[p == "__va_list_tag*" ? "decltype(+*static_cast<__builtin_va_list*>(nullptr))" : String(p)
+                               for p in params]
+
+"""
     _method_spelling(demangled) -> Union{Nothing,NamedTuple}
 
 How the forced unit names a demangled member function: `(type, name,

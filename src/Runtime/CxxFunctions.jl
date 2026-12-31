@@ -53,6 +53,11 @@
 # (`TextSink`); a text result is handed over while the frame that made it
 # still holds it, never returned.
 #
+# A `const char*` the Julia function gives back is an address, and nothing in
+# C++ says for how long it is read: a library may keep it. A Julia string
+# returned there is kept by the function that returned it (`Texts`), for as
+# long as C++ holds that function.
+#
 # Threads. A library may call the function from a thread of its own while the
 # Julia thread that made the call waits inside C++. A waiting thread that the
 # collector cannot stop stalls every collection, and the callback's first
@@ -258,6 +263,39 @@ function resolve!(sig::Signature)
     return sig
 end
 
+# ── Text given back as a `const char*` ───────────────────────────────────────
+
+"""
+    Texts()
+
+The strings a Julia function gave C++ as a `const char*`, kept for as long as
+C++ holds the function (`Holder`; one virtual function of one object,
+`CxxOverrides.Slot`). Each text is kept once, so the same text is the same
+address on every call, as a literal's is, and an address given before is never
+freed because another call gave another text: C++ may compare two results, keep
+one, or call from two threads. The price is that a function giving ever new
+texts keeps them all.
+"""
+mutable struct Texts
+    const lock::Threads.SpinLock        # never held across a task switch: C++ calls from any thread
+    kept::Union{Nothing,Dict{String,String}}
+    Texts() = new(Threads.SpinLock(), nothing)
+end
+
+# `s` as C++ is given it: the characters of the kept `String` equal to it, which
+# end in the NUL every Julia `String` has.
+function _keep_text(t::Texts, x::AbstractString)::Cstring
+    s = String(x)::String
+    # The refusal every `const char*` makes (an embedded NUL would cut the text).
+    JITManager.cstring_arg(s)
+    k = lock(t.lock) do
+        d = t.kept
+        d === nothing && (d = t.kept = Dict{String,String}())
+        get!(d, s, s)
+    end
+    return Cstring(pointer(k))
+end
+
 # ── The Julia function C++ holds ─────────────────────────────────────────────
 
 """
@@ -276,6 +314,8 @@ mutable struct Holder
     @atomic error::Any
     @atomic collecting::Bool
     @atomic keep::Bool
+    const texts::Texts
+    Holder(f, name, throws, error, collecting, keep) = new(f, name, throws, error, collecting, keep, Texts())
 end
 
 # The context of each function made here whose last C++ copy may still be
@@ -441,6 +481,19 @@ _zero(::Type{R}) where {R} = zero(R)
 
 _result(::Type{Cvoid}, _) = nothing
 _result(::Type{R}, r) where {R} = convert(R, r)::R
+# ...and with where a string given back as a `const char*` is kept (`Texts`):
+# `nothing` is a null pointer, and a pointer is the caller's own to keep alive.
+_result(::Type{R}, r, ::Texts) where {R} = _result(R, r)
+_result(::Type{Cstring}, r::AbstractString, t::Texts) = _keep_text(t, r)
+_result(::Type{Cstring}, ::Nothing, ::Texts) = Cstring(C_NULL)
+# A `char*` C++ may write to (or free), and characters that are not plain `char`:
+# a Julia string is neither, and its address would be one nothing holds.
+_result(::Type{P}, r::AbstractString, ::Texts) where {P<:Union{Ptr{UInt8},Ptr{Int8}}} = _refuse_returned_text(r)
+
+@noinline _refuse_returned_text(r) = throw(ArgumentError(
+    "a `$(nameof(typeof(r)))` cannot be given back where C++ declares a `char*` that is not `const`, or a pointer to " *
+    "`unsigned char` or `signed char`: C++ may write to what it points at, and nothing would keep the string alive. Make " *
+    "a buffer, `buf = Vector{UInt8}(\"text\\0\")`, keep it for as long as C++ may use it, and give back `pointer(buf)`."))
 
 # An argument as the Julia function gets it: text C++ lent is a `String`, a
 # copy, since the characters are C++'s only until the call returns.
@@ -467,7 +520,7 @@ zero is then the empty string C++ started with.
     h = unsafe_pointer_to_objref(holder)::Holder
     try
         ((@atomic h.collecting) && (@atomic h.error) !== nothing) && return _zero(R)
-        return _result(R, h.f(map(_julia_arg, args)...))
+        return _result(R, h.f(map(_julia_arg, args)...), h.texts)
     catch e
         _failed(h, thrown, e, catch_backtrace())
         return _zero(R)

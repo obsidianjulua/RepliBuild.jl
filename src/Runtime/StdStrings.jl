@@ -417,6 +417,32 @@ end
 # ── A std::string that lasts (2026-12-12) ────────────────────────────────────
 
 """
+    Maker(ptr, takes_allocator, builder)
+
+What constructs a `std::string` from characters at an address: the type's own
+constructor, given a stand-in for its empty allocator or not, or a function the
+build compiled (`Builder`).
+"""
+struct Maker
+    ptr::Ptr{Cvoid}
+    takes_allocator::Bool
+    builder::Bool
+end
+
+# The object made at `p` from the text of `s`; false when a builder made none.
+function _construct!(m::Maker, p::Ptr{Cvoid}, s::String)::Bool
+    alloc = Ref{UInt8}(0x00)                   # an empty class: one byte nobody reads
+    GC.@preserve s alloc begin
+        m.builder && return ccall(m.ptr, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t), p, pointer(s), sizeof(s)) == 0
+        m.takes_allocator ?
+            ccall(m.ptr, Cvoid, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t, Ptr{Cvoid}), p, pointer(s), sizeof(s),
+                  Base.unsafe_convert(Ptr{UInt8}, alloc)) :
+            ccall(m.ptr, Cvoid, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t), p, pointer(s), sizeof(s))
+    end
+    return true
+end
+
+"""
     StdString <: AbstractString
 
 A `std::basic_string<char, …>` made from Julia text that lasts as long as
@@ -433,14 +459,23 @@ copies a named string (`by_value`): the function gets a temporary, and `s` is
 left as it was whatever the function does with its parameter. It is an `AbstractString` whose characters are read from the C++ object each
 time: `String(s)` copies them out.
 
+`s[] = text` replaces its text, `append!(s, text)` adds to it, and `s[]` is the
+text as a `String`.
+
 Made by the `std_string` function of a generated module (`lasting`), which
-knows the type's constructor, destructor and layout.
+knows the type's constructor, destructor and layout. The same function given an
+address (`existing`) names a string that is C++'s own: read and written like
+any other, and never ended by Julia.
 """
 mutable struct StdString <: AbstractString
     const slot::Vector{UInt8}
     ptr::Ptr{Cvoid}             # the object; C_NULL once ended
     const dtor::Ptr{Cvoid}
     const reader::Reader
+    const maker::Maker
+    const owned::Bool           # false for an object of C++'s (`existing`): never ended here
+    StdString(slot, ptr, dtor, reader, maker = Maker(C_NULL, false, false), owned = true) =
+        new(slot, ptr, dtor, reader, maker, owned)
 end
 
 "Lasting strings ended (by `release!` or the collector), for tests: each is ended once."
@@ -452,13 +487,14 @@ function _end_lasting!(s::StdString)
     p = s.ptr
     p == C_NULL && return nothing
     s.ptr = C_NULL
+    s.owned || return nothing
     ccall(s.dtor, Cvoid, (Ptr{Cvoid},), p)
     Threads.atomic_add!(LASTING_ENDED, 1)
     return nothing
 end
 
-function _lasting(a::StringArg, r::Reader)
-    s = StdString(a.slot, a.ptr, a.dtor, r)
+function _lasting(a::StringArg, r::Reader, m::Maker)
+    s = StdString(a.slot, a.ptr, a.dtor, r, m)
     return finalizer(_end_lasting!, s)
 end
 
@@ -473,10 +509,59 @@ is how its characters are read. What a generated module's `std_string` calls.
 """
 lasting(text::AbstractString, bytes::Int, lib::AbstractString, ctor::AbstractString,
         takes_allocator::Bool, dtor::AbstractString, r::Reader) =
-    _lasting(string_arg(String(text), bytes, lib, ctor, takes_allocator, dtor, "std_string"), r)
+    _lasting(string_arg(String(text), bytes, lib, ctor, takes_allocator, dtor, "std_string"), r,
+             Maker(destructor(lib, ctor), takes_allocator, false))
 lasting(text::AbstractString, bytes::Int, lib::AbstractString, builder::Builder,
         dtor::AbstractString, r::Reader) =
-    _lasting(string_arg(String(text), bytes, lib, builder, dtor, "std_string"), r)
+    _lasting(string_arg(String(text), bytes, lib, builder, dtor, "std_string"), r,
+             Maker(destructor(lib, builder.symbol), false, true))
+
+"""
+    existing(p, lib, ctor, takes_allocator, dtor, reader) -> StdString
+    existing(p, lib, builder::Builder, dtor, reader) -> StdString
+
+The `std::string` at `p`, which is C++'s: a string a Julia function was given to
+fill. Nothing is copied, and Julia never ends the object, so what this answers is
+good for as long as C++ has the string there; for one a function was given, until
+the function returns. What a generated module's `std_string` calls for an address.
+"""
+existing(p::Ptr{Cvoid}, lib::AbstractString, ctor::AbstractString, takes_allocator::Bool,
+         dtor::AbstractString, r::Reader) =
+    _existing(p, lib, Maker(destructor(lib, ctor), takes_allocator, false), dtor, r)
+existing(p::Ptr{Cvoid}, lib::AbstractString, builder::Builder, dtor::AbstractString, r::Reader) =
+    _existing(p, lib, Maker(destructor(lib, builder.symbol), false, true), dtor, r)
+function _existing(p::Ptr{Cvoid}, lib, m::Maker, dtor, r::Reader)
+    p == C_NULL && throw(ArgumentError("std_string: a null pointer is no std::string"))
+    return StdString(UInt8[], p, destructor(lib, dtor), r, m, false)
+end
+
+@noinline _refuse_unwritable() = error(
+    "this std::string cannot be written from Julia: its constructor or its destructor was found neither in the " *
+    "wrapped library nor in the C++ runtime")
+
+# The text of the object replaced: the old string is ended and another made in
+# its place, both by the type's own functions. `x` is copied first, since it may
+# be this object's own text.
+function _refill!(s::StdString, x::String)
+    p = address(s)
+    m = s.maker
+    (m.ptr == C_NULL || s.dtor == C_NULL) && _refuse_unwritable()
+    GC.@preserve s begin
+        ccall(s.dtor, Cvoid, (Ptr{Cvoid},), p)
+        _construct!(m, p, x) && return s
+        # The object has to be one whatever happens. An empty string takes no memory.
+        _construct!(m, p, "")
+        error("making a C++ std::string of $(sizeof(x)) byte(s) threw a C++ exception; the string is now empty")
+    end
+end
+
+const _Text = Union{AbstractString,AbstractVector{UInt8}}
+_text(x::AbstractString) = String(x)::String
+_text(x::AbstractVector{UInt8}) = String(collect(x))        # `String` takes the memory of the vector it is given
+
+Base.getindex(s::StdString) = String(s)
+Base.setindex!(s::StdString, x::_Text) = _refill!(s, _text(x))
+Base.append!(s::StdString, xs::_Text...) = _refill!(s, string(String(s), map(_text, xs)...))
 
 @noinline _refuse_ended() = throw(ArgumentError(
     "this std::string was released with RepliBuild.release!, and is no longer an object"))

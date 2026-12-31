@@ -3795,8 +3795,8 @@ the test named when you touch the area.
       default argument is no substitution failure).
     - Not text, on purpose: a view (no allocator; built from Julia's
       characters it would outlive them), and a string the callee writes
-      (`std::string&`), which stays an address a function of the library
-      writes through. Without that second guard the row does not compile.
+      (`std::string&`), which stays an address, written through the module's
+      `std_string(address)`. Without that second guard the row does not compile.
   - **Two `std::function` types can have one Julia name**
     (`_sanitize_cpp_type_name` drops `&` and `&&`: `function<void (T&)>`
     beside `function<void (T&&)>`). `P(f)` and `(f::Ptr{P})(args...)` are one
@@ -3864,6 +3864,13 @@ the test named when you touch the area.
     blocks while a library thread's callback needs a collection hangs; a
     kept function that throws when called from inside a `noexcept` function
     ends the process, as any C++ callable that throws there does.
+  - **A string given back as a `const char*` is kept by the function that gave
+    it** (2026-12-31, `CxxFunctions.Texts`: one per `Holder` and per
+    `CxxOverrides.Slot`), each different text once, until C++ lets go of the
+    function. Never replace or free one at a later call: C++ compares two
+    results, keeps one, and calls from several threads. At a `char*` that is
+    not `const` and at `unsigned`/`signed char` a string is refused.
+    (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Metadata without `function` facts wraps as it did: a package gets this
     on a rebuild, not a re-wrap.
 
@@ -3911,6 +3918,9 @@ the test named when you touch the area.
     overridden.** Nothing in Julia reads or writes a vtable. One class member is
     one line of the unit, compiled or dropped with its message; a function no C
     call carries keeps the class's version, and a pure one refuses the class.
+    A parameter type the demangler names and no source can (`va_list`'s
+    `__va_list_tag*`) is respelled by `Compiler._source_types`, which every
+    line of this unit and of the forced unit takes its parameters through.
   - **The call is the `std::function` unit's** (`FN_PREAMBLE`, included whole,
     and `CxxFunctions.c_type`): no second copy of the text, error or code
     rules. `OverrideUnit.VERSION` and `CxxOverrides.CONVENTION` are one number,
@@ -4056,6 +4066,13 @@ the test named when you touch the area.
     keeps `_STD_STRING_PARAM`, and the more specific methods take it before
     the `AbstractString` ones. A new runtime arm that takes `AbstractString`
     and builds a copy must not catch it where the object is wanted.
+  - **`std_string(address)` is the string at that address, which is C++'s**
+    (2026-12-31, `existing`): what a virtual function's or a `std::function`'s
+    `std::string*` / `&` is written through. Never ended by Julia, never a copy;
+    `s[] = text` ends the old text and constructs the new one in place, with the
+    type's own two functions, so it is for the standard string alone (another
+    allocator could hold something). The argument itself stays a `Ptr{Cvoid}`.
+    (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Each module with a parameter naming a buildable, readable string type
     gets `std_string(text)` (`_string_maker_plans`, `_string_maker_chunk`;
     another allocator's type `std_string_<type>`, a library name
@@ -6720,8 +6737,9 @@ DWARF-resolved destructors — **is** built.)
 - `std::function`, what is left (2026-12-02; text built 2026-12-04). A
   signature whose call takes or returns a class by value other than a
   `std::string`, or a `long double`, is not made from Julia nor called (the
-  wrap names each). Of strings: a `std::string&` the callee writes and a
-  `const std::string&` it returns are addresses, a `std::string_view` is a
+  wrap names each). Of strings: a `std::string&` the callee writes is an
+  address (`std_string(address)` names it), and so is a
+  `const std::string&` it returns, a `std::string_view` is a
   class by value, and wide strings are not text. A pointer or
   reference to an object arrives as `Ptr{Cvoid}` and an enum as its
   integer: typing them from the type's spelling (`Ptr{Item}`, the wrapper's
