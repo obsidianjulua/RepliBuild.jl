@@ -71,6 +71,27 @@ template <class... A> struct plainfn {
 """
 
 """
+    _destructor_line(f) -> String
+
+One row of `_virtual_destructor_plan` in the unit: `v<id>(X* self)`, which is
+`delete self` or `self->~X()`, virtual calls the compiler makes. Where the
+destructor is protected C++ lets only a class derived from `X` name it, so the
+call is made through one the row declares, which adds nothing to `X`: its
+destructor has `X`'s vtable slots, and what runs is the object's own. That
+class is no record of the library's (`_drop_force_helper_records!`).
+"""
+function _destructor_line(f::AbstractDict)::String
+    (id, t) = (Int(f["id"]), String(f["type"]))
+    del = f["ends"] == "delete"
+    tail = "   // $(f["symbol"]) through the vtable"
+    get(f, "protected", false) == true ||
+        return "namespace replibuild_virtual { void v$(id)($t* self) { $(del ? "delete self" : "self->$(f["name"])()"); } }" * tail
+    sub = "replibuild_sub$(id)"
+    return "namespace replibuild_virtual { struct $sub : $t {}; void v$(id)($t* self) " *
+           "{ $(del ? "delete static_cast<$sub*>(self)" : "static_cast<$sub*>(self)->~$sub()"); } }" * tail
+end
+
+"""
     _default_argument_line(f; probe = false) -> String
 
 One default-argument row's line in the unit: the function making the short
@@ -84,6 +105,7 @@ library is built from is the one without it. A `virtual` row
 namespace `replibuild_virtual` (`v<id>`).
 """
 function _default_argument_line(f::AbstractDict; probe::Bool = false)::String
+    haskey(f, "ends") && return _destructor_line(f)
     id = Int(f["id"])
     params = String[String(p) for p in f["parameters"]]
     decl = join(["replibuild_force::id<$p> a$(i - 1)" for (i, p) in enumerate(params)], ", ")
@@ -593,6 +615,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     hskipped = Dict{String,Any}[]
     hdels = Dict{String,String}()                 # class => its delete row's symbol
     dels_bad = Set{String}()                      # types whose delete row did not compile
+    ends_why = Dict{String,String}()              # destructor row's symbol => why it did not (`_unbound_destructors`)
     del_types() = String[t for t in sort!(unique(String[String(f["type"]) for f in hforced])) if !(t in dels_bad)]
     function heap_done!()
         heap === nothing && return
@@ -605,7 +628,17 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     end
     result() = (Dict{String,Any}("forced" => forced, "skipped" => skipped),
                 Dict{String,Any}("forced" => mforced, "skipped" => mskipped),
-                Dict{String,Any}("candidates" => Any[], "bound" => dforced))
+                isempty(ends_why) ? Dict{String,Any}("candidates" => Any[], "bound" => dforced) :
+                                    Dict{String,Any}("candidates" => Any[], "bound" => dforced, "ends_why" => ends_why))
+    # A default-argument row that does not compile is left out without a word,
+    # as most have no default to use; a destructor's is said (`ends_why`).
+    function drop_default!(bad_default)
+        for (k, why) in bad_default
+            haskey(dforced[k], "ends") && (ends_why[String(dforced[k]["symbol"])] = "does not compile: $why")
+        end
+        dforced = Dict{String,Any}[f for (k, f) in enumerate(dforced) if !haskey(bad_default, k)]
+        return
+    end
     cache_dir = get_cache_path(config)
     mkpath(cache_dir)
     unit_path = joinpath(cache_dir, "replibuild_ctors.cpp")
@@ -871,13 +904,13 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         rows = _unit_row_of_line(ptext)
         bad_ctor = Dict{Int,String}()
         bad_method = Dict{Int,String}()
-        bad_default = Set{Int}()
+        bad_default = Dict{Int,String}()
         bad_heap = Dict{Int,String}()
         bad_del = Set{Int}()
         for (line, why) in bad
             r = get(rows, line, nothing)
             r === nothing && continue
-            r[1] === :default ? push!(bad_default, r[2]) :
+            r[1] === :default ? (bad_default[r[2]] = why) :
             r[1] === :heap ? (bad_heap[r[2]] = why) :
             r[1] === :del ? push!(bad_del, r[2]) :
                 ((r[1] === :ctor ? bad_ctor : bad_method)[r[2]] = why)
@@ -885,7 +918,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         if !isempty(bad_default)
             # No default for the omitted parameters (or an ambiguous call):
             # the expected outcome for most rows, so nothing is recorded.
-            dforced = Dict{String,Any}[f for (k, f) in enumerate(dforced) if !(k in bad_default)]
+            drop_default!(bad_default)
         end
         # The delete rows as the unit was written, before this round drops a
         # plain class's heap rows below: a delete row is named by its index.
@@ -950,7 +983,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # include block, before any of them is dropped.
             dl = del_types()
             (bd, bh, bx) = (alone(dforced, :default), alone(hforced, :heap), alone(dl, :del))
-            dforced = Dict{String,Any}[f for (k, f) in enumerate(dforced) if bd[k] === nothing]
+            drop_default!(Dict{Int,String}(k => v for (k, v) in enumerate(bd) if v !== nothing))
             drop_heap!(Dict{Int,String}(k => v for (k, v) in enumerate(bh) if v !== nothing))
             foreach(k -> bx[k] === nothing || push!(dels_bad, dl[k]), eachindex(dl))
         else
@@ -1080,7 +1113,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # (`_inlined_constructor_rows`) has the constructor's own parameter
             # types, and its body holds the constructor inlined, not a call.
             inlined = get(f, "inlined", false) == true
-            (inlined || _row_selects_its_member(bodies, f)) || continue
+            # A destructor row says what it calls: there is no overload to pick.
+            (inlined || haskey(f, "ends") || _row_selects_its_member(bodies, f)) || continue
             target = String(f["symbol"])
             names = get(f, "ctor", false) == true ? _constructor_variants(target) : [target]
             shim = get(shim_of, string(Int(f["id"])), nothing)

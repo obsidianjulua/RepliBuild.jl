@@ -273,7 +273,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                 if haskey(f, "default_arguments") || haskey(f, "virtual_dispatch"))
         Dict{String,Any}("candidates" => Any[],
                          "bound" => Any[(r = Dict{String,Any}(f); r["emitted"] = String(get(r, "shim", "")) in bound_now; r)
-                                        for f in get(default_arguments, "bound", Any[])])
+                                        for f in get(default_arguments, "bound", Any[])],
+                         "destructors" => Any[r for r in get(default_arguments, "destructors", Any[])])
     elseif config.wrap.language == :cpp
         p = _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
                                    template_headers = config.types.template_headers)
@@ -296,6 +297,12 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                    end)
         end
         append!(p["candidates"], vplan_calls["candidates"])
+        # ...and the virtual destructors (`_virtual_destructor_plan`).
+        ends = _virtual_destructor_plan(struct_defs, record_abi, functions, config.wrap.exclude_symbols;
+                                        first_id = length(p["candidates"]),
+                                        template_headers = config.types.template_headers)
+        append!(p["candidates"], ends["candidates"])
+        p["destructors"] = ends["destructors"]
         p
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])

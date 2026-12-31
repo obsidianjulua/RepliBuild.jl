@@ -450,6 +450,7 @@ function _raii_rows(metadata, key::AbstractString)::Vector{Any}
     for f in get(metadata, "functions", Any[])
         f isa AbstractDict || continue
         get(f, "is_method", false) || continue
+        haskey(f, "virtual_dispatch") && continue        # under the destructor's name, not one
         cls = String(get(f, "class", ""))
         (cls == key || _bare_class_key(cls) == key) || continue
         demangled = String(get(f, "demangled", ""))

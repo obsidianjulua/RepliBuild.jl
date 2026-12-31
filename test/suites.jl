@@ -151,6 +151,7 @@ const TESTS = TestFile[
     T("test_structor_variants.jl", :unit, [:dwarf, :cpp, PARSER...]),
     T("test_virtual_dispatch.jl", :unit, [:cpp, :dialect, :Demangle, :TypeMap, :Metadata]),
     T("test_pure_virtual_methods.jl", :unit, [:build, :dwarf, :cpp, :dialect, PARSER...]),
+    T("test_delete_base.jl", :unit, [:build, :cpp, :dialect, PARSER..., :FirstPassUnits, :ForcedUnit]),
     T("test_virtual_record_dispatch.jl", :unit, [:build, :cpp, :dialect, PARSER..., :FirstPassUnits, :ForcedUnit]),
     T("test_dwarf_member_sizes.jl", :unit, [:dwarf, PARSER...]),
     T("test_shim_header_guard.jl", :unit, [:build, :c, :Cache, :CompileIR, :MacroShims]),
@@ -591,6 +592,10 @@ const TESTS = TestFile[
       [:build, :dwarf, :cpp, :dialect, :Demangle, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits,
        :ParseDwarfDump, :Metadata],
       locks = ["virtual_record_test"]),
+    # An object held as a pointer to a base class, ended through its own destructor (leveldb's DB).
+    T("test_delete_base_live.jl", :dev,
+      [:build, :dwarf, :cpp, :dialect, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits, :Metadata],
+      locks = ["delete_base_test"], toolchain = true),
     T("test_variant_value_live.jl", :dev, [:dwarf, :cpp, :DwarfRecords, :ParseDwarfDump], locks = ["variant_value_test"], toolchain = true),
     T("test_toolchain_byvalue_live.jl", :dev, [:dwarf, :cpp, :DwarfRecords], locks = ["toolchain_byvalue_test"], toolchain = true),
     # Records whose members are const-qualified, by value (llama.cpp's LLM_TN_IMPL).

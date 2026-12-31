@@ -156,6 +156,10 @@ function _collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{Stri
     destructors = Dict{String,Dict{Symbol,String}}()   # per key, each variant the library defines
     for f in get(metadata, "functions", [])
         get(f, "is_method", false) || continue
+        # A call through the vtable ends whatever object it is given, under
+        # the destructor's name (`Compiler._virtual_destructor_plan`): a
+        # temporary is exactly this class, and its destructor is the symbol.
+        haskey(f, "virtual_dispatch") && continue
         cls = String(get(f, "class", ""))
         isempty(cls) && continue
         mangled = String(get(f, "mangled", ""))

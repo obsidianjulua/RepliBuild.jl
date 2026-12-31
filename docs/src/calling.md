@@ -520,6 +520,21 @@ A class may have only one of the two: a class with a virtual destructor often
 has only `delete`. `wrap` names those classes, and each function's docstring
 says which kind it is.
 
+Where the class has a virtual destructor, both end the object as the class it
+really is, as `delete p` and `p->~Class()` do in C++, and so does a `Managed`
+object. So a pointer to a base class is enough:
+
+```julia
+db = M.open_database("file.db")       # Database*, really an object of a hidden subclass
+M.Database_delete_Database(db)        # delete db: the subclass's destructor, then Database's
+```
+
+A package built with RepliBuild 5.1.0 or earlier needs a rebuild for this.
+Where the build could not make the call (a class no header of the library
+declares, or one with a private destructor), the function runs `Class`'s own
+destructor, and its docstring says so; for an abstract class it is an error
+that says how to end the object.
+
 !!! warning "`Rect()` is not a constructor"
     Every struct type has a zero-argument form that returns a value with all
     bytes zero. For a C++ class that is not a constructed object: no

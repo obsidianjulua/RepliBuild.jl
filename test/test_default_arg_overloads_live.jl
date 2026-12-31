@@ -81,7 +81,7 @@ if requires("Shorter calls the header has no default for, live", :libJLCS, :clan
                  ("dov::Calc::sh(int)", "_ZN3dov4Calc2shEid", 1)])
 
     @testset "the unit keeps exactly the calls whose member has the defaults" begin
-        bound = md["default_arguments"]["bound"]
+        bound = [r for r in md["default_arguments"]["bound"] if !haskey(r, "ends")]     # less the destructors' rows
         got = sort([(String(r["demangled"]), String(r["symbol"]), Int(r["omitted"])) for r in bound])
         @test got == want
         @test all(r -> r["emitted"] == true, bound)
