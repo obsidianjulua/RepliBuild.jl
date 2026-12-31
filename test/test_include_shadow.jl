@@ -16,6 +16,10 @@
 using Test
 using RepliBuild
 
+isdefined(@__MODULE__, :TestSupport) ||
+    include(joinpath(@__DIR__, "support", "TestSupport.jl"))
+using .TestSupport
+
 const _IS_C  = RepliBuild.Compiler
 const _IS_CM = RepliBuild.ConfigurationManager
 const _IS_DR = RepliBuild.DependencyResolver
@@ -149,5 +153,73 @@ const _IS_PLAIN = ["src/lib.c" => "int f(void) { return 1; }\n", "src/own.h" => 
             cfg, _ = _is_resolve("git", repo)
             @test isempty(_IS_C.late_include_dirs(cfg))
         end
+    end
+
+    @testset "looked at once, by any number of threads" begin
+        repo = _is_repo(realpath(mktempdir()), _IS_PLAIN)
+        cfg, _ = _is_resolve("local", repo)
+        @test isempty(_IS_C.late_include_dirs(cfg))
+        # A compile in the middle of a build does not look at the folders again...
+        write(joinpath(repo, "src", "time.h"), "enum { A = 1 };\n")
+        answers = fetch.([Threads.@spawn(_IS_C.include_args(cfg)) for _ in 1:64])
+        @test all(==(["-I" * d for d in cfg.compile.include_dirs]), answers)
+        # ...and the start of the next one does.
+        @test _IS_C.late_include_dirs(cfg; fresh = true) == [joinpath(repo, "src")]
+        @test "-idirafter" in _IS_C.include_args(cfg)
+        text = TestSupport.compiler_source()
+        @test occursin(r"late_include_dirs\(config; fresh = true\).*?project_hash = compute_project_hash"s, text)
+    end
+
+    @testset "the marked folders are no recipe key" begin
+        repo = _is_repo(realpath(mktempdir()), [_IS_PLAIN; "src/features.h" => "enum { A = 1 };\n"])
+        src = joinpath(repo, "src")
+        toml = joinpath(realpath(mktempdir()), "replibuild.toml")
+        text(extra) = """
+            [project]
+            name = "nokey"
+            root = "."
+            [compile]
+            include_dirs = [$(repr(src))]
+            $extra
+            [wrap]
+            language = "c"
+            """
+        write(toml, text("auto_include_dirs = [$(repr(src))]"))
+        cfg = _IS_CM.load_config(toml)
+        # Spelled in a recipe it is any unknown key: no effect.
+        @test isempty(cfg.compile.auto_include_dirs)
+        @test _IS_C.include_args(cfg) == ["-I$src"]
+        # The resolved configuration, which has some, is saved without them.
+        resolved, _ = _is_resolve("local", repo)
+        @test !isempty(resolved.compile.auto_include_dirs)
+        _IS_CM.save_config(resolved)
+        @test !occursin("auto_include", read(resolved.config_file, String))
+        @test !any(k -> occursin("auto_include", k[2]), RepliBuild.Discovery.PRESERVED_TOML_KEYS)
+    end
+
+    @testset "a project scanned in place" begin
+        scan(files) = begin
+            dir = _is_repo(joinpath(realpath(mktempdir()), "scanned"), files)
+            redirect_stdout(() -> RepliBuild.discover(dir), devnull)
+            _IS_CM.TOML.parsefile(joinpath(dir, "replibuild.toml"))["compile"], dir
+        end
+        # No clash: the file discover always wrote.
+        c, _ = scan(_IS_PLAIN)
+        @test c["include_dirs"] == [".", "include", "src"]
+        @test c["flags"] == ["-fPIC"]
+        # A clash: the folder is written as one searched after the system's, and
+        # a quoted include looks where it did, in the same order.
+        c, dir = scan([_IS_PLAIN; "src/features.h" => "enum { A = 1 };\n"; "tools/t.h" => "\n"])
+        @test c["include_dirs"] == [".", "include", "tools"]
+        @test c["flags"] == ["-fPIC", "-iquote", ".", "-iquote", "include", "-iquote", "src", "-idirafter", "src"]
+        @test !haskey(c, "auto_include_dirs")
+        @test _IS_C._flag_late_dirs(c["flags"]) == ["src"]
+        @test isempty(_IS_C._flag_late_dirs(["-idirafter", "src", "-O2"]))
+        # The author's list is the author's: the same folder written there stays first.
+        toml = joinpath(dir, "replibuild.toml")
+        write(toml, replace(read(toml, String), "\"tools\"]" => "\"tools\", \"src\"]"))
+        cfg = _IS_CM.load_config(toml)
+        @test "-I" * joinpath(dir, "src") in _IS_C.include_args(cfg)
+        @test isempty(_IS_C.late_include_dirs(cfg))
     end
 end

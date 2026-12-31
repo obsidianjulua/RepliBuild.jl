@@ -2061,6 +2061,28 @@ function with_include_dirs(config::RepliBuildConfig, include_dirs::Vector{String
 end
 
 """
+Same config with `dirs` marked as include directories nobody named
+(`auto_include_dirs`), for asking which of them give way to the system's.
+"""
+function with_auto_include_dirs(config::RepliBuildConfig, dirs::Vector{String})::RepliBuildConfig
+    c = config.compile
+    return _with_compile(config, CompileConfig(c.source_files, c.include_dirs, c.flags, c.defines, c.parallel,
+                                               c.aot_thunks, c.visibility, c.header_sources, dirs))
+end
+
+"""Same config with `[compile] include_dirs` and `flags` replaced (creates new config)."""
+function with_include_path(config::RepliBuildConfig, include_dirs::Vector{String}, flags::Vector{String})::RepliBuildConfig
+    c = config.compile
+    return _with_compile(config, CompileConfig(c.source_files, include_dirs, flags, c.defines, c.parallel,
+                                               c.aot_thunks, c.visibility, c.header_sources, c.auto_include_dirs))
+end
+
+_with_compile(config::RepliBuildConfig, compile::CompileConfig) = RepliBuildConfig(
+    config.project, config.paths, config.discovery, compile, config.link, config.binary, config.wrap,
+    config.llvm, config.workflow, config.cache, config.dependencies, config.types,
+    config.ingest, config.graph, config.rust, config.config_file, config.loaded_at)
+
+"""
 Update both source files and include dirs (creates new config).
 Used after discovery completes.
 """

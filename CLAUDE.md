@@ -519,7 +519,11 @@ If you are asked to work on it:
   (`Compiler.late_include_dirs`; the names are the compiler's answer): zelda3's
   `src/features.h` was glibc's `<features.h>` in every file. Never demote on
   any other name: libuv, pcre2 and simdjson include their own `<uv.h>`, and an
-  installed copy would win. A folder the recipe names is never demoted. **Every
+  installed copy would win. A folder the recipe names is never demoted, and `auto_include_dirs` is no
+  TOML key. `discover` chose its folders itself, so it writes a clashing one
+  as `-iquote`/`-idirafter` in `[compile] flags`, not in `include_dirs`
+  (`Compiler.discovered_include_path`). The answer is looked up once per build
+  (`fresh = true` in `compile_project`), not per compile. **Every
   compile and probe takes its include path from `Compiler.include_args(config)`**,
   never from `"-I$d"` over `get_include_dirs`.
   (`test_include_shadow.jl`, devtests `test_include_shadow_live.jl`.)

@@ -6,7 +6,8 @@
 # local dependency, in C and C++, wraps it and
 # calls it in a child: the system's `<time.h>` and `<features.h>` where the
 # library writes angle brackets, its own where it writes quotes, from `src/`
-# and from another folder, and its own `<own.h>`, which the system lacks.
+# and from another folder, and its own `<own.h>`, which the system lacks. Then
+# the same tree as a project `discover` scans where it is.
 # The git repository is made here: no network.
 # Needs git, clang++ (for C++) and libJLCS.
 # =============================================================================
@@ -102,6 +103,24 @@ if requires("headers named like the C library's, live", :libJLCS, :clangxx)
             ran += 1
         end
     end
-    @test ran == 4
+    @testset "a project scanned in place" begin
+        proj = joinpath(realpath(mktempdir()), "shadow_scanned")
+        cp(INCLUDE_SHADOW_LIB, proj)
+        toml = RepliBuild.discover(proj)
+        RepliBuild.build(toml)
+        wrapper = RepliBuild.wrap(toml)
+        script = joinpath(proj, "probe.jl")
+        write(script, INCLUDE_SHADOW_PROBE)
+        r = run_isolated(`$script $wrapper`)
+        v = probe_verdicts(r.output)
+        @test r.ok
+        @test pop!(v, "PROBE_DONE", nothing) == ""
+        @test length(v) == 5
+        for (name, verdict) in sort!(collect(v))
+            @test (name, verdict) == (name, "PASS")
+        end
+        ran += 1
+    end
+    @test ran == 5
 end
 end # requires

@@ -548,12 +548,55 @@ as before (`ConfigurationManager.include_args`).
 
 A folder the recipe names in `[compile] include_dirs` is never one: that is how
 a recipe asks for its own header first.
+
+The folders are looked through once: every compile of a build asks, and C++'s
+headers have close to a thousand names. The answer is kept per process, and
+`fresh` looks again, which `compile_project` does as a build starts (a header
+may have been added since the last one).
 """
-function late_include_dirs(config::RepliBuildConfig)::Vector{String}
+function late_include_dirs(config::RepliBuildConfig; fresh::Bool = false)::Vector{String}
     auto = get_auto_include_dirs(config)
     isempty(auto) && return String[]
-    names = _system_header_names(config.wrap.language === :c ? :c : :cpp, get_compile_flags(config))
-    return String[d for d in get_include_dirs(config) if d in auto && _shadowed_system_header(d, names) !== nothing]
+    language = config.wrap.language === :c ? :c : :cpp
+    flags = _system_header_flags(get_compile_flags(config))
+    key = (get_include_dirs(config), auto, language, flags)
+    lock(_LATE_INCLUDE_DIRS_LOCK) do
+        !fresh && haskey(_LATE_INCLUDE_DIRS, key) && return copy(_LATE_INCLUDE_DIRS[key])
+        names = _system_header_names(language, flags)
+        late = String[d for d in key[1] if d in auto && _shadowed_system_header(d, names) !== nothing]
+        _LATE_INCLUDE_DIRS[deepcopy(key)] = late
+        return copy(late)
+    end
+end
+
+const _LATE_INCLUDE_DIRS = Dict{Tuple{Vector{String},Vector{String},Symbol,Vector{String}},Vector{String}}()
+const _LATE_INCLUDE_DIRS_LOCK = ReentrantLock()
+
+"""
+    discovered_include_path(config) -> (include_dirs, flags)
+
+What `discover` writes for the folders its scan found, `config`'s
+`include_dirs`. Nobody chose those, so one that holds a C library header's name
+is searched after the system's, as a dependency's is. The project file says so
+in the compiler's own words, and `include_dirs` stays the author's list, never
+demoted: the folder leaves `include_dirs`, and `flags` gets `-idirafter` for
+it and `-iquote` for it and the folders in front of it, so that a quoted include
+is looked up in the order it was. No such folder: both as they are.
+"""
+function discovered_include_path(config::RepliBuildConfig)
+    dirs, flags = get_include_dirs(config), config.compile.flags
+    late = late_include_dirs(ConfigurationManager.with_auto_include_dirs(config, dirs); fresh = true)
+    isempty(late) && return (dirs, flags)
+    spelled(d) = ConfigurationManager._portable_path(d, config.project.root)
+    quoted = dirs[1:findlast(in(late), dirs)]
+    return (filter(!in(late), dirs),
+            vcat(flags, [["-iquote", spelled(d)] for d in quoted]..., [["-idirafter", spelled(d)] for d in late]...))
+end
+
+"The folders `flags` searches late the way `discover` writes it: named by `-iquote` and by `-idirafter`."
+function _flag_late_dirs(flags::AbstractVector)::Vector{String}
+    after(opt) = String[flags[i + 1] for i in 1:(length(flags) - 1) if flags[i] == opt]
+    return intersect(after("-idirafter"), after("-iquote"))
 end
 
 """The arguments that give a compile of this project its include path, for every unit and probe of the build."""

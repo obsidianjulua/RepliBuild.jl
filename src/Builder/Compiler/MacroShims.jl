@@ -103,8 +103,11 @@ function verify_shim_headers(config::RepliBuildConfig, shim_file::String)
     incflags = include_args(config)
     # -I/-D carried in [compile].flags steer which header wins and which #if branch
     # of it the shim sees; the [compile].defines table feeds the same resolution.
-    userID   = filter(f -> startswith(f, "-I") || startswith(f, "-D"),
-                      get_compile_flags(config))
+    # So do the folders `discover` puts there (`discovered_include_path`).
+    flags    = get_compile_flags(config)
+    userID   = String[f for (i, f) in enumerate(flags)
+                      if startswith(f, "-I") || startswith(f, "-D") || f in ("-iquote", "-idirafter") ||
+                         (i > 1 && flags[i - 1] in ("-iquote", "-idirafter"))]
     defflags = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
     extra    = vcat(userID, incflags, defflags)
 

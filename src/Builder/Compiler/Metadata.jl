@@ -373,6 +373,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         _mark_thread_locals!(global_vars, thread_locals, tls_accessors, _runtime_defined_names(binary_path);
                              language = config.wrap.language)
 
+    # The folders `discover` moved into `flags` are the project's to the wrap's
+    # header walk as well.
+    flag_late = _flag_late_dirs(get_compile_flags(config))
+    late = vcat(late_include_dirs(config), flag_late)
     metadata = Dict{String,Any}(
         "timestamp" => string(now()),
         "project" => config.project.name,
@@ -381,12 +385,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
 
         # Source information
         "source_files" => source_files,
-        "include_dirs" => [abspath(d) for d in get_include_dirs(config)],
+        "include_dirs" => [abspath(d) for d in vcat(get_include_dirs(config), flag_late)],
         "compile_flags" => get_compile_flags(config),
         # Those searched after the system's folders, for the wrap's header walk;
         # no key where there are none, which is nearly every library.
-        (isempty(late_include_dirs(config)) ? () :
-            ("late_include_dirs" => [abspath(d) for d in late_include_dirs(config)],))...,
+        (isempty(late) ? () : ("late_include_dirs" => [abspath(d) for d in late],))...,
 
         # Symbols and functions
         "symbols" => symbols,
