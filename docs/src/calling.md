@@ -914,6 +914,13 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
 - Where C++ has both `f(const char*)` and `f(std::string_view)`, a Julia
   `String` goes to the `const char*`, as it always did. The same holds
   beside `f(const std::string&)`. The view then takes only its own struct.
+  Where another argument tells the two apart (`f(std::string_view, int)`
+  beside `f(const char*, double)`), the string goes to the one the other
+  arguments fit.
+- Overloads that take the same view and differ elsewhere each take a
+  `String` there: `parse("a = 1", "file.toml")` calls
+  `parse(std::string_view, std::string_view)` beside
+  `parse(std::string_view, std::string&&)`.
 - The view's own struct still goes there, as before.
 
 A `std::string_view` a function **returns**, by value or by `const&`, comes back as
