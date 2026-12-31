@@ -54,6 +54,22 @@ function __init__()
 end
 
 """
+One C++ type an object of a kind is made from, as C++ converts it by itself
+(`converts_from!`): its name, the function the build compiled for the pair, and
+whether a copy of the source is enough (`copies`) or the source goes (`moves`).
+"""
+mutable struct Conversion
+    const from::String
+    const symbol::String
+    const copies::Bool
+    const moves::Bool
+    maker::Ptr{Cvoid}
+end
+
+"The convention of the functions `converts_from!` names (`OwnershipUnit.CONV_VERSION`)."
+const CONVERSION_VERSION = 1
+
+"""
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol)
 
 What the compiler said about one C++ type a library returns or takes by value
@@ -102,10 +118,12 @@ mutable struct Kind
     # For text that is no `std::string`, how it is read (`CxxTexts.Text`, which
     # `CxxTexts.is_text!` sets); `nothing` for every other type.
     text::Any
+    # For a smart pointer, the ones C++ makes one from (`converts_from!`).
+    conversions::Vector{Conversion}
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
             String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
-            nothing, nothing, "", (), "", C_NULL, nothing, nothing, nothing)
+            nothing, nothing, "", (), "", C_NULL, nothing, nothing, nothing, Conversion[])
 end
 
 """
@@ -132,6 +150,7 @@ function resolve!(kind::Kind, library::AbstractString)
         kind.copier = find(kind.copy_symbol)
         kind.mover = find(kind.move_symbol)
         kind.getter = isempty(kind.pointee_symbol) ? C_NULL : find(kind.pointee_symbol)
+        foreach(c -> c.maker = find(c.symbol), kind.conversions)
         kind.library = String(library)
         kind.process = _PROCESS[]
     end
@@ -872,6 +891,10 @@ What a C++ by-value parameter of `kind` gets for the Julia argument `x`:
     untouched;
   * an `Owned` of a type C++ cannot copy, or `move(x)`: the object itself.
     The call takes it, and `settle!` ends what is left and marks it spent;
+  * a smart pointer to a class derived from the one `kind` points at: a
+    temporary C++ makes from it (`converts_from!`), sharing the object where
+    that can be shared, and taking it from `x`, which is spent, where it
+    cannot (`std::unique_ptr`) or `move(x)` says so;
   * anything else that names an object's address (a pointer, a `Ref` of the
     bytes a wrapper used to return, the bytes themselves, an STL wrapper's
     object; `JITManager.pointer_arg` decides): a temporary copied from that
@@ -887,21 +910,21 @@ function byvalue(::Type{T}, kind::Kind, library::AbstractString, x) where {T}
 end
 function _byvalue(::Type{T}, k::Kind, o::Owned{T}) where {T}
     _alive(o)
-    (_kind(o) === k || _kind(o).name == k.name) || _refuse_kind(k, o)
+    (_kind(o) === k || _kind(o).name == k.name) || return _byvalue_converted(T, k, o, false)
     k.copies || return Passed{T}(pointer_from_objref(o), o, nothing, o)
     c = _copy_from(T, k, pointer_from_objref(o), o)
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
 end
 function _byvalue(::Type{T}, k::Kind, m::Moved{T}) where {T}
     o = _alive(m.object)
-    (_kind(o) === k || _kind(o).name == k.name) || _refuse_kind(k, o)
+    (_kind(o) === k || _kind(o).name == k.name) || return _byvalue_converted(T, k, o, true)
     return Passed{T}(pointer_from_objref(o), o, nothing, o)
 end
 # An object held as another Julia type of its bytes (a container a module's maker made,
 # held as the wrapper's struct of it): one of the very type is copied all the same.
 function _byvalue(::Type{T}, k::Kind, x::Union{Owned,Moved}) where {T}
     o = _alive(x isa Moved ? x.object : x)
-    (_kind(o).name == k.name && k.copies && x isa Owned) || _refuse_kind(k, o)
+    (_kind(o).name == k.name && k.copies && x isa Owned) || return _byvalue_converted(T, k, o, x isa Moved)
     c = _copy_from(T, k, pointer_from_objref(o), o)
     return Passed{T}(pointer_from_objref(c), c, c, nothing)
 end
@@ -924,6 +947,89 @@ end
 @noinline _refuse_owner(k::Kind, x) = throw(ArgumentError(
     "a `$(typeof(x))` cannot be given to a C++ `$(k.name)` taken by value: the library has no function that would make " *
     "one owning its object. Pass a smart pointer the library returned."))
+
+# ── Made from another type ──────────────────────────────────────────────────
+#
+# `f(std::shared_ptr<Base>)` takes a `std::shared_ptr<Derived>` in C++, which makes the
+# one it takes: another object, its stored pointer moved to the base's part, its owners
+# the first one's. So does the wrapper, through the function the build compiled for the
+# pair (`Builder/OwnershipConversions.jl`). Nothing here reads one smart pointer's bytes
+# as another's.
+
+"""
+    converts_from!(kind, from, symbol, copies, moves) -> kind
+
+C++ makes an object of `kind` from one of the type `from`, and the library's
+function `symbol` does: from a copy (`copies`), or from the object itself
+(`moves`). A wrapper writes one line per pair, after its kinds.
+"""
+function converts_from!(k::Kind, from::AbstractString, symbol::AbstractString, copies::Bool, moves::Bool)
+    push!(k.conversions, Conversion(_type_spelling(from), String(symbol), copies, moves, C_NULL))
+    k.process = UInt(0)                 # `resolve!` finds the function too
+    return k
+end
+
+# A type's name as either of its spellings gives it: `std::shared_ptr<X>` where a
+# container's element was named by the compiler, `shared_ptr<X>` by the debug information.
+_type_spelling(name::AbstractString) =
+    replace(strip(String(name)), r"(?<!\w)\s+|\s+(?!\w)" => "", r"^(?:::)?std::(?:__\w+::)?" => "")
+
+function _conversion(k::Kind, have::Kind)::Union{Nothing,Conversion}
+    isempty(k.conversions) && return nothing
+    name = _type_spelling(have.name)
+    i = findfirst(c -> c.from == name, k.conversions)
+    return i === nothing ? nothing : k.conversions[i]
+end
+
+# The object of kind `k` (resolved already) made by `c` from `o`. With `take`, `o` is
+# what it was made of, and is spent.
+function _make_from(::Type{T}, k::Kind, c::Conversion, o::Owned, take::Bool) where {T}
+    made = Owned{T}(k)
+    rc = GC.@preserve o made ccall(c.maker, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Cint), pointer_from_objref(made),
+                                   pointer_from_objref(o), take)
+    rc == 0 || error("making a C++ `$(k.name)` from a `$(_kind(o).name)` " *
+                     (rc == 2 ? "is not something C++ does that way" : "threw a C++ exception"))
+    born!(made)
+    take && _spend(o)
+    return made
+end
+
+# ...as a by-value parameter's temporary, or the refusal where there is no such conversion.
+function _byvalue_converted(::Type{T}, k::Kind, o::Owned, moved::Bool) where {T}
+    c = _conversion(k, _kind(o))
+    c === nothing && _refuse_kind(k, o)
+    made = _make_from(T, k, c, o, moved || !c.copies)
+    return Passed{T}(pointer_from_objref(made), made, made, nothing)
+end
+
+"What `converted` gives a call: `arg`, what goes on to the position, and `temp`, the object made for the call, which `settle!` ends."
+struct Converted
+    arg::Any
+    temp::Union{Nothing,Owned}
+end
+
+"""
+    converted(T, kind, library, x) -> Converted
+
+What a `const&` or `&&` to a smart pointer of `kind` gets for `x`: where `x` is a smart
+pointer C++ makes one from (`converts_from!`), the one made, which lives for the call and
+shares the object; anything else as it came, for the position to judge. One that could
+only be made by taking the object from `x` (a `std::unique_ptr`) is refused: C++ asks for
+a `std::move` there.
+"""
+function converted(::Type{T}, kind::Kind, library::AbstractString, @nospecialize(x)) where {T}
+    o = x isa Owned ? x : (x isa Base.RefValue{<:Owned} && isassigned(x)) ? x[] : nothing
+    (o === nothing || _kind(o) === kind || _kind(o).name == kind.name) && return Converted(x, nothing)
+    c = _conversion(kind, _kind(_alive(o)))
+    c === nothing && return Converted(x, nothing)
+    c.copies || _refuse_taking(kind, o)
+    resolve!(kind, library)
+    made = _make_from(T, kind, c, o, false)
+    return Converted(made, made)
+end
+@noinline _refuse_taking(k::Kind, o::Owned) = throw(ArgumentError(
+    "a C++ `$(_kind(o).name)` was passed where the function takes a reference to a `$(k.name)`. One can be made of the other " *
+    "only by taking its object from it, which C++ does at a reference only when the caller writes `std::move`."))
 
 # A temporary copy-constructed from the object at `src`, which `keep` holds.
 function _copy_from(::Type{T}, k::Kind, src::Ptr{Cvoid}, keep) where {T}
@@ -1029,6 +1135,7 @@ function settle!(a::Passed)
     return nothing
 end
 settle!(a::Lent) = (_spend(a.spend); nothing)
+settle!(a::Converted) = (a.temp === nothing || _end(a.temp); nothing)
 
 _spend(::Nothing) = nothing
 function _spend(o::Owned)
