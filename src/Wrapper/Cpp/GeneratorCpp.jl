@@ -11691,7 +11691,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
     _drop_shadowed_union_accessors!(union_accessor_chunks, added_union_accessors, func_chunks)
-    union_accessor_defs = join(union_accessor_chunks)
+    union_accessor_defs = _split_wide_readers(join(union_accessor_chunks))
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,
     # read off the final text (`_string_beside_char_pointer`).
@@ -11716,7 +11716,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # file, so the list of names exported and the text defining them cannot be
     # built from different inputs — which is exactly how 102 undefined exports
     # reached the Hub (see `_export_statement`). Must stay below the dedup.
-    _structs = join(struct_chunks)
+    _structs = _split_wide_readers(join(struct_chunks))
     _funcs   = join(func_chunks)
 
     # The thunk set is what the FINAL text calls. The loop recorded a thunk
@@ -11772,6 +11772,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     _underscore_type_alias_chunk(_moved_aliases)
     # A padded struct also takes its members alone (`_member_constructor_chunk`).
     introspection *= _member_constructor_chunk(_structs, struct_member_fields, _structs * _funcs)
+    # One whose members are behind an anonymous union, too (`_scalar_constructor_chunk`).
+    introspection *= _scalar_constructor_chunk(
+        _structs, dwarf_structs, k -> (n = String(_sanitize_cpp_type_name(k)); get(_definition_keys, n, k) == k ? n : nothing),
+        m -> _member_definition_cpp(m, dwarf_structs, _definition_keys), make_cpp_identifier, _structs * _funcs)
     # The records with a callback among their members: their docstrings say what
     # each is called with (`_callback_member_docs_chunk`). An owning factory type
     # stands for its class and has a docstring of its own.
