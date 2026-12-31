@@ -1191,6 +1191,32 @@ function container_key(c_type::AbstractString, record_abi)
 end
 
 """
+    pointed_container(c_type) -> Union{Nothing,String}
+
+The name a container that `c_type` points at is filed under in the metadata's
+`ownership`: that of an `array_key`, or of a standard container by its name
+(`container_key`), named by exactly one pointer (`std::vector<T>*`, `const
+std::map<K, V>*`). `nothing` for anything else.
+
+A wrapper converts no Julia value there: C++ may keep the address, and may be given a
+null one. It is asked so that the caller has an object to pass: the build describes the
+type where nothing else names it (`OwnershipUnit.plan`), and the module makes one
+(`_container_makers`). An optional and a variant are values, with no maker, and a
+library's own container class has its constructors: neither is named here.
+"""
+function pointed_container(c_type::AbstractString)
+    # (`T *const` is the same pointer: only what follows the declarator is cut.)
+    t = String(replace(strip(String(c_type)), r"(?:\s*\b(?:const|volatile))+$" => ""))
+    endswith(t, "*") || return nothing
+    t = _strip_top_cv(String(strip(chop(t))))
+    array_position(t) === :value || return nothing
+    key = array_key(t)
+    key === nothing || return key
+    any(c -> occursin(_CONTAINER_NAME, c) && !occursin(r"^(?:optional|variant)<", c), _scope_suffixes(t)) || return nothing
+    return container_key(t, Dict{String,Any}())
+end
+
+"""
     array_position(c_type) -> Symbol
 
 How `c_type`, which names an array (`array_key`), takes or returns it:

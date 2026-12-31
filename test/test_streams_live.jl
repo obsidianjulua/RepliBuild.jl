@@ -170,7 +170,8 @@ if requires("a Julia IO at a standard stream, live", :libJLCS, :clangxx)
                                "basic_streambuf_char_std_char_traits_char", "basic_string_char_std_char_traits_char_std_allocator_char",
                                "_Ios_Fmtflags", "_Ios_Iostate", "_Ios_Openmode", "_Ios_Seekdir", "event"])
         @test !occursin(r"^[^#\n]*(?:stringbuf|[io]stringstream_char)"m, code)
-        makers = sort!([String(m.captures[1]) for m in eachmatch(r"^(std_\w+)\("m, code)])
+        # The makers' names: `std_string` has a method for text and one for a string C++ gave.
+        makers = sort!(unique!([String(m.captures[1]) for m in eachmatch(r"^(std_\w+)\("m, code)]))
         @test makers == ["std_istringstream", "std_ostringstream", "std_string"]
         @test !any(l -> occursin("stringstream", l), Iterators.filter(l -> startswith(l, "export "), eachline(IOBuffer(code))))
         stl_io_check(run_isolated(`$(joinpath(STL_IO_DIR, "probe_lookalike.jl")) $wrapper`; timeout = 900),

@@ -312,7 +312,7 @@ end
 
     # Every pointer arm: this is the regression.
     @test occursin("function get_Arms_p(u::Arms)::Ptr{Cvoid}", code)
-    @test occursin("function set_Arms_p!(u::Arms, v::Ptr{Cvoid})", code)
+    @test occursin("function set_Arms_p!(u::Arms, v)", code)
     @test occursin("function get_Arms_z(u::Arms)::Ptr{UInt8}", code)
     @test occursin("function get_Arms_deep(u::Arms)::Ptr{Ptr{Cvoid}}", code)
     @test occursin("function get_Arms_known(u::Arms)::Ptr{Pointee}", code)

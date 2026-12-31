@@ -155,7 +155,7 @@ if requires("type mapping through a thunk, live", :libJLCS, :clangxx)
         # The reference is passed as an address (`pointer_arg`), the by-value
         # enum as its integer.
         @test occursin("Bool, RepliBuild.JITManager.pointer_arg(Ptr{Color}, c), UInt8(d))", typemap_body(wsrc, "tmap_color_is"))
-        @test !occursin("UInt8(c)", wsrc)
+        @test !any(f -> occursin("UInt8(c)", typemap_body(wsrc, f)), ("tmap_color_out", "tmap_color_is"))
         @test occursin(r"^primitive type byte <: RepliBuild\.OpenEnums\.OpenEnum\{UInt8\} 8 end"m, wsrc)
         @test occursin(r"^primitive type Handle <: RepliBuild\.OpenEnums\.OpenEnum\{UInt32\} 32 end"m, wsrc)
         @test !occursin(r"^struct (byte|Handle|char8_t|char16_t|char32_t)\b"m, wsrc)

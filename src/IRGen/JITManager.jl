@@ -13,6 +13,7 @@ import ..JLCSLibrary
 using Libdl
 import .._read_json
 import ..AlignedRecords
+import ..NoLayout
 import ..CxxClasses
 
 export get_jit_thunk, ensure_jit_initialized, JITContext, invoke, CxxException
@@ -332,6 +333,21 @@ function _engine_lookup(eng::LibraryEngine, name::String)::Ptr{Cvoid}
     return p == C_NULL ? MLIRNative.lookup(eng.jit_engine, "_" * name) : p
 end
 
+# The thunks libraries this process has open (`open_thunks_library`). A container a
+# `create_std_…` factory made (`STLWrappers`) finds its methods' thunks by name, and
+# in a wrapper with ahead-of-time thunks they are in one of these, with no engine
+# anywhere. Under `GLOBAL_JIT.lock`.
+const _AOT_LIBRARIES = Ptr{Cvoid}[]
+
+# `name` in an open thunks library, or `C_NULL`. Under `GLOBAL_JIT.lock`.
+function _aot_lookup(name::String)::Ptr{Cvoid}
+    for handle in _AOT_LIBRARIES
+        p = Libdl.dlsym(handle, name; throw_error = false)
+        p === nothing || return p
+    end
+    return C_NULL
+end
+
 """
     _lookup_cached(func_name::String) -> Ptr{Cvoid}
 
@@ -368,6 +384,7 @@ Slow path: JIT engine lookup + copy-on-write Dict swap under lock.
             ptr = _engine_lookup(eng, func_name)
             ptr != C_NULL && break
         end
+        ptr == C_NULL && (ptr = _aot_lookup(func_name))
         if ptr == C_NULL && endswith(func_name, "_thunk")
             # The thunk exists under its in-place name: the wrapper predates
             # by-reference returns built in the caller's buffer.
@@ -454,6 +471,9 @@ _stale_inplace_message(name::AbstractString) =
     "thunk `$(name)` not found, but `$(name)_inplace` is: this wrapper was generated " *
     "before RepliBuild built by-reference returns in the caller's buffer, and calls " *
     "the thunk with the old shape. Re-wrap it with the RepliBuild now loaded."
+
+# A call by name with no engine ready: fine where a thunks library is open to look in.
+@noinline _no_engine() = lock(() -> isempty(_AOT_LIBRARIES), GLOBAL_JIT.lock) ? _jit_not_initialized_error() : nothing
 
 @noinline function _jit_not_initialized_error()
     msg = "JIT not initialized."
@@ -850,6 +870,8 @@ Accepted:
     (a `char*` that is not `const`), a string, a `Symbol` or `codeunits` of a
     string is an `ArgumentError` (`char_buffer_arg`); bytes pass as for
     `Cstring`;
+  * a `Cstring` (what a `<name>_ptr` function returns) at any of those byte
+    pointers and at `void*`, as C passes a `char*`;
   * for `ByValue{V}`, a `V`;
   * a C++ object a wrapper holds (`CxxObjects.Owned`), by its address where
     it can be the declared pointee; a smart pointer at the class it points at
@@ -859,6 +881,9 @@ Accepted:
   * anything else that converts with `Base.unsafe_convert(Ptr{Cvoid}, x)`: the
     wrapper's owning types (`Managed*`, a factory struct), the STL wrappers,
     a `@cfunction` closure. Never for a `char*`: an object is not a C string.
+
+Storage Julia made of a type the wrapper cannot lay out, or of a tuple or struct
+that holds one, is an `ArgumentError` at every position (`NoLayout.check_storage`).
 
 Where the position points at an object of a class, an owning object or a `Ref`
 of a class that is certainly another one is an `ArgumentError` naming both
@@ -875,12 +900,41 @@ function pointer_arg(::Type{ByValue{V}}, x) where {V}
     return PointerArg(Base.unsafe_convert(Ptr{Cvoid}, r), r)
 end
 
+"""
+    virtual_object(a::PointerArg, call, maker; null = false) -> PointerArg
+
+`a`, the converted object a virtual call is made on. The call reads
+the object's vtable pointer, the first word of every object of a class with a
+virtual function, and that word is null in no object a constructor has run on:
+a zeroed `X()` has none, and the call would end the process. So a null one is
+an `ArgumentError` naming the function (`call`) and what makes an object
+(`maker`, the owning type's name, or `""`). A null pointer is one too, except with
+`null` (`delete p`, which does nothing for it). Only the call made through the
+vtable is checked: the library's own code may still make one on such an object.
+"""
+@inline function virtual_object(a::PointerArg, call::String, maker::String; null::Bool = false)
+    GC.@preserve a begin
+        live = a.ptr == C_NULL ? null : unsafe_load(Ptr{Ptr{Cvoid}}(a.ptr)) != C_NULL
+        live || _refuse_unmade(a.ptr == C_NULL, call, maker)
+    end
+    return a
+end
+
+@noinline function _refuse_unmade(null::Bool, call::String, maker::String)
+    what = null ? "the object is a null pointer" :
+        "no constructor has run on the object (its vtable pointer is null, as in the zeroed value `X()` of a struct)"
+    make = isempty(maker) ? "Pass an object the library made, or one a constructor wrapper has run on." :
+        "Make one with `$maker(args...)`, or pass one the library made."
+    throw(ArgumentError("`$call` is a virtual function, and $what: C++ has nothing to call. $make"))
+end
+
 # A raw pointer passes whatever its element type says: it is the caller's word, as
 # at a `ccall`. Arithmetic keeps the type (`Ptr{Outer}(p) + offset` is the address
 # of what `Outer` holds there), so the type is no evidence of what is pointed at.
 _pointer_arg(::Type{P}, x::Ptr{X}) where {P, X} = PointerArg(Ptr{Cvoid}(_aligned(P, X, x)), nothing)
 
 function _pointer_arg(::Type{P}, x::Union{Base.RefValue{T}, Base.RefArray{T}}) where {P, T}
+    NoLayout.check_storage(T)
     (P === Ptr{Cvoid} || (P !== Ptr{Code} && _plain_data(T))) || _refuse_pointer_arg(P, x)
     _is_foreign(P, T) && _refuse_ref(P, T)
     at = _is_class(T) ? _base_part(_position(P), T) : 0
@@ -900,6 +954,7 @@ _pointee(::Type) = Nothing
 function _pointer_arg(::Type{P}, x::_MemoryArray) where {P}
     P === CharBuffer && x isa Base.CodeUnits && _refuse_string_at_char_buffer(x)
     E = eltype(x)
+    NoLayout.check_storage(E)
     (P === Ptr{Cvoid} || (isbitstype(E) && sizeof(E) > 0 && _array_matches(P, E))) || _refuse_pointer_arg(P, x)
     cx = Base.cconvert(Ptr{E}, x)
     return PointerArg(Ptr{Cvoid}(Base.unsafe_convert(Ptr{E}, cx)), cx)
@@ -943,6 +998,19 @@ function cstring_arg(x::AbstractString)
     return cx
 end
 cstring_arg(x::Cstring) = pointer(x)
+
+"""
+    void_pointer_arg(x)
+
+What a `ccall` site passes for a `void*` parameter (`Wrapper._cstring_param_arg`):
+a `Cstring`, which is what a wrapper's `<name>_ptr` function returns, as its
+pointer (Base converts one to a `Ptr{Cvoid}` only when asked to), so that
+`release(make_text_ptr(3))` is the C call `release(make_text(3))`. Anything else
+is returned as it came, for `ccall` to convert as it always did, and gives the
+wrapper nothing new to hold (`cstring_arg`'s docstring).
+"""
+void_pointer_arg(x) = x
+void_pointer_arg(x::Cstring) = Ptr{Cvoid}(pointer(x))
 
 """
     char_buffer_arg(x)
@@ -995,7 +1063,7 @@ function _pointer_arg(::Type{P}, x::AbstractString) where {P}
 end
 
 _pointer_arg(::Type{P}, x::Cstring) where {P} =
-    (_char_pointee(P) || P === Ptr{UInt8} || P === Ptr{Int8}) ? PointerArg(Ptr{Cvoid}(pointer(x)), nothing) :
+    (_char_pointee(P) || P === Ptr{UInt8} || P === Ptr{Int8} || P === Ptr{Cvoid}) ? PointerArg(Ptr{Cvoid}(pointer(x)), nothing) :
                                                               _refuse_pointer_arg(P, x)
 
 # A `Symbol` is a C string to Julia (`ccall` passes one for `Cstring`).
@@ -1008,6 +1076,7 @@ _pointer_arg(::Type{P}, x::Symbol) where {P} =
 # costs a call nothing, and a value with no conversion is refused here, like
 # every other refusal, instead of as a `MethodError` of `unsafe_convert`.
 function _pointer_arg(::Type{P}, x) where {P}
+    x isa Base.GenericMemoryRef && NoLayout.check_storage(eltype(x))
     (_char_pointee(P) || (P === Ptr{Code} && !(x isa Base.CFunction))) && _refuse_pointer_arg(P, x)
     # A C++ function's address is no object (`void*` and code aside).
     (x isa Base.CFunction && _position(P) !== nothing) && _refuse_pointer_arg(P, x)
@@ -1198,6 +1267,7 @@ end
 # `Ref(x)`, `Ref(array, i)`, an `AlignedRef`: a struct of the class or of a
 # class derived from it, by the address of its bytes.
 function _class_arg(::Type{T}, x::Ref{X}) where {T, X}
+    NoLayout.check_storage(X)
     (_plain_data(X) && applicable(Base.unsafe_convert, Ptr{Cvoid}, x)) || _refuse_pointer_arg(ClassRef{T}, x)
     p = Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x))
     return PointerArg(_as_base(T, X, Ptr{Cvoid}(AlignedRecords.checked(X, p)), x), x)
@@ -1361,7 +1431,7 @@ that the old generic fallback incurred on every call.
     (setup, ptrs, preserve_args) = _arg_marshal_plan(args)
 
     quote
-        (@atomic GLOBAL_JIT.initialized) || _jit_not_initialized_error()
+        (@atomic GLOBAL_JIT.initialized) || _no_engine()
         fptr = _lookup_cached(func_name)
         $(setup...)
         inner_ptrs = Ptr{Cvoid}[$(ptrs...)]
@@ -1381,7 +1451,7 @@ end
     (setup, ptrs, preserve_args) = _arg_marshal_plan(args)
 
     quote
-        (@atomic GLOBAL_JIT.initialized) || _jit_not_initialized_error()
+        (@atomic GLOBAL_JIT.initialized) || _no_engine()
         fptr = _lookup_cached(func_name)
         $(setup...)
         inner_ptrs = Ptr{Cvoid}[$(ptrs...)]
@@ -1620,6 +1690,9 @@ function open_thunks_library(thunks_path::AbstractString)
         catch
         end
         error(_second_jlcs_message(thunks_path, jlcs, brought))
+    end
+    lock(GLOBAL_JIT.lock) do
+        handle in _AOT_LIBRARIES || push!(_AOT_LIBRARIES, handle)
     end
     return handle
 end

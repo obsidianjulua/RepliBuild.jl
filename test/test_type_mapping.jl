@@ -550,8 +550,9 @@ end
     # No function is a trap, and none says "record".
     @test !occursin("ABI Safety Trap", code)
     for (name, jl) in (("u8_echo", "UInt8"), ("c16_echo", "UInt16"), ("c32_echo", "UInt32"))
-        @test occursin(Regex("^function $name\\(c::$jl\\)", "m"), code)
-        @test occursin("_thunk\", $jl, c)", _tm_body(code, name))
+        # (Any integer, at the C type's width: `_fixed_integer_positions`.)
+        @test occursin(Regex("^function $name\\(c::Integer\\)", "m"), code)
+        @test occursin("_thunk\", $jl, $jl(c))", _tm_body(code, name))
     end
     # Each empty enum is a type of its own width, never an alias of another one...
     @test occursin(r"^primitive type byte <: RepliBuild\.OpenEnums\.OpenEnum\{UInt8\} 8 end"m, code)

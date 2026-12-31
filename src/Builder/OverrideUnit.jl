@@ -408,7 +408,7 @@ _is_self(p, type) = strip(replace(String(p), r"\bconst\b|&" => "")) == type
 
 # A parameter's type, usable in a declarator whatever its spelling. Never through
 # an alias template: that is a typedef to the debug information (`over_id<double>`).
-_ids(params) = String["decltype(replibuild_force::over_id<$p>())" for p in params]
+_ids(params) = String["decltype(replibuild_force::over_id<$p>())" for p in Compiler._source_types(params)]
 
 # The base's own version of method `m`, called with `args`.
 _base_call(m, args) = "this->$(m["decl"])::$(m["name"])($(join(args, ", ")))"

@@ -152,6 +152,12 @@
 # (`strm_facts`). A wrapper then takes a Julia `IO` there:
 # `RepliBuild.CxxStreams` is the Julia side.
 #
+# A smart pointer a function takes gets one function per smart pointer to a derived
+# class a wrapper may hold, which makes the one from the other as C++ does
+# (OwnershipConversions.jl):
+#
+#     replibuild_own_conv_<n>(dst, src, take)  build at dst from the one at src
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -188,7 +194,8 @@ helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
 "The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the builder and the reader a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, the ones a `container` row adds, and the three a `values` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
 row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
-_kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
+_kind_helpers(r) = row_kind(r) === :conversion ? ("conv",) :
+                 row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :cell ? CELL_HELPERS :
                  row_kind(r) in (:seen, :tuple) || _seen_fixed(r) ? () :
                  (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
@@ -205,8 +212,9 @@ _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :texts ? ("textmany", "textscan") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `tuple` (which has no function at all, `OwnershipTuples.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `values`, `container`, `cell`, `seen`, `text`, `texts`, `pointer` it is marked, else plain."
-row_kind(r) = get(r, "exception", false) == true ? :exception :
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `conversion` (one function and no type of its own, `OwnershipConversions.jl`), `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `tuple` (which has no function at all, `OwnershipTuples.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `values`, `container`, `cell`, `seen`, `text`, `texts`, `pointer` it is marked, else plain."
+row_kind(r) = get(r, "conversion", false) == true ? :conversion :
+              get(r, "exception", false) == true ? :exception :
               get(r, "tuple", false) == true ? :tuple :
               get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
@@ -286,6 +294,7 @@ include("OwnershipViews.jl")
 include("OwnershipTuples.jl")
 include("OwnershipLosses.jl")
 include("OwnershipTexts.jl")
+include("OwnershipConversions.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -635,6 +644,11 @@ class of the library's that owns its characters) has a key in the same positions
 crosses it by value in the sense above. An array or a list whose elements may be views of
 characters gets a `texts` row beside its own (`_add_text_element_rows!`).
 
+An array or a standard container a parameter names by a pointer and no function
+crosses otherwise (`FunctionGen.pointed_container`) has a row too, the last asked
+about: a Julia value is never converted there, and the row is what a module makes an
+object to pass with (`std_vector_std_string()`).
+
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
@@ -711,6 +725,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     list_elems_of = Set{String}()        # the keys of classes such a list holds
     list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
     by_value = Set{String}()             # the keys some function crosses by value
+    behind = Any[]                       # the containers a parameter points at: (key, spelling, headers, from, inferred)
     # The keys a signature read from the DWARF spells. One only a demangled
     # name spells (`parameters_source: inferred`) is that name's spelling of a
     # type the DWARF may spell another way: `std::function<int (int)>` beside
@@ -938,7 +953,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                                        "the elements of parameter $i of $mangled")
                 end
             end
-            pkey === nothing && continue
+            if pkey === nothing
+                ckey = FG.pointed_container(pc)
+                (ckey !== nothing && dparams !== nothing && length(dparams) == length(params) && endswith(dparams[i], "*")) &&
+                    push!(behind, (ckey, _value_spelling(chop(String(dparams[i]))), headers, "parameter $i of $mangled",
+                                   String(get(f, "parameters_source", "dwarf")) == "inferred"))
+                continue
+            end
             String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
                 spelled = (is_view || is_list) ? _value_spelling(String(dparams[i])) : String(dparams[i])
@@ -966,6 +987,17 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     # spelling, headers): one the functions above cross only by reference.
     for (key, spelled, headers) in pointers
         haskey(found, key) || add!(key, key, false, 2, spelled, unique(vcat(headers, std_headers(spelled))), "an object Julia implements")
+    end
+
+    # The containers a pointer alone names. One the functions above cross has its row,
+    # which is left as it is.
+    pointed = Set{String}()
+    for (key, spelled, headers, from, inferred) in behind
+        ((haskey(found, key) && !(key in pointed)) || !_spellable(spelled)) && continue
+        push!(pointed, key)
+        inferred || push!(dwarf_spelled, key)
+        get!(FG.array_key(key) === nothing ? ctr_keys : arr_keys, key, key)
+        add!(key, key, false, isempty(headers) ? 2 : 1, spelled, unique(vcat(headers, named_headers(spelled))), from)
     end
 
     # The type's own name, for every key: the headers are its own where the
@@ -1133,7 +1165,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     _add_tuple_rows!(candidates, skipped, rows, structs, record_abi, demangle,
                      f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), headers_of, named_headers, elsewhere)
     _add_text_element_rows!(candidates, structs, record_abi)
-    return Dict{String,Any}("candidates" => candidates, "skipped" => skipped)
+    # ...and the smart pointers made from one to a derived class.
+    return _add_conversions!(Dict{String,Any}("candidates" => candidates, "skipped" => skipped), rows, structs, record_abi, demangle,
+                             f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), named_headers,
+                             String[String(p[1]) for p in pointers])
 end
 
 # ── Streams ──────────────────────────────────────────────────────────────────
@@ -1988,7 +2023,10 @@ many elements' (`fixed_is`). So `std::span<T, N>` (its elements are elsewhere),
 counts, a zero-length array, and a class the compiler cannot make or ask at
 compile time are not. Asked of `data()` where a value made at compile time
 answers it (C++17's `std::array`), else of `[0]` (C++14's); a unit compiled as
-C++11 can ask neither, and states no fixed array.
+C++11 can ask neither, and states no fixed array. What a question's body needs
+of the type stands in its declaration too (`fixed_count`'s `size()`): an error
+in a body is no substitution failure, and refused the array around a class that
+only has `[0]` (a `glm::vec`), where the class is simply no array itself.
 
 `fixed_facts<n, version, fixed_codes<levels, N..., size, align, kind>>` states
 it in its name: how many levels of fixed arrays (`std::array<std::array<double,
@@ -2033,15 +2071,15 @@ template <class T> struct fixed_by_index<T, typename fixed_void<decltype(fixed_v
 // Asked of a value the compiler makes itself: where its first element is, and
 // how many it says it holds. A type that cannot be made, or asked, at compile
 // time says nothing (a substitution failure), and is no fixed array.
-template <class T> constexpr bool fixed_first_by_data() {
+template <class T> constexpr decltype(static_cast<void>(T{}), true) fixed_first_by_data() {
     T t{};
     return static_cast<const void*>(static_cast<const T&>(t).data()) == static_cast<const void*>(&t);
 }
-template <class T> constexpr bool fixed_first_by_index() {
+template <class T> constexpr decltype(static_cast<void>(T{}), true) fixed_first_by_index() {
     T t{};
     return static_cast<const void*>(&static_cast<const T&>(t)[0]) == static_cast<const void*>(&t);
 }
-template <class T> constexpr std::size_t fixed_count() { return static_cast<std::size_t>(T{}.size()); }
+template <class T> constexpr decltype(static_cast<std::size_t>(T{}.size())) fixed_count() { return static_cast<std::size_t>(T{}.size()); }
 
 template <class T, bool Ask, class = void> struct fixed_first_data { enum : bool { value = false }; };
 template <class T> struct fixed_first_data<T, true, typename fixed_void<char[fixed_first_by_data<T>() ? 1 : 2]>::type> {
@@ -2705,6 +2743,10 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, PTR_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :conversion, rows)
+        print(io, CONV_PREAMBLE)
+        println(io)
+    end
     if any(r -> row_kind(r) === :exception, rows)
         print(io, EXC_PREAMBLE)
         println(io)
@@ -2733,7 +2775,7 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
-              kind === :exception ? "RB_OWN_EXC_ROW" :
+              kind === :exception ? "RB_OWN_EXC_ROW" : kind === :conversion ? "RB_OWN_CONV_ROW" :
               kind === :stream ? "RB_OWN_STREAM_ROW" : kind === :tuple ? "RB_OWN_TUPLE_ROW" :
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" :
               kind === :text ? "RB_OWN_TEXT_ROW" : kind === :texts ? "RB_OWN_TEXTS_ROW" :
@@ -2755,7 +2797,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_(?:OWN|ASK)_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|TUPLE_|VAL_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_|TEXT_|TEXTS_)?ROW\((\d+),", line)
+        m = match(r"^RB_(?:OWN|ASK)_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|TUPLE_|VAL_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_|CONV_|TEXT_|TEXTS_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -3199,7 +3241,8 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     mkpath(cache_dir)
     path = Compiler._own_unit_path(config)
     same = Dict{String,Any}[]            # the keys that are another key's type (`merged`)
-    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped, "same" => same))
+    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped, "same" => same,
+                                           "conversions" => get(plan, "conversions", Any[])))
     if isempty(rows) || config.wrap.language != :cpp
         rm(path; force = true)
         empty!(rows)
@@ -3336,6 +3379,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     msg = ""
     tried_alone = false
     losses = 0
+    conversions_asked = false
     for pass in 1:3
         tries = 0
         while (tries += 1) <= 12
@@ -3349,6 +3393,12 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             ok && ask_values!(values_stated, rows, probe_ir) && (ok = false; continue)
             # A type that looked like a view of characters and owns them is asked about as text.
             ok && ask_as_text!(rows, probe_ir) && (ok = false; continue)
+            # What makes one smart pointer from another is written with the lines the
+            # two types' own rows were judged right with.
+            if ok && !conversions_asked
+                conversions_asked = true
+                add_conversion_rows!(rows, get(plan, "conversions", ())) && (ok = false; continue)
+            end
             ok && break
             bad = Compiler._unit_bad_lines(out, probe)
             ids = row_of_line(text)
@@ -3539,6 +3589,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     ptr_stated = ptr_facts(ir_path)
     exc_stated = exc_facts(ir_path)
+    conv_stated = conv_facts(ir_path)
     text_stated = text_facts(ir_path)
     ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
     list_stated = list_facts(ir_path)
@@ -3559,6 +3610,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
         id = Int(r["id"])
         # A `stream` row states facts of its own and has functions of its own.
         row_kind(r) === :stream && return _stream_refusal!(r, strm_stated, defined)
+        row_kind(r) === :conversion && return _conversion_refusal!(r, conv_stated, defined)
         f = get(stated, id, nothing)
         f === nothing && return "the compiled unit states nothing for it"
         all(k -> helper(k, id) in defined, row_helpers(r)) ||
@@ -3808,6 +3860,9 @@ entry as in `arrays`; and the ones asked about that are none, each with the reas
 a tuple of plain data, with where each element is, and the ones asked about that are none
 (`tuple_metadata!`).
 
+`conversions` and `not_conversions`, each only where there is one: what makes a smart pointer
+a function takes from one to a derived class (`conversion_metadata!`).
+
 `members`, only where a member was asked about: the convention's `version`, `types`, the
 answers for the types data members have (`file_member!`), and `skipped`, the rest with
 why. A type only a member has is in no table above.
@@ -3901,7 +3956,8 @@ function metadata(plan::AbstractDict, structs, record_abi)
         end
         (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
          get(r, "fixed_only", false) == true || get(r, "list_only", false) == true ||
-         get(r, "container_only", false) == true || get(r, "text_only", false) == true) && continue
+         get(r, "container_only", false) == true || get(r, "text_only", false) == true ||
+         get(r, "convert_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
@@ -3934,7 +3990,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
-                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !_is_texts_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) &&
+                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !_is_texts_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) && !_is_conv_key(s["key"]) &&
                                         !_is_member_key(s["key"]) && !_is_tuple_key(s["key"])];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
@@ -3970,6 +4026,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     elem_view_metadata!(out, elem_views, plan)
     tuple_metadata!(out, plan)
     text_metadata!(out, texts, plan)
+    conversion_metadata!(out, plan)
     let m = members_metadata(members, plan)
         m === nothing || (out["members"] = m)
     end

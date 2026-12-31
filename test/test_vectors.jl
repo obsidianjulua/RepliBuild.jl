@@ -164,8 +164,8 @@ const _VC_FNS = Any[
                      Dict{String,Any}(), Dict{String,Any}())
     @test all(c -> "<memory>" in c["headers"] && "<vector>" in c["headers"], p2["candidates"])
     # An out-parameter alone nominates its type, for the two functions
-    # alone (it is built from the caller's elements and read back); a
-    # pointer nominates nothing.
+    # alone (it is built from the caller's elements and read back); so does a
+    # pointer nothing else names it beside, for its maker (test_pointed_containers.jl).
     p3 = _VC_OU.plan(Any[_VC_FNS[4]], Dict{String,Any}(), Dict{String,Any}())
     @test unique(String[c["key"] for c in p3["candidates"]]) == [_VC_INT]
     @test all(c -> get(c, "array", false) == true && get(c, "array_only", false) == true, p3["candidates"])
@@ -174,7 +174,8 @@ const _VC_FNS = Any[
     p3b = _VC_OU.plan(Any[_vc_fn("_ZN3vec1hEPKSt6vectorIiSaIiEE", "vec::h(std::vector<int, std::allocator<int> > const*)", "int",
                                  [("v", "const $_VC_INT*", "Ptr{Cvoid}")]; name = "h")],
                       Dict{String,Any}(), Dict{String,Any}())
-    @test isempty(p3b["candidates"]) && isempty(p3b["skipped"])
+    @test unique(String[c["key"] for c in p3b["candidates"]]) == [_VC_INT] && isempty(p3b["skipped"])
+    @test all(c -> get(c, "array_only", false) == true, p3b["candidates"])
     # A reference that is not const is the library's own, which `RepliBuild.elements`
     # reads where it is: the type is asked about, once for its member too.
     p4 = _VC_OU.plan(Any[_VC_FNS[8]], _VC_STRUCTS, _VC_ABI)

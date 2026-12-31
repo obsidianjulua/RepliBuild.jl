@@ -208,7 +208,13 @@ end
         @test _pa_refused(() -> pa(Ptr{Cint}, s))
         @test _pa_refused(() -> pa(Ptr{Opaque}, s))
         @test _pa_refused(() -> pa(Ptr{Code}, s))
-        @test _pa_refused(() -> pa(Ptr{Cvoid}, Base.unsafe_convert(Cstring, s)))
+        # A `Cstring` (what a `<name>_ptr` function returns) is a pointer: a
+        # `void*` takes it (2026-12-31), an object's or code's position does not.
+        cs = Base.unsafe_convert(Cstring, s)
+        @test GC.@preserve s pa(Ptr{Cvoid}, cs).ptr == Ptr{Cvoid}(pointer(s))
+        for P in (Ptr{Cint}, Ptr{Opaque}, Ptr{Code}, Ptr{_PAVec})
+            @test _pa_refused(() -> pa(P, cs))
+        end
     end
 
     @testset "a function pointer" begin

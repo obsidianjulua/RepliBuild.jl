@@ -261,6 +261,13 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
     # functions they become are named apart from another library's.
     dplan = _rows_from(dplan, u.row_base)
     hplan = _rows_from(hplan, u.row_base)
+    # (A class with no constructor in its source is made by the library that
+    # describes it first, as an override class is.)
+    let described = get(u.linked_records, "struct_definitions", Dict{String,Any}())
+        isempty(described) ||
+            (hplan["candidates"] = Any[r for r in get(hplan, "candidates", Any[])
+                                       if !(get(r, "implicit", false) == true && haskey(described, String(r["class"])))])
+    end
     # ...less what a library this one links defines already (graph mode).
     left = 0
     if plan isa AbstractDict && mplan isa AbstractDict && dplan isa AbstractDict
@@ -409,7 +416,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                                                              late_headers = _late_headers(own_structs))
             if length(sources_o) > length(u.sources)
                 nexc = count(r -> Own.row_kind(r) === :exception, oplan["rows"])
-                nown = count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only", "tuple")), oplan["rows"]) - nexc
+                nown = count(r -> !any(k -> get(r, k, false) == true, ("fixed_only", "list_only", "list_elem", "container_only", "part_name", "stream", "member_only", "tuple", "conversion", "convert_only")), oplan["rows"]) - nexc
                 (nown > 0 || nexc == 0) &&
                     println("  ownership: $nown type(s) " *
                             "returned or taken by value that C++ will not copy bytewise: asking the compiler about each")
@@ -446,6 +453,9 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                 ntup = count(r -> Own.row_kind(r) === :tuple, oplan["rows"])
                 ntup > 0 && println("  ownership: $(ntup) type(s) that may be a pair or a tuple of plain data: asking the compiler ",
                                     "what each element is and where")
+                nconv = count(r -> Own.row_kind(r) === :conversion, oplan["rows"])
+                nconv > 0 && println("  ownership: $(nconv) pair(s) of smart pointers to a class and one derived from it: compiling a ",
+                                     "function that makes the one a function takes from the other")
                 nmem = count(r -> get(r, "member", false) == true, oplan["rows"])
                 nmem > 0 && println("  ownership: $(nmem) type(s) the members of the library's records have (containers, strings, ",
                                     "smart pointers, atomics), $(count(r -> get(r, "member_only", false) == true, oplan["rows"])) of them no ",

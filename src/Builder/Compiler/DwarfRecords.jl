@@ -776,6 +776,69 @@ function _die_type_spelling(ref, type_refs::AbstractDict, depth::Int = 0)::Strin
     return string(kind, "(", _die_type_spelling(get(t, "target", nothing), type_refs, depth + 1), ")")
 end
 
+"""
+    _type_typedefs(type_refs) -> Dict{String,Vector{String}}
+
+Per typedef name, the records and enums it is another name of, as their
+`struct_definitions` keys spell them (without `__enum__`), sorted:
+`typedef struct uv_loop_s uv_loop_t;` gives `"uv_loop_t" => ["uv_loop_s"]`.
+`typedef_table` resolves every typedef and keeps one target per name by
+content; this one is for a wrapper that binds the name, so it states every
+target: more than one is a name with different types in different units or
+namespaces, and `""` stands for a target that is no named record or enum (an
+integer, a pointer or an array of the record).
+
+Only typedefs a file or a namespace declares. One inside a class or a function
+is not the library's name for the type, and one a toolchain header declares is
+not the library's. A name whose one target is spelled the same is left out.
+"""
+function _type_typedefs(type_refs::AbstractDict)::Dict{String,Vector{String}}
+    targets = Dict{String,Set{String}}()
+    for ti in values(type_refs)
+        (ti isa AbstractDict && get(ti, "kind", nothing) == "typedef") || continue
+        name = get(ti, "name", nothing)
+        (name isa AbstractString && !isempty(name)) || continue
+        _is_system_decl_file(get(ti, "decl_file_path", "")) && continue
+        _namespace_scope(get(ti, "scope_parent", missing), type_refs) || continue
+        push!(get!(() -> Set{String}(), targets, String(name)), _typedef_target_name(ti, type_refs))
+    end
+    return Dict{String,Vector{String}}(
+        n => sort!(collect(t)) for (n, t) in targets if any(x -> !isempty(x) && x != n, t))
+end
+
+# Whether a DIE whose `scope_parent` is `parent` is declared at the unit's level
+# or in namespaces alone; `false` where a link of the chain is unknown. The
+# namespaces the generated units declare their helpers in are not the library's.
+function _namespace_scope(parent, type_refs::AbstractDict)::Bool
+    p = parent
+    for _ in 1:64
+        p === nothing && return true
+        d = p === missing ? nothing : get(type_refs, p, nothing)
+        (d isa AbstractDict && get(d, "kind", nothing) == "namespace") || return false
+        startswith(string(get(d, "name", "")), "replibuild_") && return false
+        p = get(d, "scope_parent", missing)
+    end
+    return false
+end
+
+# The name of the record or enum a typedef is another name of, through further
+# typedefs and `const`/`volatile`; `""` for anything else.
+function _typedef_target_name(ti::AbstractDict, type_refs::AbstractDict)::String
+    d = ti
+    for _ in 1:32                                  # typedef chains are short; no cycles
+        ref = get(d, "target", nothing)
+        d = ref === nothing ? nothing : get(type_refs, ref, nothing)
+        d isa AbstractDict || return ""
+        kind = get(d, "kind", nothing)
+        if kind in ("struct", "class", "union", "enum")
+            n = get(d, "name", nothing)
+            return n isa AbstractString && !startswith(n, "unknown") ? String(n) : ""
+        end
+        kind in ("typedef", "const", "volatile") || return ""
+    end
+    return ""
+end
+
 const _RECORD_TAGS = ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type")
 
 # The scope a variable DIE was declared in, from its parent DIE: `""` at the

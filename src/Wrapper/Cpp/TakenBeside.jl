@@ -139,3 +139,79 @@ function _smart_ref_wants(functions, spellings::AbstractDict, pointers, ccall_pa
     end
     return wants
 end
+
+# Whether no Julia value is of both types, as far as their spellings say: numbers
+# of two types (a `double` position takes no integer beside one that does,
+# `_real_levels`), or two of a number, text, characters by address, a vector, a
+# reference and one of `structs`. A name nothing here knows may be anything.
+function _spelled_apart(a::Set{String}, b::Set{String}, structs)::Bool
+    kind(t) = begin
+        t in ("AbstractString", "Cstring") && return t
+        t in structs && return "struct " * t
+        m = match(r"^(Ref|AbstractVector)\{", t)
+        m === nothing || return String(m.captures[1])
+        t == "Integer" && return "Integer"
+        T = Base.isidentifier(t) && isdefined(Base, Symbol(t)) ? getfield(Base, Symbol(t)) : nothing
+        return T isa DataType && T <: Union{Integer, AbstractFloat} && isconcretetype(T) ? T : nothing
+    end
+    whole(k) = k == "Integer" || (k isa DataType && k <: Integer)
+    return all(Iterators.product(kind.(collect(a)), kind.(collect(b)))) do (x, y)
+        (x === nothing || y === nothing || x == y) && return false
+        return !(whole(x) && whole(y) && (x == "Integer" || y == "Integer"))
+    end
+end
+
+"""
+    _views_taking_strings(spellings, contested, views, may_take) -> Set{Tuple{String,Int}}
+
+Of the positions where a view of characters takes no Julia string because another
+overload takes text there (`contested`, `_text_overload_positions`), the ones that
+take it after all: where no call could then reach two functions, and none that
+reaches one today reaches another. `views` says which positions are a view's, `(symbol,
+place in func["parameters"]) => (key, byref)`; `spellings` is what
+`_integer_width_overloads` fills, as the wrapper is spelled while they take none; and
+`may_take(symbol, place)` whether a position spelled `::Any` takes a string.
+
+Functions that take the same view at the argument (`parse(std::string_view,
+std::string_view)` beside `parse(std::string_view, std::string&&)`, toml++) decide
+together: a string there tells them apart as the view itself does, by the other
+arguments. Beside any other function that takes a string there (a `const char*`, a
+`std::string`, another view), they take one only if another argument keeps every call
+from both (`f(std::string_view, int)` beside `f(const char*, double)`), read with every
+view of the set as if it took strings already. Else the string goes where it went.
+"""
+function _views_taking_strings(spellings::AbstractDict, contested::AbstractDict, views::AbstractDict, may_take)::Set{Tuple{String,Int}}
+    out = Set{Tuple{String,Int}}()
+    waiting(m, i) = i in get(contested, m, _NO_POSITIONS) && haskey(views, (m, i))
+    groups = Dict{Tuple{String,Int},Vector{String}}()
+    for (symbol, s) in spellings
+        push!(get!(() -> String[], groups, (s.name, length(s.types))), symbol)
+    end
+    for ((_, n), symbols) in groups
+        any(waiting(m, j - spellings[m].shift) for m in symbols, j in 1:n) || continue
+        now = Dict(m => Set{String}[_spelled_members(t) for t in spellings[m].types] for m in symbols)
+        structs = Set{String}(t for m in symbols for j in 1:n if haskey(views, (m, j - spellings[m].shift))
+                              for t in now[m][j] if Base.isidentifier(t) && !(t in ("Any", "AbstractString")))
+        # ...with a string at every view that waits for one.
+        then = Dict(m => Set{String}[waiting(m, j - spellings[m].shift) && !("Any" in now[m][j]) ?
+                                     union(now[m][j], ("AbstractString",)) : now[m][j] for j in 1:n] for m in symbols)
+        apart(m, o, j) = any(k -> k != j && _spelled_apart(then[m][k], then[o][k], structs), 1:n)
+        for j in 1:n
+            at(m) = j - spellings[m].shift
+            same(m, o) = waiting(o, at(o)) && views[(o, at(o))] == views[(m, at(m))] && now[o][j] == now[m][j]
+            beside(m, o) = begin
+                (o == m || same(m, o) || apart(m, o, j)) && return true
+                # (The object of a member function is no string.)
+                "Any" in now[o][j] && return (j == 1 && spellings[o].receiver) || !may_take(o, at(o))
+                return !any(in(then[o][j]), ("AbstractString", "Cstring")) && isdisjoint(now[o][j], now[m][j])
+            end
+            for m in symbols
+                waiting(m, at(m)) || continue
+                # `::Any` stays `::Any`: no call goes elsewhere for it.
+                ("Any" in now[m][j] || all(beside(x, o) for x in symbols if x == m || same(m, x) for o in symbols)) &&
+                    push!(out, (m, at(m)))
+            end
+        end
+    end
+    return out
+end

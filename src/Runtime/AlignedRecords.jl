@@ -41,6 +41,8 @@ definition (`Wrapper._over_aligned_chunk`, which decides which).
 """
 module AlignedRecords
 
+import ..NoLayout
+
 """
     STORAGE_ALIGN
 
@@ -247,6 +249,10 @@ macro over_aligned(T, A)
         Base.cconvert(::Type{Base.Ref{$T}}, x::Base.Ref{$T}) = $Checked{$T}(x)
         Base.cconvert(::Type{Base.Ref{$T}}, x::Base.Array) =
             $Checked{$T}(Base.convert(Base.Ref{$T}, x))
+        # Storage of a type with no layout is refused here as at every other
+        # position; left out, these methods and `NoLayout`'s are ambiguous.
+        Base.cconvert(P::Type{Base.Ptr{$T}}, x::$(NoLayout._Storage){<:$(NoLayout._Held)}) = $(NoLayout._refuse_storage)(P, x)
+        Base.cconvert(P::Type{Base.Ref{$T}}, x::Base.Array{<:$(NoLayout._Held)}) = $(NoLayout._refuse_storage)(P, x)
         Base.nothing
     end
 end

@@ -30,7 +30,7 @@ import Libdl
 import ..JITManager
 import ..CxxObjects
 import ..CxxFunctions
-import ..CxxFunctions: Holder, Text, TextView, TextSink, _zero, _result, _julia_arg, _put_text, _foreign_thread
+import ..CxxFunctions: Holder, Texts, Text, TextView, TextSink, _zero, _result, _julia_arg, _put_text, _foreign_thread
 
 export disown!, shared
 
@@ -110,6 +110,8 @@ mutable struct Slot
     const f::Any
     const member::Member
     const owner::Any
+    const texts::Texts          # what `f` gave C++ as a `const char*`
+    Slot(f, member, owner) = new(f, member, owner, Texts())
 end
 
 """
@@ -229,11 +231,13 @@ end
 # ── The C function's body ────────────────────────────────────────────────────
 
 # What a Julia function gives back, as the C call returns it: `CxxFunctions`'
-# conversion, an enumerator as its integer, and an object at its address.
-_given(::Type{R}, r) where {R} = _result(R, r)
-_given(::Type{R}, r::Base.Enum) where {R<:Integer} = R(Integer(r))
-_given(::Type{Cvoid}, _) = nothing
-_given(::Type{P}, r) where {P<:Ptr} = r === nothing ? P(C_NULL) : r isa Ptr ? P(r) : P(JITManager.pointer_arg(P, r).ptr)
+# conversion (a string for a `const char*` is kept in `t`), an enumerator as its
+# integer, and an object at its address.
+_given(::Type{R}, r, t::Texts) where {R} = _result(R, r, t)
+_given(::Type{R}, r::Base.Enum, ::Texts) where {R<:Integer} = R(Integer(r))
+_given(::Type{Cvoid}, _, ::Texts) = nothing
+_given(::Type{P}, r::AbstractString, t::Texts) where {P<:Union{Ptr{UInt8},Ptr{Int8}}} = _result(P, r, t)
+_given(::Type{P}, r, ::Texts) where {P<:Ptr} = r === nothing ? P(C_NULL) : r isa Ptr ? P(r) : P(JITManager.pointer_arg(P, r).ptr)
 
 """
     callback(R, slot, thrown, args...) -> R
@@ -246,7 +250,7 @@ What a wrapper's C function for one signature does: call the Julia function of
     s = unsafe_pointer_to_objref(slot)::Slot
     try
         (@atomic (s.owner::Object).kept) && return _zero(R)
-        return _given(R, s.f(map(_julia_arg, args)...))
+        return _given(R, s.f(map(_julia_arg, args)...), s.texts)
     catch e
         _failed(s, thrown, e, catch_backtrace())
         return _zero(R)

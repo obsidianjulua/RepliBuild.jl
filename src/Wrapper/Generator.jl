@@ -1620,6 +1620,12 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
                 "dropped $(tf.dropped)" *
                 (isempty(config.wrap.surface_types_extra) ? "" :
                  " (with $(length(config.wrap.surface_types_extra)) keep-pattern(s))"))
+    else
+        # The filter above leaves these out too, and its keep-patterns decide.
+        let n = _drop_unnamed_type_records!(metadata; runtime_defined = runtime_defined)
+            n > 0 && println("  wrap: $n record(s) of a lambda or another type with no name, which no exported ",
+                             "function takes or returns, get no struct")
+        end
     end
 
     functions = metadata["functions"]
@@ -1690,7 +1696,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         empty_header_types
     elseif !isempty(headers)
         try
-            ClangJLBridge.extract_header_types(headers, include_dirs; late)
+            ClangJLBridge.extract_header_types(headers, include_dirs; late, language = config.wrap.language == :c ? :c : :cpp)
         catch e
             @warn "Clang.jl header extraction failed, falling back to DWARF-only wrapping" exception=e
             empty_header_types
@@ -1705,7 +1711,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         end
         if !isempty(discovered_headers)
             try
-                ClangJLBridge.extract_header_types(discovered_headers, include_dirs; late)
+                ClangJLBridge.extract_header_types(discovered_headers, include_dirs; late,
+                                                   language = config.wrap.language == :c ? :c : :cpp)
             catch e
                 @warn "Clang.jl header extraction failed, falling back to DWARF-only wrapping" exception=e
                 empty_header_types
@@ -2335,7 +2342,8 @@ function generate_vararg_wrappers(func_name::String, mangled::String, julia_name
             # for a string, as on the plain path (`_cstring_param_arg`).
             push!(fixed_convert, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), julia_type))
         elseif haskey(param, "real_type")
-            # A C++ `double` or `float` that takes other real numbers (`_real_levels`).
+            # A C++ `double` or `float` that takes other real numbers (`_real_levels`),
+            # or a fixed-width integer that takes any (`_fixed_integer_positions`).
             push!(fixed_julia_sig_types, String(param["real_type"]))
             push!(fixed_convert, _integer_arg_conversion(julia_type, safe_name))
         else
