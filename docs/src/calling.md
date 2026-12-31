@@ -138,6 +138,19 @@ The constructor with every field, gaps included, works too. It is the only one
 where the library has a function of the struct's name that takes as many
 arguments as the struct has members; `wrap` names such structs.
 
+A struct whose members are behind an unnamed union takes the values of the
+members C lists first, as C++'s `vec3{1, 2, 3}` does:
+
+```julia
+v = vec3(1, 2, 3)          # struct { union { float x, r; }; union { float y, g; }; ... }
+v.y, v.g                   # 2.0f0, 2.0f0
+```
+
+So does a packed struct. There is no such constructor where the union could as
+well take other types (`union { int i; float f; }`) or the library has a
+function of the struct's name with as many arguments: `wrap` names those
+structs, and `setproperties(T(); i = 1)` makes one.
+
 **The text in a `char name[32]` member** is read with `RepliBuild.text`. The
 member itself is the tuple of its bytes, as a `uint8_t raw[32]` is:
 

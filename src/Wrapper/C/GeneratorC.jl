@@ -4927,6 +4927,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     _underscore_type_alias_chunk(_moved_aliases)
     # A padded struct also takes its members alone (`_member_constructor_chunk`).
     introspection *= _member_constructor_chunk(_structs, struct_member_fields, _structs * _unions * _funcs)
+    # One whose members are behind an anonymous union, too (`_scalar_constructor_chunk`).
+    introspection *= _scalar_constructor_chunk(
+        _structs, dwarf_structs, k -> (n = String(_sanitize_c_type_name(k)); get(_unaligned_bdk, n, k) == k ? n : nothing),
+        m -> _member_definition(m, dwarf_structs, _unaligned_bdk), make_c_identifier, _structs * _unions * _funcs)
     # The records with a callback among their members: their docstrings say what
     # each is called with (`_callback_member_docs_chunk`).
     if generate_docs

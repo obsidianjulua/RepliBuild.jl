@@ -3383,6 +3383,13 @@ the test named when you touch the area.
   keeps its text. `_assert_no_wide_readers` refuses any other emitter's; the Rust
   generator is not asked. (`test_wide_readers.jl`, devtests
   `test_wide_readers_live.jl`.)
+- **A constructor from the values behind an anonymous union is added only where
+  one list of members can be meant** (2026-12-31, `_scalar_constructor_chunk`).
+  The scalars listed first cover the record's bytes exactly, no union allows as
+  many scalars of other types, and no function of the name takes as many
+  arguments; else `wrap` names the struct. Its arguments are typed
+  (`_RB_SCALAR`), or it would replace Julia's own constructor from the fields.
+  (`test_scalar_constructors.jl`, devtests `test_scalar_constructors_live.jl`.)
 - **Every top-level name a wrapper binds from a library identifier passes the
   name screen** (2026-11-18, `Wrapper/NameScreen.jl`). It asks Julia
   (`_function_name_refusal`: syntax, a binding every module owns such as `eval`

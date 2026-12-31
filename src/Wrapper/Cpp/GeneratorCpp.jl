@@ -11731,6 +11731,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     _underscore_type_alias_chunk(_moved_aliases)
     # A padded struct also takes its members alone (`_member_constructor_chunk`).
     introspection *= _member_constructor_chunk(_structs, struct_member_fields, _structs * _funcs)
+    # One whose members are behind an anonymous union, too (`_scalar_constructor_chunk`).
+    introspection *= _scalar_constructor_chunk(
+        _structs, dwarf_structs, k -> (n = String(_sanitize_cpp_type_name(k)); get(_definition_keys, n, k) == k ? n : nothing),
+        m -> _member_definition_cpp(m, dwarf_structs, _definition_keys), make_cpp_identifier, _structs * _funcs)
     # The records with a callback among their members: their docstrings say what
     # each is called with (`_callback_member_docs_chunk`). An owning factory type
     # stands for its class and has a docstring of its own.
