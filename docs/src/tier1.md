@@ -23,13 +23,23 @@ IR. They are configured independently.
     llvmcall is a passenger path and never the driver — any doubt resolves to
     `ccall`. The machinery is mostly refusals, demotions, and guards.
 
-A **slice** is a declarations-only module: one function's body, and every
-callee and global it reaches left as a bare `declare`, resolved at JIT time
-through the process, where the `.so` the wrapper `dlopen`'d `RTLD_GLOBAL` is
-one library among those loaded before it (which is why the library's own
-symbols are declared by alias; guarantee 4 below). Size tracks the
-*function*, not the library — in Lua, `lua_gettop` is a 2.8 KB slice cut from
-a 15.8 MB module.
+A **slice** is a small module: one function's body, the bodies of the
+library's own functions it calls, and everything else it reaches left as a
+bare `declare`, resolved at JIT time through the process, where the `.so` the
+wrapper `dlopen`'d `RTLD_GLOBAL` is one library among those loaded before it
+(which is why the library's own symbols are declared by alias; guarantee 4
+below). Size tracks the *function*, not the library — in Lua, `lua_gettop` is
+a 2.8 KB slice cut from a 15.8 MB module.
+
+A called function's body is in the slice so that Julia's compiler, and tools
+that work on its output such as Enzyme, see through the call. It is a local
+copy, and only where taking it in changes nothing else: every global it
+touches is still a declaration, so the library keeps the one copy of its
+state. A callee stays a bare `declare`, and runs in the library as before,
+when its address is used anywhere in the slice, when its body would bring in
+`setjmp`, inline assembly or a weak symbol, when it is variadic, or when the
+slice has already taken in 2,000 instructions of callees. A slice that comes
+out larger than `max_slice_kb` with the bodies is written without them.
 
 ```toml
 [link]

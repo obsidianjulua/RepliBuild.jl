@@ -107,12 +107,14 @@ end
 Nested struct for [wrap.tier1] — per-function llvmcall dispatch over bitcode
 slices (Slicer.jl). `enable` turns the tier on for C wrappers (default off —
 opt in per package); `exclude` names functions that must stay Tier 3;
-`max_slice_kb` refuses oversized slices (declarations-only slices are KBs, so
-this is a tripwire, not a tuning knob); `allow_setjmp` lifts the gate on
+`max_slice_kb` refuses oversized slices (slices are KBs, and one that passes
+it with the bodies of its callees is first retried without them, so this is a
+tripwire, not a tuning knob); `allow_setjmp` lifts the gate on
 functions whose OWN slice body calls setjmp/longjmp or a `returns_twice`
 callee. The gate is direct-reach only: a library whose setjmp lives inside a
-`.so`-side callee (lua's `luaD_rawrunprotected`) never trips it, because a
-declarations-only slice never sees callee bodies. That narrowness is sound —
+`.so`-side callee (lua's `luaD_rawrunprotected`) never trips it, because the
+Slicer never takes in the body of a callee that reaches one: that callee
+stays a declaration and runs in the library. That narrowness is sound —
 the tier-sensitive hazard is setjmp executing *inside* JIT-spliced code;
 longjmp passing *across* the calling Julia frame is identical for ccall and
 llvmcall, so demotion would buy nothing there (verified live, Hub lua 2026-07-31).

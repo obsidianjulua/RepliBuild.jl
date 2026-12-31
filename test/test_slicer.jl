@@ -175,6 +175,262 @@ define i64 @varargs_target(i64 %n, ...) {
 attributes #0 = { optnone }
 """
 
+# A module as promotion leaves one: every exported definition has its
+# `__rb_<lib>_` alias. Each target here calls a function of the library, and
+# what is asked is whether the slice holds that function's body.
+const EMBED_PROBE_IR = """
+@counter = global i64 0
+@__rb_emb_counter = alias i64, ptr @counter
+@tab = internal unnamed_addr constant [2 x double] [double 1.0, double 2.0]
+
+define double @cube(double %x) #0 {
+  %a = fmul double %x, %x
+  %b = fmul double %a, %x
+  ret double %b
+}
+@__rb_emb_cube = alias double (double), ptr @cube
+
+define double @calls_cube(double %x) {
+  %c = call double @cube(double %x)
+  %d = fadd double %c, %x
+  ret double %d
+}
+
+define double @leaf(double %x) {
+  %p = getelementptr [2 x double], ptr @tab, i64 0, i64 1
+  %k = load double, ptr %p
+  %r = fmul double %x, %k
+  ret double %r
+}
+@__rb_emb_leaf = alias double (double), ptr @leaf
+
+define double @mid(double %x) {
+  %r = call double @leaf(double %x)
+  ret double %r
+}
+@__rb_emb_mid = alias double (double), ptr @mid
+
+define double @top(double %x) {
+  %r = call double @mid(double %x)
+  ret double %r
+}
+
+define double @calls_and_takes(double %x, ptr %out) {
+  store ptr @cube, ptr %out
+  %c = call double @cube(double %x)
+  ret double %c
+}
+
+define i64 @bump() {
+  %v = load i64, ptr @counter
+  %n = add i64 %v, 1
+  store i64 %n, ptr @counter
+  ret i64 %n
+}
+@__rb_emb_bump = alias i64 (), ptr @bump
+
+define i64 @calls_bump() {
+  %r = call i64 @bump()
+  ret i64 %r
+}
+
+declare i32 @rb_emb_returns_twice(ptr) #1
+
+define i32 @uses_rt(ptr %b) {
+  %r = call i32 @rb_emb_returns_twice(ptr %b) #1
+  ret i32 %r
+}
+@__rb_emb_uses_rt = alias i32 (ptr), ptr @uses_rt
+
+define i32 @calls_uses_rt(ptr %b) {
+  %r = call i32 @uses_rt(ptr %b)
+  ret i32 %r
+}
+
+declare i32 @printf(ptr, ...)
+
+define i32 @logs(i32 %x) {
+  %r = call i32 (ptr, ...) @printf(ptr null, i32 %x)
+  ret i32 %r
+}
+@__rb_emb_logs = alias i32 (i32), ptr @logs
+
+define i32 @calls_logs(i32 %x) {
+  %r = call i32 @logs(i32 %x)
+  ret i32 %r
+}
+
+define i64 @fact(i64 %n) {
+entry:
+  %z = icmp eq i64 %n, 0
+  br i1 %z, label %one, label %rec
+one:
+  ret i64 1
+rec:
+  %m = sub i64 %n, 1
+  %f = call i64 @fact(i64 %m)
+  %r = mul i64 %n, %f
+  ret i64 %r
+}
+@__rb_emb_fact = alias i64 (i64), ptr @fact
+
+define i64 @calls_fact(i64 %n) {
+  %r = call i64 @fact(i64 %n)
+  ret i64 %r
+}
+
+define ptr @self_address() {
+  ret ptr @self_address
+}
+@__rb_emb_self_address = alias ptr (), ptr @self_address
+
+define ptr @calls_self_address() {
+  %r = call ptr @self_address()
+  ret ptr %r
+}
+
+define weak double @weak_fn(double %x) {
+  ret double %x
+}
+
+define double @calls_weak(double %x) {
+  %r = call double @weak_fn(double %x)
+  ret double %r
+}
+
+define double @no_alias(double %x) {
+  ret double %x
+}
+
+define double @calls_no_alias(double %x) {
+  %r = call double @no_alias(double %x)
+  ret double %r
+}
+
+BIG_BODY
+
+define i64 @calls_big(i64 %x) {
+  %r = call i64 @big(i64 %x)
+  ret i64 %r
+}
+
+attributes #0 = { noinline }
+attributes #1 = { returns_twice }
+"""
+
+@testset "Slicer: a slice holds the bodies of the library functions it calls" begin
+    # A function over the budget: one more instruction than a slice may take in.
+    n = Slicer.EMBED_INSTRUCTION_BUDGET
+    big = "define i64 @big(i64 %x) {\n" *
+          join(("  %v$i = add i64 %$(i == 1 ? "x" : "v$(i - 1)"), 1\n" for i in 1:n)) *
+          "  ret i64 %v$n\n}\n@__rb_emb_big = alias i64 (i64), ptr @big\n"
+    ll = joinpath(mktempdir(), "embed_probe_abi.ll")
+    write(ll, replace(EMBED_PROBE_IR, "BIG_BODY" => big))
+    slice(t) = Slicer.slice_function(ll, t)
+    defines(r, f) = occursin(Regex("^define internal [^\\n]*@$f\\(", "m"), something(r.ir, ""))
+    declares(r, f) = occursin(Regex("^declare [^\\n]*@$f\\(", "m"), something(r.ir, ""))
+
+    @testset "a called function's body is in the slice, as a local copy" begin
+        r = slice("calls_cube")
+        @test Slicer.sliced(r)
+        @test r.n_embedded_fns == 1
+        @test defines(r, "cube")
+        @test !("__rb_emb_cube" in r.declares) && isempty(r.declares)
+        # What the compiler said of the callee is kept: it is not inlined by order.
+        @test occursin("noinline", r.ir)
+    end
+
+    @testset "and so are the bodies that body calls, with their constants" begin
+        r = slice("top")
+        @test r.n_embedded_fns == 2
+        @test defines(r, "mid") && defines(r, "leaf")
+        @test r.n_embedded_constants == 1 && isempty(r.declares)
+    end
+
+    @testset "a mutable global of a kept body stays the library's one copy" begin
+        r = slice("calls_bump")
+        @test r.n_embedded_fns == 1 && defines(r, "bump")
+        @test r.declares == ["__rb_emb_counter"]
+        @test occursin(r"^@__rb_emb_counter = external "m, r.ir)
+        @test !occursin("@counter", r.ir)
+    end
+
+    @testset "a recursive callee is kept and calls its own copy" begin
+        r = slice("calls_fact")
+        @test r.n_embedded_fns == 1 && defines(r, "fact") && isempty(r.declares)
+    end
+
+    @testset "a call of printf inside a kept body is the one hazard it may add" begin
+        r = slice("calls_logs")
+        @test r.n_embedded_fns == 1 && defines(r, "logs")
+        @test r.hazards == [:varargs_callee] && r.declares == ["printf"]
+    end
+
+    @testset "a function whose address is used stays a declaration" begin
+        # The slice's copy would have another address than the library's.
+        r = slice("calls_and_takes")
+        @test Slicer.sliced(r) && r.n_embedded_fns == 0
+        @test declares(r, "__rb_emb_cube") && r.declares == ["__rb_emb_cube"]
+        # Its own address, taken in its own body.
+        r = slice("calls_self_address")
+        @test Slicer.sliced(r) && r.n_embedded_fns == 0
+        @test r.declares == ["__rb_emb_self_address"]
+    end
+
+    @testset "a body that would cost the slice a hazard stays in the library" begin
+        # `uses_rt` calls a returns_twice function. Kept, the slice would be
+        # gated as setjmp code; declared, the call runs in the library as before.
+        r = slice("calls_uses_rt")
+        @test Slicer.sliced(r) && r.n_embedded_fns == 0
+        @test isempty(r.hazards) && r.declares == ["__rb_emb_uses_rt"]
+    end
+
+    @testset "a weak callee and one with no alias are what they were" begin
+        r = slice("calls_weak")
+        @test Slicer.sliced(r) && r.n_embedded_fns == 0 && :weak in r.hazards
+        r = slice("calls_no_alias")
+        @test !Slicer.sliced(r)
+        @test occursin("no `__rb_` alias", something(r.refusal, ""))
+    end
+
+    @testset "a callee over the budget stays a declaration" begin
+        r = slice("calls_big")
+        @test Slicer.sliced(r) && r.n_embedded_fns == 0
+        @test r.declares == ["__rb_emb_big"]
+    end
+
+    @testset "asked without bodies, every slice is declarations only" begin
+        targets = ["calls_cube", "top", "calls_bump", "calls_fact", "calls_logs"]
+        lean = Slicer.slice_library(ll; targets, embed_callees = false)
+        for t in targets
+            @test Slicer.sliced(lean[t]) && lean[t].n_embedded_fns == 0
+            @test !occursin("define internal", lean[t].ir)
+        end
+        @test lean["calls_cube"].declares == ["__rb_emb_cube"]
+        @test lean["top"].declares == ["__rb_emb_mid"]
+        @test_throws ErrorException Slicer.slice_library(ll; targets, embed_callees = false,
+                                                         cache_dir = mktempdir())
+    end
+
+    @testset "every slice here runs through llvmcall" begin
+        # Nothing to resolve in these three, so no library is needed to call
+        # them. Asserted first: a slice with a declaration nothing resolves
+        # makes the JIT wait forever, where this file would hang, not fail.
+        clean = all(t -> isempty(slice(t).declares), ("calls_cube", "top", "calls_fact"))
+        @test clean
+        clean || return
+        ir = slice("calls_cube").ir
+        f = @eval x -> Base.llvmcall(($ir, "calls_cube"), Cdouble, Tuple{Cdouble}, x)
+        @test Base.invokelatest(f, 3.0) == 30.0
+        ir = slice("top").ir
+        g = @eval x -> Base.llvmcall(($ir, "top"), Cdouble, Tuple{Cdouble}, x)
+        @test Base.invokelatest(g, 4.0) == 8.0
+        ir = slice("calls_fact").ir
+        h = @eval n -> Base.llvmcall(($ir, "calls_fact"), Int64, Tuple{Int64}, n)
+        @test Base.invokelatest(h, 5) == 120
+    end
+end
+
 @testset "Slicer: a throw while slicing one target is that target's refusal" begin
     dir = mktempdir()
     ll = joinpath(dir, "error_probe_abi.ll")
@@ -318,8 +574,10 @@ const R = Slicer.slice_library(ABI_LL; targets=TARGETS, cache_dir=CACHE_DIR)
             @test !Slicer.sliced(r)
         else
             @test Slicer.sliced(r)
-            # exactly one definition — the target
-            @test length(collect(eachmatch(r"^define "m, r.ir))) == 1
+            # the target, and the bodies of the library functions it calls,
+            # each of those a local copy
+            @test length(collect(eachmatch(r"^define "m, r.ir))) == 1 + r.n_embedded_fns
+            @test length(collect(eachmatch(r"^define internal "m, r.ir))) == r.n_embedded_fns
             @test occursin("define", split(r.ir, "@$(name)(")[1])  # target is the define
             # a slice is small — kilobytes, not the library
             @test length(r.ir) < 100_000
@@ -387,14 +645,23 @@ end
     @test rg.declares == ["__rb_slicetest_hidden_counter"]
     @test !any(s -> startswith(s, "llvm."), R["st_apply"].declares)
 
-    # Hidden-visibility callee: the slice binds the PROMOTED name, and the
-    # bare `st_hidden_scale` — which is not in the dynsym — appears nowhere.
+    # Hidden-visibility callee: its body is in the slice, a local copy under
+    # the PROMOTED name, so there is nothing to resolve for it. The bare
+    # `st_hidden_scale` — which is not in the dynsym — appears nowhere.
     rs = R["st_scaled"]
     @test Slicer.sliced(rs)
-    @test "__rb_slicetest_st_hidden_scale" in rs.declares
+    @test rs.n_embedded_fns == 1
+    @test !("__rb_slicetest_st_hidden_scale" in rs.declares)
     @test !("st_hidden_scale" in rs.declares)
-    @test occursin("declare", rs.ir)
+    @test occursin(Regex("^define internal .*@__rb_slicetest_st_hidden_scale\\(", "m"), rs.ir)
     @test !occursin(Regex("^define .*@st_hidden_scale\\b", "m"), rs.ir)
+    # Asked without bodies (what an oversized slice falls back to), the slice
+    # binds the promoted name by a declaration, as every slice did.
+    lean = Slicer.slice_library(ABI_LL; targets=["st_scaled"], embed_callees=false)["st_scaled"]
+    @test Slicer.sliced(lean) && lean.n_embedded_fns == 0
+    @test "__rb_slicetest_st_hidden_scale" in lean.declares
+    @test occursin("declare", lean.ir)
+    @test !occursin(Regex("^define .*st_hidden_scale\\b", "m"), lean.ir)
 
     # Same for the hidden CONST table: bound by declare (not local linkage, so
     # the Slicer will not embed it), therefore it had to be promoted.
@@ -605,51 +872,84 @@ end  # top-level testset
     leaves = ["st_sc_leaf_$(lpad(i, 2, '0'))" for i in 0:63]
     mids   = ["st_sc_mid_$k" for k in 0:7]
     scale_targets = vcat(["st_sc_hub"], mids, leaves)
-
-    SR = Slicer.slice_library(ABI_LL; targets=scale_targets)
-    for t in scale_targets
-        @test Slicer.sliced(SR[t])
-        @test length(collect(eachmatch(r"^define "m, SR[t].ir))) == 1
-    end
-
-    # THE FAN-OUT MUST BE REAL, OR EVERYTHING BELOW IS VACUOUS. [link]
-    # optimization_level is "2"; without `noinline` in slice_scale.c the leaves
-    # fold into the mids and the mids into the hub, and a slice of an inlined-flat
-    # hub would trivially satisfy "one define" while testing nothing. Assert the
-    # edges survived, in the module and in the slice.
-    hub_ir = SR["st_sc_hub"].ir
-    @test all(m -> occursin(m, hub_ir), mids)          # hub still CALLS the mids
-    for m in mids
-        # …as declares of the library's `__rb_` alias for each (the mids are
-        # public, and a public name resolves through the whole process), never
-        # of the public name itself.
-        @test occursin(Regex("^declare[^\n]*@__rb_slicetest_$m\\(", "m"), hub_ir)
-        @test !occursin(Regex("@$m\\b"), hub_ir)
-    end
-    @test !occursin(r"^define[^\n]*@st_sc_mid_"m, hub_ir)        # …never bodies
-    @test !occursin(r"^define[^\n]*@st_sc_leaf_"m, hub_ir)       # nor two layers down
-
-    # The declarations-only property, quantified. The hub's transitive closure is
-    # the whole TU, so a reachability slicer's output would be within a constant
-    # factor of the module; declarations-only keeps it kilobytes.
     module_bytes = filesize(ABI_LL)
-    @test sizeof(hub_ir) * 20 < module_bytes
-    @test sizeof(hub_ir) < 60_000
 
-    # Live behaviour through llvmcall on the slice, against the RTLD_GLOBAL .so.
-    @eval sc1_hub(v::Clong) =
-        Base.llvmcall(($(SR["st_sc_hub"].ir), "st_sc_hub"), Clong, Tuple{Clong}, v)
-    @eval sc1_mid0(v::Clong) =
-        Base.llvmcall(($(SR["st_sc_mid_0"].ir), "st_sc_mid_0"), Clong, Tuple{Clong}, v)
-
+    # Live behaviour through llvmcall on the slices, against the RTLD_GLOBAL .so.
     # Closed form (slice_scale.c): leaf_i(v) = 3v + 100 + i, hub(v) = 192v + 8416.
     # Tier-1 vs Tier-3 agreement alone would only prove COHERENCE — both tiers can
     # be wrong together, which is the whole reason the eightbyte-coercion bugs went
     # unnoticed for so long. The algebra is the independent oracle.
-    for v in (Clong(0), Clong(1), Clong(-7), Clong(1000))
-        @test sc1_hub(v) == 192v + 8416
-        @test sc1_hub(v) == ccall((:st_sc_hub, LIB), Clong, (Clong,), v)
+    function runs_right(slices)
+        hub = @eval v::Clong ->
+            Base.llvmcall(($(slices["st_sc_hub"].ir), "st_sc_hub"), Clong, Tuple{Clong}, v)
+        mid0 = @eval v::Clong ->
+            Base.llvmcall(($(slices["st_sc_mid_0"].ir), "st_sc_mid_0"), Clong, Tuple{Clong}, v)
+        for v in (Clong(0), Clong(1), Clong(-7), Clong(1000))
+            @test Base.invokelatest(hub, v) == 192v + 8416
+            @test Base.invokelatest(hub, v) == ccall((:st_sc_hub, LIB), Clong, (Clong,), v)
+        end
+        @test Base.invokelatest(mid0, Clong(2)) == sum(3 * 2 + 100 + i for i in 0:7)
+        @test Base.invokelatest(mid0, Clong(2)) == ccall((:st_sc_mid_0, LIB), Clong, (Clong,), 2)
     end
-    @test sc1_mid0(Clong(2)) == sum(3 * 2 + 100 + i for i in 0:7)
-    @test sc1_mid0(Clong(2)) == ccall((:st_sc_mid_0, LIB), Clong, (Clong,), 2)
+
+    @testset "asked without bodies: declarations only, whatever the fan-out" begin
+        # What a slice was before it took in the bodies of its callees, and what
+        # one too large with them falls back to.
+        SR = Slicer.slice_library(ABI_LL; targets=scale_targets, embed_callees=false)
+        for t in scale_targets
+            @test Slicer.sliced(SR[t])
+            @test length(collect(eachmatch(r"^define "m, SR[t].ir))) == 1
+        end
+
+        # THE FAN-OUT MUST BE REAL, OR EVERYTHING BELOW IS VACUOUS. [link]
+        # optimization_level is "2"; without `noinline` in slice_scale.c the leaves
+        # fold into the mids and the mids into the hub, and a slice of an inlined-flat
+        # hub would trivially satisfy "one define" while testing nothing. Assert the
+        # edges survived, in the module and in the slice.
+        hub_ir = SR["st_sc_hub"].ir
+        @test all(m -> occursin(m, hub_ir), mids)          # hub still CALLS the mids
+        for m in mids
+            # …as declares of the library's `__rb_` alias for each (the mids are
+            # public, and a public name resolves through the whole process), never
+            # of the public name itself.
+            @test occursin(Regex("^declare[^\n]*@__rb_slicetest_$m\\(", "m"), hub_ir)
+            @test !occursin(Regex("@$m\\b"), hub_ir)
+        end
+        @test !occursin(r"^define[^\n]*@st_sc_mid_"m, hub_ir)        # …never bodies
+        @test !occursin(r"^define[^\n]*@st_sc_leaf_"m, hub_ir)       # nor two layers down
+
+        # The declarations-only property, quantified. The hub's transitive closure is
+        # the whole TU, so a reachability slicer's output would be within a constant
+        # factor of the module; declarations-only keeps it kilobytes.
+        @test sizeof(hub_ir) * 20 < module_bytes
+        @test sizeof(hub_ir) < 60_000
+
+        runs_right(SR)
+    end
+
+    @testset "by default: the called bodies, as far as the budget goes" begin
+        SR = Slicer.slice_library(ABI_LL; targets=scale_targets)
+        for t in scale_targets
+            r = SR[t]
+            @test Slicer.sliced(r)
+            @test length(collect(eachmatch(r"^define "m, r.ir))) == 1 + r.n_embedded_fns
+            @test length(collect(eachmatch(r"^define internal "m, r.ir))) == r.n_embedded_fns
+        end
+        # A leaf calls nothing; a mid holds its eight leaves; the hub holds the
+        # eight mids and, through them, all sixty-four leaves.
+        @test all(l -> SR[l].n_embedded_fns == 0, leaves)
+        @test all(m -> SR[m].n_embedded_fns == 8, mids)
+        hub = SR["st_sc_hub"]
+        @test hub.n_embedded_fns == 72
+        @test isempty(hub.hazards)
+        # No public name of the library is bound through the process: what a
+        # kept body still reaches outside itself is declared by alias.
+        @test !any(n -> startswith(n, "st_sc_"), hub.declares)
+        # The slice is bounded by the budget, not by the library: this hub is
+        # the whole translation unit and still well under the size the wrap
+        # accepts (`[wrap.tier1] max_slice_kb`, 64 by default).
+        @test sizeof(hub.ir) < 64 * 1024
+
+        runs_right(SR)
+    end
 end
