@@ -39,7 +39,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     exported = _runtime_defined_names(binary_path)
     exported === nothing ||
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
-    (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi) =
+    (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records) =
         extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
@@ -395,6 +395,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         "type_registry" => type_registry,
         "struct_definitions" => struct_defs,  # Struct member layout from DWARF
         "record_abi" => record_abi,            # By-value records: size, pass convention, empty
+        # System records the wrapper only names (`struct sockaddr_in *out`): size,
+        # and the layout of those a caller has to allocate (`_pointee_records`).
+        "pointee_records" => pointee_records,
         "typedef_table" => typedef_table,      # Typedef name -> Julia type resolution
         # Inline constructors declared in headers and defined by no translation
         # unit: the rows the forced unit defines and the ones it skipped, with

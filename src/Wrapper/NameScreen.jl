@@ -364,7 +364,12 @@ function _screen_records(sc::_NameScreen, metadata::AbstractDict, sanitize)
     for name in sort!(collect(names))
         _plain_identifier(name) || continue
         jl = String(sanitize(name))
-        why = if jl == name
+        why = if _is_pointee(get(something(defs, Dict{String,Any}()), name, nothing))
+            # A system struct a signature names (`_adopt_pointee_records!`) was a
+            # type of the module before it had a layout, and none of the screen's
+            # candidates: what shares its name moves or stays as it did.
+            jl == name ? _record_name_refusal(name) : nothing
+        elseif jl == name
             _screen_decide!(sc, :type, name, _record_name_refusal(name))
         else
             # The sanitizer's own name for it. It moves only where the verdict

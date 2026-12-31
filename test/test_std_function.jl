@@ -782,7 +782,7 @@ end
         # type it names is defined before it too.
         @test [m.captures[1] for m in eachmatch(r"^const (_RB_OWN_\d+) ="m, text)] == ["_RB_OWN_0", "_RB_OWN_1"]
         @test findfirst("const _RB_OWN_0", text).start < findfirst("const _RB_FN_0", text).start
-        @test findfirst("struct function_int_int end", text).start < findfirst("function_int_int(f) =", text).start
+        @test findfirst("struct function_int_int <: RepliBuild.NoLayout.Record;", text).start < findfirst("function_int_int(f) =", text).start
         ex = Meta.parseall(text)
         @test !any(e -> e isa Expr && e.head in (:incomplete, :error), ex.args)
 

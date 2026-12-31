@@ -662,7 +662,7 @@ If you are asked to work on it:
   once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
+  file: `OpenEnums`, `AlignedRecords`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -4944,6 +4944,26 @@ the test named when you touch the area.
   (`test_toolchain_records.jl`, `test_variant_layout.jl`, devtests 8g
   `test_toolchain_byvalue_live.jl`, `test_variant_value_live.jl`, which reads the
   classes off the compiler's own `define` lines.)
+- **A type the wrapper cannot lay out is a `RepliBuild.NoLayout.Record`, and a
+  system struct an exported function takes by pointer is laid out**
+  (2026-12-31; libuv's `struct sockaddr_in *addr`). As `struct T end`,
+  `Ref(T())` was the address of no bytes and C wrote over other objects.
+  - Both generators write a placeholder through `_placeholder_chunk`, never
+    `struct T end`, except for a record with no bytes in C either (a tag:
+    `std::nothrow_t`), whose `T()` is how a caller passes one. The refusals are
+    methods on the supertype (`src/Runtime/NoLayout.jl`), none per type.
+  - Which system structs is `Compiler._pointee_records`: exactly one pointer, a
+    parameter, declared outside `std`, no template, not passed by address, whole
+    by `_promote_toolchain_records!`'s own rule. They are the metadata's
+    `pointee_records`, never `struct_definitions`, so no thunk, unit or by-value
+    rule sees them; every other one named has its size there (`struct_size`).
+    Needs a rebuild; the refusal alone comes on a re-wrap.
+  - **They change no record of the library**: `_adopt_pointee_records!` marks
+    them `"pointee"`, and a library record that holds one is measured without it
+    (`_library_records`, `field_layouts`). A new reader of a member's layout in
+    either struct loop asks those two. Nor a name: what stands beside the
+    type is screened as when it was a placeholder (`_screen_records`).
+  (`test_pointee_records.jl`, devtests `test_pointee_records_live.jl`.)
 - **A qualifier is cut before a C spelling reaches `map_cpp_type`**
   (2026-11-21). `map_cpp_type` is a table of exact spellings, and anything it
   has no entry for is `!llvm.ptr`: `const int`, `const double`, `const Kind`

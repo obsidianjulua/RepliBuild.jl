@@ -760,7 +760,7 @@ end
         @test occursin("\nstruct PolyKid\n    _vptr_Poly::Ptr{Cvoid}\n    id::Cint\n    _pad_tail::NTuple{4, UInt8}\nend\n", code)
         # The virtual base is nobody's to flatten: Poly's fields, then its bytes.
         @test occursin("\nstruct VB\n    _vptr_Poly::Ptr{Cvoid}\n    id::Cint\n    _pad_tail::NTuple{20, UInt8}\nend\n", code)
-        @test !occursin("struct Derived end", code) && !occursin("Placeholder", code)
+        @test !occursin(r"struct Derived (end|<:)", code) && !occursin("Placeholder", code)
 
         sizes = _mr_chunk(code, "const STRUCT_SIZES", ")\n")
         for (n, s) in ((":Derived", 16), (":P", 1), (":PolyKid", 16), (":VB", 32), (":Quad", 16), (":Poly", 16))

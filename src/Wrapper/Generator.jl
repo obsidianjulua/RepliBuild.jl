@@ -1737,6 +1737,15 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         end
     end
 
+    # The system records a caller has to allocate (`struct sockaddr_in *out`) are
+    # records of this wrapper too (`_adopt_pointee_records!`).
+    let language = config.wrap.language == :c ? :c : :cpp,
+        adopted = _adopt_pointee_records!(metadata, _type_sanitizer(language), language)
+        isempty(adopted) ||
+            println("  wrap: $(length(adopted)) system struct(s) laid out, for functions that take a pointer to one: ",
+                    join(first(adopted, 6), ", "), length(adopted) > 6 ? ", …" : "")
+    end
+
     # Cross-library type identity (TypeImports.jl), in graph mode only:
     # `graph_imports.earlier` lists the libraries wrapped before this one
     # (`_earlier_library`, topological order) and `graph_imports.subclassed`

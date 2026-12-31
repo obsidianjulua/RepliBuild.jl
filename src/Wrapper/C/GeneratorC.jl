@@ -1783,6 +1783,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # BUT: skip forward declarations for types that will get a real DWARF definition,
     # since Julia doesn't allow redefining a struct with the same name.
     all_forward_decls = union(opaque_structs, ptr_referenced_structs)
+    placeholder_sizes = _placeholder_sizes(metadata, _sanitize_c_type_name)
 
     # Build set of sanitized names that will get real DWARF definitions
     dwarf_defined_names = Set{String}()
@@ -1830,9 +1831,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             # Skip forward declaration if this type will get a real DWARF definition later
             s_name in dwarf_defined_names && continue
 
-            # Both opaque types and pointer-referenced types should be immutable structs
-            # to preserve inline ABI layout (0-byte empty structs) if they are used by value.
-            push!(struct_chunks, "struct $s_name end\n")
+            push!(struct_chunks, _placeholder_chunk(s_name, placeholder_sizes))
         end
         push!(struct_chunks, "\n")
         length(struct_chunks) == forward_banner_at + 1 &&
@@ -2002,6 +2001,11 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
         seen_struct_defs = Set{String}()
         defined_struct_names = Set{String}()
+        # A library record is measured without the system records that are here
+        # only because a function points at one (`_adopt_pointee_records!`), so
+        # none changes its shape by them; those see every layout.
+        library_records = _library_records(dwarf_structs)
+        pointee_layouts = Dict{String,Tuple{Int,Int}}()
         # The enums land before every struct in the file, so a field typed
         # `Ptr{E}` (`enum E *kinds`) names something already defined.
         union!(defined_struct_names, _pending_enum_type_names(enum_chunks))
@@ -2043,6 +2047,9 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             end
             push!(seen_struct_defs, julia_struct_name)
             push!(defined_struct_names, julia_struct_name)
+            pointee = _is_pointee(get(dwarf_structs, struct_name, nothing))
+            layout_records = pointee ? dwarf_structs : library_records
+            field_layouts = pointee ? merge!(pointee_layouts, resolved_layouts) : resolved_layouts
 
             # Imported: one `const` naming the owner's type is its whole definition
             # here. What a FIELD of this type measures as comes from the owner's
@@ -2057,7 +2064,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     blob_struct_sizes[julia_struct_name] = _parse_dwarf_size(dwarf_structs[struct_name])
                     blob_float_risk[julia_struct_name] = get(imp, "class_risk", false) == true
                 elseif lay isa AbstractVector && length(lay) == 2
-                    resolved_layouts[julia_struct_name] = (Int(lay[1]), Int(lay[2]))
+                    field_layouts[julia_struct_name] = (Int(lay[1]), Int(lay[2]))
                 end
                 get(imp, "class_risk", false) == true && push!(abi_class_risk, julia_struct_name)
                 continue
@@ -2067,7 +2074,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             # not put it; it is declared to `RepliBuild.AlignedRecords` after the
             # structs where Julia's placement falls short (`_over_aligned_chunk`
             # reads the final text and decides).
-            let a = _record_storage_align(get(dwarf_structs, struct_name, nothing), dwarf_structs;
+            let a = _record_storage_align(get(dwarf_structs, struct_name, nothing), layout_records;
                                           best_dwarf_key)
                 a > 0 && (over_aligned[julia_struct_name] = a)
             end
@@ -2087,7 +2094,11 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                 # the struct path, where overlapping members fail exact layout and
                 # the opaque-region branch gives them an immutable, correctly
                 # aligned, embeddable representation with `getproperty` accessors.
-                if kind == "union" && get(struct_info, "anonymous", false) != true
+                #
+                # So does a system union that is here because a function points at
+                # one (`pthread_mutex_t`): an array of a `mutable struct` holds
+                # references where C has the unions.
+                if kind == "union" && get(struct_info, "anonymous", false) != true && !pointee
                     byte_size = _parse_dwarf_size(struct_info)
                     members = get(struct_info, "members", [])
 
@@ -2378,7 +2389,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     byte_size = _parse_dwarf_size(struct_info)
                     layout_verified = false
                     struct_max_align = 1
-                    exact_layout = _resolve_exact_layout(members, byte_size, resolved_layouts, enum_layouts)
+                    exact_layout = _resolve_exact_layout(members, byte_size, field_layouts, enum_layouts)
                     if exact_layout !== nothing
                         members = exact_layout[1]
                         struct_max_align = exact_layout[2]
@@ -2387,7 +2398,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                     if !layout_verified && byte_size > 0
                         member_count = length(members)
-                        _is_anon_agg = get(struct_info, "anonymous", false) == true
+                        _is_anon_agg = get(struct_info, "anonymous", false) == true || (pointee && kind == "union")
                         _float_risk = _struct_has_float_member(struct_name, dwarf_structs)
 
                         # An ANONYMOUS aggregate (a C11 `union {...};` member, or
@@ -2409,7 +2420,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         _region_align = 0
                         _all_float = _struct_all_float_members(struct_name, dwarf_structs)
                         if _is_anon_agg
-                            _al = _dwarf_aggregate_align(julia_struct_name, dwarf_structs,
+                            _al = _dwarf_aggregate_align(julia_struct_name, layout_records,
                                                          best_dwarf_key, enum_layouts)
                             if _al !== nothing
                                 _region = _aligned_region_storage(byte_size, _al;
@@ -2420,7 +2431,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                         if _region !== nothing
                             _elem, _count = _region
-                            resolved_layouts[julia_struct_name] = (byte_size, _region_align)
+                            field_layouts[julia_struct_name] = (byte_size, _region_align)
                             # MIXED float/non-float members: the region's single
                             # element type can only claim one SysV class for every
                             # eightbyte, and the real aggregate may split them
@@ -2739,7 +2750,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             offset > end_offset && push!(own_pads, end_offset:(offset - 1))
                             lay = _field_layout(String(get(member, "julia_type", "Any")),
                                                 String(strip(replace(String(get(member, "c_type", "")), r"\bconst\b" => ""))),
-                                                resolved_layouts, enum_layouts)
+                                                field_layouts, enum_layouts)
                             if lay === nothing
                                 empty!(fields)
                                 break
@@ -2750,7 +2761,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         byte_size > end_offset && push!(own_pads, end_offset:(byte_size - 1))
                         drop_pads = length(fields) == length(members) &&
                             _c_padding_fields_dropped(own_pads, _sysv_classes_any_host(struct_name), fields,
-                                                      byte_size, _c_record_align(struct_info, dwarf_structs;
+                                                      byte_size, _c_record_align(struct_info, layout_records;
                                                                                  best_dwarf_key = best_dwarf_key))
                     end
 
@@ -2772,7 +2783,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             el = _as_declared(am === nothing ? String(julia_type) : String(am.captures[2])),
                             n = am === nothing ? 1 : parse(Int, am.captures[1])
                             if haskey(explicit_pads, el)
-                                stride = get(resolved_layouts, el, (0, 0))[1]
+                                stride = get(field_layouts, el, (0, 0))[1]
                                 for k in 0:n-1, r in explicit_pads[el]
                                     push!(pad_ranges, (offset + k * stride + first(r)):(offset + k * stride + last(r)))
                                 end
@@ -2908,7 +2919,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # members of later structs (topological emission order) and
                     # are ABI-exact for by-value crossings.
                     if layout_verified
-                        resolved_layouts[julia_struct_name] = (byte_size, struct_max_align)
+                        field_layouts[julia_struct_name] = (byte_size, struct_max_align)
                     end
                 else
                     # Struct found but no members (empty struct or incomplete info)
@@ -2934,6 +2945,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                 """)
             end
         end
+
+        merge!(resolved_layouts, pointee_layouts)       # what every type measures as, from here on
 
         push!(struct_chunks, "\n")
     end
@@ -4728,7 +4741,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                   _sanitize_c_type_name;
                                   field_name = make_c_identifier,
                                   fields = _emitted_struct_fields(_structs * _unions),
-                                  member_keys = blob_member_keys)
+                                  member_keys = blob_member_keys,
+                                  sized = _sized_placeholders(_structs, placeholder_sizes))
 
     # The enum section last, against every other top-level name the module
     # binds, read off the text it will be written with (minus the enums and
