@@ -4526,6 +4526,12 @@ the test named when you touch the area.
   - `FIXED_PREAMBLE` is a block of its own, written only into a unit with
     such a row; it compiles no function and includes `<cstddef>` alone.
     `FIXED_VERSION` is what its codes mean.
+  - **What a question's body needs of the type stands in its declaration**
+    (`decltype` in `fixed_count`, `fixed_first_by_*`; 2026-12-31): the element
+    is asked too, and an error in a body is no substitution failure, so a class
+    with `[0]` and no `size()` (`glm::vec`) refused the array around it. An
+    array whose row did not compile is a `wrap:` line (`_unanswered_fixed`).
+    (`test_array_of_class.jl`, devtests `test_array_of_class_live.jl`.)
   - Metadata without `fixed_arrays` wraps as it did: a package gets this on
     a rebuild.
 

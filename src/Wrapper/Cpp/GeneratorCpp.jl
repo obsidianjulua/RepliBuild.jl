@@ -3774,8 +3774,22 @@ function _report_lists(plans::AbstractDict, refusals::AbstractDict, not_lists, t
     return
 end
 
+# The types named like a `std::array` that `functions` take or return and the build has
+# no answer for, each with the build's reason (`skipped`: its row did not compile, no
+# header declares it), less the ones its compiler said are none (`named`).
+function _unanswered_fixed(functions, own_fixed, skipped, named)
+    out = Dict{String,String}()
+    for func in functions, x in Any[get(func, "return_type", nothing); get(func, "parameters", Any[])]
+        x isa AbstractDict || continue
+        key = JLCSIRGenerator.FunctionGen.fixed_array_key(String(something(get(x, "c_type", ""), "")))
+        (key === nothing || haskey(own_fixed, key) || key in named || !haskey(skipped, key)) && continue
+        out[key] = String(skipped[key])
+    end
+    return sort!(collect(out))
+end
+
 "What the wrapper does with each fixed array the build described: the tuple types taken, and the refusals, printed once."
-function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed)
+function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed, unanswered = ())
     used = sort!(unique(String[p.jtype for p in values(plans) if p isa NamedTuple]))
     isempty(used) ||
         println("  wrap: $(length(used)) C++ fixed array type(s) (std::array) also take a Julia tuple or a Ref of one, as: ",
@@ -3787,6 +3801,10 @@ function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed)
     isempty(names) ||
         println("  wrap: $(length(names)) type(s) named like a std::array take no Julia tuple (the build's compiler says ",
                 "each is no fixed array): ", join(first(names, 6), "; "), length(names) > 6 ? "; …" : "")
+    for (k, why) in unanswered
+        println("  wrap: C++ `", replace(k, r"[\r\n`]" => " "), "` takes no Julia tuple: ",
+                "the build could not ask its compiler what it is (", replace(why, r"[\r\n]+" => " "), ")")
+    end
     return
 end
 
@@ -11624,7 +11642,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
              "one: the wrapper has no struct for its element type")
     end
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
-    _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
+    _report_fixed(fixed_plans, fixed_refusals, own_not_fixed,
+                  _unanswered_fixed(functions, own_fixed, own_skipped, Set{String}(String(get(n, "key", "")) for n in own_not_fixed if n isa AbstractDict)))
     _report_tuples(tuple_plans, own_not_tuples)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
     _report_elem_views(elem_view_plans, elem_view_refusals, own_not_elem_views, _funcs)
