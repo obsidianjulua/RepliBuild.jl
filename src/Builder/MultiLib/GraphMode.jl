@@ -398,7 +398,8 @@ What the steps after a library's link are, as a version: a graph built before
 they compiled generated units (v2), before the override unit (v3), before
 the ownership unit's list, stream, container, member and view rows (v4), before
 its rows for exception classes (v5), or before a member's access was read from
-the units' own IR (v6), has another metadata key, and is extracted again (with its units) on its next build.
+the units' own IR (v6), has another metadata key, and is extracted again
+(with its units) on its next build.
 """
 const METADATA_STEPS = "replibuild-graph-metadata-v7: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes, member access"
 
