@@ -2916,6 +2916,16 @@ the test named when you touch the area.
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
+- **A bitfield record's other members are read and written like any record's**
+  (2026-12-30). C: the record goes through the byte blob's accessor loop, so
+  a member kind added there reaches it, and its `get_<m>`/`set_<m>` call those
+  properties (`_bits_member_accessors`). C++: `set_<m>!` changes the mutable
+  record (`_bits_member_store_chunk`), none for a member marked `nontrivial`.
+  A library function of the same signature keeps the name
+  (`_drop_shadowed_member_accessors!`). A `bool` bitfield stores `v != 0`, as
+  C converts it (`_bitfield_store_prelude`, both generators); an unsigned one
+  keeps the low bits. (`test_bitfield_members.jl`, devtests
+  `test_bitfield_members_live.jl`.)
 - **Function names come from `_julia_function_name` only.** That covers both
   generators, both varargs paths, and GeneratorCpp's proxy and deleter
   references. It is total: a catch-all after the curated list, an empty name
