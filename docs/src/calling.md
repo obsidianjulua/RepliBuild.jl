@@ -2372,6 +2372,19 @@ scale(v::Int32) = v + 100             # implements scale(int); scale(double) sta
 t = M.ManagedTracked(scale = scale)
 ```
 
+A `va_list` (`virtual void Logv(const char* format, std::va_list ap)`) arrives as a
+pointer. Its values can be read only by something that knows their types, so give it,
+once, to the C library with the format it came with:
+
+```julia
+function logv(format, ap)
+    buf = zeros(UInt8, 4096)                   # a longer message is cut
+    @ccall vsnprintf(buf::Ptr{UInt8}, length(buf)::Csize_t, format::Cstring, ap::Ptr{Cvoid})::Cint
+    println(GC.@preserve buf unsafe_string(pointer(buf)))
+end
+logger = M.ManagedLogger(Logv = logv)
+```
+
 A function can use the class's own version of itself. It has the name of the
 class's function with `_base` at the end (not exported, and there is none for a
 pure virtual function):

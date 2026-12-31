@@ -51,4 +51,21 @@ std::string shortened(const Filter& f, const std::string& start) { std::string s
 void append_twice(std::string* dst, int n) { *dst += std::to_string(n) + std::to_string(n); }
 std::string filled(const std::function<void(std::string&)>& f, const std::string& start) { std::string s = start; f(s); return s; }
 
+Logger::~Logger() {}
+static void log_args(Logger& l, const char* format, ...) {
+    std::va_list ap;
+    va_start(ap, format);
+    l.logv(format, ap);
+    va_end(ap);
+}
+static int first_args(Logger* l, ...) {
+    std::va_list ap;
+    va_start(ap, l);
+    int r = l->first(ap);
+    va_end(ap);
+    return r;
+}
+void log_line(Logger& l, int n, double x, const std::string& s) { log_args(l, "n=%d x=%.2f s=%s", n, x, s.c_str()); }
+int first_of(Logger& l, int n) { return first_args(&l, n); }
+
 }  // namespace ot

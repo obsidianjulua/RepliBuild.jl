@@ -162,3 +162,14 @@ end
     # Another allocator's string is made, never remade in place.
     @test !occursin("Ptr{Cvoid}", W._string_maker_chunk(merge(plans[key], (standard = false,)), key))
 end
+
+@testset "A va_list parameter is spelled as source can" begin
+    OU = RepliBuild.OverrideUnit
+    m(ps) = Dict{String,Any}("name" => "logv", "symbol" => "s", "demangled" => "n::L::logv", "decl" => "n::L",
+                             "parameters" => ps, "const" => false, "lvalue" => false, "pure" => true)
+    line = OU.method_line(0, 0, m(["char const*", "__va_list_tag*"]))
+    @test !occursin("__va_list_tag", line) && count("over_val<__builtin_va_list&>", line) > 1
+    @test occursin("auto logv(decltype(replibuild_force::over_id<char const*>()) a0, ", line)
+    # Nothing else is respelled.
+    @test OU._ids(["int", "n::T*"]) == ["decltype(replibuild_force::over_id<$t>())" for t in ("int", "n::T*")]
+end

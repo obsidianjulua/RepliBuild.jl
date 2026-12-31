@@ -80,7 +80,7 @@ end
 # ── a std::string to fill ────────────────────────────────────────────────────
 
 const LONG = "a text longer than the short buffer of any std::string there is, 1234567890"
-build(create, start = "head:"; n = 3) = T.ot_build_abi_cxx11(T.ManagedFilter(create = create), n, start)
+build(create, start = "head:"; n = 3) = T.ot_build(T.ManagedFilter(create = create), n, start)
 
 probe("append to it") do
     same(build((n, dst) -> append!(T.std_string(dst), "x"^n)), "head:xxx|")
@@ -119,10 +119,10 @@ end
 probe("by reference, and the class's own") do
     f = T.ManagedFilter(create = (n, d) -> nothing, shorten = s -> (T.std_string(s)[] = "short"))
     g = T.ManagedFilter(create = (n, d) -> nothing)
-    same((T.ot_shortened_abi_cxx11(f, LONG), T.ot_shortened_abi_cxx11(g, "x")), ("short", "x/own"))
+    same((T.ot_shortened(f, LONG), T.ot_shortened(g, "x")), ("short", "x/own"))
 end
 probe("through a std::function") do
-    same(T.ot_filled_abi_cxx11(s -> append!(T.std_string(s), "def"), "abc"), "abcdef")
+    same(T.ot_filled(s -> append!(T.std_string(s), "def"), "abc"), "abcdef")
 end
 probe("a null pointer is an error that comes back") do
     e = thrown(() -> T.ot_build_none_abi_cxx11(T.ManagedFilter(create = (n, d) -> append!(T.std_string(d), "x"))))
@@ -135,6 +135,26 @@ probe("a string Julia made is written the same way") do
     r = (s[], String(s))
     RepliBuild.release!(s)
     same((r, thrown(() -> (s[] = "x")) isa ArgumentError), ((LONG * "bc", LONG * "bc"), true))
+end
+
+# ── a va_list ────────────────────────────────────────────────────────────────
+
+lines = String[]
+function logv(format, ap)
+    buf = zeros(UInt8, 4096)
+    @ccall vsnprintf(buf::Ptr{UInt8}, length(buf)::Csize_t, format::Cstring, ap::Ptr{Cvoid})::Cint
+    push!(lines, GC.@preserve buf unsafe_string(pointer(buf)))
+    nothing
+end
+probe("a va_list, read by the C library with its format") do
+    l = T.ManagedLogger(logv = logv)
+    T.ot_log_line(l, 7, 2.5, "text")
+    T.ot_log_line(l, -1, 0.125, "é")
+    same((lines, T.ot_first_of(l, 42)), (["n=7 x=2.50 s=text", "n=-1 x=0.12 s=é"], 42))
+end
+probe("a function given for one that takes a va_list alone") do
+    l = T.ManagedLogger(logv = logv, first = ap -> ap == C_NULL ? 0 : 5)
+    same(T.ot_first_of(l, 42), 5)
 end
 
 println("PROBE_DONE")

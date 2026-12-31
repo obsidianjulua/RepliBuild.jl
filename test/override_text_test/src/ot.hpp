@@ -1,6 +1,7 @@
 // Text between C++ and the Julia functions it calls, beside a std::string by
 // value (test_override_text_live.jl).
 #pragma once
+#include <cstdarg>
 #include <functional>
 #include <string>
 
@@ -36,5 +37,15 @@ std::string build_none(const Filter& f);                      // create() given 
 std::string shortened(const Filter& f, const std::string& start);
 void append_twice(std::string* dst, int n);                   // the library's own way to write one
 std::string filled(const std::function<void(std::string&)>& f, const std::string& start);
+
+// A va_list, which only a function that knows the format can read.
+class Logger {
+public:
+    virtual ~Logger();
+    virtual void logv(const char* format, std::va_list ap) = 0;
+    virtual int first(std::va_list ap) { return va_arg(ap, int); }
+};
+void log_line(Logger& l, int n, double x, const std::string& s);   // "n=%d x=%.2f s=%s"
+int first_of(Logger& l, int n);
 
 }  // namespace ot
