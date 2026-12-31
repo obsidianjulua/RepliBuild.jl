@@ -449,7 +449,7 @@ end
         @test count(r"^primitive type c__ <: "m, code) == 1
         @test count(r"^const c_macro = Cuint$"m, code) == 1
         @test !occursin(r"^(primitive type|const|struct|mutable struct) (quote|macro|__)\b"m, code)
-        @test !occursin(r"^(mutable )?struct (c_quote|c_macro|c__) end"m, code)             # no empty stand-in
+        @test !occursin(r"^(mutable )?struct (c_quote|c_macro|c__) (end|<:)"m, code)             # no empty stand-in
         @test occursin(r"^function quote_after\(q::Union\{c_quote, Integer\}\)::c_quote"m, code)
         # The library's members keep their names; the padding takes one beside them.
         @test occursin("struct padded\n    _pad_0::UInt8\n    _pad_0_::NTuple{3, UInt8}\n    _pad_tail::Cint\n" *

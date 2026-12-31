@@ -1419,3 +1419,112 @@ function _promote_toolchain_records!(struct_defs::AbstractDict, toolchain_defs::
     end
     return sort!(promoted)
 end
+
+# Whether the scope of a definition is the C++ standard library's own.
+_is_std_scope_name(scope::AbstractString) =
+    (top = first(split(scope, "::")); top in ("std", "__gnu_cxx") || startswith(top, "__cxx"))
+
+# The type behind every pointer, reference, array and qualifier of `t`, and how
+# many pointers and references stood in front of it; `nothing` for a function
+# pointer, `void` and a type the DWARF does not name.
+function _pointed_name(t::AbstractString)
+    s = strip(String(t))
+    (occursin('(', _outside_template_args(s)) || startswith(s, "function_ptr")) && return nothing
+    marks = 0
+    while true
+        n = replace(s, r"^(?:(?:const|volatile)\s+)+" => "")
+        n = replace(n, r"(?:\s*\b(?:const|volatile))+$" => "")
+        n = replace(n, r"\s*(?:\[\d*\])+$" => "")
+        if endswith(n, '*') || endswith(n, '&')
+            marks += 1
+            n = n[1:prevind(n, lastindex(n))]
+        end
+        n = strip(n)
+        n == s && break
+        s = n
+    end
+    (isempty(s) || s in ("void", "unknown", "Any")) && return nothing
+    return (String(s), marks)
+end
+
+"""
+    _pointee_records(struct_defs, toolchain_defs, record_facts, parameters, named; kw...)
+        -> Dict{String,Dict{String,Any}}
+
+What the wrapper needs to know of the records it can name but has no definition
+of, by record name: the metadata's `pointee_records`.
+
+`struct sockaddr_in` is declared in a system header, so the provenance gate keeps
+it out of `struct_defs`, and nothing crosses it by value. `int
+uv_ip4_addr(const char *, int, struct sockaddr_in *addr)` still asks the caller
+to allocate one. The wrapper had only the name (`struct sockaddr_in end`, no
+bytes), so the documented `Ref(T())` gave C the address of an object of no size
+to write sixteen bytes to (libuv, 2026-12-31).
+
+Each entry has `byte_size` and `empty` (no member and no base: a C++ tag, whose
+object no one reads or writes), or `conflict` where different types share the
+name. A record that is only declared has none: nobody can allocate one in C
+either. `named` are the C spellings the wrapper can name a type by: what exported
+functions take and return and what the library's records and globals hold.
+
+An entry has a `definition` too, the shape of `struct_defs`', where the record is
+
+  * what an exported function takes by exactly one pointer (`parameters`: their
+    spellings). A pointer a function returns and one inside a record promote
+    nothing, nor does a reference;
+  * no template and declared outside C++'s standard library, whose types cross as
+    Julia values of their own (`std::pair`, `std::optional`, a container);
+  * not a class C++ passes by its address: one with a constructor, a destructor
+    or a virtual function is not made by filling bytes;
+  * laid out whole, by `_promote_toolchain_records!`'s own rule, which is asked on
+    a copy with the record as the seed. What it holds by value comes with it.
+
+It is a table of its own, not entries of `struct_defs`: such a record never
+crosses by value, so the thunks, the generated units and the by-value rules have
+nothing to do with it. The wrap reads it (`Wrapper._adopt_pointee_records!`).
+"""
+function _pointee_records(struct_defs::AbstractDict, toolchain_defs::AbstractDict,
+                          record_facts::AbstractDict, parameters, named; kw...)
+    out = Dict{String,Dict{String,Any}}()
+    known(e) = any(c -> haskey(struct_defs, c) || haskey(struct_defs, "__enum__" * c), _scope_suffixes(e))
+
+    seeds = Set{String}()
+    for t in parameters
+        p = _pointed_name(String(t))
+        # One pointer, and nothing around it: no reference, no array of them.
+        (p === nothing || p[2] != 1 ||
+         !endswith(rstrip(replace(String(t), r"(?:\s*\b(?:const|volatile))+$" => "")), '*')) && continue
+        e = p[1]
+        (known(e) || occursin('<', e)) && continue
+        key = _key_in(e, toolchain_defs)
+        key === nothing && continue
+        def, facts = toolchain_defs[key], get(record_facts, key, Dict{String,Any}())
+        scope = get(facts, "scope", nothing)
+        (scope isa AbstractString && !_is_std_scope_name(scope)) || continue
+        (get(facts, "pass", nothing) == "reference" || get(facts, "conflict", false) == true ||
+         !isempty(get(def, "base_classes", ()))) && continue
+        push!(seeds, key)
+    end
+    if !isempty(seeds)
+        scratch = Dict{String,Any}(struct_defs)
+        for key in _promote_toolchain_records!(scratch, toolchain_defs, sort!(collect(seeds)); kw...)
+            def = scratch[key]
+            out[key] = Dict{String,Any}("byte_size" => something(_definition_byte_size(def), 0),
+                                        "empty" => false, "definition" => def)
+        end
+    end
+
+    held = (String(get(m, "c_type", "")) for r in collect(values(out)) for m in get(r["definition"], "members", ()))
+    for t in Iterators.flatten((named, held))
+        p = _pointed_name(String(t))
+        (p === nothing || known(p[1])) && continue
+        key = _key_in(p[1], record_facts)
+        (key === nothing || haskey(out, key)) && continue
+        facts = record_facts[key]
+        size = _definition_byte_size(facts)
+        out[key] = get(facts, "conflict", false) == true ? Dict{String,Any}("conflict" => true) :
+                   size === nothing ? continue :
+                   Dict{String,Any}("byte_size" => size, "empty" => get(facts, "empty", false) == true)
+    end
+    return out
+end

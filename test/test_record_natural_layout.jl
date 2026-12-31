@@ -242,7 +242,7 @@ const _NATURAL_STRUCTS = Dict{String,Any}(
             # No forward declaration replaces an enum: `struct c_Type end` after
             # the enum `c_Type` made every later `::c_Type` an empty struct.
             @test occursin(r"\nprimitive type c_Type <: RepliBuild\.OpenEnums\.OpenEnum\{Cuint\}", code)
-            @test !occursin(r"\nstruct c_Type end", code)
+            @test !occursin(r"\nstruct c_Type (end|<:)", code)
             @test occursin(r"struct HasType\n\s+t::c_Type\n\s+k::Cint\nend", code)
             # A record holding a named union is a blob, whatever the sizes say.
             @test occursin(r"struct HoldsU8\n\s+_data::NTuple\{16, UInt8\}\nend", code)

@@ -5704,6 +5704,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # BUT: skip forward declarations for types that will get a real DWARF definition,
     # since Julia doesn't allow redefining a struct with the same name.
     all_forward_decls = union(opaque_structs, ptr_referenced_structs)
+    placeholder_sizes = _placeholder_sizes(metadata, _sanitize_cpp_type_name)
 
     # Build set of sanitized names that will get real DWARF definitions
     dwarf_defined_names = Set{String}()
@@ -5757,9 +5758,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # Skip forward declaration if this type will get a real DWARF definition later
             s_name in dwarf_defined_names && continue
 
-            # Both opaque types and pointer-referenced types should be immutable structs
-            # to preserve inline C++ ABI layout (0-byte empty structs) if they are used by value.
-            push!(struct_chunks, "struct $s_name end\n")
+            push!(struct_chunks, _placeholder_chunk(s_name, placeholder_sizes))
             push!(placeholder_struct_names, s_name)
             placeholder_cxx_names[s_name] = String(name)
         end
@@ -6078,6 +6077,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # from bytes: `unsafe_load(Ptr{T})` reads C's bytes as an object
         # reference (abi_fuzz X5).
         jl_byte_records = Dict{String,Int}()
+        # A library record is measured without the system records that are here
+        # only because a function points at one (`_adopt_pointee_records!`), so
+        # none changes its shape by them; those see every layout.
+        library_records = _library_records(dwarf_structs)
+        pointee_layouts = Dict{String,Tuple{Int,Int}}()
         for struct_name in sorted_structs
             # Skip if this is actually an enum (enums are generated separately)
             if struct_name in enum_names
@@ -6111,6 +6115,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             end
             push!(seen_struct_defs, julia_struct_name)
             push!(defined_struct_names, julia_struct_name)
+            pointee = _is_pointee(get(dwarf_structs, struct_name, nothing))
+            layout_records = pointee ? dwarf_structs : library_records
+            field_layouts = pointee ? merge!(pointee_layouts, jl_layouts) : jl_layouts
 
             # Imported: one `const` naming the owner's type is its whole definition
             # here. What a FIELD of this type measures as comes from the owner's
@@ -6124,7 +6131,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     push!(jl_mutable, julia_struct_name)
                     kind == "mutable" && (jl_byte_records[julia_struct_name] = _parse_dwarf_size(dwarf_structs[struct_name]))
                 elseif lay isa AbstractVector && length(lay) == 2
-                    jl_layouts[julia_struct_name] = (Int(lay[1]), Int(lay[2]))
+                    field_layouts[julia_struct_name] = (Int(lay[1]), Int(lay[2]))
                 end
                 kind == "blob" && push!(blob_struct_names, julia_struct_name)
                 get(imp, "class_risk", false) == true && push!(sse_bytes_struct_names, julia_struct_name)
@@ -6144,7 +6151,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # not put it; it is declared to `RepliBuild.AlignedRecords` after the
             # structs where Julia's placement falls short (`_over_aligned_chunk`
             # reads the final text and decides).
-            let a = _record_storage_align(get(dwarf_structs, struct_name, nothing), dwarf_structs;
+            let a = _record_storage_align(get(dwarf_structs, struct_name, nothing), layout_records;
                                           best_dwarf_key)
                 a > 0 && (over_aligned[julia_struct_name] = a)
             end
@@ -6180,10 +6187,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # Anonymous → immutable, so a parent struct inlines the bytes.
                     # Named → mutable, so `pointer_from_objref` on a by-value
                     # union still works.
-                    anon_union = get(struct_info, "anonymous", false) == true
+                    # So is a system union that is here because a function points
+                    # at one (`pthread_mutex_t`): an array of a mutable type
+                    # holds references where C has the unions.
+                    anon_union = get(struct_info, "anonymous", false) == true || pointee
                     union_head = anon_union ? "struct" : "mutable struct"
                     # As a FIELD: the anonymous one is its bytes, the named one a reference.
-                    anon_union ? (jl_layouts[julia_struct_name] = (byte_size, 1)) :
+                    anon_union ? (field_layouts[julia_struct_name] = (byte_size, 1)) :
                                  push!(jl_mutable, julia_struct_name)
                     anon_union || (jl_byte_records[julia_struct_name] = byte_size)
 
@@ -6552,7 +6562,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             return m.captures[1] * jl * m.captures[3]
                         end
                         ptrs > 0 && return _resolve_forward_ptr(m.captures[1] * jl * m.captures[3], defined_struct_names)
-                        (jl in defined_struct_names && (haskey(jl_layouts, jl) || jl in jl_mutable)) || return :bytes
+                        (jl in defined_struct_names && (haskey(field_layouts, jl) || jl in jl_mutable)) || return :bytes
                         return jl
                     end
 
@@ -6644,7 +6654,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # measure the field. A bitfield record or an opaque
                     # placeholder is a `mutable struct`, a reference where C has
                     # the value inline, and a forward declaration is an empty
-                    # `struct X end`; neither is in `jl_layouts`, the proof
+                    # `struct X end`; neither is in `field_layouts`, the proof
                     # answered `:unknown`, and the fields went out unproven
                     # (llama.cpp's `llama_hparams`: 492 bytes for 29180). Named
                     # unions are in `jl_mutable`, so the proof measures them as
@@ -6653,7 +6663,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     (sanitized_type in builtin_types || startswith(sanitized_type, "Ptr{")) &&
                         return sanitized_type
                     sanitized_type in defined_struct_names &&
-                        (haskey(jl_layouts, sanitized_type) || sanitized_type in jl_mutable) &&
+                        (haskey(field_layouts, sanitized_type) || sanitized_type in jl_mutable) &&
                         return sanitized_type
                     # An enum the module emitted, under the name it has there
                     # (a raw `Type` is emitted as `c_Type`). Enums precede
@@ -6679,7 +6689,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         m_size = get(member, "size", 0)
                         t = _usable_field_type(String(get(member, "julia_type", "Any")))
                         if t !== nothing && m_size > 0 && !(t in jl_mutable)
-                            lay = _julia_field_layout(t, jl_layouts, jl_mutable)
+                            lay = _julia_field_layout(t, field_layouts, jl_mutable)
                             lay !== nothing && lay[1] != m_size && (t = nothing)
                         end
                         t === nothing || return (t, false)
@@ -6709,7 +6719,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         end
                         byte_size > cur && push!(field_plan, ("NTuple{$(byte_size - cur), UInt8}", nothing))
                     end
-                    layout_proof = _prove_julia_layout(field_plan, byte_size, jl_layouts, jl_mutable)
+                    layout_proof = _prove_julia_layout(field_plan, byte_size, field_layouts, jl_mutable)
                     if layout_proof === :mismatch && byte_size > 0 && !isempty(members)
                         has_unresolvable = true
                     end
@@ -6732,7 +6742,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     if has_unresolvable && byte_size > 0
                         member_count = length(members)
                         push!(blob_struct_names, julia_struct_name)
-                        jl_layouts[julia_struct_name] = (byte_size, 1)
+                        field_layouts[julia_struct_name] = (byte_size, 1)
                         blob_header_at = length(struct_chunks) + 1
                         push!(struct_chunks, """
                         # C++ struct: $struct_name ($member_count members, byte blob for ABI safety)
@@ -7030,7 +7040,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         pad_size = byte_size - current_offset
                         push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
                     end
-                    layout_proof isa Tuple && (jl_layouts[julia_struct_name] = layout_proof)
+                    layout_proof isa Tuple && (field_layouts[julia_struct_name] = layout_proof)
                     member_records[julia_struct_name] = _member_record(:fields, record_fields)
 
                     push!(struct_chunks, """
@@ -7065,7 +7075,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     byte_size = _metadata_int(get(struct_info, "byte_size", "0"), 0)
                     if byte_size > 0
                         push!(blob_struct_names, julia_struct_name)
-                        jl_layouts[julia_struct_name] = (byte_size, 1)
+                        field_layouts[julia_struct_name] = (byte_size, 1)
                         push!(struct_chunks, """
                         # C++ struct: $struct_name (no data members, $byte_size byte(s))
                         struct $julia_struct_name
@@ -7099,6 +7109,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 """)
             end
         end
+
+        merge!(jl_layouts, pointee_layouts)       # what every type measures as, from here on
 
         push!(struct_chunks, "\n")
     end
@@ -8135,7 +8147,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     b in unnamed || push!(unnamed, b)
                 end
             end
-            push!(out, (jn, scoped(key, get(info, "scope", nothing)), bases, unnamed, get(info, "conflict", false) != true))
+            # A system struct is listed as one only declared, as it was when the
+            # wrapper had only its name: its position takes what it took.
+            push!(out, (jn, scoped(key, get(info, "scope", nothing)), bases, unnamed,
+                        get(info, "conflict", false) != true && !_is_pointee(info)))
         end
         for jn in sort!(collect(placeholder_struct_names))
             (jn in emitted && !(jn in seen)) || continue
@@ -11267,7 +11282,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                   aliases = vcat(_nested_aliases, _shared_aliases),
                                   field_name = make_cpp_identifier,
                                   fields = _emitted_struct_fields(_structs),
-                                  member_keys = blob_member_keys) *
+                                  member_keys = blob_member_keys,
+                                  sized = _sized_placeholders(_structs, placeholder_sizes)) *
                     _nested_type_alias_chunk(_nested_aliases) *
                     _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases))
 

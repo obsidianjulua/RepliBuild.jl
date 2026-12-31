@@ -144,7 +144,7 @@ const _PLR_J = RepliBuild.JITManager
         @test !any(a -> a isa Expr && a.head in (:incomplete, :error), ex.args)
         # The placeholders this module declares.
         for name in ("shared_ptr_Node", "function_int_int", "Engine")
-            @test occursin("\nstruct $name end\n", code)
+            @test occursin("\nstruct $name <: RepliBuild.NoLayout.Record;", code)
         end
         @test occursin("struct Rec\n", code)
 

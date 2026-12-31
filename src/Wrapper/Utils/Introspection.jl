@@ -390,7 +390,8 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                        aliases::AbstractVector{<:Pair} = Pair{String,String}[],
                        field_name::Union{Nothing,Function} = nothing,
                        fields::AbstractDict = Dict{String,Set{String}}(),
-                       member_keys::AbstractDict = Dict{String,Dict{String,String}}())::String
+                       member_keys::AbstractDict = Dict{String,Dict{String,String}}(),
+                       sized::AbstractDict = Dict{String,Int}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
 
@@ -485,6 +486,11 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                     push!(alias_c_names, "    :$(a) => Dict{Symbol,Symbol}($(join(renamed, ", "))),")
             end
         end
+    end
+    # A type the module only points at, whose size the build read
+    # (`_sized_placeholders`): what a caller allocates.
+    for name in sort!(collect(String.(keys(sized))))
+        push!(sizes, "    :$(name) => $(sized[name]),")
     end
     isempty(sizes) && return ""
     append!(sizes, sort!(alias_sizes))

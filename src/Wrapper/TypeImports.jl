@@ -242,12 +242,15 @@ What the wrapper's text defines per type name: `"struct"`, `"blob"` (a struct
 whose one field is `_data`), `"mutable"`, `"idiomatic"` (a factory struct, one
 `handle::Ptr{Cvoid}` field), `"managed"` (a `Managed<X>`), `"enum"` (a
 `primitive type`, an `@enum`, or a `const` alias of one) or `"placeholder"`
-(`struct X end`). Read off the final text, like `DISPATCH_TIER`: a manifest
+(`struct X end`, or a `RepliBuild.NoLayout.Record`: `_placeholder_chunk`). Read off the final text, like `DISPATCH_TIER`: a manifest
 says what was emitted, never what was intended.
 """
 function _emitted_type_kinds(text::AbstractString)::Dict{String,String}
     kinds = Dict{String,String}()
     for m in eachmatch(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)\s+end\s*$"m, text)
+        kinds[m.captures[1]] = "placeholder"
+    end
+    for m in eachmatch(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)\s+<:\s+RepliBuild\.NoLayout\.Record;"m, text)
         kinds[m.captures[1]] = "placeholder"
     end
     for m in eachmatch(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\n(\s*)(\S+)"m, text)
@@ -385,6 +388,8 @@ function _type_manifest(metadata, text::AbstractString, facts::AbstractDict;
             "enumerators" => kind == "enum" ? get(enumerators, jn, nothing) : nothing,
             "strong_members" => _strong_members(metadata, String(key); index = strong_index),
             "entry_sha" => _sha256_hex(_canonical_text(info)))
+        # A system struct here because a function points at one (`_emitted_by`).
+        _is_pointee(info) && (types[String(key)]["pointee"] = true)
         # Whether the class's owning type (its `Managed` type or factory
         # struct) converts to `Ref{T}`, read off the text: a plain call that
         # takes a reference passes it only then.
@@ -481,8 +486,11 @@ function _tu_local(entry)::Bool
 end
 
 # The earlier libraries whose manifests emitted `key` as their own type (never
-# a placeholder), in load order, each with its manifest row.
-function _emitted_by(earlier::AbstractVector, key::AbstractString)
+# a placeholder), in load order, each with its manifest row. A system struct an
+# earlier library laid out only because a function points at one (`pointee`) owns
+# the type for a library that has no definition of its own either (`pointees`),
+# and only where no library has a real one.
+function _emitted_by(earlier::AbstractVector, key::AbstractString; pointees::Bool = false)
     owners = Any[]
     for e in earlier
         t = get(get(e.manifest, "types", Dict{String,Any}()), key, nothing)
@@ -490,7 +498,18 @@ function _emitted_by(earlier::AbstractVector, key::AbstractString)
         get(t, "kind", "") == "placeholder" && continue
         push!(owners, (e, t))
     end
-    return owners
+    real = filter(o -> get(o[2], "pointee", false) != true, owners)
+    return (isempty(real) && pointees) ? owners : real
+end
+
+# The owner's definition of the type its manifest lists under `key`: its
+# metadata's, or for a `pointee` what the build read of it.
+function _owner_entry(metadata::AbstractDict, key::AbstractString, row::AbstractDict)
+    get(row, "pointee", false) == true ||
+        return get(get(metadata, "struct_definitions", Dict{String,Any}()), key, nothing)
+    r = get(get(metadata, "pointee_records", Dict{String,Any}()), key, nothing)
+    def = r isa AbstractDict ? get(r, "definition", nothing) : nothing
+    return def isa AbstractDict ? merge(Dict{String,Any}(def), Dict{String,Any}("pointee" => true)) : nothing
 end
 
 """
@@ -636,7 +655,7 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
     strong_index = nothing      # built at the first type an earlier library also emitted
     for key in candidates
         here = get(defs, key, nothing)
-        owners = _emitted_by(earlier, key)
+        owners = _emitted_by(earlier, key; pointees = here === nothing || _is_pointee(here))
         # The key the owner has it under: this one, or the other spelling of a
         # name one library split by scope and the other did not
         # (`_scope_alternates`).
@@ -660,7 +679,7 @@ function _resolve_type_imports(metadata, earlier::AbstractVector; pe::Bool = Sys
             push!(reports, "$key: emitted by $(join([o[1].mod for o in owners], " and ")); " *
                            "$(owner.mod), first in load order, is taken as its owner")
         end
-        oentry = get(get(owner.metadata, "struct_definitions", Dict{String,Any}()), there, nothing)
+        oentry = _owner_entry(owner.metadata, there, otype)
         if here isa AbstractDict
             hs = _effective_scopes(key, here, get(here, "scopes", nothing))
             os = _effective_scopes(there, oentry, get(otype, "scopes", nothing))
@@ -1196,6 +1215,7 @@ and its library's path.
 function _type_imports_file(imports::AbstractDict)
     out = Dict{String,Any}()
     for (key, imp) in imports
+        _is_pointee(imp["owner_entry"]) && continue        # it crosses no thunk by value
         out[String(key)] = Dict{String,Any}(
             "module" => imp["module"], "julia_name" => imp["julia_name"],
             "owner_entry" => imp["owner_entry"], "record_abi" => imp["record_abi"],
@@ -1314,6 +1334,11 @@ function _graph_type_names(metadata::AbstractDict, language::Symbol)::Set{String
                 m isa AbstractDict && spelled!(get(m, "julia_type", nothing))
             end
         end
+    end
+    # The system structs laid out for a pointer parameter, and what they hold
+    # (`_adopt_pointee_records!`).
+    for (k, r) in get(metadata, "pointee_records", Dict{String,Any}())
+        r isa AbstractDict && haskey(r, "definition") && add!(String(k))
     end
     for f in get(metadata, "functions", Any[])
         f isa AbstractDict || continue

@@ -149,7 +149,7 @@ function identifier_names_check(lang)
         # ...nor one under the name of a Julia type the text spells C scalars with.
         @test !occursin(r"^(primitive type|struct|mutable struct|const) (Float64|UInt32|Int16)\b"m, text)
         # No empty stand-in for a type the module declares.
-        @test !occursin(r"^(mutable )?struct (c_quote|c_macro|c__) end"m, text)
+        @test !occursin(r"^(mutable )?struct (c_quote|c_macro|c__) (end|<:)"m, text)
         # No function of the text has a local where it writes a type.
         @test isempty(RepliBuild.Wrapper._local_type_shadows(text))
     end

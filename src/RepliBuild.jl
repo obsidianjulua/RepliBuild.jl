@@ -475,6 +475,9 @@ include("Runtime/OpenEnums.jl")
 # storage Julia makes is (`@over_aligned`); wrappers name it, and so does a
 # Tier 2 call (`JITManager.pointer_arg`).
 include("Runtime/AlignedRecords.jl")
+
+# What a wrapper's type is when it is only a name: no way to make one in Julia.
+include("Runtime/NoLayout.jl")
 # Which C++ class a Julia object is, and whether it may go where C++ takes
 # another; wrappers list their classes with it.
 include("Runtime/CxxClasses.jl")

@@ -295,7 +295,7 @@ end
     @test length(calls) == 2
     @test any(c -> occursin("_ZN3BoxIdE3putEiz\"(this::Ptr{Box_double}, n_c::Cint;)", c), calls)
     @test any(c -> occursin("_ZN3BagIiE3putEiz\"(this::Ptr{Bag_int}, n_c::Cint;)", c), calls)
-    @test occursin("\nstruct Bag_int end", code)
+    @test occursin("\nstruct Bag_int <: RepliBuild.NoLayout.Record;", code)
 end
 
 end

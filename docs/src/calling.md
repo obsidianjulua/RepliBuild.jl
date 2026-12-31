@@ -118,6 +118,27 @@ r[]                        # the value the function wrote: ml_vec2(0.6, 0.8)
 
 Passing a bare struct where a pointer is expected is a `MethodError`.
 
+**A struct of a system header** (`struct sockaddr_in`, `struct tm`,
+`pthread_mutex_t`) that a function takes by pointer works the same way:
+
+```julia
+r = Ref(sockaddr_in())                  # int uv_ip4_addr(const char *ip, int port, struct sockaddr_in *addr)
+uv_ip4_addr("127.0.0.1", 8080, r)
+ntoh(r[].sin_port)                      # 8080
+```
+
+**A type the wrapper has no layout for** can only be pointed at. That is one the
+library only declares (`struct ctx;`), and one of the C++ standard library behind
+a pointer (`std::optional<int> *`). `T()`, `Ref{T}()`, `zeros(T, 1)` and an array
+of them are an `ArgumentError` that says what to do: use the `Ptr{T}` a library
+function returned, or, where the wrapper knows the size, allocate the bytes
+yourself:
+
+```julia
+buf = zeros(UInt8, struct_size(:optional_int))
+GC.@preserve buf parse_digit('7', Ptr{optional_int}(pointer(buf)))
+```
+
 **A struct whose layout Julia cannot reproduce** (unusual packing, some
 bitfields) has no named fields. It holds the raw bytes, and the wrapper gives
 it a getter and a setter per field. `wrap` warns when it does this, and

@@ -397,10 +397,11 @@ _metadata_key_path(lib::LibraryPlan) = lib.dir * "/metadata.key"
 What the steps after a library's link are, as a version: a graph built before
 they compiled generated units (v2), before the override unit (v3), before
 the ownership unit's list, stream, container, member and view rows (v4), or
-before its rows for exception classes (v5), has another metadata key,
+before its rows for exception classes (v5), or before the system records a
+pointer names (v6), has another metadata key,
 and is extracted again (with its units) on its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v6: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes"
+const METADATA_STEPS = "replibuild-graph-metadata-v7: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes, pointee records"
 
 """
     metadata_key(link_key; row_base = 0) -> String

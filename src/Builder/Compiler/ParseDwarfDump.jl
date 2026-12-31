@@ -267,7 +267,7 @@ function _subprogram_linkages(output)
 end
 
 """
-    parse_dwarf_dump(output) -> (return_types, struct_defs, global_vars, typedef_table, record_abi)
+    parse_dwarf_dump(output) -> (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records)
 
 Parse a GNU `readelf --debug-dump=info` dump into the type/signature tables.
 
@@ -284,7 +284,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                           file_tables::Vector{Dict{Int,String}}=Vector{Dict{Int,String}}(),
                           exported::Union{Nothing,AbstractSet{String}}=nothing,
                           api::AbstractSet{String}=Set{String}()
-                         )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
+                         )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}}
     # Which CU we are inside, 1-based; readelf emits line programs and DIEs in the
     # same section order, so the Nth "Compilation Unit @ offset" uses the Nth table.
     cu_index = 0
@@ -3059,11 +3059,13 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                     for e in exported if !_stdlib_screened(e, "", api))
     end
     toolchain_seeds = String[]
+    taken = String[]                   # the parameters alone, for `_pointee_records`
     for (fkey, info) in return_types
         (isa(info, Dict) && String(fkey) in seed_fn) || continue
         push!(toolchain_seeds, String(get(info, "c_type", "")))
         for p in get(info, "parameters", [])
             push!(toolchain_seeds, String(get(p, "c_type", "")))
+            push!(taken, String(get(p, "c_type", "")))
         end
     end
     # Every exported variable the library defines, under the symbol the loader
@@ -3083,8 +3085,15 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     empty_records = Set{String}(k for (k, f) in record_facts
                                 if get(f, "empty", false) == true && _definition_byte_size(f) == 1)
     unlaid = Dict{String,String}()     # toolchain record → what stopped its layout
+    by_reference = Set{String}(k for (k, f) in record_facts if get(f, "pass", nothing) == "reference")
     _promote_toolchain_records!(struct_defs, toolchain_defs, toolchain_seeds; empty_records, empty_unions, stopped = unlaid,
-                               by_reference = Set{String}(k for (k, f) in record_facts if get(f, "pass", nothing) == "reference"))
+                               by_reference)
+    # The system records the wrapper only names (`struct sockaddr_in *out`): their
+    # sizes, and the layout of those a caller has to allocate.
+    pointee_records = _pointee_records(struct_defs, toolchain_defs, record_facts, taken,
+        Iterators.flatten((toolchain_seeds,
+                           (String(get(m, "c_type", "")) for d in values(struct_defs) for m in get(d, "members", ()))));
+        empty_records, empty_unions, by_reference)
 
     # ---- Repair by-value AGGREGATE return types that resolved to `Any` ----
     #
@@ -3268,5 +3277,5 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
 
     _drop_force_helper_records!(struct_defs, record_abi)
 
-    return (return_types, struct_defs, global_vars, typedef_table, record_abi)
+    return (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records)
 end
