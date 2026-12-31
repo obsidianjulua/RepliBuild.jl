@@ -148,11 +148,14 @@ function apply_type_imports!(metadata, dir::AbstractString)
     return metadata
 end
 
-function _collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{String,Dict{Symbol,String}}
+_collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{String,Dict{Symbol,String}} =
+    TypeUtils.with_record_index(() -> _collect_class_raii_indexed(metadata, demangle),
+                                get(metadata, "struct_definitions", nothing))
+
+function _collect_class_raii_indexed(metadata, demangle)::Dict{String,Dict{Symbol,String}}
     raii = Dict{String,Dict{Symbol,String}}()
     structs = get(metadata, "struct_definitions", Dict{String,Any}())
     key_of = Dict{String,String}()      # a class as the demangler spells it → its table key
-    fuzzy = Ref{Any}(nothing)           # `_class_table_key`'s index, built on the first miss
     destructors = Dict{String,Dict{Symbol,String}}()   # per key, each variant the library defines
     for f in get(metadata, "functions", [])
         get(f, "is_method", false) || continue
@@ -168,7 +171,7 @@ function _collect_class_raii(metadata; demangle = Compiler._demangle)::Dict{Stri
 
         is_dtor = occursin("~", demangled)
         (is_dtor || occursin("$(cls)::$(_bare_class_name(cls))(", demangled)) || continue
-        key = get!(() -> _class_table_key(cls, structs, fuzzy), key_of, cls)
+        key = get!(() -> _class_table_key(cls, structs), key_of, cls)
         entry = get!(raii, key, Dict{Symbol,String}())
         owner = get!(entry, :class, cls)
         if owner != cls
@@ -331,29 +334,13 @@ end
 # The `struct_definitions` key of the class the demangler spells `cls`: the
 # longest `::` suffix that is a key (`_has_receiver` reads it the same way),
 # else the bare name's fuzzy match, else `cls` itself for a class with no
-# entry (a declaration, a standard-library class). The fuzzy match is
-# `TypeUtils._fuzzy_struct_lookup`'s answer (the key with a trailing ` >`,
-# else the smallest key equal up to trailing ` >`), read from an index built
-# once in `fuzzy`: that function scans every key on a miss, and this is asked
-# once per class.
-function _class_table_key(cls::AbstractString, structs, fuzzy::Ref)::String
+# entry (a declaration, a standard-library class).
+function _class_table_key(cls::AbstractString, structs)::String
     suffixes = _scope_suffixes(cls)
     for cand in suffixes
         haskey(structs, cand) && return cand
     end
-    bare = last(suffixes)
-    haskey(structs, bare * " >") && return bare * " >"
-    index = fuzzy[]
-    if index === nothing
-        index = Dict{String,String}()
-        for k in keys(structs)
-            s = String(k)
-            n = String(rstrip(s, [' ', '>']))
-            (!haskey(index, n) || s < index[n]) && (index[n] = s)
-        end
-        fuzzy[] = index
-    end
-    return get(index, String(rstrip(bare, [' ', '>'])), String(cls))
+    return something(TypeUtils._fuzzy_struct_lookup(last(suffixes), structs), String(cls))
 end
 
 # The declared constructors the build's forced unit was asked to define and
@@ -382,7 +369,11 @@ its sibling unchecked. `JITManager._module_callees` adds them to what it
 pre-flights: the thunk module names them whether or not they have a thunk of
 their own, and ORC blocks on one that does not resolve.
 """
-function lifetime_callees(metadata, needed_symbols)::Set{String}
+lifetime_callees(metadata, needed_symbols)::Set{String} =
+    TypeUtils.with_record_index(() -> _lifetime_callees(metadata, needed_symbols),
+                                get(metadata, "struct_definitions", nothing))
+
+function _lifetime_callees(metadata, needed_symbols)::Set{String}
     out = Set{String}()
     class_raii = _collect_class_raii(metadata)
     isempty(class_raii) && return out
@@ -745,10 +736,16 @@ end
     generate_jlcs_ir(vtinfo::VtableInfo, metadata::Any=Dict()) -> String
 
 Generate complete JLCS MLIR module from vtable information and metadata.
+Every record is looked up in one index of the metadata's (`with_record_index`).
 """
-function generate_jlcs_ir(vtinfo::DWARFParser.VtableInfo, metadata::Any=Dict();
-                          needed_symbols::Union{Set{String}, Nothing}=nothing,
-                          abi::Symbol=host_record_abi())
+generate_jlcs_ir(vtinfo::DWARFParser.VtableInfo, metadata::Any=Dict();
+                 needed_symbols::Union{Set{String}, Nothing}=nothing,
+                 abi::Symbol=host_record_abi()) =
+    TypeUtils.with_record_index(() -> _generate_jlcs_ir(vtinfo, metadata, needed_symbols, abi),
+                                get(metadata, "struct_definitions", nothing))
+
+function _generate_jlcs_ir(vtinfo::DWARFParser.VtableInfo, metadata,
+                           needed_symbols::Union{Set{String}, Nothing}, abi::Symbol)
     io = IOBuffer()
 
     println(io, "// JLCS IR - Generated from DWARF debug info")

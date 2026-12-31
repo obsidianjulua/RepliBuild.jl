@@ -1141,7 +1141,8 @@ end
 
 # Every name the generator derives reads one plan of its functions'
 # (`with_function_names`, `_function_name_plan`) and one of its types'
-# (`with_type_names`, `_type_name_plan`).
+# (`with_type_names`, `_type_name_plan`), and every record it looks up one
+# index of its records (`with_generator_scope`).
 function generate_introspective_module_c(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
@@ -1149,7 +1150,7 @@ function generate_introspective_module_c(config::RepliBuildConfig, lib_path::Str
                                       abi::Symbol = _c_record_abi(),
                                       emitted_facts::Union{Nothing,AbstractDict}=nothing)
     return with_type_names(metadata, :c) do
-        with_function_names(get(metadata, "functions", Any[])) do
+        with_generator_scope(metadata) do
             _generate_introspective_module_c(config, lib_path, metadata, module_name, registry,
                                              generate_docs, thunks_lib_path;
                                              abi = abi, emitted_facts = emitted_facts)

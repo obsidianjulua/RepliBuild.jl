@@ -4692,7 +4692,8 @@ end
 
 # Every name the generator derives reads one plan of its functions'
 # (`with_function_names`, `_function_name_plan`) and one of its types'
-# (`with_type_names`, `_type_name_plan`).
+# (`with_type_names`, `_type_name_plan`), and every record it looks up one
+# index of its records (`with_generator_scope`).
 function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
@@ -4700,7 +4701,7 @@ function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::S
                                       aot_stage::Union{Nothing,Function}=nothing,
                                       emitted_facts::Union{Nothing,AbstractDict}=nothing)
     return with_type_names(metadata, :cpp) do
-        with_function_names(get(metadata, "functions", Any[])) do
+        with_generator_scope(metadata) do
             _generate_introspective_module_cpp(config, lib_path, metadata, module_name, registry,
                                                generate_docs, thunks_lib_path;
                                                aot_stage = aot_stage, emitted_facts = emitted_facts)
@@ -5014,12 +5015,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
     # Struct definitions
     # Collect all struct names from DWARF (excluding enums which have __enum__ prefix)
-    struct_types = Set{String}()
-    for (name, info) in dwarf_structs
-        if !startswith(name, "__enum__") && haskey(info, "members")
-            push!(struct_types, name)
-        end
-    end
+    struct_types = _struct_type_names(dwarf_structs)
 
     # The STL screen, asked with the record's definition: a record whose
     # `scope` is outside the standard library is never STL-internal, whatever
@@ -5173,48 +5169,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # IDIOMATIC CLASS WRAPPER PREPARATION
     # =============================================================================
 
-    # The struct_types key a type spelling names, or `nothing`. Several keys can
-    # sanitize to one name: the smallest wins, never the Dict order.
-    sanitized_struct_key = Dict{String,String}()
-    for k in sort!(collect(struct_types))
-        get!(sanitized_struct_key, _sanitize_cpp_type_name(k), k)
-    end
-    _struct_key(t::AbstractString) = t in struct_types ? String(t) :
-        get(sanitized_struct_key, _sanitize_cpp_type_name(String(t)), nothing)
-
-    # The struct_types key a base entry of class `key` names, or `nothing`.
-    # DWARF names a base by its bare name, which a type of this library can
-    # share with a base declared elsewhere (`mini::exception : std::exception`:
-    # the toolchain's `exception` has no entry, the library's has the key
-    # `exception`). A key that is the class itself, or whose scope is not the
-    # one the build read for the base (`scope`, metadata since 2026-12-11), is
-    # another C++ type: never taken for the base, and named in the wrap report
-    # (`foreign_bases`).
+    # The struct_types key a type spelling names, or `nothing`, and the one a
+    # base entry of class `key` names (`_base_struct_key` in Utils/Surface.jl,
+    # which the `surface_types_only` walk asks too). A base that names another
+    # C++ type than its key is reported (`foreign_bases`).
+    record_names = _RecordNames(struct_types)
+    _struct_key(t::AbstractString) = Wrapper._struct_key(record_names, t)
     foreign_bases = Dict{String,Vector{String}}()   # class key -> base spellings
     function _base_struct_key(base, key)
-        spelled = replace(String(get(base, "type", "")), r"^(class|struct)\s+" => "")
-        b = _struct_key(spelled)
-        b === nothing && return nothing
-        other = b == key
-        if !other
-            bs = get(base, "scope", nothing)
-            def = get(dwarf_structs, b, nothing)
-            if bs isa AbstractString && def isa AbstractDict
-                kscopes = get(def, "scopes", nothing)
-                ks = get(def, "scope", nothing)
-                other = kscopes isa AbstractVector && !isempty(kscopes) ? !(bs in kscopes) :
-                        ks isa AbstractString && ks != bs
-            end
-        end
-        if other
-            bs = get(base, "scope", nothing)
-            full = bs isa AbstractString && !isempty(bs) ? "$(bs)::$(spelled)" :
-                   "$(spelled), another type of that name"
+        r = Wrapper._base_struct_key(record_names, base, key, dwarf_structs)
+        if r.other !== nothing
             v = get!(() -> String[], foreign_bases, String(key))
-            full in v || push!(v, full)
-            return nothing
+            r.other in v || push!(v, r.other)
         end
-        return b
+        return r.key
     end
     # A base whose spelling names a key that is another type: its members are
     # not this class's, and its key is no dependency.
@@ -5267,9 +5235,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     for key in keys(dwarf_structs)
         union!(has_subclass, _base_keys(key))
     end
-    # ...and in every other library of the graph (`_graph_subclassed`): a
-    # dependent deriving from a class of this library breaks the direct D0 call
-    # the same way.
+    # ...and in every other library of the graph (`_graph_subclassed`), or a
+    # class `surface_types_only` dropped (`_apply_surface_type_filter!`):
+    # either breaks the direct D0 call the same way.
     for n in get(metadata, "graph_subclassed", String[])
         k = _struct_key(replace(String(n), r"^(class|struct)\s+" => ""))
         k === nothing || push!(has_subclass, k)

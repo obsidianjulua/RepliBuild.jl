@@ -1052,13 +1052,17 @@ the test named when you touch the area.
 - `[wrap] surface_types_only` is **opt-in and must stay default-off**. The reachability
   walk cannot see types used only through function-pointer members (md4c) or
   constant-only enums (argon2). `surface_types_extra` is the hatch, and an unmatched
-  pattern is a hard error. A pattern hits only on a key **outside** the reach (the
-  `&&` in `_apply_surface_type_filter!` skips `matches` for reached keys), so a
-  keep-pattern a walk fix made redundant fails as "matched nothing" while the type is
-  in `struct_definitions`: boostmath's five, on HEAD after 48befe9 (2026-10-29). The
-  error is right (a stale pin), its diagnosis is wrong. Seed the walk from method `class` and from globals that are
+  pattern is a hard error. Seed the walk from method `class` and from globals that are
   **in dynsym**. `_runtime_defined_names` returns `nothing` when it could not look, and
   callers must fail safe on it. **Check public enums by hand** when a package enables it.
+  **The walk follows a kept record's base classes, virtual ones too, and finds
+  each through `_base_struct_key`** (2026-12-31, `Utils/Surface.jl`, the one
+  GeneratorCpp asks): a dropped base cost the derived struct its inherited
+  fields and its by-value class (a trap). A spelling no key names gives the
+  types inside it (`_surface_inner_spellings`: a container's or smart
+  pointer's arguments, a function's types); one that is a key is read through
+  its members alone, so a policy or a tag is not pulled in. A new fact a
+  generator reads off another record's entry is a new edge of this walk.
   **A spelling reaches a key in every dress** (`_surface_core_spellings`: `const
   T&`, `T*`, `Ref{T}`/`Ptr{T}`/`NTuple{N, T}`, and `ns::T` with the scope cut at
   depth 0 of the template arguments), because a key keeps its template arguments
@@ -1067,8 +1071,10 @@ the test named when you touch the area.
   A new way a signature spells a record goes into that function, never into a
   second resolver. **The keep patterns are matched against every key, reachable
   or not**: `matches` is the hit counter, and a short-circuit on reachability
-  read a pattern for a reachable type as "matched nothing" (2026-10-31).
-  (`test_surface_types.jl`.)
+  read a pattern for a reachable type as "matched nothing" (2026-10-31). So a
+  pattern that a longer reach makes redundant stays a hit, and its recipe wraps.
+  (`test_surface_types.jl`, `test_surface_bases.jl`, devtests
+  `test_surface_bases_live.jl`.)
 - `_drop_unresolvable_globals!` removes globals absent from dynsym before either
   generator runs, unconditionally.
 - **A global is keyed by the symbol the loader binds** (2026-11-18,
@@ -6104,6 +6110,14 @@ Where the time goes was measured on Jolt, the largest Hub package
   each definition's name. Each of these was quadratic at Jolt's size
   (13,882 functions, 1,306 types, 12,000 forced symbols) and invisible on a
   fixture.
+- **A record is looked up by name through one index per wrap, and classified
+  once** (2026-12-31, `TypeUtils.with_record_index`, `record_memo`). Both
+  generators' entry points (`with_generator_scope`) and `generate_jlcs_ir` run
+  inside it; `_fuzzy_struct_lookup` answers from it, and what is derived from
+  a record's entry alone (`_table_entry`, `sysv_record_abi`, its alignment,
+  `holds_vector`, `conflicted_within`) is kept there. So the record table must
+  not change while a generator runs, and a new walk of a record per function
+  goes through `record_memo`. (`test_record_index.jl`, which counts reads.)
 - A compile of the forced unit parses the library's whole include block:
   count compiles. Rows may be tried together (`_alone_verdicts`); headers
   may not, since one that fails alone can compile after another.
