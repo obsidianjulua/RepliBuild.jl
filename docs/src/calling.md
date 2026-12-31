@@ -2163,6 +2163,22 @@ M.fnl_decorate(uppercase, "hey")                           # std::function<std::
 M.fnl_repeat_text((s, n) -> s ^ n, "ab", 3)                # std::function<std::string(std::string, int)>: "ababab"
 ```
 
+Where the C++ return type is `const char*`, your function returns a Julia string
+too, or `nothing` for a null pointer. C++ is given an address there and may keep
+it, so RepliBuild keeps the text for as long as C++ holds your function (for a
+[virtual function](@ref "Implement a class's virtual functions"), until the object
+is deleted):
+
+```julia
+M.ManagedComparator(Name = () -> "my order", Compare = f)  # virtual const char* Name() const
+```
+
+- Each different text is kept once. The same text is the same address at every
+  call, and a later call never changes or frees what an earlier one returned.
+- A function that returns a new text at every call therefore keeps them all. Where
+  that is too much memory, return a pointer to characters you keep yourself.
+- A string with a zero byte in it is an `ArgumentError`, as for any `const char*`.
+
 An object's address passes to any wrapper function that takes the object, and
 reads as the wrapper's struct where there is one. A `std::string&` is such an
 address: C++ gave your function a string to fill, and a function of the

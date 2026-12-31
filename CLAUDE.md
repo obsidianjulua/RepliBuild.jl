@@ -3819,6 +3819,12 @@ the test named when you touch the area.
     blocks while a library thread's callback needs a collection hangs; a
     kept function that throws when called from inside a `noexcept` function
     ends the process, as any C++ callable that throws there does.
+  - **A string given back as a `const char*` is kept by the function that gave
+    it** (2026-12-31, `CxxFunctions.Texts`: one per `Holder` and per
+    `CxxOverrides.Slot`), each different text once, until C++ lets go of the
+    function. Never replace or free one at a later call: C++ compares two
+    results, keeps one, and calls from several threads.
+    (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Metadata without `function` facts wraps as it did: a package gets this
     on a rebuild, not a re-wrap.
 

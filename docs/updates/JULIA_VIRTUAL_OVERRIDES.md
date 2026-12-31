@@ -136,7 +136,8 @@ emitted, so an interface written wholly in a header needs `-fstandalone-debug`.
   `noexcept` method of the object that calls its own virtual functions.
 - When several Julia tasks are inside library calls, an error kept on a library
   thread is thrown by the first of them to return.
-- A pointer or reference returned to C++ is not kept alive by Julia.
+- A pointer or reference returned to C++ is not kept alive by Julia. The exception is a Julia string returned as a
+  `const char*`, kept per function until the object is destroyed (`CxxFunctions.Texts`).
 
 ## Cost
 
