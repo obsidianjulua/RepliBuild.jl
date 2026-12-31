@@ -2862,6 +2862,12 @@ the test named when you touch the area.
   `c_type`, rewriting only a spelling that names `signed char`. A typedef of
   `char*` the metadata records under its own name keeps what it had.
   (`test_cstring_params.jl`, devtests `test_cstring_params_live.jl`.)
+- **A `Cstring` is a pointer at a `void*`, on both call paths** (2026-12-31,
+  `JITManager.void_pointer_arg` through `_cstring_param_arg`, and `pointer_arg`):
+  it is what a `<name>_ptr` function returns, and C gives it back so
+  (`leveldb_free`). An object's, an `int*`'s or a function's position refuses one.
+  (`test_cstring_params.jl`, `test_tier2_pointer_args.jl`, devtests
+  `test_cstring_void_live.jl`.)
 - **A wrapper for a `const char*` holds no GC root when it is given a
   `String`** (2026-11-21, `JITManager.cstring_arg(::String)`). Some C functions
   never return to their caller: `luaL_error`, `png_error` and libjpeg's

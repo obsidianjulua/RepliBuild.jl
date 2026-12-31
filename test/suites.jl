@@ -612,6 +612,8 @@ const TESTS = TestFile[
     # Which functions a call may reach at all: C linkage that may throw, and
     # symbols with no debug information.
     T("test_c_linkage_unwind_live.jl", :dev, [:build, :cpp, :dialect, :IRFacts, :Metadata], locks = ["c_linkage_unwind_test"]),
+    # What a `<name>_ptr` function returned, at a `void*`.
+    T("test_cstring_void_live.jl", :dev, [:build, :c, :cpp, :dialect], locks = ["cstring_void_test"]),
     T("test_cstring_params_live.jl", :dev, [:build, :c, :cpp, :dialect, :TypeMap],
       locks = ["cstring_param_c_test", "cstring_param_cpp_test"]),
     # A `char*` that points into a string argument (strchr, strcpy), on both plain ccall paths and the varargs one.

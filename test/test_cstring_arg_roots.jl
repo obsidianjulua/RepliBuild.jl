@@ -62,6 +62,13 @@ function writes_before(dst::Any, cap::Integer)::Cvoid
     cap_c = Csize_t(cap)
     return ccall((:lj_fill, "libnowhere"), Cvoid, (Ptr{UInt8}, Csize_t), dst_c, cap_c)
 end"""))
+# A `void*` (2026-12-31), which binds what takes a returned `Cstring` too.
+const _CAR_VOID = _CAR_W._cstring_param_arg("p", "void*", "Ptr{Cvoid}")
+Core.eval(_CAR_MOD, Meta.parse("""
+function untyped(p::Any)::Cvoid
+    p_c = $(_CAR_VOID)
+    return ccall((:lj_give, "libnowhere"), Cvoid, (Ptr{Cvoid},), p_c)
+end"""))
 # What a wrapper was before the conversion existed.
 Core.eval(_CAR_MOD, :(bare(message::Any)::Cvoid =
     ccall((:lj_fail, "libnowhere"), Cvoid, (Ptr{UInt8},), message)))
@@ -170,6 +177,13 @@ _car_frame(f, T) = occursin("gcframe", _car_ir(f, T))
         @test occursin("unreachable", ir) && !occursin("lj_fill", ir)
         @test !_car_frame(_CAR_MOD.writes, (String, Int))
         @test !occursin("gc_pool_alloc", ir) && !occursin("gc_small_alloc", ir) && !occursin("jl_alloc", ir)
+    end
+
+    @testset "a void* gives none of what C passes there anything to hold" begin
+        @test _CAR_VOID == "RepliBuild.JITManager.void_pointer_arg(p)"
+        for T in (Ptr{Cvoid}, Ptr{UInt8}, Cstring)
+            @test (T, _car_frame(_CAR_MOD.untyped, (T,))) == (T, false)
+        end
     end
 
     @testset "the refusal is a call, not inlined code" begin

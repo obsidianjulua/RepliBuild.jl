@@ -254,7 +254,8 @@ value in the same module, it gets its enum's name in front: with a C++ class
   [`[wrap.cstring_owned]`](toml.md#Strings-the-caller-must-free), and the
   wrapper frees it after copying.
 - Every such function also has a `<name>_ptr` version that returns the raw
-  pointer and frees nothing, for when you need the pointer itself.
+  pointer and frees nothing, for when you need the pointer itself. The result
+  goes where C takes a `char*`, a `void*` included: `M.lib_free(M.lib_text_ptr(3))`.
 
 ## `long double`
 
