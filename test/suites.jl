@@ -175,6 +175,8 @@ const TESTS = TestFile[
     T("test_abi_tagged_inline_methods.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_forced_unit_definitions.jl", :unit, [:build, :cpp, :Demangle, :UnitTools, :ForcedUnit]),
+    # A member's access where the link kept a call's declaration of it (POCO's RegularExpression::match).
+    T("test_call_site_decl.jl", :unit, [:build, :dwarf, :cpp, PARSER..., :FirstPassUnits, :IRFacts]),
     T("test_default_args.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_default_arg_overloads.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
@@ -516,6 +518,10 @@ const TESTS = TestFile[
       locks = ["fragment_header_test"]),
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["default_arg_test"], toolchain = true),
+    # A public member whose only linked declaration was made for a call (POCO's RegularExpression::match).
+    T("test_call_site_decl_live.jl", :dev,
+      [:build, :dwarf, :cpp, PARSER..., :IRFacts, :ForcedUnit, :GeneratedUnits, :Project],
+      locks = ["call_site_decl_test"], toolchain = true),
     # A shorter call that compiles only as another overload (Imath's half, tinygltf's Value).
     T("test_default_arg_overloads_live.jl", :dev,
       [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],

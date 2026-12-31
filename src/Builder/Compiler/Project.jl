@@ -125,7 +125,8 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
     thread_locals = _thread_local_definitions(linked_ir isa String ? [linked_ir] : linked_ir)
     metadata_path = save_compilation_metadata(config, cpp_files, binary_path;
                                               nounwind=nounwind, byval=byval,
-                                              thread_locals=thread_locals)
+                                              thread_locals=thread_locals,
+                                              linked_ir=_ir_list(linked_ir), unit_ir=ir_files)
     # Steps 4b, 4d and 4c (`run_generated_units!`): the units RepliBuild
     # writes and compiles into the library after this first link, each with a
     # relink and an extraction. Graph mode runs the same function for each of

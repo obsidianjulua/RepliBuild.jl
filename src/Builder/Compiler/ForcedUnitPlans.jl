@@ -1037,8 +1037,12 @@ function _default_argument_plan(struct_defs::AbstractDict, record_abi::AbstractD
         full = Set{Any}((sp.type, sp.name, sp.isconst, sp.ref, sp.parameters) for (_, _, sp) in spelled)
         seen = Set{Any}()
         for (sym, m, sp) in spelled
+            # Where nothing says whether the member is public
+            # (`_restore_member_access!`), the compiler does: the row of a
+            # private one does not compile, and is dropped like any other.
+            ask = get(m, "access_unstated", false) == true && !sp.structor
             (get(m, "artificial", false) == true || get(m, "deleted", false) == true ||
-             get(m, "accessibility", "public") != "public") && continue
+             (!ask && get(m, "accessibility", "public") != "public")) && continue
             (startswith(sp.name, "~") || startswith(sp.name, "operator") || occursin('<', sp.type)) && continue
             isempty(sp.parameters) && continue
             ctor = sp.structor

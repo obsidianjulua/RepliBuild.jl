@@ -1803,16 +1803,20 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 return_types[function_key]["has_object_pointer"] = current_fn_saw_object_pointer
             end
 
-            # The in-class declaration's facts (one per key; a class declares a
-            # member once). A definition DIE says nothing here.
+            # The in-class declaration's facts. A definition DIE says nothing
+            # here. A member can have several declaration DIEs, one per copy of
+            # its class in the dump, and one the compiler made for a call site
+            # states nothing (`_restore_member_access!`): what any of them
+            # states stands, in either order (`_merge_declaration_facts`).
             if current_fn_is_declaration
-                declaration_facts[function_key] = Dict{String,Any}(
+                declaration_facts[function_key] = _merge_declaration_facts(
+                    get(declaration_facts, function_key, nothing), Dict{String,Any}(
                     "artificial" => current_fn_is_artificial,
                     "deleted" => current_fn_is_deleted,
                     "accessibility" => current_fn_accessibility,
                     "virtual" => current_fn_is_virtual,
                     "pure" => current_fn_is_pure,
-                    "vtable_slot" => current_fn_vtable_slot)
+                    "vtable_slot" => current_fn_vtable_slot))
             end
         end
 
