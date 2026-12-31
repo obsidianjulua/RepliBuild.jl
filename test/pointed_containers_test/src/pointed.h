@@ -2,6 +2,7 @@
 // the pointer names most of the types, as in re2's `FilteredRE2::Compile`.
 #pragma once
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,9 @@ int kept_sum();
 // Named by a reference too: what it was.
 void scale(std::vector<double>* v, double by);
 double sum(const std::vector<double>& v);
+
+// An optional is a value and no container: its bytes are the caller's to give.
+bool digit(char c, std::optional<int>* out);
 
 // A template of the library's that only has the name.
 template <class T> struct vector { T only; };

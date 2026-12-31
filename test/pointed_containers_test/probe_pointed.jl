@@ -83,6 +83,22 @@ probe("named_by_a_reference_too") do p
     check(p, "sum of a Vector", M.pc_sum([1.0, 2.0]), 3.0)
 end
 
+# re2's `std::optional<int> *`: the wrapper knows its size and no layout, so nothing of no
+# size can be made to pass, and a buffer of that size is filled.
+probe("an_optional_by_pointer") do p
+    T = M.optional_int
+    check(p, "size", M.struct_size(:optional_int), 8)
+    for (what, f) in ("T()" => () -> M.pc_digit(UInt8('7'), Ref(T())), "Ref{T}()" => () -> M.pc_digit(UInt8('7'), Ref{T}()))
+        e = raised(f)
+        (e isa ArgumentError && occursin("is 8 bytes in C", e.msg)) || push!(p, "$what: $(repr(e))")
+    end
+    buf = fill(0xff, M.struct_size(:optional_int))
+    got = GC.@preserve buf M.pc_digit(UInt8('7'), Ptr{T}(pointer(buf)))
+    check(p, "filled", (got, reinterpret(Cint, buf[1:4])[1], buf[5]), (true, Cint(7), 0x01))
+    got = GC.@preserve buf M.pc_digit(UInt8('x'), Ptr{T}(pointer(buf)))
+    check(p, "emptied", (got, buf[5]), (false, 0x00))
+end
+
 probe("the_factories") do p
     v = M.create_std_vector_int()
     push!(v, 10)

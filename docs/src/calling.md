@@ -141,7 +141,7 @@ yourself:
 
 ```julia
 buf = zeros(UInt8, struct_size(:optional_int))
-GC.@preserve buf parse_digit('7', Ptr{optional_int}(pointer(buf)))
+GC.@preserve buf parse_digit(UInt8('7'), Ptr{optional_int}(pointer(buf)))   # bool parse_digit(char, std::optional<int>*)
 ```
 
 **A struct whose layout Julia cannot reproduce** (unusual packing, some

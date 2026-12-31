@@ -42,6 +42,12 @@ double sum(const std::vector<double>& v) {
     return s;
 }
 
+bool digit(char c, std::optional<int>* out) {
+    if (c < '0' || c > '9') { out->reset(); return false; }
+    *out = c - '0';
+    return true;
+}
+
 int only(vector<int>* v) { return v ? v->only : -1; }
 
 }  // namespace pc

@@ -7,6 +7,8 @@
 #
 #   * a maker for a type a pointer alone names: filled, read, kept, ended once;
 #   * a pointer position takes what it took: no Julia vector, no object of another type;
+#   * a `std::optional` behind a pointer is refused as a value of no size and filled in a
+#     buffer of `struct_size`;
 #   * `create_std_…` (`[types] templates`) works in a wrapper with ahead-of-time thunks,
 #     where it raised "JIT not initialized", and starts no JIT there.
 #
@@ -30,7 +32,7 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 
 const PCL_DIR = joinpath(@__DIR__, "pointed_containers_test")
 const PCL_PROBES = ["thunks_from", "filled_through_a_pointer", "kept_and_ended_once", "what_is_refused",
-                    "named_by_a_reference_too", "the_factories"]
+                    "named_by_a_reference_too", "an_optional_by_pointer", "the_factories"]
 
 if requires("containers behind a pointer, live", :libJLCS, :clangxx)
 @testset "Containers behind a pointer, live" begin
