@@ -13,7 +13,7 @@ import SHA
 
 # Import from parent RepliBuild module
 import ..ConfigurationManager
-import ..ConfigurationManager: RepliBuildConfig, get_source_files, get_include_dirs,
+import ..ConfigurationManager: RepliBuildConfig, get_source_files, get_include_dirs, get_auto_include_dirs,
                                 get_compile_flags, get_build_path, get_output_path,
                                 get_library_name, get_module_name, is_parallel_enabled,
                                 is_cache_enabled, get_cache_path, with_include_dirs

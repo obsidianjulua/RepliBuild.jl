@@ -307,6 +307,18 @@ function discover(target_dir::String=pwd(); force::Bool=false, unsafe::Bool=fals
 
     source_files = ConfigurationManager.get_source_files(config)
     include_dirs = ConfigurationManager.get_include_dirs(config)
+
+    # A folder the scan found that holds a header named like a C library's
+    # (src/features.h) is written as one searched after the system's. The
+    # Compiler module is loaded after this one.
+    compiler = getfield(parentmodule(@__MODULE__), :Compiler)
+    kept, flags = compiler.discovered_include_path(config)
+    if length(kept) < length(include_dirs)
+        moved = [ConfigurationManager._portable_path(d, config.project.root) for d in setdiff(include_dirs, kept)]
+        println("  includes: $(join(moved, ", ")) holds a header named like one of the C library's: written in " *
+                "[compile] flags, to be searched after the system's (list it in include_dirs to search it first)")
+        config = ConfigurationManager.with_include_path(config, kept, flags)
+    end
     println("  found: $(length(source_files)) sources, $(length(include_dirs)) include dirs")
 
     ConfigurationManager.save_config(config)
@@ -681,7 +693,8 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         true,                                    # parallel
         false,                                   # aot_thunks
         :default,                                # visibility
-        String[]                                 # header_sources
+        String[],                                # header_sources
+        String[]                                 # auto_include_dirs
     )
 
     link_config = ConfigurationManager.LinkConfig(

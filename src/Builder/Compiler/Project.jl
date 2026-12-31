@@ -22,6 +22,10 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
 
     start_time = time()
 
+    # Which include folders give way to the system's is looked at once, here:
+    # every compile and key below takes this answer.
+    late_include_dirs(config; fresh = true)
+
     # The inputs this build is OF, hashed before anything reads them, and the
     # value saved at the end. Hashing again at the end recorded whatever was on
     # disk THEN: a file saved while the build ran (llama.cpp spends 18 minutes
@@ -87,6 +91,7 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
     end
 
     println("  sources: $(length(cpp_files))  includes: $(length(get_include_dirs(config)))")
+    _announce_late_include_dirs(config)
 
     # Step 1: Compile C++ → IR
     ir_files = compile_to_ir(config, cpp_files)

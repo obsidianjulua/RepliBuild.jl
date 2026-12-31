@@ -44,6 +44,7 @@ function compute_compile_fingerprint(config::RepliBuildConfig;
         _key_feed!(ctx, d)   # -I path affects header resolution, independent of mtime
         _feed_include_headers!(ctx, d)
     end
+    _feed_late_include_dirs!(ctx, config)
     # The compiler and target triple; see `_toolchain_identity`.
     _key_feed!(ctx, toolchain)
     return bytes2hex(SHA.digest!(ctx))
@@ -71,6 +72,17 @@ function _feed_include_headers!(ctx, d::AbstractString)
             _key_feed!(ctx, relpath(path, d))
             _key_feed!(ctx, read(path))
         end
+    end
+    return ctx
+end
+
+# The folders searched after the system's (`late_include_dirs`) are part of the
+# command line. A project with none, which is nearly every one, feeds nothing,
+# so its keys are what they were.
+function _feed_late_include_dirs!(ctx, config::RepliBuildConfig)
+    for d in late_include_dirs(config)
+        _key_feed!(ctx, "late-include-dir")
+        _key_feed!(ctx, d)
     end
     return ctx
 end
@@ -308,6 +320,8 @@ function compute_project_hash(config::RepliBuildConfig;
             end
         end
     end
+
+    _feed_late_include_dirs!(ctx, config)
 
     # Hash git HEAD of the project root (captures upstream repo state)
     project_root = config.project.root

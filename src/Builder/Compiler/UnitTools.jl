@@ -43,7 +43,7 @@ function _unit_probe(config::RepliBuildConfig, path::String, text::String; ir::U
     write(path, text)
     probe = _probe_compiler(:cpp)
     flags = get_compile_flags(config)
-    incs  = ["-I$dir" for dir in get_include_dirs(config)]
+    incs  = include_args(config)
     defs  = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
     mode  = ir === nothing ? ["-fsyntax-only"] : ["-O0", "-g0", "-S", "-emit-llvm", "-o", ir]
     errbuf = IOBuffer()
