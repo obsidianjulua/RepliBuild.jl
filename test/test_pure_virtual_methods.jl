@@ -545,8 +545,11 @@ _pv_defined(code, name) = occursin(Regex("^function $name\\(", "m"), code)
             @test (name, _pv_defined(code, name)) == (name, false)
         end
         @test !occursin("_ZN2pv5TokenD4Ev", code)
-        # The destructors the library defines are bound as they were.
-        @test occursin("\"_mlir_ciface__ZN2pv5TokenD1Ev_thunk\"", _pv_body(code, "pv_Token_destroy_Token"))
+        # The destructor of an abstract class is never called by its symbol, and
+        # this metadata has no function calling it through the vtable
+        # (test_delete_base.jl has them).
+        @test occursin("only a call through its vtable ends it", _pv_body(code, "pv_Token_destroy_Token"))
+        @test !("_ZN2pv5TokenD1Ev" in thunks)
         # A virtual with a symbol is unchanged: its own thunk, by its own name.
         @test occursin("\"_mlir_ciface__ZNK2pv6Animal4legsEv_thunk\"", _pv_body(code, "pv_Animal_legs"))
         @test occursin("\"_mlir_ciface__ZNK2pv4Base3tagEv_thunk\"", _pv_body(code, "pv_Base_tag"))
@@ -604,8 +607,8 @@ _pv_defined(code, name) = occursin(Regex("^function $name\\(", "m"), code)
         @test occursin("\"_mlir_ciface__ZN2pv6SquareC1Ei_thunk\"", _pv_body(code, "pv_Square_Square"))
         @test occursin("\"_mlir_ciface__ZN2pv3DogC1Ev_thunk\"", _pv_body(code, "pv_Dog_Dog"))
         @test "_ZN2pv6SquareC1Ei" in thunks && "_ZN2pv3DogC1Ev" in thunks
-        # Destructors are not constructors.
-        @test occursin("invoke", _pv_body(code, "pv_Animal_destroy_Animal"))
+        # A destructor is refused for its own reason (test_delete_base.jl).
+        @test occursin("only a call through its vtable ends it", _pv_body(code, "pv_Animal_destroy_Animal"))
 
         # Negative check: metadata that does not say which records are
         # abstract binds the base-object constructor, as the wrapper did.

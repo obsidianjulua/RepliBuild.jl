@@ -390,7 +390,8 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                        aliases::AbstractVector{<:Pair} = Pair{String,String}[],
                        field_name::Union{Nothing,Function} = nothing,
                        fields::AbstractDict = Dict{String,Set{String}}(),
-                       member_keys::AbstractDict = Dict{String,Dict{String,String}}())::String
+                       member_keys::AbstractDict = Dict{String,Dict{String,String}}(),
+                       sized::AbstractDict = Dict{String,Int}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
 
@@ -465,8 +466,13 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             push!(own_keys, key)
             push!(members, ":$(key) => $(off)")
             key == mn || push!(spelled, (mn, key, off))
+            # A blob's accessors take the field's name too (`_member_respellings`).
+            if haskey(member_keys, name) && field_name !== nothing
+                f = String(field_name(replace(raw, '$' => '_')))
+                f in (key, mn) || push!(spelled, (f, key, off))
+            end
         end
-        # The C spellings, after the struct's own names; never one that is
+        # The other spellings, after the struct's own names; never one that is
         # also a field's name, nor one `:` would read as a Bool.
         renamed = String[]
         for (c, f, off) in spelled
@@ -485,6 +491,11 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                     push!(alias_c_names, "    :$(a) => Dict{Symbol,Symbol}($(join(renamed, ", "))),")
             end
         end
+    end
+    # A type the module only points at, whose size the build read
+    # (`_sized_placeholders`): what a caller allocates.
+    for name in sort!(collect(String.(keys(sized))))
+        push!(sizes, "    :$(name) => $(sized[name]),")
     end
     isempty(sizes) && return ""
     append!(sizes, sort!(alias_sizes))

@@ -576,6 +576,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
          <1><23>: Abbrev Number: 2 (DW_TAG_subprogram)
             <2b>   DW_AT_name        : (indexed string: 0x3): sum_r
             <2e>   DW_AT_type        : <0x9c>
+            <2e>   DW_AT_external    : 1
          <2><32>: Abbrev Number: 3 (DW_TAG_formal_parameter)
             <36>   DW_AT_name        : (indexed string: 0x8): a
             <39>   DW_AT_type        : <0xa4>
@@ -586,6 +587,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
          <1><66>: Abbrev Number: 2 (DW_TAG_subprogram)
             <6e>   DW_AT_name        : (indexed string: 0x5): qd
             <71>   DW_AT_type        : <0xa0>
+            <71>   DW_AT_external    : 1
          <2><75>: Abbrev Number: 3 (DW_TAG_formal_parameter)
             <79>   DW_AT_name        : (indexed string: 0xd): q
             <7c>   DW_AT_type        : <0xb7>
@@ -593,6 +595,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
          <1><81>: Abbrev Number: 2 (DW_TAG_subprogram)
             <89>   DW_AT_name        : (indexed string: 0x7): vv
             <8c>   DW_AT_type        : <0x9c>
+            <8c>   DW_AT_external    : 1
          <2><90>: Abbrev Number: 3 (DW_TAG_formal_parameter)
             <94>   DW_AT_name        : (indexed string: 0x12): p
             <97>   DW_AT_type        : <0xec>
@@ -718,6 +721,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
             <41>   DW_AT_name        : cmul
             <42>   DW_AT_type        : <0x30>
             <43>   DW_AT_low_pc      : 0x0
+            <43>   DW_AT_external    : 1
          <2><44>: Abbrev Number: 4 (DW_TAG_formal_parameter)
             <45>   DW_AT_name        : a
             <46>   DW_AT_type        : <0x20>
@@ -1392,6 +1396,9 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
         # (CI's LLVM 22 cells, 2026-12-03). The shapes below are cut from
         # `readelf --debug-dump=info` of that source built with clang 21.1.8
         # and 23.1.5; every case is parsed in both orders and must not differ.
+        # One line is added: clang gives a local type's member no linkage name
+        # and no `DW_AT_external`, and such a function is recorded nowhere
+        # (`_subprogram_linkages`), so the ones read back here are external.
         local_class = """
          <3><35>: Abbrev Number: 4 (DW_TAG_structure_type)
             <36>   DW_AT_calling_convention: 5	(pass by value)
@@ -1405,6 +1412,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
             <45>   DW_AT_name        : go
             <48>   DW_AT_type        : <0x1f2>
             <4c>   DW_AT_declaration : 1
+            <4c>   DW_AT_external    : 1
          <5><4c>: Abbrev Number: 7 (DW_TAG_formal_parameter)
             <4d>   DW_AT_type        : <0x1f6>
             <51>   DW_AT_artificial  : 1
@@ -1438,6 +1446,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
             <a9>   DW_AT_name        : operator()
             <aa>   DW_AT_type        : <0x1ee>
             <ab>   DW_AT_declaration : 1
+            <ab>   DW_AT_external    : 1
          <5><ac>: Abbrev Number: 7 (DW_TAG_formal_parameter)
             <ad>   DW_AT_type        : <0x1f6>
             <ae>   DW_AT_artificial  : 1
@@ -1636,6 +1645,7 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
             <22>   DW_AT_linkage_name: outer_fn
             <23>   DW_AT_name        : outer_fn
             <24>   DW_AT_type        : <0x1ee>
+            <24>   DW_AT_external    : 1
          <2><30>: Abbrev Number: 11 (DW_TAG_class_type)
             <31>   DW_AT_byte_size   : 1
          <3><34>: Abbrev Number: 12 (DW_TAG_subprogram)
@@ -1643,12 +1653,14 @@ dwarf_params_of(rt, key) = [(p["name"], p["c_type"]) for p in get(rt[key], "para
             <36>   DW_AT_name        : middle_fn
             <37>   DW_AT_type        : <0x1ee>
             <38>   DW_AT_declaration : 1
+            <38>   DW_AT_external    : 1
          <4><40>: Abbrev Number: 11 (DW_TAG_class_type)
             <41>   DW_AT_byte_size   : 1
          <5><44>: Abbrev Number: 12 (DW_TAG_subprogram)
             <45>   DW_AT_linkage_name: inner_fn
             <46>   DW_AT_name        : inner_fn
             <47>   DW_AT_declaration : 1
+            <47>   DW_AT_external    : 1
          <6><50>: Abbrev Number: 9 (DW_TAG_formal_parameter)
             <51>   DW_AT_name        : i1
             <52>   DW_AT_type        : <0x1ee>

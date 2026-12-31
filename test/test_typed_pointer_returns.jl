@@ -115,7 +115,7 @@ end
                                                      _tpr_mem("d", "double", "Cdouble", "0x0", 8)])))
     code = TPR_W.generate_introspective_module_c(cfg, _tpr_libref(), meta, "TprC",
                                                  TPR_W.create_type_registry(cfg), false)
-    @test occursin(r"^struct Win end"m, code)
+    @test occursin(r"^struct Win <: RepliBuild\.NoLayout\.Record;"m, code)
     @test occursin(r"^mutable struct U\b"m, code)
     @test occursin(r"^function make_win\(\)::Ptr\{Win\}"m, code)
     @test occursin("ccall((:make_win, LIBRARY_PATH), Ptr{Win},", code)

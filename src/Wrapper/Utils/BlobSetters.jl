@@ -118,16 +118,18 @@ function _blob_store_expr(m_name::AbstractString, offset::Int, kind::Symbol;
 end
 
 """
-    _blob_setter_chunk(name, store_branches, delegate_branches) -> String
+    _blob_setter_chunk(name, store_branches, delegate_branches; respelled) -> String
 
 Emit `setproperty(::name, ::Symbol, v)` plus the `setproperty!` signpost.
 
 `delegate_branches` are complete `if ... end` blocks placed BEFORE the write
 chain, for C11 anonymous-member names that must round-trip through the member
-declaring them rather than write bytes directly.
+declaring them rather than write bytes directly. `respelled` are the members'
+other names (`_member_respellings`).
 """
 function _blob_setter_chunk(name::String, store_branches::Vector{String},
-                            delegate_branches::Vector{String}=String[])
+                            delegate_branches::Vector{String}=String[];
+                            respelled=Pair{String,String}[])
     (isempty(store_branches) && isempty(delegate_branches)) && return ""
 
     L = String[]
@@ -139,6 +141,7 @@ function _blob_setter_chunk(name::String, store_branches::Vector{String},
     push!(L, "than mutating it. See also `setproperties`.")
     push!(L, "\"\"\"")
     push!(L, "function setproperty(x::$name, s::Symbol, v)")
+    append!(L, _respelling_lines(respelled))
     append!(L, delegate_branches)
     if isempty(store_branches)
         push!(L, "    Base.error(\"type $name has no settable field \$s\")")
@@ -167,6 +170,107 @@ function _blob_setter_chunk(name::String, store_branches::Vector{String},
 end
 
 """
+    _bits_member_accessors(name, members, names, have, getters, setters) -> (chunks, exports)
+
+`get_<member>` and `set_<member>` for the members of a C bitfield record that
+are not bitfields, so every member of such a record is reached the one way its
+bitfields are. `getters` and `setters` are the branches the record's
+`getproperty` and `setproperty` were written with, and these functions call
+those: a member without a branch gets no function, and what a member reads as
+or takes is decided once. `names` is the name each member's branch tests, and
+`have` holds the members that already have a `get_` function.
+"""
+function _bits_member_accessors(name::String, members, names, have, getters, setters)
+    tested(branches) = Set{String}(m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b))
+    readable, writable = tested(getters), tested(setters)
+    chunks, exported = String[], String[]
+    for (m, k) in zip(members, names)
+        (k === nothing || haskey(m, "bit_size")) && continue
+        raw = String(m["name"])
+        safe = replace(raw, r"[^A-Za-z0-9_]" => "_")
+        if k in readable && !(safe in have)
+            push!(chunks, """
+            \"\"\"Get non-bitfield member `$(_doc_member_name(raw))` from `$name`.\"\"\"
+            function get_$safe(s::$name)
+                return Base.getproperty(s, :$k)
+            end
+
+            """)
+            push!(exported, "get_$safe")
+        end
+        if k in writable
+            push!(chunks, """
+            \"\"\"Set non-bitfield member `$(_doc_member_name(raw))` in `$name` (returns new instance).\"\"\"
+            function set_$safe(s::$name, v)::$name
+                return setproperty(s, :$k, v)
+            end
+
+            """)
+            push!(exported, "set_$safe")
+        end
+    end
+    return chunks, exported
+end
+
+"""
+    _byte_array_member_type(julia_type) -> Union{Nothing,String}
+
+What an array member (`char tag[16]`, `T *slots[4]`) is read as from a
+record's bytes, as a C byte blob reads one: the tuple of its scalars, or of
+`Ptr{Cvoid}`; `nothing` for any other type.
+"""
+function _byte_array_member_type(julia_type::String)::Union{Nothing,String}
+    m = match(r"^NTuple\{(\d+),\s*(.+)\}$", julia_type)
+    m === nothing && return nothing
+    el = String(strip(m.captures[2]))
+    haskey(_C_PRIM_FIELD_LAYOUT, el) && return julia_type
+    startswith(el, "Ptr{") && return "NTuple{$(m.captures[1]), Ptr{Cvoid}}"
+    return nothing
+end
+
+"""
+    _bits_member_store_chunk(name, member_name, store) -> String
+
+`set_<member>!` for a member of a C++ bitfield record that is not a bitfield.
+The record is a `mutable struct` of its bytes, so the setter changes it, as
+its bitfields' setters do. `store` is the member's `_blob_store_expr`.
+"""
+function _bits_member_store_chunk(name::String, member_name::AbstractString, store::String)
+    safe = replace(String(member_name), r"[^A-Za-z0-9_]" => "_")
+    write = strip(split(store, '\n'; limit = 2)[2])      # without the `s === :name` line
+    return """
+    \"\"\"Set non-bitfield member `$(_doc_member_name(member_name))` in `$name`.\"\"\"
+    function set_$(safe)!(s::$name, v)
+        buf = Ref(getfield(s, :_data))
+        GC.@preserve buf begin
+            p = Ptr{UInt8}(pointer_from_objref(buf))
+            $write
+        end
+        s._data = buf[]
+    end
+
+    """
+end
+
+"""
+    _drop_shadowed_member_accessors!(struct_chunks, accessors, func_chunks)
+
+Empty each chunk of `struct_chunks` that is one of `accessors` (a bitfield
+record's plain members' functions) and defines a method the library's own
+functions define: the library's `get_ids(struct rec)` keeps its name, where
+two definitions of one method would refuse the whole wrapper. The member stays
+reachable as a property in a C wrapper.
+"""
+function _drop_shadowed_member_accessors!(struct_chunks, accessors, func_chunks)
+    isempty(accessors) && return nothing
+    taken = Set{String}(k for c in func_chunks for k in _method_sig_keys(c))
+    for (i, c) in enumerate(struct_chunks)
+        c isa String && c in accessors && any(in(taken), _method_sig_keys(c)) && (struct_chunks[i] = "")
+    end
+    return nothing
+end
+
+"""
     _blob_setproperties_chunk() -> String
 
 The module-level bulk form, emitted once when any struct got a setter. Folding
@@ -188,17 +292,34 @@ setproperties(x; kwargs...) =
 """
 
 """
-    _field_setter_chunk(name) -> String
+    _field_setter_chunk(name; respelled, injected) -> String
 
-`setproperty` and the `x.f = v` diagnostic for a C++ struct emitted with real
-fields: the API a byte blob gets from `_blob_setter_chunk`, so a record keeps it
+`setproperty` and the `x.f = v` diagnostic for a struct emitted with real
+fields (every C++ one; in C, one that holds an array of an enum, which was a
+byte blob up to 5.1.0): the API a byte blob gets from `_blob_setter_chunk`, so a record keeps it
 when the struct emitter can lay it out instead. llama.cpp's
 `llama_context_params` was a blob while its enum members had no size in the
 metadata, and the Hub's consumers set its fields with `setproperties`. Both
-methods call helpers from `_field_setter_helpers_chunk`.
+methods call helpers from `_field_setter_helpers_chunk`. `respelled` are the
+members' other names (`_member_respellings`), and `injected` the names of a C11
+anonymous member with the field that holds it: one is set in that field's value,
+which is then set.
 """
-_field_setter_chunk(name::String) = """
-setproperty(x::$name, s::Symbol, v) = _rb_setfield_copy(x, s, v)
+function _field_setter_chunk(name::String; respelled=Pair{String,String}[], injected=Tuple{String,String}[])
+    isempty(respelled) && isempty(injected) && return _field_setter_text(name,
+        "setproperty(x::$name, s::Symbol, v) = _rb_setfield_copy(x, s, v)")
+    L = String["function setproperty(x::$name, s::Symbol, v)"]
+    append!(L, _respelling_lines(respelled))
+    for (n, f) in injected
+        push!(L, "    s === :$n &&")
+        push!(L, "        return _rb_setfield_copy(x, :$f, setproperty(getfield(x, :$f), :$n, v))")
+    end
+    push!(L, "    return _rb_setfield_copy(x, s, v)", "end")
+    return _field_setter_text(name, join(L, "\n"))
+end
+
+_field_setter_text(name::String, setter::String) = """
+$setter
 Base.setproperty!(x::$name, s::Symbol, v) = _rb_immutable_setfield_error($name, s)
 
 """

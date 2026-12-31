@@ -111,9 +111,13 @@ else
         @test [String(s["reason"]) for s in methods["skipped"] if s["symbol"] == "_ZNK2gu5Gauge5twiceEv"] ==
               ["its definition needs gu::Gauge::read_impl() const, which nothing the library loads with defines"]
         bound = sh["default_arguments"]["bound"]
-        @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true]) ==
+        # The rows that end an object through its virtual destructor share the list and
+        # leave no argument out: they are counted apart.
+        @test sort([String(f["demangled"]) for f in bound if f["emitted"] == true && !haskey(f, "ends")]) ==
               ["gu::Cell::Cell()", "gu::Node::Node(int)", "gu::Rect::grow(int)", "gu::Rect::scaled(int) const", "gu::Store::count()",
                "gu::Store::open(char const*)"]
+        @test unique(sort([String(f["demangled"]) for f in bound if f["emitted"] == true && haskey(f, "ends")])) ==
+              ["gu::Node::~Node()", "gu::Tagged::~Tagged()"]
         # A static member's short call takes no object.
         sopen = only(f for f in sh["functions"] if get(get(f, "default_arguments", Dict()), "static", false) == true &&
                                                   occursin("open", String(f["demangled"])))

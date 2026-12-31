@@ -63,7 +63,7 @@ if requires("A reference to a smart pointer takes the bytes one is returned as, 
     body(f) = [m.match for m in eachmatch(Regex("\\nfunction $f\\(.*?\\nend", "s"), code)]
     # The placeholders.
     for name in ("shared_ptr_Node", "function_int_int")
-        @test occursin("\nstruct $name end\n", code)
+        @test occursin("\nstruct $name <: RepliBuild.NoLayout.Record;", code)
     end
     # A reference to a smart pointer: its typed pointer, or a Ref of the bytes
     # a by-value return gives, whose size is read off that return.

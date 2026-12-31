@@ -22,7 +22,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       overrides::Union{Nothing,AbstractDict}=nothing,
                                       thread_locals::Union{Nothing,Set{String}}=nothing,
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
-                                      ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
+                                      ownership::Union{Nothing,AbstractDict}=nothing,
+                                      linked_ir=nothing, unit_ir=nothing)::Dict{String,Any}
     # Extract compilation metadata
     # The functions the recipe's `[types] instantiate` names are API whatever
     # namespace they are in (`_instantiated_symbols`, the sidecar the unit
@@ -39,10 +40,13 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     exported = _runtime_defined_names(binary_path)
     exported === nothing ||
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
-    (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi) =
+    (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records) =
         extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
+    # The access of the members whose declaration the link replaced: before
+    # anything asks whether a member is public.
+    linked_ir === nothing || unit_ir === nothing || _restore_member_access!(record_abi, linked_ir, unit_ir)
     # A `std::string` this DWARF only declares is described by the toolchain
     # it was built with (`_describe_declared_strings!`).
     _describe_declared_strings!(config, record_abi, struct_defs)
@@ -269,7 +273,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                 if haskey(f, "default_arguments") || haskey(f, "virtual_dispatch"))
         Dict{String,Any}("candidates" => Any[],
                          "bound" => Any[(r = Dict{String,Any}(f); r["emitted"] = String(get(r, "shim", "")) in bound_now; r)
-                                        for f in get(default_arguments, "bound", Any[])])
+                                        for f in get(default_arguments, "bound", Any[])],
+                         "destructors" => Any[r for r in get(default_arguments, "destructors", Any[])])
     elseif config.wrap.language == :cpp
         p = _default_argument_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
                                    template_headers = config.types.template_headers)
@@ -292,6 +297,12 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                    end)
         end
         append!(p["candidates"], vplan_calls["candidates"])
+        # ...and the virtual destructors (`_virtual_destructor_plan`).
+        ends = _virtual_destructor_plan(struct_defs, record_abi, functions, config.wrap.exclude_symbols;
+                                        first_id = length(p["candidates"]),
+                                        template_headers = config.types.template_headers)
+        append!(p["candidates"], ends["candidates"])
+        p["destructors"] = ends["destructors"]
         p
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
@@ -373,6 +384,10 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         _mark_thread_locals!(global_vars, thread_locals, tls_accessors, _runtime_defined_names(binary_path);
                              language = config.wrap.language)
 
+    # The folders `discover` moved into `flags` are the project's to the wrap's
+    # header walk as well.
+    flag_late = _flag_late_dirs(get_compile_flags(config))
+    late = vcat(late_include_dirs(config), flag_late)
     metadata = Dict{String,Any}(
         "timestamp" => string(now()),
         "project" => config.project.name,
@@ -381,8 +396,11 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
 
         # Source information
         "source_files" => source_files,
-        "include_dirs" => [abspath(d) for d in get_include_dirs(config)],
+        "include_dirs" => [abspath(d) for d in vcat(get_include_dirs(config), flag_late)],
         "compile_flags" => get_compile_flags(config),
+        # Those searched after the system's folders, for the wrap's header walk;
+        # no key where there are none, which is nearly every library.
+        (isempty(late) ? () : ("late_include_dirs" => [abspath(d) for d in late],))...,
 
         # Symbols and functions
         "symbols" => symbols,
@@ -395,6 +413,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         "type_registry" => type_registry,
         "struct_definitions" => struct_defs,  # Struct member layout from DWARF
         "record_abi" => record_abi,            # By-value records: size, pass convention, empty
+        # System records the wrapper only names (`struct sockaddr_in *out`): size,
+        # and the layout of those a caller has to allocate (`_pointee_records`).
+        "pointee_records" => pointee_records,
         "typedef_table" => typedef_table,      # Typedef name -> Julia type resolution
         # Inline constructors declared in headers and defined by no translation
         # unit: the rows the forced unit defines and the ones it skipped, with
@@ -844,7 +865,8 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                    overrides::Union{Nothing,AbstractDict}=nothing,
                                    thread_locals::Union{Nothing,Set{String}}=nothing,
                                    tls_accessors::Union{Nothing,AbstractVector}=nothing,
-                                   ownership::Union{Nothing,AbstractDict}=nothing)::String
+                                   ownership::Union{Nothing,AbstractDict}=nothing,
+                                   linked_ir=nothing, unit_ir=nothing)::String
     # Extract metadata
     metadata = extract_compilation_metadata(config, source_files, binary_path;
                                             nounwind=nounwind, byval=byval,
@@ -855,7 +877,8 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                             overrides=overrides,
                                             thread_locals=thread_locals,
                                             tls_accessors=tls_accessors,
-                                            ownership=ownership)
+                                            ownership=ownership,
+                                            linked_ir=linked_ir, unit_ir=unit_ir)
 
     # Static-promotion map (old static name → exported __rb_* symbol), written
     # by link_optimize_ir when the promotion pass ran. Slices resolve their

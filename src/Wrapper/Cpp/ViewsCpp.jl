@@ -228,3 +228,95 @@ function _report_text_views(text::AbstractString)
                        "one. Run RepliBuild.build and RepliBuild.wrap again")
     return
 end
+
+# ── The members of a view of characters itself ──────────────────────────────
+
+# The view of characters `func` (a row of the metadata's functions) is a member of: its key and
+# its `ownership.views` entry, which is there only where the build's compiler said the class is
+# one. `nothing` for every other function, whatever its class looks like.
+function _view_class(func, structs, record_abi; own_views)
+    isempty(own_views) && return nothing
+    class = String(get(func, "class", ""))
+    isempty(class) && return nothing
+    key = JLCSIRGenerator.FunctionGen.text_view_key(class, structs, record_abi)
+    view = key === nothing ? nothing : get(own_views, key, nothing)
+    return view isa AbstractDict ? (key = String(key), view = view) : nothing
+end
+
+_written_parameters(func) = Any[p for p in get(func, "parameters", Any[])
+                                if String(get(p, "name", "")) != "this" && get(p, "artificial", false) != true]
+_member_name(func) = replace(String(get(func, "name", "")), r"\[abi:[^\]]*\]" => "")
+
+"The members of a view of characters that say where its characters are: read to the view's own end, never to a NUL."
+const _VIEW_CHARACTER_MEMBERS = ("data", "begin", "cbegin", "end", "cend", "c_str")
+
+"""
+    _view_characters_plan(func, structs, record_abi; own_views) -> nothing | NamedTuple
+
+How the `const char*` a member of a view of characters returns is read: `(key, symbol)`, the
+class and the function the build compiled that reads one (`StdStrings.view_characters`). For
+`data()` and its kin (`_VIEW_CHARACTER_MEMBERS`) of a class the compiler said is a view
+(`_view_class`); `nothing` for anything else, and for a library built before there was a reader.
+"""
+function _view_characters_plan(func, structs, record_abi; own_views)
+    _member_name(func) in _VIEW_CHARACTER_MEMBERS || return nothing
+    String(get(get(func, "return_type", Dict()), "julia_type", "")) == "Cstring" || return nothing
+    (isempty(_written_parameters(func)) && get(func, "has_object_pointer", nothing) !== false) || return nothing
+    v = _view_class(func, structs, record_abi; own_views)
+    v === nothing && return nothing
+    sym = get(v.view, "read_symbol", nothing)
+    return sym isa AbstractString ? (key = v.key, symbol = String(sym)) : nothing
+end
+
+"The expression that copies the characters at `ptr`, which a member of the view `receiver` (the call's own argument) returned."
+_view_characters_text(plan, receiver::AbstractString, julia_name::AbstractString) =
+    "RepliBuild.StdStrings.view_characters(ptr, $receiver, LIBRARY_PATH, $(repr(plan.symbol)), $(repr(String(julia_name))))"
+
+"The members that give an existing view other characters, beside its constructors."
+const _VIEW_ASSIGN_MEMBERS = ("operator=", "assign", "set", "reset")
+
+"""
+    _view_keeping(func, structs, record_abi; own_views) -> nothing | String
+
+The class, where `func` makes or sets a view of characters: a constructor of a class the
+build's compiler said is one (`_view_class`), under any of its names, or its assignment
+(`_VIEW_ASSIGN_MEMBERS`). What such a function is given is what the view points at from then on,
+so nothing made for the call may be given to it. The compiler's answer about the class is the
+evidence; a function of any other class is `_kept_string_positions`' question alone.
+"""
+function _view_keeping(func, structs, record_abi; own_views)
+    v = _view_class(func, structs, record_abi; own_views)
+    v === nothing && return nothing
+    return _is_stream_keeping_constructor(func) || _member_name(func) in _VIEW_ASSIGN_MEMBERS ? v.key : nothing
+end
+
+"""
+    _view_kept_text(view, params, param_names, text_params, view_plans, maker_of, julia_name) -> String
+
+The first lines of the body of a function that makes or sets a view of characters (`view`,
+`_view_keeping`): one check per parameter whose text goes there as something made for the call.
+A string object beside `std::string` (`text_params`; `maker_of` names what makes one that lasts)
+takes no Julia string, and characters (`const char*`, another view) no copy of any. The
+`std::string` parameters are `_string_setup_text`'s.
+"""
+function _view_kept_text(view::AbstractString, params, param_names, text_params, view_plans, maker_of, julia_name)::String
+    shown = replace(String(view), r"[\r\n]" => " ")
+    out = ""
+    for (i, p) in enumerate(params)
+        c = String(get(p, "c_type", ""))
+        t = i <= length(text_params) ? text_params[i] : nothing
+        if t !== nothing
+            (t.form == "AbstractString" && !t.plan.view && JLCSIRGenerator.FunctionGen.array_position(c) === :const_ref) || continue
+            out *= "RepliBuild.StdStrings.kept_by_view($(param_names[i]), $(repr(julia_name)), $(repr(maker_of(t))), $(repr(shown)))\n    "
+        elseif (_points_to_plain_char(c) && !_points_to_writable_char(c)) || (i <= length(view_plans) && view_plans[i] !== nothing)
+            out *= "RepliBuild.StdStrings.kept_characters($(param_names[i]), $(repr(julia_name)), $(repr(shown)))\n    "
+        end
+    end
+    return out
+end
+
+"`_view_kept_text` for the body of a plain call, whose lines stand at four columns and which takes characters alone."
+function _view_kept_lines(view::AbstractString, params, param_names, julia_name)::String
+    text = _view_kept_text(view, params, param_names, (), (), identity, julia_name)
+    return isempty(text) ? "" : "    " * chopsuffix(text, "    ")
+end

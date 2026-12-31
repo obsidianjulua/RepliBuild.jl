@@ -237,10 +237,10 @@ SQLITE_THREADSAFE = "1"
 
 - Relative paths are relative to the folder holding `replibuild.toml`. Do not
   write absolute paths into a recipe you intend to share.
-- A git or archive dependency lives in `.replibuild_cache/deps/<name>/`. Its
-  top folder, its `include/` and its `src/` are searched for headers already.
-  A `local` folder is searched at its top and in its `include/` only. Name any
-  other folder under `include_dirs`.
+- A git or archive dependency lives in `.replibuild_cache/deps/<name>/`. A
+  dependency's top folder, its `include/` and its `src/` are searched for
+  headers already, a `local` one's too. Name any other folder under
+  `include_dirs`.
 - `[compile.defines]` always writes `-Dname=value`. For a define with no value
   (`-DFOO`), use `flags`.
 

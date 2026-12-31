@@ -22,6 +22,10 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
 
     start_time = time()
 
+    # Which include folders give way to the system's is looked at once, here:
+    # every compile and key below takes this answer.
+    late_include_dirs(config; fresh = true)
+
     # The inputs this build is OF, hashed before anything reads them, and the
     # value saved at the end. Hashing again at the end recorded whatever was on
     # disk THEN: a file saved while the build ran (llama.cpp spends 18 minutes
@@ -87,6 +91,7 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
     end
 
     println("  sources: $(length(cpp_files))  includes: $(length(get_include_dirs(config)))")
+    _announce_late_include_dirs(config)
 
     # Step 1: Compile C++ → IR
     ir_files = compile_to_ir(config, cpp_files)
@@ -120,7 +125,8 @@ function compile_project(config::RepliBuildConfig; staged::Bool=false, clean::Bo
     thread_locals = _thread_local_definitions(linked_ir isa String ? [linked_ir] : linked_ir)
     metadata_path = save_compilation_metadata(config, cpp_files, binary_path;
                                               nounwind=nounwind, byval=byval,
-                                              thread_locals=thread_locals)
+                                              thread_locals=thread_locals,
+                                              linked_ir=_ir_list(linked_ir), unit_ir=ir_files)
     # Steps 4b, 4d and 4c (`run_generated_units!`): the units RepliBuild
     # writes and compiles into the library after this first link, each with a
     # relink and an extraction. Graph mode runs the same function for each of

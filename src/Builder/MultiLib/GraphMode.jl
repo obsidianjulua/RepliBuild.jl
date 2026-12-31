@@ -397,10 +397,12 @@ _metadata_key_path(lib::LibraryPlan) = lib.dir * "/metadata.key"
 What the steps after a library's link are, as a version: a graph built before
 they compiled generated units (v2), before the override unit (v3), before
 the ownership unit's list, stream, container, member and view rows (v4), or
-before its rows for exception classes (v5), has another metadata key,
-and is extracted again (with its units) on its next build.
+before its rows for exception classes (v5), or before the system records a
+pointer names and a member's access read from the units' own IR (v6 and
+earlier), has another metadata key, and is extracted again (with its units) on
+its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v6: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes"
+const METADATA_STEPS = "replibuild-graph-metadata-v7: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
 
 """
     metadata_key(link_key; row_base = 0) -> String
@@ -608,7 +610,9 @@ function finish_libraries(config::RepliBuildConfig, plan::GraphPlan, names::Abst
         thread_locals = Compiler._thread_local_definitions(r.linked_ir)
         metadata = Compiler.save_compilation_metadata(cfg, r.sources, r.library;
                                                       nounwind = nounwind, byval = byval,
-                                                      thread_locals = thread_locals)
+                                                      thread_locals = thread_locals,
+                                                      linked_ir = Compiler._ir_list(r.linked_ir),
+                                                      unit_ir = r.ir_files)
         build_dir = ConfigurationManager.get_build_path(cfg)
         units = Compiler.GeneratedUnits(cfg, r.sources, r.ir_files, r.linked_ir, r.library,
                                         nounwind, byval, thread_locals,

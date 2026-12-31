@@ -2,8 +2,13 @@
 # C++ UTILITY FUNCTIONS
 # =============================================================================
 
-# Helper: sanitize a C++ type name to a valid Julia struct/type identifier
-function _sanitize_cpp_type_name(name::AbstractString)::String
+# Helper: sanitize a C++ type name to a valid Julia struct/type identifier. Two
+# types of one library whose names this would make one keep their own underscores
+# (`_type_name_plan`, Wrapper/Utils/TypeNames.jl).
+_sanitize_cpp_type_name(name::AbstractString)::String =
+    _planned_name(_TYPE_NAMES[], :type, name, _curated_cpp_type_name)
+
+function _cpp_type_punctuation(name::AbstractString)::String
     s = replace(string(name), "::" => "_")
     s = replace(s, "<"  => "_")
     s = replace(s, ">"  => "")
@@ -23,7 +28,13 @@ function _sanitize_cpp_type_name(name::AbstractString)::String
     # which is exactly the kind of disagreement a total function removes.
     # Same idiom already used for member names (GeneratorCpp.jl ~979). Runs
     # before the '_+' collapse so a run of substituted characters folds to one.
-    s = replace(s, r"[^A-Za-z0-9_]" => "_")
+    return replace(s, r"[^A-Za-z0-9_]" => "_")
+end
+
+# `own`: every underscore of `name` itself stays (`_own_underscores`).
+function _curated_cpp_type_name(name::AbstractString; own::Bool = false)::String
+    own && return _finished_cpp_type_name(_own_underscores(_cpp_type_punctuation, name))
+    s = _cpp_type_punctuation(name)
     # Collapse consecutive underscores and trim trailing ones so that every
     # call-site (struct definitions, field types, function parameters, …)
     # produces identical identifiers for the same C++ type.
@@ -62,6 +73,10 @@ function _sanitize_cpp_type_name(name::AbstractString)::String
     was_all_underscore = !isempty(s) && all(==('_'), s)
     s = String(rstrip(s, '_'))
     was_all_underscore && (s = "c__")
+    return _finished_cpp_type_name(s)
+end
+
+function _finished_cpp_type_name(s::String)::String
     if !isempty(s) && isdigit(s[1])
         s = "_" * s
     end
@@ -125,20 +140,8 @@ end
 """
     _fuzzy_dwarf_lookup(c_type, dwarf_structs) -> Union{String, Nothing}
 
-Fuzzy-match a C type name against DWARF struct definition keys.
-DWARF keys for template types often have trailing " >" nesting artifacts.
-Of several fuzzy matches, the smallest key, so the answer does not follow the
-Dict's order (FunctionGen's `_fuzzy_struct_lookup` gives the same one).
+The `struct_definitions` key a C type name means: `TypeUtils._fuzzy_struct_lookup`,
+the one lookup both sides of a call use.
 """
-function _fuzzy_dwarf_lookup(c_type::AbstractString, dwarf_structs)
-    haskey(dwarf_structs, c_type) && return String(c_type)
-    key = c_type * " >"
-    haskey(dwarf_structs, key) && return key
-    c_norm = rstrip(c_type, [' ', '>'])
-    hit = nothing
-    for k in keys(dwarf_structs)
-        s = String(k)
-        rstrip(s, [' ', '>']) == c_norm && (hit === nothing || s < hit) && (hit = s)
-    end
-    return hit
-end
+_fuzzy_dwarf_lookup(c_type::AbstractString, dwarf_structs) =
+    JLCSIRGenerator.TypeUtils._fuzzy_struct_lookup(String(c_type), dwarf_structs)

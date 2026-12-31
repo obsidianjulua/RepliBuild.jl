@@ -80,7 +80,7 @@ if requires("Records holding an enum only declared, by value, live", :libJLCS, :
     end
     code = read(wrapper, String)
     @test !occursin("ABI Safety Trap", code)
-    @test !occursin(r"struct (Conv|Wide|Small) end", code)
+    @test !occursin(r"struct (Conv|Wide|Small) (end|<:)", code)
     fns = ["de_width_of", "de_conv_of", "de_make_spec", "de_bump_spec", "de_wide_of", "de_scale_of",
            "de_make_wide", "de_packs_sum", "de_make_packs"]
     for f in fns

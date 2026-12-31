@@ -346,10 +346,13 @@ surface guard judges it), `:mismatch` for a larger dump that names a
 subprogram the parser did not read (a dumper of another dialect), and for a
 larger dump with no subprogram, a library whose debug info describes no
 function: `:ok` where that is allowed (`no_functions_ok`: a graph library),
-else `:no_functions`.
+else `:no_functions`. A dump whose functions were read and are all `static`
+(`_subprogram_linkages`) is `:ok` too: whether the library has anything to call
+is the wrap surface guard's question.
 """
 function _empty_parse_verdict(output, dump_bytes::Integer; no_functions_ok::Bool)::Symbol
     dump_bytes > 4096 || return :ok
+    isempty(_subprogram_linkages(output).file_local) || return :ok
     _dump_names_subprogram(output) && return :mismatch
     return no_functions_ok ? :ok : :no_functions
 end
@@ -370,15 +373,17 @@ end
 
 """
 Extract return types and struct definitions from DWARF debug info.
-Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi)
+Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records)
   - return_types: Dict{mangled_name => {c_type, julia_type, size}}
   - struct_defs: Dict{struct_name => {members: [{name, type, offset}]}}
   - record_abi: Dict{record_name => {byte_size, pass, empty}} for by-value records
+  - pointee_records: Dict{record_name => {byte_size, empty, definition?}} for the system records
+    the wrapper only names (`_pointee_records`)
 """
 function extract_dwarf_return_types(binary_path::String;
                                     exported::Union{Nothing,AbstractSet{String}} = nothing,
                                     api::AbstractSet{String} = Set{String}(),
-                                    no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}}
+                                    no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}}
     # GNU binutils format only — `_dwarf_dumper()` picks readelf (ELF) or
     # objdump (PE). Both print from binutils' dwarf.c; llvm-dwarfdump is a
     # different dialect and is rejected there. A fallback that returns empty
@@ -415,8 +420,8 @@ function extract_dwarf_return_types(binary_path::String;
         end
     end
 
-    (return_types, struct_defs, global_vars, typedefs, record_abi) = parse_dwarf_dump(output; file_tables=file_tables,
-                                                                                      exported=exported, api=api)
+    (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records) =
+        parse_dwarf_dump(output; file_tables=file_tables, exported=exported, api=api)
 
     # A non-empty dump that yields nothing is a dialect or format mismatch, not
     # a library without debug info — and it is indistinguishable downstream from
@@ -442,7 +447,7 @@ function extract_dwarf_return_types(binary_path::String;
         error(_dwarf_format_mismatch_error(dumper, binary_path, dump_bytes))
     end
 
-    return (return_types, struct_defs, global_vars, typedefs, record_abi)
+    return (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records)
 end
 
 """

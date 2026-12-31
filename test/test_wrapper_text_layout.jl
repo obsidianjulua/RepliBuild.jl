@@ -100,7 +100,7 @@ end
         @test !occursin("Forward Declarations", text)
         # A type with no definition is declared under the banner.
         with = wtl_generate(lang; opaque = true)
-        @test occursin(r"# Forward Declarations[^\n]*\n# =+\n\nstruct Handle end\n", with)
+        @test occursin(r"# Forward Declarations[^\n]*\n# =+\n\nstruct Handle <: RepliBuild\.NoLayout\.Record; [^\n]*; end\n", with)
     end
 
     @testset "blob accessors in the function body" begin

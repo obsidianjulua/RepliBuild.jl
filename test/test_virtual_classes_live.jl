@@ -144,6 +144,11 @@ if requires("constructor/destructor variants and virtual dispatch, live", :libJL
         @test !any(l -> occursin("dropped parameters present in the DIE tree", string(l.message)), build_logs)
     end
 
+    # A virtual destructor is called by the build's function that goes through
+    # the vtable (test_delete_base_live.jl): what the wrapper calls for a variant.
+    called(sym) = (k = findfirst(f -> get(get(f, "virtual_dispatch", Dict()), "of", "") == sym, md["functions"]);
+                   k === nothing ? sym : String(md["functions"][k]["mangled"]))
+
     @testset "the wrapper binds the complete-object constructor and destructor" begin
         want = (("Both_Both", "this::Any", "_ZN4BothC1Ev"), ("Both_Both", "this::Any, l_::Integer, b_::Integer", "_ZN4BothC1Eii"),
                 ("Both_destroy_Both", "this::Any", "_ZN4BothD1Ev"), ("Both_delete_Both", "this::Any", "_ZN4BothD0Ev"),
@@ -153,7 +158,8 @@ if requires("constructor/destructor variants and virtual dispatch, live", :libJL
                 # No virtual base: C1 where the library has it.
                 ("Root_Root", "this::Any", "_ZN4RootC1Ev"), ("Root_destroy_Root", "this::Any", "_ZN4RootD1Ev"))
         checked = 0
-        for (name, sig, sym) in want
+        for (name, sig, variant) in want
+            sym = called(variant)
             @test (name, sig in sigs(name)) == (name, true)
             i = findfirst("function $name($sig)\n", code)
             fn = i === nothing ? "" : code[first(i):last(something(findnext("\nend", code, last(i)), i))]
@@ -239,11 +245,11 @@ if requires("constructor/destructor variants and virtual dispatch, live", :libJL
         named = Set(String(m.captures[1]) for m in eachmatch(r"class_name = @(\w+)", ir))
         @test issubset(Set(["Dog", "Puppy", "Duck", "Mallard"]), named)
         @test issubset(named, described)
-        # Constructors and destructors are direct calls on the exact class,
+        # A constructor is a direct call on the exact class, a destructor of the build's function,
         # and a complete-object destructor is the one-operand `dtor_call`.
         @test occursin("callee = @_ZN4BothC1Ev", thunk("_ZN4BothC1Ev"))
-        @test occursin("jlcs.dtor_call @_ZN4BothD1Ev(", thunk("_ZN4BothD1Ev"))
-        @test occursin("jlcs.dtor_call @_ZN4BothD0Ev(", thunk("_ZN4BothD0Ev"))
+        @test occursin("jlcs.dtor_call @$(called("_ZN4BothD1Ev"))(", thunk(called("_ZN4BothD1Ev")))
+        @test occursin("jlcs.dtor_call @$(called("_ZN4BothD0Ev"))(", thunk(called("_ZN4BothD0Ev")))
         @test !any(m -> occursin("@$(m)_thunk", ir), twins)
     end
 end

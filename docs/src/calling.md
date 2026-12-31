@@ -54,6 +54,11 @@ another. `wrap` prints each one, with the reason, on a line starting `names:`.
 | A global `conf` beside `struct conf`, or a function `pool(void)` beside `struct pool` | `conf_()` (its address is still `conf_ptr()`), `pool_()` | `conf()` and `pool()` make the zeroed struct |
 | A function `pair(int a, int b)` beside `struct pair { int a; int b; }` | `pair_(1, 2)` | `pair(1, 2)` makes the struct from its fields |
 
+A type or enum value is named without a doubled or a trailing underscore: a C
+`struct lone__s` is `M.lone_s`. Where a library has two names that only this
+would make one, each keeps its own spelling: `struct pt_s` and `struct pt__s`
+are `M.pt_s` and `M.pt__s`. `wrap` lists those names.
+
 Other names that Julia also has are kept: a function `length`, `open` or
 `string`, or a struct `Task`, is `M.length`, `M.open`, `M.string`, `M.Task`.
 To choose a function's name yourself, use [`[wrap.rename]`](toml.md#Names),
@@ -118,10 +123,38 @@ r[]                        # the value the function wrote: ml_vec2(0.6, 0.8)
 
 Passing a bare struct where a pointer is expected is a `MethodError`.
 
+**A struct of a system header** (`struct sockaddr_in`, `struct tm`,
+`pthread_mutex_t`) that a function takes by pointer works the same way:
+
+```julia
+r = Ref(sockaddr_in())                  # int uv_ip4_addr(const char *ip, int port, struct sockaddr_in *addr)
+uv_ip4_addr("127.0.0.1", 8080, r)
+ntoh(r[].sin_port)                      # 8080
+```
+
+**A type the wrapper has no layout for** can only be pointed at. That is one the
+library only declares (`struct ctx;`), and one of the C++ standard library behind
+a pointer (`std::optional<int> *`). `T()`, `Ref{T}()`, `zeros(T, 1)` and an array
+of them are an `ArgumentError` that says what to do: use the `Ptr{T}` a library
+function returned, or, where the wrapper knows the size, allocate the bytes
+yourself:
+
+```julia
+buf = zeros(UInt8, struct_size(:optional_int))
+GC.@preserve buf parse_digit('7', Ptr{optional_int}(pointer(buf)))
+```
+
 **A struct whose layout Julia cannot reproduce** (unusual packing, some
 bitfields) has no named fields. It holds the raw bytes, and the wrapper gives
 it a getter and a setter per field. `wrap` warns when it does this, and
-`names(M)` shows the accessors.
+`names(M)` shows the accessors. Without bitfields its members read as another
+struct's do: `x.points[2].y` for an array of structs, `unsafe_load(x.first)`
+for a pointer to one, and `setproperty(x, :points, (p, q))` for a changed copy.
+A pointer to a C union, or to a type only declared, is a `Ptr{Cvoid}` there,
+and text (`char *`) is a pointer for `unsafe_string`.
+
+**A member whose C name Julia keeps for itself** has two names, and both work:
+C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`.
 
 **A struct the library aligns to more than 16 bytes** (`_Alignas(64)`,
 `alignas(32)`; xxHash's `XXH3_state_t` is one) cannot be placed by Julia,
@@ -152,6 +185,17 @@ in your struct, or pass a `Ref` of a copy.
 `set_f(s, v)`, which returns a new struct, in a C wrapper; `set_f!(s, v)`,
 which changes it, in a C++ wrapper. A signed field (`int level : 7`) reads as
 a signed number, and its setter takes the values the field can hold.
+A `bool` field takes `true`, `false` or any integer, and as in C every integer
+but zero is `true`. The other members of a struct with bitfields have a getter
+and a setter of the same names, arrays included (an array is a tuple), except
+an array of structs or enums:
+
+```julia
+r = set_ids(set_symbol(r, 12), (1, 2, 3))     # C: unsigned short symbol, ids[3];
+r = with(r; symbol = 12, visible = 1)         # several at once, C wrapper
+r.symbol                                      # C wrapper
+set_symbol!(r, 12)                            # C++ wrapper
+```
 
 ## Enums
 
@@ -285,6 +329,20 @@ run_with_progress(cb, C_NULL)
 ```
 
 The Julia function must be a named top-level function, not a closure.
+
+A struct can hold a callback too. Its field is a `Ptr{Cvoid}`, and the struct's
+own docstring (`?input`) shows the call for each one:
+
+```julia
+# struct input { void *user; int (*read)(void *user, unsigned at); };
+on_read(user::Ptr{Cvoid}, at::Cuint)::Cint = 0
+
+source = input(C_NULL, @cfunction(on_read, Cint, (Ptr{Cvoid}, Cuint)))
+```
+
+Some callbacks have no such line, and the docstring says why: a variadic one, or
+one that passes a struct by value in a way `@cfunction` does not. Write those in
+C.
 
 ## Memory the library allocated
 
@@ -475,6 +533,21 @@ Two destructor wrappers exist, and they do different things:
 A class may have only one of the two: a class with a virtual destructor often
 has only `delete`. `wrap` names those classes, and each function's docstring
 says which kind it is.
+
+Where the class has a virtual destructor, both end the object as the class it
+really is, as `delete p` and `p->~Class()` do in C++, and so does a `Managed`
+object. So a pointer to a base class is enough:
+
+```julia
+db = M.open_database("file.db")       # Database*, really an object of a hidden subclass
+M.Database_delete_Database(db)        # delete db: the subclass's destructor, then Database's
+```
+
+A package built with RepliBuild 5.1.0 or earlier needs a rebuild for this.
+Where the build could not make the call (a class no header of the library
+declares, or one with a private destructor), the function runs `Class`'s own
+destructor, and its docstring says so; for an abstract class it is an error
+that says how to end the object.
 
 !!! warning "`Rect()` is not a constructor"
     Every struct type has a zero-argument form that returns a value with all
@@ -786,7 +859,10 @@ What `std_string` returns:
   not exported: call it as `M.std_string`. A string type with its own
   allocator gets its own maker, `M.std_string_<type name>`.
 
-Only the deleted overload is read. A function that keeps the string and has
+A library's own view of characters needs no such overload: its constructors and its
+assignment always take a string that lasts ([A library's own view](@ref)).
+
+For any other class only the deleted overload is read. A function that keeps the string and has
 no deleted overload (simdjson's `padded_string_view(const std::string&)`)
 still takes a Julia `String`, and keeps freed memory: pass a `std_string` to
 such a function yourself. A free function's deleted overload is invisible to
@@ -834,6 +910,7 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
   Julia may have freed, as with a `const char*`.
 - A library's own view type works the same way when it is built from a
   pointer and a length, is read by `data()` and `size()`, and is plain data.
+  Its own functions are in [A library's own view](@ref).
 - Where C++ has both `f(const char*)` and `f(std::string_view)`, a Julia
   `String` goes to the `const char*`, as it always did. The same holds
   beside `f(const std::string&)`. The view then takes only its own struct.
@@ -862,6 +939,34 @@ M.tvb_word_struct(7)                     # the view itself: a pointer and a leng
   (`std::wstring_view`), and one C++ passes to your own function. Read such a one by hand
   while the call that gave it to you runs.
 - Not text: `std::span<const char>`, which is a vector of bytes.
+
+#### A library's own view
+
+Where a function takes a library's own view (leveldb's `Slice`), pass the Julia string
+itself. To hold a view as an object, make one from a string that lasts:
+
+```julia
+M.ov_length("text")                      # 4   (size_t length(const Slice&)): no Slice to make
+
+s = M.std_string("alpha beta")           # keep s for as long as v is used
+v = Ref(M.Slice())
+M.ov_Slice_Slice(v, s)                   # Slice(const std::string&)
+M.ov_Slice_data(v)                       # "alpha beta"
+M.ov_Slice_remove_prefix(v, 6)
+M.ov_Slice_data(v)                       # "beta"
+```
+
+- A view keeps the address of what it is made from. Its constructors, `operator=`,
+  `assign`, `set` and `reset` do not take a Julia `String` where C++ takes a
+  `const std::string&`: the C++ string made from it would be gone when the call returns.
+  That is an `ArgumentError` naming the function that makes one that lasts.
+- Made from a `const char*`, with or without a length, a view points at the Julia
+  `String` you pass. Keep that string (`GC.@preserve`). A `SubString` would be passed as a
+  copy, and is an `ArgumentError`: pass `String(x)`.
+- `data()`, `begin()` and `c_str()` give the view's own characters, as many as its
+  `size()`, with a NUL among them kept; `end()` is `""`. The addresses are under
+  `<name>_ptr`. Any other function of the view that returns a `const char*` is read up to a
+  NUL.
 
 A `std::vector<std::string_view>` takes a vector of Julia strings, and one a function
 returns is a `Vector{String}`. So do a `std::span<const std::string_view>` and a

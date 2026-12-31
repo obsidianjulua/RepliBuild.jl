@@ -511,6 +511,22 @@ If you are asked to work on it:
   and `exclude`. The superproject's `commit` pins them through its gitlinks, and a
   listed submodule off its gitlink is a hard error. A directory with its own
   `.git` is never walked as part of the root around it. (`test_dep_submodules.jl`.)
+  **Every dependency that is a source tree adds the same folders**
+  (`_dep_include_dirs`: root, `include/`, `src/`; a local one had no `src/`
+  until 2026-12-31), and marks them `compile.auto_include_dirs`. **One that
+  holds a header with a name the C library's own headers include is searched
+  after the system's for `<...>`, and as before for `"..."`**
+  (`Compiler.late_include_dirs`; the names are the compiler's answer): zelda3's
+  `src/features.h` was glibc's `<features.h>` in every file. Never demote on
+  any other name: libuv, pcre2 and simdjson include their own `<uv.h>`, and an
+  installed copy would win. A folder the recipe names is never demoted, and `auto_include_dirs` is no
+  TOML key. `discover` chose its folders itself, so it writes a clashing one
+  as `-iquote`/`-idirafter` in `[compile] flags`, not in `include_dirs`
+  (`Compiler.discovered_include_path`). The answer is looked up once per build
+  (`fresh = true` in `compile_project`), not per compile. **Every
+  compile and probe takes its include path from `Compiler.include_args(config)`**,
+  never from `"-I$d"` over `get_include_dirs`.
+  (`test_include_shadow.jl`, devtests `test_include_shadow_live.jl`.)
   A `type = "archive"` dependency is a tarball pinned by a required `sha256`,
   fetched through `Pkg.PlatformEngines.download_verify_unpack` into the deps
   cache and walked like a clone from `subdir` (or its single top directory);
@@ -662,7 +678,7 @@ If you are asked to work on it:
   once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `AlignedRecords`, `CxxClasses`, `StdStrings`, `CxxObjects`,
+  file: `OpenEnums`, `AlignedRecords`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -1036,13 +1052,17 @@ the test named when you touch the area.
 - `[wrap] surface_types_only` is **opt-in and must stay default-off**. The reachability
   walk cannot see types used only through function-pointer members (md4c) or
   constant-only enums (argon2). `surface_types_extra` is the hatch, and an unmatched
-  pattern is a hard error. A pattern hits only on a key **outside** the reach (the
-  `&&` in `_apply_surface_type_filter!` skips `matches` for reached keys), so a
-  keep-pattern a walk fix made redundant fails as "matched nothing" while the type is
-  in `struct_definitions`: boostmath's five, on HEAD after 48befe9 (2026-10-29). The
-  error is right (a stale pin), its diagnosis is wrong. Seed the walk from method `class` and from globals that are
+  pattern is a hard error. Seed the walk from method `class` and from globals that are
   **in dynsym**. `_runtime_defined_names` returns `nothing` when it could not look, and
   callers must fail safe on it. **Check public enums by hand** when a package enables it.
+  **The walk follows a kept record's base classes, virtual ones too, and finds
+  each through `_base_struct_key`** (2026-12-31, `Utils/Surface.jl`, the one
+  GeneratorCpp asks): a dropped base cost the derived struct its inherited
+  fields and its by-value class (a trap). A spelling no key names gives the
+  types inside it (`_surface_inner_spellings`: a container's or smart
+  pointer's arguments, a function's types); one that is a key is read through
+  its members alone, so a policy or a tag is not pulled in. A new fact a
+  generator reads off another record's entry is a new edge of this walk.
   **A spelling reaches a key in every dress** (`_surface_core_spellings`: `const
   T&`, `T*`, `Ref{T}`/`Ptr{T}`/`NTuple{N, T}`, and `ns::T` with the scope cut at
   depth 0 of the template arguments), because a key keeps its template arguments
@@ -1051,8 +1071,10 @@ the test named when you touch the area.
   A new way a signature spells a record goes into that function, never into a
   second resolver. **The keep patterns are matched against every key, reachable
   or not**: `matches` is the hit counter, and a short-circuit on reachability
-  read a pattern for a reachable type as "matched nothing" (2026-10-31).
-  (`test_surface_types.jl`.)
+  read a pattern for a reachable type as "matched nothing" (2026-10-31). So a
+  pattern that a longer reach makes redundant stays a hit, and its recipe wraps.
+  (`test_surface_types.jl`, `test_surface_bases.jl`, devtests
+  `test_surface_bases_live.jl`.)
 - `_drop_unresolvable_globals!` removes globals absent from dynsym before either
   generator runs, unconditionally.
 - **A global is keyed by the symbol the loader binds** (2026-11-18,
@@ -1200,6 +1222,22 @@ the test named when you touch the area.
   cells were the ones that showed it (2026-11-15). Any other fact a
   definition DIE records outside that `Dict(...)` needs the same carry.
   (`test_dwarf_attribution.jl`, both link orders vendored.)
+- **A member's access is what its class's definition declares, and the link
+  can lose it** (2026-12-31, `_restore_member_access!`). An optimized unit
+  that only calls a member makes a declaration of it with no access;
+  llvm-link keeps the first one it reads, so the library's DWARF can hold that
+  one alone and a public member of a `class` read as `private`. The DWARF
+  cannot tell the two apart; the IR can (a call's has no `scopeLine`), so such
+  a member's access is read from the units' own IR, before the link. Where no
+  unit states it (a class with virtual functions, described by the one unit
+  that calls the member first) the row is `access_unstated` and still reads
+  as the class's default: only a plan whose rows the compiler judges may ask
+  about it (`_default_argument_plan`; a private member's row does not
+  compile). A new
+  caller of `save_compilation_metadata` passes `linked_ir` and `unit_ir`.
+  Several declaration DIEs of one member are merged, in any order
+  (`_merge_declaration_facts`). Needs a rebuild. (`test_call_site_decl.jl`,
+  devtests `test_call_site_decl_live.jl`.)
 - **A subprogram is the context of its own children** (2026-12-10,
   `set_ctx_at_depth!` in the type pass). Only type DIEs set one before, so
   a function template's parameters (`replibuild_force::del<T>`'s `T`) were
@@ -1207,6 +1245,17 @@ the test named when you touch the area.
   record's `template_params` followed the order of the compile units
   (`test_determinism_fixture.jl`, once the forced unit gave it a fourth
   unit). Needs a rebuild.
+- **A `static` function describes no exported one** (2026-12-30,
+  `Compiler._subprogram_linkages`). A C function's key is its bare name, so a
+  subprogram with no `DW_AT_external` and no mangled name is recorded under no
+  key: another file's `static int half(int)` gave the exported `double
+  half(double)` its signature (in C++, a member of a function's local type did
+  it to an `extern "C"` export). The question is asked before the walk
+  (`external` follows `type` in the DIE), and a new write to a table keyed by
+  function name takes the key from `open_function_key`. A per-file IR fact
+  has the same rule (`_externally_defined`). Needs a rebuild.
+  (`test_static_shares_export.jl`, devtests
+  `test_static_shares_export_live.jl`, both file orders.)
 - **A function stays open across a subprogram nested in it** (2026-12-03).
   A function's DIE can hold another subprogram: the `operator()` of a
   lambda's closure class, a member of a local class. Where that local type
@@ -2333,7 +2382,8 @@ the test named when you touch the area.
 - **A finalizer frees what it owns.** `Managed<X>` and the struct a factory
   function makes call the class's deleter by mangled symbol: the library's
   deleter function (no receiver by `FunctionGen._has_receiver`, one `X*`, named
-  delete/destroy/free), else D0. D1 and D2 end the lifetime without freeing
+  delete/destroy/free), else C++ `delete` where the class has a D0 (the rule
+  below). D1 and D2 end the lifetime without freeing
   and are `<X>_destroy_<X>`; D0 is `<X>_delete_<X>` (2026-11-14,
   `_is_deleting_destructor`, decided in `_julia_function_name` by the symbol
   alone), with a docstring that says it frees through the class's `operator
@@ -2349,6 +2399,31 @@ the test named when you touch the area.
   the object under the call (2026-11-10). Anything that passes a handle out of
   an owning type into Julia code, rather than straight into a `ccall`, needs
   the same. (`test_cpp_finalizers.jl`, devtests `test_cpp_finalizers_live.jl`.)
+- **An object is ended through its own destructor, by a call the build's
+  compiler makes** (2026-12-31, `Compiler._virtual_destructor_plan`; leveldb's
+  `DB`). `X`'s `D0` or `D1` called by its symbol runs `X`'s destructor whatever
+  the object is: a derived class's was skipped, and an abstract class's `D0`
+  is a trap clang writes.
+  - DWARF has no vtable slot for a destructor, so the forced unit has the
+    calls (`_destructor_line`: `delete self`, `self->~X()`), rows of the
+    default-argument list marked `virtual` and `ends`. They stand for the
+    destructor's symbol (`virtual_dispatch`), so names, `[wrap.rename]` and
+    `exclude_symbols` are the destructor's. A protected destructor is reached
+    through a class the row derives.
+  - **Whatever deletes an object asks `deleters_mangled`, whatever ends a
+    temporary asks `_collect_class_raii`**, which skips these functions: a
+    temporary is exactly its class. A new
+    emitter never picks a `D0` by its symbol itself.
+  - With no such function (a private destructor, a class no header declares,
+    metadata to rebuild) the symbol is called as before, and the wrap names
+    the classes others derive from; an abstract class's is a refusal
+    (`_abstract_destructor_refusals!`), and it has no `Managed` type. The
+    metadata's `default_arguments.destructors` has each reason.
+  - Needs a rebuild; a re-wrap alone takes `del<X>` or `replibuild_over_end_<n>`
+    for the owning type where the library has one.
+
+  (`test_delete_base.jl`, devtests `test_delete_base_live.jl` on
+  `test/delete_base_test`.)
 - **A factory class a record's field names is defined before every record**
   (2026-11-18, `_idiomatic_early_type`). The owning `mutable struct X` a
   factory makes was written after every record while the struct loop counted
@@ -2848,9 +2923,41 @@ the test named when you touch the area.
   (`_strip_top_cv` reads the one spelling and not the other) and stays as it
   was. (`test_cstring_params.jl`, `test_tier2_pointer_args.jl`, devtests
   `test_cstring_params_live.jl`.)
+- **A record held as bytes gives its members as a struct of fields does**
+  (2026-12-31, `Utils/BlobAccessors.jl`, both generators; the Hub's capstone and
+  tree-sitter).
+  - **An array of an enum has a layout** (`_field_layout`, `_dwarf_member_align`):
+    a question asked of an array's element knows every kind of element the bare
+    member's knows, or one member turns its record and every record around it
+    into bytes. A C record that stopped being bytes this way keeps what it had
+    as them (`_holds_enum_array`: `setproperty`, `_data`, a constructor from its
+    bytes); one that changes kind for another reason has to as well.
+  - An array is one load of the whole tuple (`_blob_array_branches`), an element
+    that is a `mutable struct` of its bytes built from them. A nested byte blob is
+    loaded whole too: through `ntuple` a 1768-byte one took 50 us.
+  - **A pointer is typed after every struct is written** (`_blob_pointer_mark`,
+    `_type_blob_pointers!`), by `_typed_return_names`: never a mutable record,
+    the rule for returns. Text is `Ptr{UInt8}`, never `Cstring`, which compares
+    unequal to `C_NULL`.
+  - **A member answers to its C name and to its field's name**, however its
+    record is held (`_member_respellings`): in `getproperty`, `setproperty`, C's
+    `with` and the layout table.
+
+  Reaches a package on a re-wrap. (`test_blob_accessors.jl`, devtests
+  `test_blob_accessors_live.jl` on `test/blob_accessors_test`.)
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
+- **A bitfield record's other members are read and written like any record's**
+  (2026-12-30). C: the record goes through the byte blob's accessor loop, so
+  a member kind added there reaches it, and its `get_<m>`/`set_<m>` call those
+  properties (`_bits_member_accessors`). C++: `set_<m>!` changes the mutable
+  record (`_bits_member_store_chunk`), none for a member marked `nontrivial`.
+  A library function of the same signature keeps the name
+  (`_drop_shadowed_member_accessors!`). A `bool` bitfield stores `v != 0`, as
+  C converts it (`_bitfield_store_prelude`, both generators); an unsigned one
+  keeps the low bits. (`test_bitfield_members.jl`, devtests
+  `test_bitfield_members_live.jl`.)
 - **Function names come from `_julia_function_name` only.** That covers both
   generators, both varargs paths, and GeneratorCpp's proxy and deleter
   references. It is total: a catch-all after the curated list, an empty name
@@ -2894,6 +3001,27 @@ the test named when you touch the area.
   kernel. A new caller of the derivation passes the symbol, or the proxy's
   `keep_underscores`, or it names the function the old way.
   (`test_underscore_names.jl`, devtests `test_underscore_names_live.jl`.)
+- **Two types, or two enumerators, never share a Julia name because a
+  sanitizer dropped underscores** (2026-12-31, `_type_name_plan`,
+  `Wrapper/Utils/TypeNames.jl`; the function rule's twin). `struct pt_s` and
+  `struct pt__s` were one Julia type with the larger one's fields, and nothing
+  was bound twice for a guard to see: the generators keep one definition per
+  Julia name before they emit (`best_dwarf_key`).
+  - The name spelled so keeps it, its siblings keep their own spelling, a tie
+    is bound by neither and reported (`_report_type_names`). A name with no
+    sibling does not move.
+  - Both sanitizers read the plan (`_TYPE_NAMES`), so whatever spells a type
+    outside a generation runs inside `with_type_names`: the name screen and
+    the type manifest do. An enumerator is spelled through
+    `_sanitize_enumerator`, never a type sanitizer. Never collapse `_+` again
+    on a sanitizer's answer.
+  - The names a wrapper bound while two shared one stay bound: an enumerator's
+    prefixed name (`_underscore_enumerator_aliases`), a class constant's, and
+    the `c_X`, `c_c_X` the name screen gave a set with an enum in it
+    (`_underscore_type_aliases`).
+
+  Reaches a package on a re-wrap. (`test_type_underscores.jl`, devtests
+  `test_type_underscores_live.jl` on `test/type_underscore_test`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is
@@ -3117,15 +3245,27 @@ the test named when you touch the area.
   `wrapper_module_name(toml_path)`. Anything that must find the file wrap writes
   asks that, never the package name: a scaffold's `[project] name` is lowercased
   and a registry TOML names the library. Windows folds case and hides a guess.
-- **A callback's `@cfunction` example comes from the header typedef its parameter
-  is declared with** (`function_pointer_typedef`, `_callback_typedef_signature`),
-  else from its DWARF signature (`_dwarf_callback_signature`), never from a name
-  match: that documented other callbacks' signatures. The DWARF path strips exactly
-  one pointer, splits at depth 0, and spells each type through the generator's own
-  parameter step (`_ccall_param_type`), and it needs metadata marked
-  `function_pointer_parameters` (older metadata has empty lists). A variadic
-  callback, a pointer to one and an unspellable type get the signature as text,
-  escaped. Both generators document parameters through `_param_docs!`.
+- **What a docstring says of a callback has one derivation, for a function's
+  parameter and a record's member** (2026-12-30, `_callback_signature`): a
+  `@cfunction` line a user can paste, or the C signature as text and the reason
+  there is no line. Both generators write parameters through `_param_docs!` and
+  records through `_callback_member_docs_chunk`, a docstring on the type's name.
+  - The signature is DWARF's (`_dwarf_callback_parts`: one pointer stripped, split
+    at depth 0, each type through the generator's own `_ccall_param_type`). A
+    header typedef's text is read only for metadata without
+    `function_pointer_parameters`: cut by regular expressions, it gave
+    `void (*)(void)` a `Cvoid` argument and libuv's `struct sockaddr*` a type no
+    module has. Never a name match. A line names only types the module or Base
+    has (`_callback_type_spelling`).
+  - No line where it would not work: a variadic callback, a pointer to one, a
+    type the module lacks, and a value `@cfunction` would place otherwise than C
+    does. `_CallbackTypes.misplaced` is each generator's verdict on a plain call
+    crossing the same types; a new by-value refusal has to reach it.
+  - A type that has a docstring loses the field list Julia's help shows, so ours
+    lists the fields.
+
+  (`test_callback_docs.jl`, `cfunction_examples` in TestSupport, devtests
+  `test_callback_docs_live.jl`.)
 - Validate generated or bulk-edited Julia with `Meta.parseall` **and** check for
   `head in (:incomplete, :error)`. It does not throw on an unterminated file.
   `module 3x` parses as a module named `3`, so `_assert_wrapper_parses` also
@@ -3840,7 +3980,8 @@ the test named when you touch the area.
   of an `AbstractString` is an `ArgumentError` out of line (no GC frame on
   the argument path); the signature does not move, so a pointer, a
   `CppString` and a `StdString` still pass.
-  - **Only that sign, never a name or a class's shape.** A free function's
+  - **Only that sign, never a name or a class's shape** (a class the compiler
+    proved a view of characters aside, below). A free function's
     deleted overload leaves no DIE, a DWARF 4 build has no `DW_AT_deleted`,
     and a function that keeps a view with no twin (simdjson's
     `padded_string_view(const std::string&)`) says nothing: all three still
@@ -4050,6 +4191,24 @@ the test named when you touch the area.
   (`test_text_views.jl`, devtests `test_text_views_live.jl` on
   `test/text_views_test`, whose `Owner` and `Bytes` are the types that only
   look like a view, and `test_text_views_back_live.jl` on `test/text_views_back_test`.)
+- **A class the compiler proved a view of characters is one in its own
+  members too** (2026-12-31, `ViewsCpp._view_class`: the `ownership.views`
+  entry, never the class's name or shape).
+  - `data()`, `begin()`, `end()` and `c_str()` are read to the end the object
+    gives, never to a NUL (`_view_characters_plan`,
+    `StdStrings.view_characters`, the `text` of `_cstring_wrapper_pair`), and
+    take their thunk even when `noexcept`. A pointer outside the view's
+    characters is a C string.
+  - Its constructors and `operator=`, `assign`, `set`, `reset`
+    (`_view_keeping`) keep what they are given, so nothing made for the call
+    goes there: a Julia string at a string object, or one a `const char*`
+    takes as a copy, is an `ArgumentError` (`kept_by_view`,
+    `kept_characters`). A view is plain data in the caller's `Ref`, so no
+    owner could hold the string. A member that only reads a string
+    (`consume`) takes one.
+  - An entry with no reader (convention 1), or none: as before. Re-wrap.
+
+  (`test_own_view.jl`, devtests `test_own_view_live.jl`.)
 - **A string with an allocator of its own is built and ended by the build's
   functions, never by a symbol** (2026-12-05). `_string_constructor`
   recognises only the standard allocator, on purpose: the constructor takes
@@ -4758,8 +4917,20 @@ the test named when you touch the area.
   (`_sysv_norm`): a `const` inside template arguments is part of the name
   (`Ptr<const double>`, Eigen's `TransposeImpl<const M, Dense>`), and cut
   there it named no record and refused the holder (2026-12-12; a re-wrap).
+  **A declarator is read outside the template arguments there too**
+  (2026-12-31, `_sysv_array`, `_sysv_type_leaves!`, both through
+  `_outside_template_args`). A `(` anywhere made a spelling no array, and an
+  enumerator argument is spelled as a cast, so `vec<4, float,
+  (glm::qualifier)0>[4]`, every GLM matrix, was no type at all: refused at 16
+  bytes or less, and `mem:8` where a SIMD member aligns it to 16 (a value from
+  the wrong stack slot, a misaligned return buffer). `Slot<int (*)(int)>` by
+  value was read as the pointer in its arguments, and `function_ptr(…)*[2]`
+  as one pointer there and in the thunk's body (`map_cpp_type`), both with no
+  error. A member that cannot be read costs a record over 16 bytes its
+  alignment silently, so a new spelling is checked there, not only at 16 or
+  less.
   (`test_sysv_record_abi.jl`, `test_sysv_live.jl`, devtests
-  `test_const_tmplarg_records_live.jl`.)
+  `test_const_tmplarg_records_live.jl`, `test_tmplarg_array_live.jl`.)
 - **`test_sysv_abi_oracle.jl` diffs the SysV classification against LLVM's ABI
   library** (`llvm/ABI`, LLVM 23+; skips elsewhere). `jlcs_probe_sysv_call_shapes`
   and `jlcs_abi_oracle_sysv` are test seams: nothing on the JIT or wrap path
@@ -4944,6 +5115,26 @@ the test named when you touch the area.
   (`test_toolchain_records.jl`, `test_variant_layout.jl`, devtests 8g
   `test_toolchain_byvalue_live.jl`, `test_variant_value_live.jl`, which reads the
   classes off the compiler's own `define` lines.)
+- **A type the wrapper cannot lay out is a `RepliBuild.NoLayout.Record`, and a
+  system struct an exported function takes by pointer is laid out**
+  (2026-12-31; libuv's `struct sockaddr_in *addr`). As `struct T end`,
+  `Ref(T())` was the address of no bytes and C wrote over other objects.
+  - Both generators write a placeholder through `_placeholder_chunk`, never
+    `struct T end`, except for a record with no bytes in C either (a tag:
+    `std::nothrow_t`), whose `T()` is how a caller passes one. The refusals are
+    methods on the supertype (`src/Runtime/NoLayout.jl`), none per type.
+  - Which system structs is `Compiler._pointee_records`: exactly one pointer, a
+    parameter, declared outside `std`, no template, not passed by address, whole
+    by `_promote_toolchain_records!`'s own rule. They are the metadata's
+    `pointee_records`, never `struct_definitions`, so no thunk, unit or by-value
+    rule sees them; every other one named has its size there (`struct_size`).
+    Needs a rebuild; the refusal alone comes on a re-wrap.
+  - **They change no record of the library**: `_adopt_pointee_records!` marks
+    them `"pointee"`, and a library record that holds one is measured without it
+    (`_library_records`, `field_layouts`). A new reader of a member's layout in
+    either struct loop asks those two. Nor a name: what stands beside the
+    type is screened as when it was a placeholder (`_screen_records`).
+  (`test_pointee_records.jl`, devtests `test_pointee_records_live.jl`.)
 - **A qualifier is cut before a C spelling reaches `map_cpp_type`**
   (2026-11-21). `map_cpp_type` is a table of exact spellings, and anything it
   has no entry for is `!llvm.ptr`: `const int`, `const double`, `const Kind`
@@ -5938,6 +6129,14 @@ Where the time goes was measured on Jolt, the largest Hub package
   each definition's name. Each of these was quadratic at Jolt's size
   (13,882 functions, 1,306 types, 12,000 forced symbols) and invisible on a
   fixture.
+- **A record is looked up by name through one index per wrap, and classified
+  once** (2026-12-31, `TypeUtils.with_record_index`, `record_memo`). Both
+  generators' entry points (`with_generator_scope`) and `generate_jlcs_ir` run
+  inside it; `_fuzzy_struct_lookup` answers from it, and what is derived from
+  a record's entry alone (`_table_entry`, `sysv_record_abi`, its alignment,
+  `holds_vector`, `conflicted_within`) is kept there. So the record table must
+  not change while a generator runs, and a new walk of a record per function
+  goes through `record_memo`. (`test_record_index.jl`, which counts reads.)
 - A compile of the forced unit parses the library's whole include block:
   count compiles. Rows may be tried together (`_alone_verdicts`); headers
   may not, since one that fails alone can compile after another.
@@ -6158,19 +6357,6 @@ Where the time goes was measured on Jolt, the largest Hub package
   vptr is at 0 under Itanium; the `virtual_calls` probe of
   `test_scoped_names_live.jl`), but nothing else may read that type info's
   layout for a split class.
-- **A public member can read as `private` in `record_abi`** (found
-  2026-12-07 on the Hub's jsoncpp, built at `-O2`; not fixed). 31 of the 175
-  member declarations of `Json::Value` have no `DW_AT_accessibility`,
-  `asString()` and `operator[](const char*)` among them, though the header
-  declares them under `public:`, and the parser reads an absent attribute as
-  the class's default, `private`. The ones without it look like the members
-  other functions of the library call, which would fit a declaration DIE the
-  compiler first made for a call site (optimized builds only); that is a
-  guess, not confirmed. Whatever asks for `public` passes such a member
-  over: the forced unit's inline methods and the default-argument entry
-  points. What it costs a real package is not measured. Do not gate
-  anything new on a member's access until this is settled
-  (`_const_shadowed` does not).
 - **`Binutils_jll` is held at 2.47.0 or older** (2026-12-29, `Project.toml`'s
   compat `"2.41 - 2.47.0"`). On Julia 1.13 `detect_libstdcxx_version` answers
   `nothing` once the module `CompilerSupportLibraries_jll` is loaded
@@ -6568,8 +6754,7 @@ DWARF-resolved destructors — **is** built.)
   `docs/updates/CROSS_LIBRARY_TYPES.md` 6.9): hoisting a header-only type two
   siblings use but no common dependency does (each keeps its own, reported);
   imports between Hub packages linking each other (`link_dirs`), which need
-  registry dependencies and `use()` through `Base.require`; virtual delete for
-  a `Managed<K>` whose object's dynamic type is a subclass. Also: a header
+  registry dependencies and `use()` through `Base.require`. Also: a header
   enum B's DWARF lacks is emitted from the header as `Cint` where A's DWARF
   says `unsigned int` (2026-10-31). (A class with no members of its own has an
   entry since 2026-11-14, bases included, so `graph_subclassed` sees it.)

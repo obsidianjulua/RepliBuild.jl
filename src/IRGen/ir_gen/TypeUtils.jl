@@ -6,6 +6,7 @@ module TypeUtils
 import ...C_LONG_MLIR, ...C_LONG_DOUBLE_MLIR
 import ...C_WCHAR_MLIR
 import SHA
+using Base.ScopedValues: ScopedValue, with
 import ...stl_container_size
 
 export map_cpp_type, get_llvm_signature, get_stl_container_size
@@ -175,11 +176,13 @@ function _map_cpp_type(type_str::String, records)
     # these members `size = 0`, so the member record cannot supply the size
     # either; the mapped type is the only source of truth for the layout.
     #
-    # The element must be a plain type name (optionally pointer-qualified). The
-    # paren exclusion keeps `int (*)[4]` — a POINTER to an array, 8 bytes — out
-    # of this branch; it is not an array member.
-    elseif (am = match(r"^([A-Za-z_][A-Za-z0-9_ ]*?\s*\**)\s*((?:\[\d*\])+)$", type_str)) !== nothing &&
-           !contains(type_str, "(")
+    # The element must be a plain type name (optionally pointer-qualified), or
+    # the metadata's spelling of a function pointer, `function_ptr(R; P)*`:
+    # taken for one pointer, an array of two crossed a thunk with only its
+    # first (`_sysv_array` reads the same two). No other paren is let in:
+    # `int (*)[4]` is a POINTER to an array, 8 bytes, not an array member.
+    elseif (am = match(r"^((?:[A-Za-z_][A-Za-z0-9_ ]*?|function_ptr\(.*\)\s*\*)\s*\**)\s*((?:\[\d*\])+)$",
+                       type_str)) !== nothing
         elem = map_cpp_type(String(strip(String(am.captures[1]))), records)
         isempty(elem) && return "!llvm.ptr"   # T = void: no sensible element
         # Innermost dimension binds tightest: `T[4][8]` is 4 arrays of 8 T.
@@ -259,25 +262,121 @@ get_stl_container_size(c_type::String)::Int = stl_container_size(c_type)
 
 
 """
+    RecordIndex(structs)
+
+What the lookups of one wrap know about one record table (`struct_definitions`):
+
+  * `names`: a key without its trailing ` >` => the smallest key so spelled,
+    `_fuzzy_struct_lookup`'s answer for a spelling that is no key itself;
+  * `memo`: answers derived from the table alone, kept by whoever derives them
+    (`record_memo`);
+  * `cuts`: how many walks so far met a record they were already inside
+    (`note_record_cut`), whose answer depends on where they started.
+
+Good only while the table does not change, so one exists only inside
+`with_record_index`.
+"""
+struct RecordIndex
+    structs::Any
+    names::Dict{String,String}
+    memo::Dict{Tuple{Symbol,String},Any}
+    cuts::Threads.Atomic{Int}
+    lock::ReentrantLock                     # `memo`'s
+end
+
+_trimmed_key(s::AbstractString) = String(rstrip(s, [' ', '>']))
+
+function RecordIndex(structs)
+    names = Dict{String,String}()
+    for k in keys(structs)
+        s = String(k)
+        n = _trimmed_key(s)
+        (!haskey(names, n) || s < names[n]) && (names[n] = s)
+    end
+    return RecordIndex(structs, names, Dict{Tuple{Symbol,String},Any}(), Threads.Atomic{Int}(0), ReentrantLock())
+end
+
+const _RECORD_INDEX = ScopedValue{Union{Nothing,RecordIndex}}(nothing)
+
+"""
+    with_record_index(f, structs)
+
+Run `f` with every record lookup in `structs` answered from one index
+(`RecordIndex`), built here. `structs` must not change while `f` runs. Both
+generators' entry points and `generate_jlcs_ir` run inside it, and one started
+inside another for the same table shares its index.
+
+Without it a spelling the table does not have cost a pass over every key: three
+functions on a vector class of 6,000 small records made 296,000 of them
+(2026-12-31).
+"""
+function with_record_index(f, structs)
+    (structs isa AbstractDict && _record_index(structs) === nothing) || return f()
+    return with(f, _RECORD_INDEX => RecordIndex(structs))
+end
+
+# The index in force for exactly this table, or `nothing`.
+function _record_index(structs)::Union{Nothing,RecordIndex}
+    ix = _RECORD_INDEX[]
+    return ix !== nothing && ix.structs === structs ? ix : nothing
+end
+
+"""
+    record_memo(f, structs, what, key)
+
+`f()`, asked once per `(what, key)` inside `with_record_index` for this table
+and every time outside it. `f` must read nothing but the table and `key`, and
+its answer is shared: nobody changes it. An answer reached by a walk that was
+cut at a record it was inside of is not kept.
+"""
+function record_memo(f, structs, what::Symbol, key::String)
+    ix = _record_index(structs)
+    ix === nothing && return f()
+    id = (what, key)
+    had = lock(() -> get(ix.memo, id, ix), ix.lock)        # `ix`: no answer yet
+    had === ix || return had
+    cuts = ix.cuts[]
+    v = f()
+    ix.cuts[] == cuts && lock(() -> ix.memo[id] = v, ix.lock)
+    return v
+end
+
+"A walk of `structs` stopped at a record it was already inside of (`record_memo`)."
+function note_record_cut(structs)
+    ix = _record_index(structs)
+    ix === nothing || Threads.atomic_add!(ix.cuts, 1)
+    return nothing
+end
+
+"""
     _fuzzy_struct_lookup(c_type, structs) -> Union{String, Nothing}
 
 Fuzzy-match a C type name against struct definition keys.
 DWARF keys often have trailing " >" nesting artifacts from template types.
 Of several fuzzy matches, the smallest key: the first one met was the first in
 the Dict's order, so a thunk's by-value layout could change with the Julia
-release. GeneratorCpp's `_fuzzy_dwarf_lookup` answers the same way. Here, below
+release. The wrapper side's `_fuzzy_dwarf_lookup` is this function. Here, below
 StructGen and FunctionGen, so a struct body's member and a signature's
 parameter find a record the same way.
+
+Inside `with_record_index` a spelling that is no key is one Dict lookup;
+outside it, a pass over the keys.
 """
 function _fuzzy_struct_lookup(c_type::String, structs::Any)
     haskey(structs, c_type) && return c_type
     key = c_type * " >"
     haskey(structs, key) && return key
-    c_norm = rstrip(c_type, [' ', '>'])
+    ix = _record_index(structs)
+    return ix === nothing ? _scan_struct_keys(_trimmed_key(c_type), structs) :
+                            get(ix.names, _trimmed_key(c_type), nothing)
+end
+
+# The smallest key that is `trimmed` up to trailing ` >`, by looking at each.
+function _scan_struct_keys(trimmed::String, structs)
     hit = nothing
     for k in keys(structs)
         s = String(k)
-        rstrip(s, [' ', '>']) == c_norm && (hit === nothing || s < hit) && (hit = s)
+        rstrip(s, [' ', '>']) == trimmed && (hit === nothing || s < hit) && (hit = s)
     end
     return hit
 end

@@ -18,7 +18,8 @@ using Test
 import Libdl
 import RepliBuild
 
-export have, requires, run_isolated, probe_verdicts, restamp_thunks!, pe_link_times, compiler_source, built_output
+export have, requires, run_isolated, probe_verdicts, restamp_thunks!, pe_link_times, compiler_source, built_output,
+       cfunction_examples
 
 const REPO_ROOT = dirname(dirname(@__DIR__))
 
@@ -210,6 +211,29 @@ function probe_verdicts(output::AbstractString)
         m === nothing || (v[m.captures[1]] = m.captures[2])
     end
     return v
+end
+
+"""
+    cfunction_examples(text, wrapper = text) -> Vector{Tuple{String,Bool}}
+
+Every `callback = …` line in `text` (a wrapper, or one docstring of it), and
+whether a user can paste it: Julia parses it as one assignment of
+`@cfunction(f, R, (A, …))`, with a return type and a tuple of argument types, and
+every type it names is Base's or bound by the module `wrapper` is the text of.
+Assert how many there are, too.
+"""
+function cfunction_examples(text::AbstractString, wrapper::AbstractString = text)
+    bound = keys(RepliBuild.Wrapper._toplevel_names(wrapper))
+    named(x) = x isa Symbol ? (string(x) in bound || (isdefined(Base, x) && getglobal(Base, x) isa Type)) :
+               x isa Expr ? all(named, x.args) : true
+    return map(collect(eachmatch(r"^ *(callback = .*)$"m, text))) do m
+        ex = Meta.parse(String(m[1]); raise = false)
+        call = ex isa Expr && ex.head === :(=) ? ex.args[2] : nothing
+        ok = call isa Expr && call.head === :macrocall && call.args[1] === Symbol("@cfunction") &&
+             length(call.args) == 5 && call.args[4] isa Union{Symbol,Expr} && Meta.isexpr(call.args[5], :tuple) &&
+             named(call.args[4]) && named(call.args[5])
+        (String(m[1]), ok)
+    end
 end
 
 # ── PE images ────────────────────────────────────────────────────────────────

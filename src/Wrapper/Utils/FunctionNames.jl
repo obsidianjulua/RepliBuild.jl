@@ -196,11 +196,16 @@ themselves and are dropped at the end, as the curated pass does with all of
 them: `ns::_Tag` is `ns__Tag`, `log_<int>` is `log__int`, `base_sink<std::mutex>`
 is `base_sink_std_mutex`.
 """
-function _kept_spelling(s::AbstractString, mangled::AbstractString)::String
+_kept_spelling(s::AbstractString, mangled::AbstractString)::String =
+    _joined_own_underscores(p -> _respelled_punctuation(p, mangled), s)
+
+# `s` with `punctuation` applied between its own underscores, which all stay.
+# The type names' twin of the rule asks it too (`_own_underscores`).
+function _joined_own_underscores(punctuation, s::AbstractString)::String
     pieces = split(String(s), '_')
     out = String[]
     for (i, p) in enumerate(pieces)
-        q = replace(_respelled_punctuation(String(p), mangled), r"_+" => "_")
+        q = replace(punctuation(String(p)), r"_+" => "_")
         i == length(pieces) && (q = rstrip(q, '_'))
         push!(out, String(q))
     end
@@ -624,6 +629,18 @@ function with_function_names(f, functions)
         _NAME_PLAN[] = prev
     end
 end
+
+"""
+    with_generator_scope(f, metadata)
+
+Run a generator's body `f` inside what lasts for one generation: the plan of
+its functions' names (`with_function_names`) and the index of its records
+(`TypeUtils.with_record_index`), which every lookup of a type by name asks.
+"""
+with_generator_scope(f, metadata) =
+    JLCSIRGenerator.TypeUtils.with_record_index(get(metadata, "struct_definitions", nothing)) do
+        with_function_names(f, get(metadata, "functions", Any[]))
+    end
 
 # The chosen name, or `nothing` when no key names this symbol: the caller then
 # records the name it binds (`rt.derived`), which the name screen may still move.

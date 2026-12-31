@@ -193,12 +193,19 @@ function _sysv_julia_scalar(jt::AbstractString, size::Int)
 end
 
 # Element type and count of a C array spelling, or `nothing`. A dimension with
-# no bound (`T[]`, a flexible array member) counts as 0.
+# no bound (`T[]`, a flexible array member) counts as 0. A `(` in the element
+# is a declarator (`int (*)[4]`, a pointer to an array) only outside template
+# arguments: inside them it is part of the element's name, an enumerator or a
+# narrow integer the compiler spells as a cast (`Cell<2, (Tag)1>[2]`, every GLM
+# matrix) or a function type. The metadata's own `function_ptr(R; P)*` is an
+# element like any pointer.
 function _sysv_array(t::AbstractString)
     m = match(r"^(.*?)\s*((?:\[\d*\])+)$", t)
-    (m === nothing || occursin("(", String(m.captures[1]))) && return nothing
+    m === nothing && return nothing
+    elem = String(m.captures[1])
+    occursin("(", _outside_template_args(elem)) && !startswith(elem, "function_ptr(") && return nothing
     dims = [isempty(d.captures[1]) ? 0 : parse(Int, d.captures[1]) for d in eachmatch(r"\[(\d*)\]", String(m.captures[2]))]
-    return (String(strip(m.captures[1])), dims)
+    return (String(strip(elem)), dims)
 end
 
 # The element of an `NTuple{N, T}` Julia spelling, else `"Any"`.
@@ -222,12 +229,17 @@ function _sysv_type_leaves!(out::Vector{_SysVLeaf}, c_type::AbstractString, juli
     unknown(why) = (push!(out, _SysVLeaf(bit, 8 * max(size, 0), :unknown, 1, false, "$what: $why")); nothing)
 
     (isempty(t) || t == "unknown") && return unknown("its type is not in the metadata")
-    if endswith(t, "*") || endswith(t, "&") || occursin("(*", t) || occursin("(&", t) || startswith(t, "function_ptr")
+    # The array first: `function_ptr(…)*[2]` is two pointers. A declarator is
+    # read outside the template arguments, as everywhere: `Slot<int (*)(int)>`
+    # is the record of that name, not the pointer inside it.
+    arr = _sysv_array(t)
+    outer = _outside_template_args(t)
+    if arr === nothing && (endswith(t, "*") || endswith(t, "&") || occursin(r"\([*&]", outer) ||
+                           startswith(t, "function_ptr"))
         push!(out, _SysVLeaf(bit, 64, :int, 8, false, what))
         return 8
     end
 
-    arr = _sysv_array(t)
     if arr !== nothing
         elem, dims = arr
         if any(==(0), dims)
@@ -274,7 +286,7 @@ function _sysv_type_leaves!(out::Vector{_SysVLeaf}, c_type::AbstractString, juli
         push!(out, _SysVLeaf(bit, 8 * n, :int, n, false, what))
         return n
     elseif entry === :layout
-        key in seen && return unknown("`$key` holds itself by value")
+        key in seen && (note_record_cut(structs); return unknown("`$key` holds itself by value"))
         al = _sysv_record_align(key, structs, seen)
         push!(out, _SysVLeaf(bit, 8 * _sysv_record_size(structs[key]), :place, al, false, what))
         push!(seen, key)
@@ -430,7 +442,7 @@ from DWARF.
 """
 holds_vector(key, structs) =
     (key isa AbstractString && structs isa AbstractDict && haskey(structs, key)) ?
-    _sysv_holds_vector(String(key), structs, Set{String}()) : false
+    record_memo(() -> _sysv_holds_vector(String(key), structs, Set{String}()), structs, :vector, String(key))::Bool : false
 
 """
     _sysv_vector_leaves!(out, c_type, size, vs, bit, what)
@@ -497,7 +509,10 @@ answer is the members' and bases' alone (a nested record's own attribute still
 counts, through its type): clang's "unadjusted" alignment, which AAPCS64 reads
 for an argument (`aapcs64_record_abi`).
 """
-function _sysv_record_align(key::String, structs, seen::Set{String} = Set{String}(); own::Bool = true)
+_sysv_record_align(key::String, structs, seen::Set{String} = Set{String}(); own::Bool = true)::Int =
+    record_memo(() -> _sysv_read_align(key, structs, seen, own), structs, own ? :align : :align_unadjusted, key)
+
+function _sysv_read_align(key::String, structs, seen::Set{String}, own::Bool)
     info = structs[key]
     explicit = own ? _parse_num(get(info, "alignment", nothing)) : nothing
     explicit !== nothing && explicit > 0 && return explicit
@@ -550,8 +565,11 @@ of this file for the rules. With `vectors` off, a SIMD vector member is read as
 the array of lanes its `c_type` spells, which is how Julia's `ccall` classifies
 the `NTuple` that stands in for it (`sysv_vector_misread`).
 """
-function sysv_record_abi(key::AbstractString, structs; vectors::Bool = true)
-    key = String(key)
+sysv_record_abi(key::AbstractString, structs; vectors::Bool = true)::SysVRecordABI =
+    record_memo(() -> _sysv_read_record_abi(String(key), structs, vectors), structs,
+                vectors ? :sysv : :sysv_lanes, String(key))
+
+function _sysv_read_record_abi(key::String, structs, vectors::Bool)
     info = structs[key]
     size = _sysv_record_size(info)
     align = _sysv_record_align(key, structs)
@@ -739,7 +757,7 @@ record's slot is decided from the compiler's own `byval` alignment
 """
 function sysv_vector_misread(key, structs)::Union{String,Nothing}
     (key === nothing || !haskey(structs, key)) && return nothing
-    _sysv_holds_vector(String(key), structs, Set{String}()) || return nothing
+    holds_vector(key, structs) || return nothing
     c = sysv_record_abi(key, structs)
     j = sysv_record_abi(key, structs; vectors = false)
     (c.kind === j.kind && c.classes == j.classes) && return nothing

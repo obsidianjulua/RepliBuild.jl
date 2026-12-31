@@ -2,12 +2,27 @@
 # C UTILITY FUNCTIONS
 # =============================================================================
 
-# Helper: sanitize a C type name to a valid Julia struct/type identifier
-function _sanitize_c_type_name(name::AbstractString)::String
-    s = replace(string(name), " "  => "_")
+# Helper: sanitize a C type name to a valid Julia struct/type identifier. Two
+# types of one library whose names this would make one keep their own underscores
+# (`_type_name_plan`, Wrapper/Utils/TypeNames.jl).
+_sanitize_c_type_name(name::AbstractString)::String =
+    _planned_name(_TYPE_NAMES[], :type, name, _curated_c_type_name)
+
+# C has no scopes, but the build names the unnamed aggregates of two records by
+# theirs where they would share a name (`in__s::in_s_v`, `_scope_shared_names!`).
+# The text spells it as every emitter's catch-all does, once and here, so a
+# member of that type finds its struct.
+function _c_type_punctuation(name::AbstractString)::String
+    s = replace(string(name), "::" => "_", " "  => "_")
     s = replace(s, "-"  => "minus_")
     s = replace(s, "+"  => "plus_")
-    s = replace(s, "*"  => "star_")
+    return replace(s, "*"  => "star_")
+end
+
+# `own`: every underscore of `name` itself stays (`_own_underscores`).
+function _curated_c_type_name(name::AbstractString; own::Bool = false)::String
+    own && return _finished_c_type_name(_own_underscores(_c_type_punctuation, name))
+    s = _c_type_punctuation(name)
     # Collapse consecutive underscores and trim trailing ones
     s = replace(s, r"_+" => "_")
     # An all-underscore name is a DIFFERENT case from a genuinely empty one and
@@ -23,6 +38,10 @@ function _sanitize_c_type_name(name::AbstractString)::String
     was_all_underscore = !isempty(s) && all(==('_'), s)
     s = String(rstrip(s, '_'))
     was_all_underscore && (s = "c__")
+    return _finished_c_type_name(s)
+end
+
+function _finished_c_type_name(s::String)::String
     if !isempty(s) && isdigit(s[1])
         s = "_" * s
     end

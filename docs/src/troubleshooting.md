@@ -36,6 +36,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | A dependency with a `url` is never fetched | It has no `type`. Add `type = "git"`. |
 | The dependency's commit does not match `commit` | The tag was moved, or you changed `tag` without `commit`. Update `commit` to the full 40-character commit of the tag. |
 | A file fails on a missing header | Add the header's folder to `[compile] include_dirs`. Check the spelling: a folder that does not exist is passed on without complaint. |
+| Errors inside system headers (`__GLIBC_USE is not defined`) | A folder in `[compile] include_dirs` holds a header named like one of the C library's (`features.h`, `time.h`) and is searched first. Run `discover(path; force = true)` if it wrote the file, or take the folder out of `include_dirs` and put `"-iquote", "src", "-idirafter", "src"` in `flags`. |
 | `config.h: No such file or directory` | The library's build system generates that header: [Headers the build system generates](toml.md#Headers-the-build-system-generates). |
 | A file fails on an undefined name that the library's own build defines | Add the define: [Flags, defines and include folders](toml.md#Flags,-defines-and-include-folders). |
 | Duplicate `main`, or errors in test and example files | Exclude them: [Files that are not the library](toml.md#Files-that-are-not-the-library). |

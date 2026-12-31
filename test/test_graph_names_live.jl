@@ -131,7 +131,7 @@ else
         @test libs["point"]["module"] == "RPoint"                       # a class defined there
         @test libs["log_entry"]["wrapper"] == "log_entry/lib/RLogEntry.jl"
         @test occursin(r"(?m)^struct Point$", read(joinpath(out, libs["point"]["wrapper"]), String))
-        @test occursin(r"(?m)^struct LogEntry end$", read(joinpath(out, libs["log_entry"]["wrapper"]), String))
+        @test occursin(r"(?m)^struct LogEntry <: RepliBuild\.NoLayout\.Record;", read(joinpath(out, libs["log_entry"]["wrapper"]), String))
         @test libs["user"]["module"] == "User" && libs["world"]["module"] == "World"
     end
 

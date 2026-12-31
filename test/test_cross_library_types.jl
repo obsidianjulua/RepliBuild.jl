@@ -512,7 +512,7 @@ const _XT_CLIB = _xt_meta(_XT_C_FUNCTIONS, _XT_C_STRUCTS)
         @test !occursin("function only_use", tree_text)
         # TLater has no owner yet: a forward declaration, listed as a placeholder.
         @test !haskey(tree_imports, "TLater")
-        @test occursin("\nstruct TLater end\n", tree_text)
+        @test occursin("\nstruct TLater <: RepliBuild.NoLayout.Record;", tree_text)
         @test tree_manifest["types"]["TLater"]["kind"] == "placeholder"
         tree = _xt_earlier("XTree", tree_manifest, _XT_TREE)
         # XLate, the owner, comes later and converts its Managed type to XTree's placeholder.

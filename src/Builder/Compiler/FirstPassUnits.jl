@@ -423,7 +423,7 @@ rather than risked.
 function _template_tu_compiles(config::RepliBuildConfig, path::String)::Tuple{Bool,String}
     probe = _probe_compiler(:cpp)
     flags = get_compile_flags(config)
-    incs  = ["-I$dir" for dir in get_include_dirs(config)]
+    incs  = include_args(config)
     defs  = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
     errbuf = IOBuffer()
     try
@@ -796,7 +796,7 @@ function _record_spelling_probe(config::RepliBuildConfig, probe::String, text::S
     write(probe, _record_spelling_text(text, records))
     cc = _probe_compiler(:cpp)
     flags = get_compile_flags(config)
-    incs  = ["-I$dir" for dir in get_include_dirs(config)]
+    incs  = include_args(config)
     defs  = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
     ok = try
         run(pipeline(ignorestatus(`$cc $flags $incs $defs -O0 -g -S -emit-llvm -o $ir $probe`),
@@ -2063,7 +2063,7 @@ function _header_sources_probe(config::RepliBuildConfig, path::String, text::Str
     probe = _probe_compiler(lang)
     flags = get_compile_flags(config)
     lang === :c && (flags = filter(f -> !startswith(f, "-std=c++") && !startswith(f, "-std=gnu++"), flags))
-    incs  = ["-I$dir" for dir in get_include_dirs(config)]
+    incs  = include_args(config)
     defs  = ["-D$(k)=$(v)" for (k, v) in config.compile.defines]
     errbuf = IOBuffer()
     try

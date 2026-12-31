@@ -299,9 +299,14 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             nmeth > 0 &&
                 println("  methods: $(nmeth) inline member function(s) of $(length(unique(String[f["class"] for f in mplan["forced"]]))) class(es) " *
                         "declared in headers and defined nowhere: compiling their definitions")
-            ndef = length(dplan["bound"])
+            defs = [f for f in dplan["bound"] if !haskey(f, "ends")]
+            ndef = length(defs)
+            nend = length(dplan["bound"]) - ndef
+            nend > 0 &&
+                println("  delete: $(nend) way(s) to end an object of a class with a virtual destructor: " *
+                        "compiling the call through the object's vtable")
             ndef > 0 &&
-                println("  defaults: $(ndef) call(s) of $(length(unique(String[f["symbol"] for f in dplan["bound"]]))) function(s) " *
+                println("  defaults: $(ndef) call(s) of $(length(unique(String[f["symbol"] for f in defs]))) function(s) " *
                         "with default arguments left out: compiling their entry points")
             nheap = length(get(hplan, "bound", Any[]))
             nheap > 0 &&
@@ -342,10 +347,14 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         end
         # What was left to a linked library stays named in the plans.
         (plan, mplan, dplan) = map(_with_linked, (plan, mplan, dplan), planned)
+        dplan = Dict{String,Any}(dplan)
+        dplan["destructors"] = _unbound_destructors(planned[3], dplan)
+        delete!(dplan, "ends_why")
         # Extracted again even when no unit was written: the plans now carry
         # the rows the unit refused, which the wrap report names.
         metadata_path = save_compilation_metadata(config, u.sources, u.binary_path;
                                                   nounwind=u.nounwind, byval=u.byval,
+                                                  linked_ir=_ir_list(u.linked_ir), unit_ir=u.ir_files,
                                                   thread_locals=u.thread_locals,
                                                   inline_constructors=plan, inline_methods=mplan,
                                                   default_arguments=dplan, heap_constructors=hplan,
@@ -469,6 +478,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             own_plan = oplan
             metadata_path = save_compilation_metadata(config, u.sources, u.binary_path;
                                                       nounwind=u.nounwind, byval=u.byval,
+                                                      linked_ir=_ir_list(u.linked_ir), unit_ir=u.ir_files,
                                                       thread_locals=u.thread_locals, ownership=own_plan,
                                                       (forced_plans === nothing ? (;) : forced_plans)...)
         end
@@ -505,6 +515,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                             own_plan === nothing ? (;) : (; ownership = own_plan))
             metadata_path = save_compilation_metadata(config, u.sources, u.binary_path;
                                                       nounwind=u.nounwind, byval=u.byval,
+                                                      linked_ir=_ir_list(u.linked_ir), unit_ir=u.ir_files,
                                                       thread_locals=u.thread_locals, tls_accessors=tls_rows,
                                                       settled...)
         end
