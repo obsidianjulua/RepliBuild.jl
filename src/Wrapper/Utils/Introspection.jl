@@ -466,8 +466,13 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             push!(own_keys, key)
             push!(members, ":$(key) => $(off)")
             key == mn || push!(spelled, (mn, key, off))
+            # A blob's accessors take the field's name too (`_member_respellings`).
+            if haskey(member_keys, name) && field_name !== nothing
+                f = String(field_name(replace(raw, '$' => '_')))
+                f in (key, mn) || push!(spelled, (f, key, off))
+            end
         end
-        # The C spellings, after the struct's own names; never one that is
+        # The other spellings, after the struct's own names; never one that is
         # also a field's name, nor one `:` would read as a Bool.
         renamed = String[]
         for (c, f, off) in spelled

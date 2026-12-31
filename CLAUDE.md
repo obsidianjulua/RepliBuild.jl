@@ -2891,6 +2891,28 @@ the test named when you touch the area.
   (`_strip_top_cv` reads the one spelling and not the other) and stays as it
   was. (`test_cstring_params.jl`, `test_tier2_pointer_args.jl`, devtests
   `test_cstring_params_live.jl`.)
+- **A record held as bytes gives its members as a struct of fields does**
+  (2026-12-31, `Utils/BlobAccessors.jl`, both generators; the Hub's capstone and
+  tree-sitter).
+  - **An array of an enum has a layout** (`_field_layout`, `_dwarf_member_align`):
+    a question asked of an array's element knows every kind of element the bare
+    member's knows, or one member turns its record and every record around it
+    into bytes. A C record that stopped being bytes this way keeps what it had
+    as them (`_holds_enum_array`: `setproperty`, `_data`, a constructor from its
+    bytes); one that changes kind for another reason has to as well.
+  - An array is one load of the whole tuple (`_blob_array_branches`), an element
+    that is a `mutable struct` of its bytes built from them. A nested byte blob is
+    loaded whole too: through `ntuple` a 1768-byte one took 50 us.
+  - **A pointer is typed after every struct is written** (`_blob_pointer_mark`,
+    `_type_blob_pointers!`), by `_typed_return_names`: never a mutable record,
+    the rule for returns. Text is `Ptr{UInt8}`, never `Cstring`, which compares
+    unequal to `C_NULL`.
+  - **A member answers to its C name and to its field's name**, however its
+    record is held (`_member_respellings`): in `getproperty`, `setproperty`, C's
+    `with` and the layout table.
+
+  Reaches a package on a re-wrap. (`test_blob_accessors.jl`, devtests
+  `test_blob_accessors_live.jl` on `test/blob_accessors_test`.)
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
