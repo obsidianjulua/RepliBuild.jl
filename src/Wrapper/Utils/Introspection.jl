@@ -370,7 +370,8 @@ end
     _layout_chunk(dwarf_structs, emitted_names, sanitize) -> String
 
 Emit the byte sizes and member offsets the generator read from DWARF, for the
-types this module actually declares.
+types this module actually declares. `member_type(member)` is the definition of
+a member's type, asked for an anonymous member's names.
 
 Scoped to `emitted_names` on purpose: a struct the wrapper never declared is not
 something a caller can name, and llama.cpp's metadata carries 2864 of them
@@ -391,6 +392,7 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
                        field_name::Union{Nothing,Function} = nothing,
                        fields::AbstractDict = Dict{String,Set{String}}(),
                        member_keys::AbstractDict = Dict{String,Dict{String,String}}(),
+                       member_type::Union{Nothing,Function} = nothing,
                        sized::AbstractDict = Dict{String,Int}())::String
     _num(v) = v isa Integer ? Int(v) :
         (let s = string(v); startswith(s, "0x") ? parse(Int, s[3:end], base=16) : parse(Int, s) end)
@@ -470,6 +472,22 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
             if haskey(member_keys, name) && field_name !== nothing
                 f = String(field_name(replace(raw, '$' => '_')))
                 f in (key, mn) || push!(spelled, (f, key, off))
+            end
+        end
+        # The names an anonymous member puts in this record (`_exposed_members`),
+        # where C's `offsetof` finds them. A name the record has itself is its own.
+        for m in (member_type === nothing ? () : get(info, "members", []))
+            (m isa AbstractDict && get(m, "anonymous_member", false) == true) || continue
+            at = try _num(get(m, "offset", -1)) catch; -1 end
+            at < 0 && continue
+            for (raw, off) in _exposed_members(member_type(m), member_type)
+                key = _sanitize_type_name_for_layout(raw)
+                (off < 0 || isempty(key) || !(isletter(key[1]) || key[1] == '_')) && continue
+                (key in own_keys || any(s -> s[1] == key, spelled) || key in ("true", "false")) && continue
+                push!(own_keys, key)
+                push!(members, ":$(key) => $(at + off)")
+                f = field_name === nothing ? key : String(field_name(replace(raw, '$' => '_')))
+                f == key || push!(spelled, (f, key, at + off))
             end
         end
         # The other spellings, after the struct's own names; never one that is

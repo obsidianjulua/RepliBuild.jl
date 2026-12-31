@@ -220,7 +220,19 @@ in your struct, or pass a `Ref` of a copy.
 
 **Unions** hold their bytes and have a getter and a setter per member:
 `get_U_m(u)` and `set_U_m!(u, v)` in a C wrapper, `get_m(u)` and
-`set_m!(u, v)` in a C++ wrapper. `U()` makes a zeroed one.
+`set_m!(u, v)` in a C++ wrapper. `U()` makes a zeroed one. A setter converts
+what it is given (`set_U_i!(u, 5)`), and an array member is a tuple. A member
+with no accessor is named in a comment above the union in the wrapper.
+
+**An unnamed union or struct inside another** gives its members to the struct
+around it, as in C. For `struct op { int kind; union { int reg; long long imm; }; };`:
+
+```julia
+o.imm                                # read
+o = with(o; kind = 2, imm = -5)      # a changed copy, C wrapper
+o = setproperties(o; imm = -5)       # the same, C or C++ wrapper
+M.member_offset(:op, :imm)           # C's offsetof(struct op, imm)
+```
 
 **Bitfields** have a getter and a setter per field: `get_f(s)`, and
 `set_f(s, v)`, which returns a new struct, in a C wrapper; `set_f!(s, v)`,

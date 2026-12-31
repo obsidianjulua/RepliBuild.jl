@@ -145,3 +145,117 @@ the one lookup both sides of a call use.
 """
 _fuzzy_dwarf_lookup(c_type::AbstractString, dwarf_structs) =
     JLCSIRGenerator.TypeUtils._fuzzy_struct_lookup(String(c_type), dwarf_structs)
+
+# =============================================================================
+# THE NAMES OF AN ANONYMOUS MEMBER, IN C++
+# =============================================================================
+#
+# GeneratorC's `_inject`, for GeneratorCpp's records. Here an anonymous union
+# has `get_<m>`/`set_<m>!` functions and a struct has properties, so what the
+# record around one writes is an expression of the member's value: a `reach`,
+# `(raw, name, read, write)` per name, with `read(h)` and `write(h, v)` the text
+# that reads the member of the value `h` and that gives `h` with it set.
+
+# The definition of a member's type (`_exposed_members`).
+function _member_definition_cpp(m, dwarf_structs, best_dwarf_key)
+    t = String(get(m, "julia_type", ""))
+    haskey(dwarf_structs, t) && return dwarf_structs[t]
+    return get(dwarf_structs, get(best_dwarf_key, _sanitize_cpp_type_name(t), ""), nothing)
+end
+
+# A record whose `getproperty` and `setproperty` answer `names`.
+_record_reach(names) = Any[(raw = n, name = n, read = h -> "getproperty($h, :$n)",
+                            write = (h, v) -> "setproperty($h, :$n, $v)") for n in names]
+
+# What an anonymous member `m` of a type in `member_reach` exposes and can be read.
+function _exposed_reach(m, member_reach, definition, field_name)
+    inner = get(member_reach, _sanitize_cpp_type_name(String(get(m, "julia_type", ""))), nothing)
+    out = Any[]
+    inner === nothing && return out
+    for (raw, off) in _exposed_members(definition(m), definition)
+        off < 0 && continue
+        name = _blob_member_name(raw, field_name)
+        i = findfirst(e -> e.name == name, inner)
+        i === nothing || push!(out, (raw = raw, name = name, read = inner[i].read, write = inner[i].write))
+    end
+    return out
+end
+
+"""
+    _union_reach(reached, member_reach, definition, field_name) -> Vector
+
+The reach of an anonymous union: `reached` is `(member, type, settable)` for
+each member that has accessors. An anonymous struct in it gives its names.
+"""
+function _union_reach(reached, member_reach, definition, field_name)
+    out = Any[]
+    for (m, _, settable) in reached
+        haskey(m, "bit_size") && continue
+        raw = String(m["name"])
+        suffix = replace(raw, r"[^A-Za-z0-9_]" => "_")
+        if get(m, "anonymous_member", false) == true
+            for e in _exposed_reach(m, member_reach, definition, field_name)
+                push!(out, (raw = e.raw, name = e.name, read = h -> e.read("get_$suffix($h)"),
+                            write = settable && e.write !== nothing ?
+                                (h, v) -> "set_$(suffix)!($h, $(e.write("get_$suffix($h)", v)))" : nothing))
+            end
+        else
+            push!(out, (raw = raw, name = _blob_member_name(raw, field_name), read = h -> "get_$suffix($h)",
+                        write = settable ? (h, v) -> "set_$(suffix)!($h, $v)" : nothing))
+        end
+    end
+    return unique!(e -> e.name, out)
+end
+
+"""
+    _union_property_chunks(name, reach, field_name) -> Vector{String}
+
+`getproperty`, `propertynames` and `setproperty` of an anonymous union, over its
+accessors. Its field `data` is its bytes, so a member called `data` is reached
+by `get_data` alone here; the record around the union answers it.
+"""
+function _union_property_chunks(name::AbstractString, reach, field_name)::Vector{String}
+    own = filter(e -> e.name != "data", reach)
+    isempty(own) && return String[]
+    respelled = _member_respellings(String[], String[e.raw for e in own], field_name; fields = false)
+    L = String["function Base.getproperty(x::$name, s::Symbol)"]
+    append!(L, _respelling_lines(respelled))
+    append!(L, "    s === :$(e.name) && return $(e.read("x"))" for e in own)
+    push!(L, "    return getfield(x, s)", "end", "")
+    setters = String["    if s === :$(e.name)\n        return $(e.write("x", "v"))\n    end" for e in own if e.write !== nothing]
+    return String[join(L, "\n") * "\n", _propertynames_chunk(name, String[e.name for e in own]),
+                  _blob_setter_chunk(String(name), String[], setters; respelled)]
+end
+
+"""
+    _injected_members(members, info, member_reach, definition, field_name) -> Vector
+
+The names the anonymous members among `members` put in the scope of the record
+`info`, each `(raw, name, at, read, write)` with the place of the member that
+holds it. A member the record has itself keeps its name. Of two anonymous
+members that give one name, the class's own hides a base's, and two bases' is
+ambiguous in C++ and given to neither.
+"""
+function _injected_members(members, info, member_reach, definition, field_name)
+    any(m -> get(m, "anonymous_member", false) == true, members) || return Any[]
+    own = Set{String}(String(get(m, "julia_type", "")) for m in get(info, "members", [])
+                      if get(m, "anonymous_member", false) == true)
+    real = Set{String}()
+    for m in members
+        n = get(m, "name", nothing)
+        n === nothing || union!(real, (String(n), String(field_name(replace(String(n), '$' => '_')))))
+    end
+    found = Any[]
+    for (i, m) in enumerate(members)
+        get(m, "anonymous_member", false) == true || continue
+        for e in _exposed_reach(m, member_reach, definition, field_name)
+            (e.raw in real || e.name in real) && continue
+            push!(found, (raw = e.raw, name = e.name, at = i, read = e.read, write = e.write,
+                          own = String(get(m, "julia_type", "")) in own))
+        end
+    end
+    return filter(found) do e
+        rivals = filter(o -> o.name == e.name, found)
+        length(rivals) == 1 || (e.own && e === first(filter(o -> o.own, rivals)))
+    end
+end

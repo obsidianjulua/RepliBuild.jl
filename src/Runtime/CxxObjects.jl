@@ -271,14 +271,24 @@ function Base.getproperty(o::Owned{T}, name::Symbol) where {T}
         _alive(o)
         return GC.@preserve o read_member(d[2], Ptr{Cvoid}(pointer_from_objref(o)) + d[1])
     end
-    hasfield(T, name) || error("a C++ `$(_kind(o).name)` held as `$T` has no field `$name`")
+    if !hasfield(T, name)
+        # A name the struct answers beside its fields: an anonymous union's member.
+        name in _answered(o) &&
+            return getproperty(getfield(_alive(o), :bytes), name)
+        error("a C++ `$(_kind(o).name)` held as `$T` has no field `$name`")
+    end
     r = _text_reader(T, name)
     r === nothing && return getfield(getfield(_alive(o), :bytes), name)
     # A `std::string` member: read from the object where it is.
     _alive(o)
     return GC.@preserve o StdStrings.read_string(pointer_from_objref(o) + fieldoffset(T, Base.fieldindex(T, name)), r)
 end
-Base.propertynames(::Owned{T}) where {T} = _laid_out(T) ? (union(fieldnames(T), keys(members(T)))...,) : fieldnames(T)
+Base.propertynames(o::Owned{T}) where {T} =
+    _laid_out(T) ? (union(_answered(o), keys(members(T)))...,) : fieldnames(T)
+# The names a struct of fields answers. Of one held as bytes only `members` says
+# what may be read here (`CxxMembers`).
+_answered(o::Owned{T}) where {T} =
+    _laid_out(T) && fieldnames(T) !== (:_data,) ? propertynames(getfield(o, :bytes)) : fieldnames(T)
 
 # ── A member of an object ────────────────────────────────────────────────────
 #
