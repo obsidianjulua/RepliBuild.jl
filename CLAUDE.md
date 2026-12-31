@@ -3685,6 +3685,25 @@ the test named when you touch the area.
   (`test_cxx_objects.jl`, `test_ownership_unit.jl`, `test_taken_refs.jl`,
   devtests `test_smart_pointee_live.jl` on `test/smart_pointee_test`,
   `test_taken_refs_live.jl`.)
+- **One smart pointer is made from another by the library, never read as it**
+  (2026-12-31, `Builder/OwnershipConversions.jl`, `CxxObjects.converts_from!`). A
+  `std::shared_ptr<Derived>` given where a `std::shared_ptr<Base>` is taken by value,
+  by `const&` or by `&&` goes through `replibuild_own_conv_<n>`: the base may be at an
+  offset, and the owners are shared.
+  - A pair is asked about only where a target some parameter takes and a smart pointer
+    a wrapper can hold have related classes in the metadata's base lists; the
+    compiler says whether it converts (`conv_facts`).
+  - A pair's row is no type: a reader of the plan's rows, or of `skipped`, leaves
+    `conversion` and `convert_only` rows out (`_is_conv_key`). A target taken only by
+    reference is in `ownership.conversions` alone, never in `types`, or the positions
+    of an overload set would widen.
+  - At a reference the position takes the held object only where
+    `_positions_taking_more` says no overload loses a call; that function takes its
+    thunk.
+  - `CONV_VERSION` and `CxxObjects.CONVERSION_VERSION` are one number. Needs a rebuild.
+
+  (`test_smart_upcast.jl`, devtests `test_smart_upcast_live.jl` on
+  `test/smart_upcast_test`.)
 - **A `std::function` is made, called and described by the build's compiler**
   (2026-12-02, `CxxFunctions`, `OwnershipUnit.FN_PREAMBLE`). A wrapped
   function that takes one by value, `const&` or `&&` takes a Julia function;

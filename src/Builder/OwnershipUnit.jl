@@ -152,6 +152,12 @@
 # (`strm_facts`). A wrapper then takes a Julia `IO` there:
 # `RepliBuild.CxxStreams` is the Julia side.
 #
+# A smart pointer a function takes gets one function per smart pointer to a derived
+# class a wrapper may hold, which makes the one from the other as C++ does
+# (OwnershipConversions.jl):
+#
+#     replibuild_own_conv_<n>(dst, src, take)  build at dst from the one at src
+#
 # The facts are read off the unit's own IR: each row explicitly instantiates
 # `replibuild_force::own_facts<n, size, align, flags>()`, whose mangled name
 # holds the four numbers. No variable is written, so nothing here reaches the
@@ -188,7 +194,8 @@ helper(kind::AbstractString, id::Integer) = string(HELPER_PREFIX, kind, "_", id)
 
 "The kinds of function a row compiles: the three every row has, the string builder a `string` row adds, the two a `function` row adds, the builder and the reader a `view` row adds, the two an `array` row adds, the pointer reader a `pointer` row adds, the list maker a `list` row adds, the ones a `container` row adds, and the three a `values` row adds. A `stream` and a `cell` row have functions of their own instead. A member's row compiles one more where it writes the type (`row_sets`), and one only a member has for text or a smart pointer has no other than that and the pointer reader."
 row_helpers(r) = (_kind_helpers(r)..., (s = row_sets(r); s === :text ? ("settext",) : s === :object ? ("setobj",) : ())...)
-_kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
+_kind_helpers(r) = row_kind(r) === :conversion ? ("conv",) :
+                 row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :cell ? CELL_HELPERS :
                  row_kind(r) in (:seen, :tuple) || _seen_fixed(r) ? () :
                  (row_kind(r) === :pointer && get(r, "member_only", false) == true) ? ("ptr",) :
@@ -205,8 +212,9 @@ _kind_helpers(r) = row_kind(r) === :stream ? STREAM_HELPERS :
                  row_kind(r) === :texts ? ("textmany", "textscan") :
                  ("end", "copy", "move")
 
-"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `tuple` (which has no function at all, `OwnershipTuples.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `values`, `container`, `cell`, `seen`, `text`, `texts`, `pointer` it is marked, else plain."
-row_kind(r) = get(r, "exception", false) == true ? :exception :
+"Which macro a row is written with (`unit_text`), and which functions it compiles (`row_helpers`): a row is the first of `conversion` (one function and no type of its own, `OwnershipConversions.jl`), `exception` (which has none of the three every other row has, `ExceptionRows.jl`), `tuple` (which has no function at all, `OwnershipTuples.jl`), `string`, `function`, `view`, `array`, `fixed`, `list`, `values`, `container`, `cell`, `seen`, `text`, `texts`, `pointer` it is marked, else plain."
+row_kind(r) = get(r, "conversion", false) == true ? :conversion :
+              get(r, "exception", false) == true ? :exception :
               get(r, "tuple", false) == true ? :tuple :
               get(r, "string", false) == true ? :string :
               get(r, "function", false) == true ? :function :
@@ -286,6 +294,7 @@ include("OwnershipViews.jl")
 include("OwnershipTuples.jl")
 include("OwnershipLosses.jl")
 include("OwnershipTexts.jl")
+include("OwnershipConversions.jl")
 
 # A smart pointer by name: what the standard library calls one.
 const SMART_POINTER_NAME = r"^(?:::)?(?:std::)?(?:__1::)?(?:shared_ptr|unique_ptr)<"
@@ -1133,7 +1142,10 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     _add_tuple_rows!(candidates, skipped, rows, structs, record_abi, demangle,
                      f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), headers_of, named_headers, elsewhere)
     _add_text_element_rows!(candidates, structs, record_abi)
-    return Dict{String,Any}("candidates" => candidates, "skipped" => skipped)
+    # ...and the smart pointers made from one to a derived class.
+    return _add_conversions!(Dict{String,Any}("candidates" => candidates, "skipped" => skipped), rows, structs, record_abi, demangle,
+                             f -> headers_of(get(owner, String(get(f, "mangled", "")), nothing)), named_headers,
+                             String[String(p[1]) for p in pointers])
 end
 
 # ── Streams ──────────────────────────────────────────────────────────────────
@@ -2705,6 +2717,10 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         print(io, PTR_PREAMBLE)
         println(io)
     end
+    if any(r -> row_kind(r) === :conversion, rows)
+        print(io, CONV_PREAMBLE)
+        println(io)
+    end
     if any(r -> row_kind(r) === :exception, rows)
         print(io, EXC_PREAMBLE)
         println(io)
@@ -2733,7 +2749,7 @@ function unit_text(headers::AbstractVector, rows::AbstractVector)::String
         row = kind === :string ? "RB_OWN_STRING_ROW" : kind === :function ? "RB_OWN_FN_ROW" :
               kind === :view ? "RB_OWN_VIEW_ROW" :
               kind === :array ? (states_fixed(r) ? "RB_OWN_ARRAY_FIXED_ROW" : "RB_OWN_ARRAY_ROW") :
-              kind === :exception ? "RB_OWN_EXC_ROW" :
+              kind === :exception ? "RB_OWN_EXC_ROW" : kind === :conversion ? "RB_OWN_CONV_ROW" :
               kind === :stream ? "RB_OWN_STREAM_ROW" : kind === :tuple ? "RB_OWN_TUPLE_ROW" :
               kind === :fixed ? "RB_OWN_FIXED_ROW" : kind === :list ? "RB_OWN_LIST_ROW" :
               kind === :text ? "RB_OWN_TEXT_ROW" : kind === :texts ? "RB_OWN_TEXTS_ROW" :
@@ -2755,7 +2771,7 @@ end
 function row_of_line(text::AbstractString)::Dict{Int,Int}
     rows = Dict{Int,Int}()
     for (i, line) in enumerate(split(text, '\n'))
-        m = match(r"^RB_(?:OWN|ASK)_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|TUPLE_|VAL_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_|TEXT_|TEXTS_)?ROW\((\d+),", line)
+        m = match(r"^RB_(?:OWN|ASK)_(?:STRING_|FN_|VIEW_|ARRAY_|ARRAY_FIXED_|FIXED_|LIST_|CTR_|TUPLE_|VAL_|PTR_|STREAM_|CELL_|SEEN_|PTR_SEEN_|SETTEXT_|SETOBJ_|EXC_|CONV_|TEXT_|TEXTS_)?ROW\((\d+),", line)
         m === nothing || (rows[i] = parse(Int, m.captures[1]))
     end
     return rows
@@ -3199,7 +3215,8 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     mkpath(cache_dir)
     path = Compiler._own_unit_path(config)
     same = Dict{String,Any}[]            # the keys that are another key's type (`merged`)
-    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped, "same" => same))
+    done(files) = (files, Dict{String,Any}("rows" => winners(rows), "skipped" => skipped, "same" => same,
+                                           "conversions" => get(plan, "conversions", Any[])))
     if isempty(rows) || config.wrap.language != :cpp
         rm(path; force = true)
         empty!(rows)
@@ -3336,6 +3353,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     msg = ""
     tried_alone = false
     losses = 0
+    conversions_asked = false
     for pass in 1:3
         tries = 0
         while (tries += 1) <= 12
@@ -3349,6 +3367,12 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
             ok && ask_values!(values_stated, rows, probe_ir) && (ok = false; continue)
             # A type that looked like a view of characters and owns them is asked about as text.
             ok && ask_as_text!(rows, probe_ir) && (ok = false; continue)
+            # What makes one smart pointer from another is written with the lines the
+            # two types' own rows were judged right with.
+            if ok && !conversions_asked
+                conversions_asked = true
+                add_conversion_rows!(rows, get(plan, "conversions", ())) && (ok = false; continue)
+            end
             ok && break
             bad = Compiler._unit_bad_lines(out, probe)
             ids = row_of_line(text)
@@ -3539,6 +3563,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
     not_fixed = get!(() -> Dict{String,Any}[], plan, "not_fixed_arrays")
     ptr_stated = ptr_facts(ir_path)
     exc_stated = exc_facts(ir_path)
+    conv_stated = conv_facts(ir_path)
     text_stated = text_facts(ir_path)
     ptr_class = isempty(ptr_stated) ? Dict{Int,String}() : ptr_types(ir_path; demangle)
     list_stated = list_facts(ir_path)
@@ -3559,6 +3584,7 @@ function checked!(plan::AbstractDict, ir_path::AbstractString; demangle = Compil
         id = Int(r["id"])
         # A `stream` row states facts of its own and has functions of its own.
         row_kind(r) === :stream && return _stream_refusal!(r, strm_stated, defined)
+        row_kind(r) === :conversion && return _conversion_refusal!(r, conv_stated, defined)
         f = get(stated, id, nothing)
         f === nothing && return "the compiled unit states nothing for it"
         all(k -> helper(k, id) in defined, row_helpers(r)) ||
@@ -3808,6 +3834,9 @@ entry as in `arrays`; and the ones asked about that are none, each with the reas
 a tuple of plain data, with where each element is, and the ones asked about that are none
 (`tuple_metadata!`).
 
+`conversions` and `not_conversions`, each only where there is one: what makes a smart pointer
+a function takes from one to a derived class (`conversion_metadata!`).
+
 `members`, only where a member was asked about: the convention's `version`, `types`, the
 answers for the types data members have (`file_member!`), and `skipped`, the rest with
 why. A type only a member has is in no table above.
@@ -3901,7 +3930,8 @@ function metadata(plan::AbstractDict, structs, record_abi)
         end
         (get(r, "view_only", false) == true || get(r, "array_only", false) == true ||
          get(r, "fixed_only", false) == true || get(r, "list_only", false) == true ||
-         get(r, "container_only", false) == true || get(r, "text_only", false) == true) && continue
+         get(r, "container_only", false) == true || get(r, "text_only", false) == true ||
+         get(r, "convert_only", false) == true) && continue
         key = something(FG.owned_key(String(get(r, "c_type", "")), structs, record_abi;
                                      ret = get(r, "ret", false) == true),
                         String(r["key"]))
@@ -3934,7 +3964,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
         types[key] = merge!(deepcopy(types[target]), Dict{String,Any}("same_as" => target))
     end
     skipped = sort!(Dict{String,Any}[Dict{String,Any}(s) for s in get(plan, "skipped", Any[])
-                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !_is_texts_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) &&
+                                     if !haskey(types, String(s["key"])) && !_is_stream_key(s["key"]) && !_is_texts_key(s["key"]) && !startswith(String(s["key"]), EXC_KEY) && !_is_conv_key(s["key"]) &&
                                         !_is_member_key(s["key"]) && !_is_tuple_key(s["key"])];
                     by = s -> String(s["key"]))
     out = Dict{String,Any}("types" => types, "skipped" => skipped)
@@ -3970,6 +4000,7 @@ function metadata(plan::AbstractDict, structs, record_abi)
     elem_view_metadata!(out, elem_views, plan)
     tuple_metadata!(out, plan)
     text_metadata!(out, texts, plan)
+    conversion_metadata!(out, plan)
     let m = members_metadata(members, plan)
         m === nothing || (out["members"] = m)
     end

@@ -245,7 +245,9 @@ function _by_address_ctype(ctype::AbstractString, c_type::AbstractString; object
     # object itself (`owned_ref`), that object and a `Ref` of it as well.
     if value_ref_bytes > 0
         bytes = "NTuple{$(value_ref_bytes), UInt8}"
-        owned = owned_ref ? ", $(_OWNED){$bytes}, Base.RefValue{$(_OWNED){$bytes}}" : ""
+        # ...or where one is made from the object it holds of another type
+        # (`smart_forms`, `_conversion_target`).
+        owned = owned_ref ? ", $(_OWNED){$bytes}, Base.RefValue{$(_OWNED){$bytes}}" : join(", " * f for f in smart_forms)
         return "Union{$(ctype), Base.RefValue{$bytes}$owned}"
     end
     # A library class taken by value that the wrapper returns as the object
@@ -4913,6 +4915,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         t = o isa AbstractDict ? get(o, "types", nothing) : nothing
         t isa AbstractDict ? t : Dict{String,Any}()
     end
+    # What makes a smart pointer from one to a derived class (`ConversionsCpp.jl`).
+    own_conversions = _served_conversions(metadata)
     # The types the build's compiler said are views of characters, with the
     # function that builds one (`_view_param_plan`).
     own_views = let o = get(metadata, "ownership", nothing)
@@ -8968,8 +8972,26 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     smart_wants = _smart_ref_wants(dispatch_functions, spellings, _smart_pointers_held(), _ccall_param_type,
                                    n -> _class_ref(n * "&", "Ref{$n}") === nothing ? String[] : _sig_ref_derived(n))
+    # A `const&` or `&&` to a smart pointer that is made from one to a derived class
+    # takes the held object such a one is, where no overload beside it would.
+    for f in (isempty(own_conversions) ? () : dispatch_functions), (i, p) in enumerate(get(f, "parameters", Any[]))
+        c = String(get(p, "c_type", ""))
+        t = _conversion_target(c, own_conversions)
+        n = t === nothing ? 0 : _value_ref_bytes(_ct_of(p), c, placeholder_struct_names, record_abi)
+        (n == 0 || n != t.kind.size || _owned_ref(c) || !haskey(spellings, String(get(f, "mangled", "")))) && continue
+        smart_wants[(String(get(f, "mangled", "")), i)] =
+            (id = t.key, forms = ["$(_OWNED){NTuple{$n, UInt8}}", "Base.RefValue{$(_OWNED){NTuple{$n, UInt8}}}"])
+    end
     taking_more = _positions_taking_more(spellings, smart_wants)
     foreach(k -> smart_ref_forms[k] = smart_wants[k].forms, taking_more)
+    # Such a position, where the held object goes in: the kind of what is made there.
+    _converted_at(mangled, raw_i, c, ct) = begin
+        t = _conversion_target(String(c), own_conversions)
+        (t !== nothing && _value_ref_bytes(ct, String(c), placeholder_struct_names, record_abi) == t.kind.size) || return nothing
+        (_owned_ref(c) || (String(mangled), raw_i) in taking_more) || return nothing
+        k = _own_kind(t.key)
+        return k !== nothing && k.id == t.kind.id ? k : t.kind
+    end
     own_streams = _string_stream_positions(functions, stream_plans, dwarf_structs, record_abi, spellings)
     merge!(stream_positions, own_streams)
     union!(stream_text, _stream_text(own_streams))
@@ -9107,6 +9129,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # So is text built from a Julia string, or read into one (`_text_positions`).
         use_mlir_dispatch = use_mlir_dispatch || any(pi -> _text_param(mangled, pi) !== nothing, eachindex(func["parameters"])) ||
                             _text_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
+        # So is a smart pointer made from one to a derived class (`_converted_at`).
+        use_mlir_dispatch = use_mlir_dispatch ||
+                            any(((pi, p),) -> _converted_at(mangled, pi, String(get(p, "c_type", "")), _ct_of(p)) !== nothing,
+                                enumerate(func["parameters"]))
         # So is a string stream made for a Julia `IO` (`_stream_positions`).
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(pi -> _stream_param(mangled, pi) !== nothing, eachindex(func["parameters"]))
@@ -9315,6 +9341,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         elem_view_params = Any[]                  # per parameter: nothing, or the plan of a view of elements a Julia vector is taken for (`_elem_view_plan`)
         stream_params = Any[]                     # per parameter: nothing, or the standard stream a Julia `IO` is taken for (`_stream_positions`)
         text_params = Any[]                       # per parameter: nothing, or what a Julia string, or a `Ref` of one, becomes (`_text_positions`)
+        converted_params = Any[]                  # per parameter: the kind a smart pointer to a derived class is made into (`_converted_at`)
         smart_params = Bool[]                     # per parameter: a reference that also takes a held smart pointer to its class (`_smart_ref_forms`)
         class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
 
@@ -9453,7 +9480,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     xparam !== nothing || lparam !== nothing || is_receiver) ? nothing :
                    _class_ref_at(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type)
             push!(class_refs, cref)
-            push!(smart_params, !isempty(_smart_ref(mangled, raw_i)))
+            push!(converted_params, _converted_at(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type))
+            push!(smart_params, converted_params[end] === nothing && !isempty(_smart_ref(mangled, raw_i)))
             let spelled = splan isa Tuple ? _STD_STRING_PARAM :
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                           (aplan !== nothing && strict) ? (_is_container(aplan) ?
@@ -9806,6 +9834,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     "$(_ownership_const(kind)), LIBRARY_PATH, $(get(text_given, vi, given_names[vi])))\n    "
                     invoke_names[vi] = "$sym.arg"
                 end
+            end
+            # ...and a reference to a smart pointer that one to a derived class is given
+            # for (`converted_params`): made for the call, or the argument as it came.
+            for (vi, kind) in enumerate(converted_params)
+                kind === nothing && continue
+                ownership_kinds[kind.id] = kind
+                sym = "_rb_v$(vi)"
+                push!(own_syms, sym)
+                string_setup *= "$sym = RepliBuild.CxxObjects.converted(NTuple{$(kind.size), UInt8}, " *
+                                "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
+                invoke_names[vi] = "$sym.arg"
             end
             # A `std::function` parameter (`function_params`): `_rb_fN` is the
             # object the call is given, made from a Julia function or naming
@@ -11603,6 +11642,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     function_section *= member_section * held_section
     function_section = _tuple_layout_chunk(_funcs * function_section, values(tuple_plans)) * function_section
     function_section *= _pointee_chunk(_funcs * container_section * override_smart, ownership_kinds, _pointee_struct)
+    # ...and which it is made from (`_conversions_chunk`).
+    function_section *= _conversions_chunk(_funcs, ownership_kinds, own_conversions)
     # ...and the classes whose virtual functions Julia can implement.
     function_section *= join(override_late) *
                         _override_section(override_classes, n -> (s = _pointee_struct(n); s === nothing ? nothing : s[1])) * override_smart

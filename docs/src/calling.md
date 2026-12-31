@@ -2109,6 +2109,22 @@ M.own_Shape_adopt(shape, b)           # int Shape::adopt(std::unique_ptr<Tracked
 RepliBuild.isalive(b)                 # false
 ```
 
+A smart pointer to a derived class goes where the function takes one to its base, as
+it does in C++. The library makes the one the function takes, for the call, and it
+shares the object with yours:
+
+```julia
+d = M.up_make_derived()               # std::shared_ptr<up::Derived>
+M.up_use(d)                           # int use(std::shared_ptr<up::Base>)
+M.up_use_ref(d)                       # int use_ref(const std::shared_ptr<up::Base>&)
+M.up_take_unique(M.up_make_unique_derived())   # int take_unique(std::unique_ptr<up::Base>): takes it
+```
+
+A `std::unique_ptr` is taken only by value, and only where the base's destructor is
+virtual. At a `const std::shared_ptr<Base>&` beside an overload that takes another
+smart pointer by reference, the call stays a `MethodError`.
+A package gets this when it is built again.
+
 These rules need a package built with a RepliBuild newer than 4.6. A wrapper
 made from an older build returns such an object as its raw bytes and lends
 those bytes to a by-value parameter. Build the package again to get the
