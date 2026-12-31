@@ -3234,6 +3234,12 @@ the test named when you touch the area.
   `getEnumDeclIntegerType`), never through `Clang.value`, which read a
   negative enumerator of an `int` enum as unsigned (`-1` as 4294967295).
   (`test_header_enum_provenance.jl`.)
+  **A C project's headers are parsed as C, and one nothing was read from is
+  said** (2026-12-31): the language is `[wrap] language`, never the file's
+  name; a header C refuses by itself is then tried as C++, as all were up to
+  5.1.0, so none that was read is lost. `_report_unread_headers` names the
+  rest in a `wrap:` line with the first error. (`test_c_header_walk.jl`,
+  devtests `test_c_header_walk_live.jl`.)
   **An anonymous enum's constants are bound** (2026-12-06,
   `anon_enum_constants`, `_anon_enum_constants_chunk`, both generators).
   `enum { A, B = 4 };` has no type to emit; the walk keeps its constants in
@@ -3394,6 +3400,13 @@ the test named when you touch the area.
   nameless member (`_anon1`) steps aside the same way for a member of that
   name (`Compiler`, needs a rebuild); generators find such a member by its
   `anonymous_member` mark, never by the name.
+  **Two members the namer gives one field name each have a field**
+  (2026-12-31, `_twin_member_fields`; oneDNN's `_` and `__`): the one that
+  spells the name keeps it, the others take their C spelling. The struct
+  loops, `_layout_chunk` and `emitted_pad_ranges` read that one answer
+  (`blob_member_keys`); a new reader of a struct's field names does too. A
+  record with no such pair is named as before. (`test_member_twins.jl`,
+  devtests `test_member_twins_live.jl`.)
 - **A parameter's name is one its function can be written with**
   (2026-11-28, `Wrapper._argument_name`, `_argument_reads_as_itself`). Inside
   a wrapper function the library's parameter name means the argument, so

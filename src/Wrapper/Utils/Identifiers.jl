@@ -142,6 +142,54 @@ function _own_field_name(base::AbstractString, member_fields)::String
     return n
 end
 
+"""
+    _twin_member_fields(raws, field_name) -> Dict{String,String}
+
+C name => field, for a record with two members the generator's field namer
+(`make_c_identifier`, `make_cpp_identifier`) gives one name: `_` and `__`
+(oneDNN's nGEN names its padding so), `a_b` and `a__b`, `end` and `end_`. Two
+fields of one name are a struct Julia refuses, and with it the module. The
+member that spells the shared name itself keeps it; each of the others takes its
+own C spelling where Julia parses that, else the shared name with a `_` more
+until it is free. Empty for a record with no such pair, whose fields are named
+as they always were. `raws` are the members' DWARF names, inherited ones
+included. Read through `_member_field_namer`.
+"""
+function _twin_member_fields(raws, field_name::Function)::Dict{String,String}
+    raws = String[String(r) for r in raws]
+    clean = String[replace(r, '$' => '_') for r in raws]
+    shared = String[String(field_name(c)) for c in clean]
+    out = Dict{String,String}()
+    allunique(shared) && return out
+    alone(i) = count(==(shared[i]), shared) == 1
+    taken = Set{String}(shared)
+    rest = Int[]
+    for i in eachindex(raws)
+        if alone(i) || (raws[i] == shared[i] && !haskey(out, raws[i]))
+            out[raws[i]] = shared[i]
+        elseif occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", clean[i]) && !_reserved_word(clean[i]) && !(clean[i] in taken)
+            out[raws[i]] = clean[i]
+            push!(taken, clean[i])
+        else
+            push!(rest, i)
+        end
+    end
+    for i in rest
+        out[raws[i]] = _own_field_name(shared[i], taken)
+        push!(taken, out[raws[i]])
+    end
+    return out
+end
+
+"""
+    _member_field_namer(twins, field_name) -> Function
+
+The field namer of one record: `field_name`, but for the members of
+`_twin_member_fields`. It takes a member's DWARF name, `\$` cut or not.
+"""
+_member_field_namer(twins::AbstractDict, field_name::Function) =
+    raw -> String(get(() -> field_name(replace(String(raw), '$' => '_')), twins, String(raw)))
+
 # =============================================================================
 # PARAMETER NAMES
 # =============================================================================

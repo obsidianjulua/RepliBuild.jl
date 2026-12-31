@@ -175,6 +175,8 @@ and text (`char *`) is a pointer for `unsafe_string`.
 
 **A member whose C name Julia keeps for itself** has two names, and both work:
 C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`.
+Members whose names differ only in underscores (`_` and `__`, `a_b` and
+`a__b`) are each read under their own C name.
 
 **A struct the library aligns to more than 16 bytes** (`_Alignas(64)`,
 `alignas(32)`; xxHash's `XXH3_state_t` is one) cannot be placed by Julia,

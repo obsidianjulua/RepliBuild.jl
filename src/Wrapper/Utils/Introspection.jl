@@ -478,6 +478,8 @@ function _layout_chunk(dwarf_structs, emitted_names, sanitize;
         for (c, f, off) in spelled
             (isempty(c) || !(isletter(c[1]) || c[1] == '_')) && continue
             (c in own_keys || c in ("true", "false")) && continue
+            # Another member's field (`a_b`, inherited, beside this `a__b`).
+            c != f && struct_fields !== nothing && c in struct_fields && continue
             push!(own_keys, c)
             push!(members, ":$(c) => $(off)")
             push!(renamed, ":$(c) => :$(f)")

@@ -5756,7 +5756,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
-    # (`_layout_chunk`'s `member_keys`).
+    # (`_layout_chunk`'s `member_keys`). Also per struct of fields with two
+    # members of one field name, each member's field (`_twin_member_fields`).
     blob_member_keys = Dict{String,Dict{String,String}}()
     field_setters_emitted = false  # gates the helper the field-struct setters call
     # Seeded inside the struct-emission block. Must exist even when DWARF
@@ -7122,8 +7123,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     pad_idx = 0
                     # The fields the library's own members are, so the padding
                     # this struct adds takes a name beside them (`_own_field_name`).
-                    member_fields = Set{String}(
-                        make_cpp_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in layout_members)
+                    # Two members one field name would hold each keep their own
+                    # (`_twin_member_fields`).
+                    _twins = _twin_member_fields([String(get(m, "name", "unknown")) for m in layout_members], make_cpp_identifier)
+                    _field_of = _member_field_namer(_twins, make_cpp_identifier)
+                    isempty(_twins) || (blob_member_keys[julia_struct_name] = _twins)
+                    member_fields = Set{String}(_field_of(String(get(m, "name", "unknown"))) for m in layout_members)
 
                     # The `std::string` members among the fields, with how each is
                     # read (`_string_member_reader`): they are fields of bytes.
@@ -7145,8 +7150,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         end
 
                         # Sanitize member name for Julia (replace invalid characters and keywords)
-                        sanitized_name = replace(member_name, '$' => '_')
-                        sanitized_name = make_cpp_identifier(sanitized_name)
+                        sanitized_name = _field_of(member_name)
 
                         sanitized_type = _member_field_type(member)
                         # A factory class this field names must be defined
@@ -7198,7 +7202,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     # The setters a byte blob gets, so a record keeps them when
                     # the struct emitter can lay it out instead.
                     _respelled = _member_respellings([String(get(m, "name", "unknown")) for m in layout_members],
-                                                     String[], make_cpp_identifier; fields = true)
+                                                     String[], _field_of; fields = true)
                     let _g = _field_getproperty_chunk(julia_struct_name, _respelled, Tuple{String,String}[])
                         isempty(_g) || push!(struct_chunks, _g)
                     end
@@ -8002,7 +8006,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _pad_ranges = emitted_pad_ranges(join(struct_chunks), dwarf_structs,
         key -> replace(replace(replace(_sanitize_cpp_type_name(String(key)), "*" => "Ptr"), "&" => "Ref"),
                        r"[^a-zA-Z0-9_]" => "_");
-        skip = _blob_names)
+        skip = _blob_names,
+        member_keys = blob_member_keys)
 
     # A parameter's `ccall` type, from its metadata julia_type. The parameter
     # loop below spells each parameter so, and a callback's `@cfunction`

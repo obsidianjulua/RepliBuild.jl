@@ -298,12 +298,13 @@ function generate_from_config(config_file::String; lib_path::String="", headers:
 end
 
 """
-    extract_header_types(headers::Vector{String}, include_dirs::Vector{String}; late = String[]) -> Dict
+    extract_header_types(headers::Vector{String}, include_dirs::Vector{String}; late = String[], language = :cpp) -> Dict
 
 Extract supplementary type information from C/C++ headers using Clang.jl.
 
 This function complements DWARF extraction by finding types that may be
-optimized away (unused enums, constants, etc.).
+optimized away (unused enums, constants, etc.). `language` is the project's
+(`[wrap] language`): a C project's headers are parsed as C.
 
 # Returns
 Dictionary with:
@@ -317,7 +318,8 @@ Dictionary with:
 - `structs`: Vector{String} - struct names found in headers
 - `function_pointers`: Dict{String, Dict} - function pointer typedef signatures
 """
-function extract_header_types(headers::Vector{String}, include_dirs::Vector=String[]; late::Vector=String[])
+function extract_header_types(headers::Vector{String}, include_dirs::Vector=String[]; late::Vector=String[],
+                              language::Symbol=:cpp)
     if isempty(headers)
         return Dict(
             "enums" => Dict{String,Vector{Tuple{String,Int}}}(),
@@ -340,7 +342,7 @@ function extract_header_types(headers::Vector{String}, include_dirs::Vector=Stri
     )
 
     # ── Enum extraction via Clang.jl AST (accurate, ignores comments) ──
-    _extract_enums_via_ast!(result, headers, include_dirs; late)
+    _extract_enums_via_ast!(result, headers, include_dirs; late, language)
 
     # ── Struct / function-pointer / typedef extraction (regex, works fine) ──
     for header in headers
@@ -401,15 +403,24 @@ function extract_header_types(headers::Vector{String}, include_dirs::Vector=Stri
 end
 
 """
-Extract enum definitions from C++ headers using Clang.jl's AST parser.
+Extract enum definitions from C and C++ headers using Clang.jl's AST parser.
 Correctly ignores comments, handles enum class, hex/octal/binary values, and namespaces.
+
+`language` (`:c` or `:cpp`) is the project's, never read off a file's name. A C
+project's header is parsed as C: C++ has no `_Bool` and no `restrict`, and
+`class` is a word of its own there. One that is not C by itself (it uses `bool`
+and leaves `<stdbool.h>` to its includer) is then tried as C++, as every header
+was up to 5.1.0. A header that parses as neither gives nothing, and a `wrap:` line
+names it with the first error of the project's own language
+(`_report_unread_headers`).
 
 Runs in a subprocess to isolate libclang from the parent process's LLVM state.
 clang_visitChildren can segfault when libclang's internal TU state is corrupted
 (observed when build() and wrap() share a process), and signals can't be caught
 by Julia's try/catch.
 """
-function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_dirs::Vector; late::Vector=String[])
+function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_dirs::Vector; late::Vector=String[],
+                                  language::Symbol=:cpp)
     isempty(headers) && return
 
     # Serialize the extraction to a subprocess to isolate libclang crashes.
@@ -421,7 +432,10 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
     headers = $(repr(headers))
     include_dirs = $(repr(Vector{String}(include_dirs)))
 
-    flags = String["-xc++", "-std=c++17"]
+    # The project's own language first; the standards are stated, so neither
+    # follows the default of the libclang this Julia has.
+    languages = $(language == :c ? "[[\"-xc\", \"-std=gnu17\"], [\"-xc++\", \"-std=c++17\"]]" : "[[\"-xc++\", \"-std=c++17\"]]")
+    flags = String[]
     append!(flags, $(repr(include_args(map(abspath, include_dirs), map(abspath, late)))))
 
     try
@@ -488,22 +502,49 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
     anon_seen = Set{String}()
     idx = Clang.Index()
 
+    # The first error of a translation unit, as clang prints it, or nothing.
+    function first_error(tu)
+        for i in 0:(Clang.LibClang.clang_getNumDiagnostics(tu.ptr) - 1)
+            diag = Clang.LibClang.clang_getDiagnostic(tu.ptr, i)
+            severity = Clang.LibClang.clang_getDiagnosticSeverity(diag)
+            str = Clang.LibClang.clang_formatDiagnostic(diag, Clang.LibClang.clang_defaultDiagnosticDisplayOptions())
+            text = unsafe_string(Clang.LibClang.clang_getCString(str))
+            Clang.LibClang.clang_disposeString(str)
+            Clang.LibClang.clang_disposeDiagnostic(diag)
+            severity >= Clang.LibClang.CXDiagnostic_Error && return text
+        end
+        return nothing
+    end
+    # (header, why nothing was read from it)
+    unread = Tuple{String,String}[]
+    oneline(s) = join(split(s), ' ')
+    # Every file a header that was read brought in: its enums were walked there,
+    # so one of these that does not parse by itself is missing nothing.
+    walked = Set{String}()
+    function note_file(file, _, _, _)
+        str = Clang.LibClang.clang_getFileName(file)
+        p = Clang.LibClang.clang_getCString(str)
+        p == C_NULL || push!(walked, _norm(abspath(unsafe_string(p))))
+        Clang.LibClang.clang_disposeString(str)
+        return nothing
+    end
+    note_file_c = @cfunction(note_file, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Cuint, Ptr{Cvoid}))
+
     for header in headers
         isfile(header) || continue
         try
-            tu = Clang.parse_header(idx, header, flags)
-            n_diags = Clang.LibClang.clang_getNumDiagnostics(tu.ptr)
-            has_errors = false
-            for i in 0:(n_diags - 1)
-                diag = Clang.LibClang.clang_getDiagnostic(tu.ptr, i)
-                severity = Clang.LibClang.clang_getDiagnosticSeverity(diag)
-                Clang.LibClang.clang_disposeDiagnostic(diag)
-                if severity >= Clang.LibClang.CXDiagnostic_Error
-                    has_errors = true
-                    break
-                end
+            tu = nothing
+            why = nothing
+            for language in languages
+                tu = Clang.parse_header(idx, header, vcat(language, flags))
+                err = first_error(tu)
+                err === nothing && (why = nothing; break)
+                why === nothing && (why = err)
             end
-            has_errors && continue
+            if why !== nothing
+                push!(unread, (header, oneline(why)))
+                continue
+            end
             root = Clang.getTranslationUnitCursor(tu)
 
             # Inline walk (`_walk_enums!` below is not called; this one also
@@ -553,7 +594,10 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
                 end
             end
             walk!(enums, root)
-        catch; end
+            Clang.LibClang.clang_getInclusions(tu.ptr, note_file_c, C_NULL)
+        catch e
+            push!(unread, (header, oneline(first(sprint(showerror, e), 300))))
+        end
     end
 
     # Output line-based format: ENUM\tname\tMEMBER\tvalue per line
@@ -566,6 +610,11 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
     for (n, jt, val) in anon
         println("ANON\t\$(jt)\t\$(n)\t\$(val)")
     end
+    # ...and UNREAD\theader\treason per header nothing was read from.
+    for (h, why) in unread
+        _norm(abspath(h)) in walked && continue
+        println("UNREAD\t\$(h)\t\$(why)")
+    end
     """
 
     project_dir = PROJECT_ROOT
@@ -576,8 +625,13 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
         isempty(strip(output)) && return
 
         # Parse line-based format: ENUM\tname\tMEMBER\tvalue
+        unread = Tuple{String,String}[]
         for line in split(output, '\n')
             parts = split(line, '\t')
+            if length(parts) == 3 && parts[1] == "UNREAD"
+                push!(unread, (String(parts[2]), String(parts[3])))
+                continue
+            end
             if length(parts) == 4 && parts[1] == "ANON"
                 # A value may not fit `Int64` (an unsigned 64-bit enum's).
                 push!(result["anon_enum_constants"],
@@ -593,9 +647,37 @@ function _extract_enums_via_ast!(result::Dict, headers::Vector{String}, include_
             end
             push!(result["enums"][enum_name], (member_name, member_value))
         end
+        _report_unread_headers(unread)
     catch e
-        @debug "Subprocess Clang enum extraction failed, using DWARF data only" exception=e
+        # Not the exception itself: a failed process prints its whole script.
+        why = e isa ProcessFailedException ? "exit code $(e.procs[1].exitcode), signal $(e.procs[1].termsignal)" :
+              first(sprint(showerror, e), 300)
+        @warn "wrap: the headers were not read, so an enum or a constant that only a header has " *
+              "is missing from the wrapper: the process that reads them failed ($why)."
     end
+end
+
+"""
+    _report_unread_headers(unread)
+
+One `wrap:` line for the headers the enum walk read nothing from (`(header, first
+error)`): what only such a header has, an enum no function uses or an anonymous
+enum's constants, is not in the wrapper. Headers stopped by one error are named
+together (curl's `lib/` has 150 that need its configured `curl_setup.h`), at most
+eight of them, and at most five errors are written out.
+"""
+function _report_unread_headers(unread::AbstractVector)
+    isempty(unread) && return
+    reasons = unique(String[why for (_, why) in unread])
+    some(names, n) = join(first(names, n), ", ") * (length(names) > n ? " and $(length(names) - n) more" : "")
+    lines = String[let names = String[basename(h) for (h, w) in unread if w == why]
+                       "\n  $(some(names, 8)): $why"
+                   end for why in first(reasons, 5)]
+    left = count(u -> !(u[2] in first(reasons, 5)), unread)
+    @warn "wrap: $(length(unread)) header(s) could not be read by themselves; an enum or a " *
+          "constant that only such a header has is missing from the wrapper:" * join(lines) *
+          (left == 0 ? "" : "\n  and $left more, stopped by other errors")
+    return
 end
 
 """
