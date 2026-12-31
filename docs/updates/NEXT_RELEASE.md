@@ -2,7 +2,7 @@
 
 ## 5.1.0
 
-`main` is 5.0.0 plus #257 to #283, and none of that is in a registered
+`main` is 5.0.0 plus #257 to #286, and none of that is in a registered
 version. **The version is 5.1.0** (John, 2026-12-26). How RepliBuild is
 called does not change, and a wrapper name that moves keeps its old form
 (`<name>_held`, `<name>_ptr`, `<name>_struct`). Two things a user can meet,
@@ -41,9 +41,17 @@ pull requests.
       compiled thunks has its thunks library. Before the run, imath's deep
       test had two lines that pinned the refusal of a real number at a
       `float` parameter; they are updated in the Hub (110 of 110).
-- [ ] CI green on the release commit, the push: every cell. (On
-      `975c2a70`, the push: 7 of 7, with the whole dev suite on each of its
-      four cells.)
+- [x] CI green on the code being released, the push: every cell.
+      **2026-12-30**, on `19dd741d` (#286's merge): Tests on both Julias,
+      Docs, and the whole dev suite on each of its four cells. The push on
+      the release documents' merge (`76804634`) had one red cell, a test
+      probe that compared process-wide object counts across a collection
+      (#285, test only). After the Hub rebuild on `975c2a70`, the only
+      changes outside tests and documents are `Project.toml`'s version and
+      its `Binutils_jll` bound (#286: on a fresh install RepliBuild did not
+      load after a package that loads `CompilerSupportLibraries_jll`, on
+      Julia 1.13), so that rebuild stands. Commits after `19dd741d` that
+      change documents only do not move this box.
 - [ ] The registration.
 
 ## 5.0.0
