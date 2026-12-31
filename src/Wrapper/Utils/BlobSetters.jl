@@ -118,16 +118,18 @@ function _blob_store_expr(m_name::AbstractString, offset::Int, kind::Symbol;
 end
 
 """
-    _blob_setter_chunk(name, store_branches, delegate_branches) -> String
+    _blob_setter_chunk(name, store_branches, delegate_branches; respelled) -> String
 
 Emit `setproperty(::name, ::Symbol, v)` plus the `setproperty!` signpost.
 
 `delegate_branches` are complete `if ... end` blocks placed BEFORE the write
 chain, for C11 anonymous-member names that must round-trip through the member
-declaring them rather than write bytes directly.
+declaring them rather than write bytes directly. `respelled` are the members'
+other names (`_member_respellings`).
 """
 function _blob_setter_chunk(name::String, store_branches::Vector{String},
-                            delegate_branches::Vector{String}=String[])
+                            delegate_branches::Vector{String}=String[];
+                            respelled=Pair{String,String}[])
     (isempty(store_branches) && isempty(delegate_branches)) && return ""
 
     L = String[]
@@ -139,6 +141,7 @@ function _blob_setter_chunk(name::String, store_branches::Vector{String},
     push!(L, "than mutating it. See also `setproperties`.")
     push!(L, "\"\"\"")
     push!(L, "function setproperty(x::$name, s::Symbol, v)")
+    append!(L, _respelling_lines(respelled))
     append!(L, delegate_branches)
     if isempty(store_branches)
         push!(L, "    Base.error(\"type $name has no settable field \$s\")")
@@ -188,17 +191,34 @@ setproperties(x; kwargs...) =
 """
 
 """
-    _field_setter_chunk(name) -> String
+    _field_setter_chunk(name; respelled, injected) -> String
 
-`setproperty` and the `x.f = v` diagnostic for a C++ struct emitted with real
-fields: the API a byte blob gets from `_blob_setter_chunk`, so a record keeps it
+`setproperty` and the `x.f = v` diagnostic for a struct emitted with real
+fields (every C++ one; in C, one that holds an array of an enum, which was a
+byte blob up to 5.1.0): the API a byte blob gets from `_blob_setter_chunk`, so a record keeps it
 when the struct emitter can lay it out instead. llama.cpp's
 `llama_context_params` was a blob while its enum members had no size in the
 metadata, and the Hub's consumers set its fields with `setproperties`. Both
-methods call helpers from `_field_setter_helpers_chunk`.
+methods call helpers from `_field_setter_helpers_chunk`. `respelled` are the
+members' other names (`_member_respellings`), and `injected` the names of a C11
+anonymous member with the field that holds it: one is set in that field's value,
+which is then set.
 """
-_field_setter_chunk(name::String) = """
-setproperty(x::$name, s::Symbol, v) = _rb_setfield_copy(x, s, v)
+function _field_setter_chunk(name::String; respelled=Pair{String,String}[], injected=Tuple{String,String}[])
+    isempty(respelled) && isempty(injected) && return _field_setter_text(name,
+        "setproperty(x::$name, s::Symbol, v) = _rb_setfield_copy(x, s, v)")
+    L = String["function setproperty(x::$name, s::Symbol, v)"]
+    append!(L, _respelling_lines(respelled))
+    for (n, f) in injected
+        push!(L, "    s === :$n &&")
+        push!(L, "        return _rb_setfield_copy(x, :$f, setproperty(getfield(x, :$f), :$n, v))")
+    end
+    push!(L, "    return _rb_setfield_copy(x, s, v)", "end")
+    return _field_setter_text(name, join(L, "\n"))
+end
+
+_field_setter_text(name::String, setter::String) = """
+$setter
 Base.setproperty!(x::$name, s::Symbol, v) = _rb_immutable_setfield_error($name, s)
 
 """

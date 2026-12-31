@@ -43,6 +43,15 @@ function _field_layout(jt::String, ct::String,
             esz, eal = _C_PRIM_FIELD_LAYOUT[elem]
             return (jt, n * esz, eal)
         end
+        # An enum is its integer, in an array as alone (below): left out here,
+        # `sh_reg r[6]` had no layout and turned its record, and every record
+        # holding that one, into bytes (the Hub's capstone, 2026-12-31).
+        let en = _sanitize_c_type_name(elem)
+            if haskey(enum_layouts, en)
+                esz, eal = enum_layouts[en]
+                return ("NTuple{$n, $en}", n * esz, eal)
+            end
+        end
         # `Later *slots[4]` is `NTuple{4, Ptr{Later}}`. The pointee's identity
         # does not change the width, and naming it here demands Later exist
         # before this struct — a mutual pointer cycle cannot be ordered.
@@ -147,6 +156,9 @@ function _dwarf_member_align(jt::String, ct::String, dwarf_structs,
     if nt !== nothing
         elem = String(strip(nt.captures[2]))
         haskey(_C_PRIM_FIELD_LAYOUT, elem) && return _C_PRIM_FIELD_LAYOUT[elem][2]
+        let en = _sanitize_c_type_name(elem)
+            haskey(enum_layouts, en) && return enum_layouts[en][2]
+        end
         return _dwarf_aggregate_align(_sanitize_c_type_name(elem), dwarf_structs,
                                       best_dwarf_key, enum_layouts, seen)
     end
@@ -237,6 +249,33 @@ function _dwarf_aggregate_align(jname::String, dwarf_structs,
     end
     delete!(seen, jname)
     return al
+end
+
+"""
+    _holds_enum_array(info, dwarf_structs, best_dwarf_key, enum_layouts) -> Bool
+
+Whether a record has a member that is an array of an enum, or holds by value at
+any depth a record that does. Up to 5.1.0 no such record was a struct of fields
+(`_field_layout` had no layout for the array), so one that is now keeps what the
+wrapper gave it as bytes: `setproperty`, `setproperties`, `_data`, and a
+constructor from its bytes.
+"""
+function _holds_enum_array(info, dwarf_structs, best_dwarf_key::Dict{String,String},
+                           enum_layouts::Dict{String,Tuple{Int,Int}}, seen::Set{String}=Set{String}())::Bool
+    for m in get(info, "members", [])
+        haskey(m, "bit_size") && continue
+        jt = String(get(m, "julia_type", "Any"))
+        (startswith(jt, "Ptr{") || haskey(_C_PRIM_FIELD_LAYOUT, jt)) && continue
+        arr = _array_type_parts(jt)
+        t = _sanitize_c_type_name(arr === nothing ? jt : arr[2])
+        haskey(enum_layouts, t) && (arr === nothing ? continue : return true)
+        (isempty(t) || t in seen) && continue
+        push!(seen, t)
+        inner = _lookup_dwarf_agg(t, dwarf_structs, best_dwarf_key)
+        inner === nothing || !_holds_enum_array(inner, dwarf_structs, best_dwarf_key, enum_layouts, seen) ||
+            return true
+    end
+    return false
 end
 
 # =============================================================================
@@ -1262,16 +1301,26 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     Byte-blob structs (a single `_data::NTuple{N,UInt8}`, used for layouts that
     could not be modelled field-by-field) have no real fields to rebuild from,
     so they are forwarded to `setproperties`, which writes at DWARF offsets.
-    One verb either way.
+    One verb either way. A field answers to its C name too.
     \"\"\"
     function with(s::T; kw...) where {T}
         Base.isempty(kw) && return s
         if Base.fieldnames(T) === (:_data,) && Base.isdefined(@__MODULE__, :setproperties)
             return setproperties(s; kw...)
         end
-        vals = Any[Base.getfield(s, f) for f in Base.fieldnames(T)]
+        fields = Base.fieldnames(T)
+        other = Base.isdefined(@__MODULE__, :STRUCT_MEMBER_C_NAMES) ?
+            Base.get(STRUCT_MEMBER_C_NAMES, Base.nameof(T), nothing) : nothing
+        field(k) = Base.in(k, fields) || other === nothing ? k : Base.get(other, k, k)
+        # A record with a setter of its own takes names that are no field
+        # (a C11 anonymous member's).
+        if !Base.all(k -> Base.in(field(k), fields), Base.keys(kw)) && Base.isdefined(@__MODULE__, :setproperties) &&
+           Base.hasmethod(setproperty, Base.Tuple{T, Base.Symbol, Any})
+            return setproperties(s; kw...)
+        end
+        vals = Any[Base.getfield(s, f) for f in fields]
         for (k, v) in kw
-            i = Base.findfirst(==(k), Base.fieldnames(T))
+            i = Base.findfirst(==(field(k)), fields)
             i === nothing && Base.throw(ArgumentError(Base.string(T) * " has no field " * Base.string(k)))
             ft = Base.fieldtype(T, i)
             vals[i] = v isa ft ? v : Base.convert(ft, v)
@@ -1771,6 +1820,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     over_aligned = Dict{String,Int}()
     union_accessor_chunks = String[]  # Deferred union accessors (emitted after all struct defs)
     blob_setters_emitted = false  # gates the one module-level `setproperties`
+    field_setters_emitted = false  # gates the helper the field-struct setters call
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
     # (`_layout_chunk`'s `member_keys`).
@@ -2526,10 +2576,13 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             # preserved — preserving `x`, an immutable value,
                             # would not keep the box alive)
                             if endswith(m_c_type, "*")
+                                # Typed as a field of a struct is, once every
+                                # type is written (`_type_blob_pointers!`).
+                                _pt = _blob_pointer_mark(_as_declared(m_julia_type))
                                 push!(_accessor_branches, """
                                     if s === :$m_name
                                         r = Ref(getfield(x, :_data))
-                                        return GC.@preserve r unsafe_load(Ptr{Ptr{Cvoid}}(pointer_from_objref(r) + $m_offset))
+                                        return GC.@preserve r unsafe_load(Ptr{$_pt}(pointer_from_objref(r) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :pointer))
                             # Primitive types we can unsafe_load directly
@@ -2581,6 +2634,24 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                         return GC.@preserve r unsafe_load(Ptr{$_load}(pointer_from_objref(r) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :primitive; julia_type=_load))
+                            # `struct link links[8]`, `sh_reg r[6]`: the tuple a
+                            # struct of fields has there. An element is a type
+                            # emitted before this one with C's layout, a byte
+                            # blob, or a named union, built from its bytes.
+                            elseif _array_type_parts(m_julia_type) !== nothing
+                                (_n, _el) = _array_type_parts(m_julia_type)
+                                _es = _sanitize_c_type_name(_el)
+                                _uinfo = haskey(resolved_layouts, _es) || _es in blob_struct_names ||
+                                         haskey(enum_layouts, _es) ? nothing :
+                                         _lookup_dwarf_agg(_es, dwarf_structs, best_dwarf_key)
+                                _usize = _uinfo !== nothing && get(_uinfo, "kind", "struct") == "union" ?
+                                         _parse_dwarf_size(_uinfo) : 0
+                                if _uinfo === nothing ? (haskey(resolved_layouts, _es) || _es in blob_struct_names ||
+                                                         haskey(enum_layouts, _es)) : _usize > 0
+                                    (_g, _st) = _blob_array_branches("r", m_name, m_offset, _n, _es; elem_bytes = _usize)
+                                    push!(_accessor_branches, _g)
+                                    push!(_setter_branches, _st)
+                                end
                             # Nested struct/union types — extract sub-blob
                             else
                                 # Prefer the Julia type name: an anonymous aggregate
@@ -2613,14 +2684,15 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                              parse(Int, string(nested_bs_str)))
                                         if nested_bs > 0
                                             if m_sanitized in blob_struct_names
-                                                # Target is a byte-blob struct — extract bytes
+                                                # Target is a byte-blob struct: its Julia bytes are
+                                                # C's, so it is loaded whole (byte by byte through
+                                                # `ntuple`, a 1768-byte one took 50 us)
                                                 actual_size = min(nested_bs, available_size)
                                                 if actual_size == nested_bs
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
                                         r = Ref(getfield(x, :_data))
-                                        bytes = GC.@preserve r ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(r) + $m_offset + i - 1)), $nested_bs)
-                                        return $(m_sanitized)(bytes)
+                                        return GC.@preserve r unsafe_load(Ptr{$m_sanitized}(pointer_from_objref(r) + $m_offset))
                                     end""")
                                                     push!(_setter_branches, _blob_store_expr(m_name, m_offset, :blob_struct_full;
                                                         struct_name=m_sanitized, nested_size=nested_bs))
@@ -2686,10 +2758,13 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                                 names = _blob_names)
                         blob_member_keys[julia_struct_name] = Dict{String,String}(
                             String(m["name"]) => n for (m, n) in zip(members, _blob_names) if n !== nothing)
+                        _respelled = _member_respellings(filter(!isnothing, [get(m, "name", nothing) for m in members]),
+                                                         sort!(collect(_injected)), make_c_identifier; fields = false)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
-                            accessor_code = replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")
+                            accessor_code = join(vcat(_respelling_lines(_respelled),
+                                replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")), "\n")
                             push!(struct_chunks, """
                             function Base.getproperty(x::$julia_struct_name, s::Symbol)
                                 s === :_data && return getfield(x, :_data)
@@ -2699,7 +2774,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                             """)
                             filter!(!isempty, _setter_branches)
-                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches, _setter_delegates)
+                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches, _setter_delegates;
+                                                              respelled = _respelled)
                             if !isempty(setter_code)
                                 push!(struct_chunks, setter_code)
                                 blob_setters_emitted = true
@@ -2862,7 +2938,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # the storage; these branches are the C-visible spelling.
                     # `getfield` fallthrough keeps every real field working, so
                     # this getproperty is purely additive.
-                    _inject_branches = String[]
+                    _inject = Tuple{String,String}[]       # (C-visible name, field holding it)
                     _real_names = Set{String}(
                         make_c_identifier(replace(String(get(m, "name", "")), '$' => '_'))
                         for m in members if !isnothing(get(m, "name", nothing)))
@@ -2878,19 +2954,30 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             (_raw in _real_names || _raw in _injected) && continue
                             push!(_injected, _raw)
                             _nm = _blob_member_name(_raw, make_c_identifier)
-                            push!(_inject_branches, """
-                                s === :$_nm && return getproperty(getfield(x, :$_fname), :$_nm)""")
+                            push!(_inject, (_nm, _fname))
                         end
                     end
-                    if !isempty(_inject_branches)
+                    _respelled = _member_respellings([String(get(m, "name", "unknown")) for m in members],
+                                                     first.(_inject), make_c_identifier; fields = true)
+                    _was_bytes = byte_size > 0 &&
+                                 _holds_enum_array(struct_info, dwarf_structs, best_dwarf_key, enum_layouts)
+                    let _g = _field_getproperty_chunk(julia_struct_name, _respelled, _inject;
+                                                      bytes = _was_bytes && !("_data" in member_fields) ? byte_size : 0)
+                        isempty(_g) || push!(struct_chunks, _g)
+                    end
+                    if _was_bytes
                         push!(struct_chunks, """
-                        # C11 anonymous-member name injection for $julia_struct_name
-                        function Base.getproperty(x::$julia_struct_name, s::Symbol)
-                        $(join(_inject_branches, "\n"))
-                            return getfield(x, s)
+                        # From its bytes, as when this record was held as them.
+                        function $julia_struct_name(_bytes::NTuple{$byte_size, UInt8})
+                            r = Ref(_bytes)
+                            return GC.@preserve r unsafe_load(Ptr{$julia_struct_name}(pointer_from_objref(r)))
                         end
 
                         """)
+                        push!(struct_chunks, _field_setter_chunk(julia_struct_name; respelled = _respelled,
+                                                                 injected = _inject))
+                        field_setters_emitted = true
+                        blob_setters_emitted = true
                     end
 
                     # Embedding a type whose region misstates its SysV class makes
@@ -2936,6 +3023,9 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
         end
 
         push!(struct_chunks, "\n")
+        _type_blob_pointers!(struct_chunks,
+                             union(_typed_return_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks),
+                                   _imported_value_type_names(dwarf_structs, _sanitize_c_type_name)))
     end
 
     # =============================================================================
@@ -4568,6 +4658,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # it would shadow the library's own `setproperties` for every call. The
     # per-struct `setproperty` methods are safe either way (they dispatch on a
     # concrete blob type, and `_dedup_method_chunks` settles exact collisions).
+    field_setters_emitted && push!(struct_chunks, _field_setter_helpers_chunk())
     if blob_setters_emitted
         if !("setproperties" in all_exports)
             push!(struct_chunks, _blob_setproperties_chunk())

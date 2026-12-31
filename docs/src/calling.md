@@ -121,7 +121,14 @@ Passing a bare struct where a pointer is expected is a `MethodError`.
 **A struct whose layout Julia cannot reproduce** (unusual packing, some
 bitfields) has no named fields. It holds the raw bytes, and the wrapper gives
 it a getter and a setter per field. `wrap` warns when it does this, and
-`names(M)` shows the accessors.
+`names(M)` shows the accessors. Without bitfields its members read as another
+struct's do: `x.points[2].y` for an array of structs, `unsafe_load(x.first)`
+for a pointer to one, and `setproperty(x, :points, (p, q))` for a changed copy.
+A pointer to a C union, or to a type only declared, is a `Ptr{Cvoid}` there,
+and text (`char *`) is a pointer for `unsafe_string`.
+
+**A member whose C name Julia keeps for itself** has two names, and both work:
+C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`.
 
 **A struct the library aligns to more than 16 bytes** (`_Alignas(64)`,
 `alignas(32)`; xxHash's `XXH3_state_t` is one) cannot be placed by Julia,

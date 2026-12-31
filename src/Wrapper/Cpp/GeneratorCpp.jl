@@ -6816,10 +6816,23 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             # and right at top level (2026-11-29).
                             # Pointer types
                             if endswith(m_c_type, "*")
+                                # Typed as a field of a struct is, once every
+                                # type is written (`_type_blob_pointers!`): a
+                                # record defined further down keeps its name.
+                                _jt = String(m_julia_type)
+                                _pm = match(r"^((?:Ptr\{)+)([^{}]+)(\}+)$", _jt)
+                                _pt = "Ptr{Cvoid}"
+                                if _jt == "Cstring"
+                                    _pt = _blob_pointer_mark(_jt)
+                                elseif _pm !== nothing && !_stl_internal(String(_pm.captures[2]))
+                                    _pn = String(_pm.captures[2])
+                                    _pn in emitted_record_names && (_pn = _sanitize_cpp_type_name(_pn))
+                                    _pt = _blob_pointer_mark(_pm.captures[1] * _pn * _pm.captures[3])
+                                end
                                 push!(_accessor_branches, """
                                     if s === :$m_name
                                         buf = Ref(getfield(x, :_data))
-                                        return GC.@preserve buf unsafe_load(Ptr{Ptr{Cvoid}}(pointer_from_objref(buf) + $m_offset))
+                                        return GC.@preserve buf unsafe_load(Ptr{$_pt}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :pointer))
                             # Primitive types we can unsafe_load directly
@@ -6831,6 +6844,30 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                         return GC.@preserve buf unsafe_load(Ptr{$jt}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                 push!(_setter_branches, _blob_store_expr(m_name, m_offset, :primitive; julia_type=jt))
+                            # An enum, as its field type.
+                            elseif (_ft = _member_field(m); !_ft[2] && haskey(emitted_enum_layout, _ft[1]))
+                                push!(_accessor_branches, """
+                                    if s === :$m_name
+                                        buf = Ref(getfield(x, :_data))
+                                        return GC.@preserve buf unsafe_load(Ptr{$(_ft[1])}(pointer_from_objref(buf) + $m_offset))
+                                    end""")
+                                push!(_setter_branches, _blob_store_expr(m_name, m_offset, :primitive; julia_type=_ft[1]))
+                            # An array: the tuple a struct of fields has there.
+                            # An element that is a `mutable struct` of its bytes
+                            # (a named union, a bitfield record) is built from
+                            # them; any other mutable one has no accessor.
+                            elseif _array_type_parts(m_julia_type) !== nothing
+                                # (`_member_field` measures a mutable element as
+                                # the reference a field would be, so that one is
+                                # asked for by its type.)
+                                _ap = _array_type_parts(something(_usable_field_type(String(m_julia_type)), ""))
+                                _eb = _ap === nothing ? 0 : get(jl_byte_records, _ap[2], 0)
+                                if _ap !== nothing && (_eb > 0 ? _ap[1] * _eb <= available_size :
+                                                       !(_ap[2] in jl_mutable) && !last(_member_field(m)))
+                                    (_g, _st) = _blob_array_branches("buf", m_name, m_offset, _ap[1], _ap[2]; elem_bytes = _eb)
+                                    push!(_accessor_branches, _g)
+                                    push!(_setter_branches, _st)
+                                end
                             # Nested struct types — extract sub-blob
                             else
                                 if _stl_internal(String(m_c_type))
@@ -6870,14 +6907,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                              parse(Int, string(nested_bs_str)))
                                         if nested_bs > 0
                                             if m_sanitized in blob_struct_names
-                                                # Target is a byte-blob struct — extract bytes
+                                                # Target is a byte-blob struct: its Julia bytes are
+                                                # C's, so it is loaded whole.
                                                 actual_size = min(nested_bs, available_size)
                                                 if actual_size == nested_bs
                                                     push!(_accessor_branches, """
                                     if s === :$m_name
                                         buf = Ref(getfield(x, :_data))
-                                        bytes = GC.@preserve buf ntuple(i -> unsafe_load(Ptr{UInt8}(pointer_from_objref(buf) + $m_offset + i - 1)), $nested_bs)
-                                        return $(m_sanitized)(bytes)
+                                        return GC.@preserve buf unsafe_load(Ptr{$m_sanitized}(pointer_from_objref(buf) + $m_offset))
                                     end""")
                                                     push!(_setter_branches, _blob_store_expr(m_name, m_offset, :blob_struct_full;
                                                         struct_name=m_sanitized, nested_size=nested_bs))
@@ -6926,10 +6963,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                                 names = _blob_names)
                         blob_member_keys[julia_struct_name] = Dict{String,String}(
                             String(m["name"]) => n for (m, n) in zip(members, _blob_names) if n !== nothing)
+                        _respelled = _member_respellings(filter(!isnothing, [get(m, "name", nothing) for m in members]),
+                                                         String[], make_cpp_identifier; fields = false)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
-                            accessor_code = replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")
+                            accessor_code = join(vcat(_respelling_lines(_respelled),
+                                replace(join(_accessor_branches, "\n"), r"^(?=.)"m => "    ")), "\n")
                             push!(struct_chunks, """
                             function Base.getproperty(x::$julia_struct_name, s::Symbol)
                                 s === :_data && return getfield(x, :_data)
@@ -6939,7 +6979,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                             """)
                             filter!(!isempty, _setter_branches)
-                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches)
+                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches; respelled = _respelled)
                             if !isempty(setter_code)
                                 push!(struct_chunks, setter_code)
                                 blob_setters_emitted = true
@@ -7052,7 +7092,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     end
                     # The setters a byte blob gets, so a record keeps them when
                     # the struct emitter can lay it out instead.
-                    push!(struct_chunks, _field_setter_chunk(julia_struct_name))
+                    _respelled = _member_respellings([String(get(m, "name", "unknown")) for m in layout_members],
+                                                     String[], make_cpp_identifier; fields = true)
+                    let _g = _field_getproperty_chunk(julia_struct_name, _respelled, Tuple{String,String}[])
+                        isempty(_g) || push!(struct_chunks, _g)
+                    end
+                    push!(struct_chunks, _field_setter_chunk(julia_struct_name; respelled = _respelled))
                     field_setters_emitted = true
                     blob_setters_emitted = true
                 else
@@ -7101,6 +7146,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
 
         push!(struct_chunks, "\n")
+        _type_blob_pointers!(struct_chunks,
+                             union(_typed_return_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks),
+                                   _imported_value_type_names(dwarf_structs, _sanitize_cpp_type_name)))
     end
 
     # =============================================================================
