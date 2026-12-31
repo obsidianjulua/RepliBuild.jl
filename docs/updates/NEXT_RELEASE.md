@@ -1,9 +1,19 @@
 # Before the next registration
 
+## For the release after 5.1.0
+
+Nothing is listed yet. `main` is 5.1.0 plus #287 (the llvmcall slicer takes
+in the bodies of the functions a slice calls; that path is outside what a
+release claims).
+
 ## 5.1.0
 
-`main` is 5.0.0 plus #257 to #286, and none of that is in a registered
-version. **The version is 5.1.0** (John, 2026-12-26). How RepliBuild is
+**Registered as 5.1.0 on 2026-12-31** (JuliaRegistries/General#183760; tag
+`v5.1.0` at `611050d6`). Every box below is checked: this section is the
+record of that release.
+
+When it was written, `main` was 5.0.0 plus #257 to #286, none of it in a
+registered version. **The version is 5.1.0** (John, 2026-12-26). How RepliBuild is
 called does not change, and a wrapper name that moves keeps its old form
 (`<name>_held`, `<name>_ptr`, `<name>_struct`). Two things a user can meet,
 both stated in the release notes: after a rebuild some C++ functions return
@@ -52,7 +62,11 @@ pull requests.
       load after a package that loads `CompilerSupportLibraries_jll`, on
       Julia 1.13), so that rebuild stands. Commits after `19dd741d` that
       change documents only do not move this box.
-- [ ] The registration.
+- [x] The registration. Requested on `611050d6` on 2026-12-30; the
+      registry's automatic checks passed and it was merged on 2026-12-31
+      (UTC). Not in it: the dialect's own JLL (`JLCS_jll` is 3.0.2 in
+      General; JuliaPackaging/Yggdrasil#16290 for 4.0.0 is open), which
+      RepliBuild does not depend on.
 
 ## 5.0.0
 

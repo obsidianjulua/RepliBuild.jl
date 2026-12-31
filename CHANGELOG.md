@@ -4,7 +4,7 @@ All notable changes to RepliBuild.jl are documented in this file.
 
 ## Unreleased
 
-## v5.1.0 (not yet registered)
+## v5.1.0 (2026-12-31)
 
 Version 5.0.0 → 5.1.0; Julia compat `1.13` (CI tests 1.13 and 1.14); Linux
 x86-64. The JLCS dialect is ABI 4 (libJLCS 4.0.0, release `jlcs-v4.0.0`).

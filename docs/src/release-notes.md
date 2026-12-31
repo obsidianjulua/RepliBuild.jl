@@ -23,7 +23,7 @@ registered release, which can be older than what is described here;
 - **On Windows**, build the JLCS dialect again: the new version lives in a new
   folder ([Set up](install.md#Building-libJLCS-yourself)).
 
-## v5.1.0 (not yet registered)
+## v5.1.0 (2026-12-31)
 
 **For Julia 1.13 and 1.14, on Linux x86-64. C++ containers, views, streams,
 pairs, tuples, complex numbers and wide strings cross as Julia values. The
