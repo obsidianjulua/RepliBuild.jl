@@ -944,6 +944,23 @@ function _qualified_name_parts(demangled::AbstractString)::Vector{String}
 end
 
 """
+    _variable_template_args(symbol, name) -> Union{Nothing,String}
+
+The template arguments of the variable `symbol`, whose DWARF name is `name`,
+as the demangler writes them (`<ty::A>`, `<-3>`), or `nothing` for a variable
+that is no instance of a template. clang names every instance of a variable
+template, and of a static data member template, by the template's bare name:
+which instance a variable is, only its symbol says.
+"""
+function _variable_template_args(symbol::AbstractString, name::AbstractString)::Union{Nothing,String}
+    _is_itanium_name(symbol) || return nothing
+    dm = _demangle(symbol)
+    dm === nothing && return nothing
+    last_part = last(_qualified_name_parts(_without_abi_tags(dm)))
+    return startswith(last_part, name * "<") && endswith(last_part, ">") ? last_part[ncodeunits(name)+1:end] : nothing
+end
+
+"""
     _own_signature(demangled) -> String
 
 A function's printed C++ name as its own: qualified name, parameter list and

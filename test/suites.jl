@@ -257,6 +257,8 @@ const TESTS = TestFile[
     T("test_bundled_linker.jl", :unit, [:build, :Cache, :CompileIR, :Library]),
     T("test_libdw_reader.jl", :unit, [:dwarf, :DwarfDump, :ParseDwarfDump]),
     T("test_cpp_globals.jl", :unit, [:dwarf, :cpp, PARSER...]),
+    # Each instance of a variable template has an accessor of its own.
+    T("test_variable_templates.jl", :unit, [:dwarf, :cpp, :c, :Demangle, :TlsUnit]),
     T("test_tls_globals.jl", :unit, [:build, :dwarf, :c, :cpp, :Symbols, :UnitTools, :TlsUnit, :IRFacts]),
     T("test_jlcs_library.jl", :unit, [:build, :dialect]),
     T("test_jlcs_abi_version.jl", :unit, [:build, :dialect]),
@@ -527,6 +529,9 @@ const TESTS = TestFile[
       locks = ["typemap_c_test", "typemap_cpp_test"]),
     T("test_nested_type_aliases_live.jl", :dev, [:dwarf, :cpp], locks = ["nested_type_test"]),
     T("test_cpp_globals_live.jl", :dev, [:dwarf, :cpp, PARSER...], locks = ["cpp_globals_test"], toolchain = true),
+    # Each instance of a variable template, read and written through its own accessor.
+    T("test_variable_templates_live.jl", :dev, [:dwarf, :cpp, :Demangle, :TlsUnit, :DwarfRecords],
+      locks = ["variable_template_test"], toolchain = true),
     # Thread-local globals, read from a second thread.
     T("test_tls_globals_live.jl", :dev, [:build, :dwarf, :c, :cpp, :Symbols, :TlsUnit, :GeneratedUnits, :IRFacts],
       locks = ["tls_global_test"], toolchain = true),

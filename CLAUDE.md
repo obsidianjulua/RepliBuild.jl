@@ -1099,6 +1099,19 @@ the test named when you touch the area.
   variable whose scope chain is unknown is skipped, never bound by its bare
   name. C keys are already the symbol and C wrappers are unchanged. Needs a
   rebuild. (`test_cpp_globals.jl`, devtests `test_cpp_globals_live.jl`.)
+- **An instance of a variable template is named from its symbol** (2026-12-31,
+  `Compiler._variable_template_args`, `_global_accessor_name`). clang gives
+  every instance, and every one of a static data member template, the
+  template's bare DWARF name, so `slot<A>` and `slot<B>` were one `ty_slot()`
+  that read an arbitrary one, and the dedup's report called the rest destructor
+  variants (a global's chunk names no symbol). Never name or compare globals
+  by `scope` and `name` alone. Two instances of one Julia name are bound by
+  neither, a global that is no instance keeps the name
+  (`_unbound_template_instances`), and a thread-local instance is refused in
+  the plan: declared by its bare name it is an undefined variable, and the link
+  that fails costs every thread-local global its accessor. Names reach a
+  package on a re-wrap. (`test_variable_templates.jl`, devtests
+  `test_variable_templates_live.jl`.)
 - **A thread-local global is read through an accessor the build compiles**
   (2026-11-23, `compile_project`'s step 4c). `cglobal` resolves once, in the
   thread that calls first. The linked IR says which variables are

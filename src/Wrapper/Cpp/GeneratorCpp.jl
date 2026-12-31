@@ -7426,8 +7426,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         union!(holdable, _defined_type_names(join(c for c in enum_chunks if c isa String)))
         union!(holdable, setdiff(_BUILTIN_JULIA_SPELLINGS, ("Any", "Nothing", "Ref")), ("NTuple",))
 
+        # A template spelling is no Julia type; its struct's name is.
+        value_type(t) = _is_julia_type_spelling(t) ? t : _sanitize_cpp_type_name(t)
+        holds(t) = all(m -> m.match in holdable, eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", t))
+        # Instances of variable templates two of which have one Julia name.
+        unbound = _unbound_template_instances(global_vars, g -> holds(value_type(get(g, "julia_type", "Any"))))
+        _report_unbound_template_instances(global_vars, unbound)
+
         # Sorted: `globals` is a metadata Dict, iterated in hash order.
         for var_name in sort!(collect(keys(global_vars)); by = string)
+            haskey(unbound, var_name) && continue
             var_info = global_vars[var_name]
             julia_type = get(var_info, "julia_type", "Any")
             # The key is the symbol the loader binds (`_ZN3cfg5depthE`); the
@@ -7437,12 +7445,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             symbol = _global_symbol(var_name, var_info)
             scope = String(something(get(var_info, "scope", ""), ""))
             bare = String(get(var_info, "name", var_name))
-            qualified = isempty(scope) ? bare : scope * "::" * bare
+            qualified = something(_template_instance_label(scope, bare, symbol),
+                                  isempty(scope) ? bare : scope * "::" * bare)
             # The value and the pointer accessor are screened apart, both named
             # from the library's spelling (GeneratorC's loop says why).
-            (base_name, screen_src) = isempty(scope) ?
-                (make_cpp_identifier(bare), var_name) :
-                (make_cpp_identifier(replace(qualified, "::" => "_")), symbol)
+            base_name = _global_accessor_name(scope, bare, symbol)
+            screen_src = isempty(scope) ? var_name : symbol
             safe_name = _screened_function_name(base_name, screen_src)
             ptr_name = _screened_function_name(base_name * "_ptr", screen_src)
             sym_expr = Base.isidentifier(symbol) ? ":$symbol" : "Symbol($(repr(symbol)))"
@@ -7459,9 +7467,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # Residual, accepted: if the sanitized name is not a type this module
             # declares, these two accessors throw when called. One function, not
             # 98k lines.
-            if !_is_julia_type_spelling(julia_type)
-                julia_type = _sanitize_cpp_type_name(julia_type)
-            end
+            julia_type = value_type(julia_type)
 
             # A type the wrapper cannot hold by value (`std::string`, a type
             # this module does not emit, `Any`) gets the raw pointer only: a
@@ -7470,7 +7476,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A thread-local global is read through the accessor the build
             # compiled for it, in the calling thread (`_thread_local_global_chunk`).
             if _is_thread_local_global(var_info)
-                value = all(m -> m.match in holdable, eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", julia_type))
+                value = holds(julia_type)
                 push!(func_chunks, _thread_local_global_chunk(value ? safe_name : nothing, ptr_name,
                                                               qualified, julia_type, var_info))
                 value && push!(exports, safe_name)
@@ -7478,7 +7484,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 continue
             end
 
-            if !all(m -> m.match in holdable, eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", julia_type))
+            if !holds(julia_type)
                 push!(func_chunks, """
                 \"""
                     $(ptr_name)()
