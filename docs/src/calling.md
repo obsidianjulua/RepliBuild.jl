@@ -68,12 +68,25 @@ loop = Ref{uv_loop_t}()
 M.struct_size(:uv_loop_t)
 ```
 
+A `typedef` of a number or a pointer is bound to the Julia type the calls take
+for it: with `typedef pthread_t uv_thread_t;` and `typedef int uv_file;`,
+`M.uv_thread_t` is `Culong` and `M.uv_file` is `Cint`; `typedef struct node
+*node_ptr;` gives `M.node_ptr`, which is `Ptr{node}`. So the storage a function
+fills is written with the header's own name:
+
+```julia
+thread = Ref{uv_thread_t}(0)
+M.uv_thread_create(thread, entry, arg)
+```
+
+A `typedef` of a function pointer, an array or `void` has no name in the wrapper.
+
 A `typedef` name that something else in the wrapper already has (a function, an
 enum value, another struct), that Julia has itself (`Dict`), or that means
 different types in different files of the library is not bound; `wrap` lists
-those, and the tag still works. A `typedef` no source file of the library uses is
-missing too. A library built with RepliBuild 5.1.0 or earlier gets
-its `typedef` names when it is built again.
+those, and the type's own name still works. A `typedef` no source file of the
+library uses is missing too. A library built with RepliBuild 5.1.0 or earlier
+gets its `typedef` names when it is built again.
 
 Other names that Julia also has are kept: a function `length`, `open` or
 `string`, or a struct `Task`, is `M.length`, `M.open`, `M.string`, `M.Task`.
