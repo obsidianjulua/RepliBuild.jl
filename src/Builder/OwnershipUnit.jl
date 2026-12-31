@@ -635,6 +635,11 @@ class of the library's that owns its characters) has a key in the same positions
 crosses it by value in the sense above. An array or a list whose elements may be views of
 characters gets a `texts` row beside its own (`_add_text_element_rows!`).
 
+An array or a standard container a parameter names by a pointer and no function
+crosses otherwise (`FunctionGen.pointed_container`) has a row too, the last asked
+about: a Julia value is never converted there, and the row is what a module makes an
+object to pass with (`std_vector_std_string()`).
+
 A type that may be a smart pointer (`may_point`) and is none of the above is
 marked `pointer`: its row also states what `operator->` or `get()` points at
 (`PTR_PREAMBLE`). It has a row only where something else gives it one (a
@@ -711,6 +716,7 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     list_elems_of = Set{String}()        # the keys of classes such a list holds
     list_scopes = Dict{String,Set{String}}()   # such a key => the scopes signatures spell its type in
     by_value = Set{String}()             # the keys some function crosses by value
+    behind = Any[]                       # the containers a parameter points at: (key, spelling, headers, from, inferred)
     # The keys a signature read from the DWARF spells. One only a demangled
     # name spells (`parameters_source: inferred`) is that name's spelling of a
     # type the DWARF may spell another way: `std::function<int (int)>` beside
@@ -938,7 +944,13 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
                                        "the elements of parameter $i of $mangled")
                 end
             end
-            pkey === nothing && continue
+            if pkey === nothing
+                ckey = FG.pointed_container(pc)
+                (ckey !== nothing && dparams !== nothing && length(dparams) == length(params) && endswith(dparams[i], "*")) &&
+                    push!(behind, (ckey, _value_spelling(chop(String(dparams[i]))), headers, "parameter $i of $mangled",
+                                   String(get(f, "parameters_source", "dwarf")) == "inferred"))
+                continue
+            end
             String(get(f, "parameters_source", "dwarf")) == "inferred" || push!(dwarf_spelled, pkey)
             if dparams !== nothing && length(dparams) == length(params) && _spellable(dparams[i])
                 spelled = (is_view || is_list) ? _value_spelling(String(dparams[i])) : String(dparams[i])
@@ -966,6 +978,17 @@ function plan(functions, structs, record_abi; demangle = Compiler._demangle, str
     # spelling, headers): one the functions above cross only by reference.
     for (key, spelled, headers) in pointers
         haskey(found, key) || add!(key, key, false, 2, spelled, unique(vcat(headers, std_headers(spelled))), "an object Julia implements")
+    end
+
+    # The containers a pointer alone names. One the functions above cross has its row,
+    # which is left as it is.
+    pointed = Set{String}()
+    for (key, spelled, headers, from, inferred) in behind
+        ((haskey(found, key) && !(key in pointed)) || !_spellable(spelled)) && continue
+        push!(pointed, key)
+        inferred || push!(dwarf_spelled, key)
+        get!(FG.array_key(key) === nothing ? ctr_keys : arr_keys, key, key)
+        add!(key, key, false, isempty(headers) ? 2 : 1, spelled, unique(vcat(headers, named_headers(spelled))), from)
     end
 
     # The type's own name, for every key: the headers are its own where the

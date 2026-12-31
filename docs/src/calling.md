@@ -1255,7 +1255,14 @@ words                                    # ["AB", "CD", "DONE"]
 
 ### What is not converted
 
-- A pointer to a vector (`std::vector<T>*`).
+- A pointer to a vector (`std::vector<T>*`). Make a C++ one with the module's own
+  function and pass that ([A container the library keeps](@ref)):
+
+  ```julia
+  atoms = M.std_vector_std_string()           # an empty std::vector<std::string>
+  M.lib_words(atoms)                          # void words(std::vector<std::string>* out)
+  collect(RepliBuild.elements(atoms))         # ["alpha", "beta"]
+  ```
 
 `std::vector<bool>` has [a section of its own](@ref "Vectors of bool").
 
@@ -1791,7 +1798,8 @@ same elements, a number beside an `int` where this one takes a `std::optional<in
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
   visit their elements; `std::any`. A view (`std::span`) has
   [rules of its own](@ref "std::span and other views of elements").
-- A pointer to a container (`std::map<K, V>*`).
+- A pointer to a container (`std::map<K, V>*`). Pass one made with the module's own
+  function, `M.std_map_std_string_int()` ([A container the library keeps](@ref)).
 
 `wrap` names each type it found and does not convert, with the reason. A library
 built by an earlier RepliBuild gets all of this on a rebuild, not on a re-wrap.
@@ -1954,7 +1962,8 @@ reads them.
 
 A Julia vector you pass becomes a C++ one for the length of the call. A function that
 keeps the address of what it is given needs one that lasts. The module has a function
-that makes one for every vector, list, set and map type its functions and structs use:
+that makes one for every vector, list, set and map type its functions and structs use,
+behind a pointer too:
 
 ```julia
 x = M.std_vector_int([1, 2, 3])             # a std::vector<int> holding a copy
