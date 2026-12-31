@@ -4895,7 +4895,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # built from different inputs — which is exactly how 102 undefined exports
     # reached the Hub (see `_export_statement`). Must stay below the dedup, the
     # slice emission, and `tier1_registry` (which defines TIER1_FUNCTIONS et al).
-    _structs  = join(struct_chunks)
+    _structs  = _split_wide_readers(join(struct_chunks))
     _unions   = join(union_accessor_chunks)
     _funcs    = join(func_chunks)
 

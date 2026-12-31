@@ -176,6 +176,7 @@ function _assert_wrapper_loadable(wrapper_content::AbstractString, module_name::
     _assert_no_duplicate_toplevel_names(wrapper_content, module_name)
     _assert_no_duplicate_methods(wrapper_content, module_name)
     _assert_types_defined_before_use(wrapper_content, module_name)
+    _assert_no_wide_readers(wrapper_content, module_name)
     _assert_cstring_policy(wrapper_content, module_name)
     _assert_no_shadowed_ccall_types(wrapper_content, module_name)
     _assert_no_any_ccall_return(wrapper_content, module_name)

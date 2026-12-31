@@ -3370,6 +3370,19 @@ the test named when you touch the area.
   columns; a snippet spliced into a body is brought to column 0 first
   (`_column0`) and indented there. (`test_wrapper_text_layout.jl`.)
 
+- **No generated function returns more than `MAX_READER_TYPES` (63) types by a
+  name it is given** (2026-12-31, `Wrapper/Utils/WideReaders.jl`). Julia numbers
+  the types of a returned Union in seven bits: from 128 on (1.12 to 1.14) the
+  caller gets another type's value or the process ends, with no error, for any
+  shape of function, its own `getfield(x, s)` included. GLM's swizzle vectors
+  have a thousand. `_split_wide_readers` runs over the final struct text of both
+  generators and writes such a record's `getproperty` and `setproperty` as one
+  method per name (`_rb_member(x, Val(s))`, `_rb_set_member`); a body reads
+  another member of its own record by that method, never by `getproperty`,
+  which inference then meets twice and answers `Any`. A record under the limit
+  keeps its text. `_assert_no_wide_readers` refuses any other emitter's; the Rust
+  generator is not asked. (`test_wide_readers.jl`, devtests
+  `test_wide_readers_live.jl`.)
 - **Every top-level name a wrapper binds from a library identifier passes the
   name screen** (2026-11-18, `Wrapper/NameScreen.jl`). It asks Julia
   (`_function_name_refusal`: syntax, a binding every module owns such as `eval`

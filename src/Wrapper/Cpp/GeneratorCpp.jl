@@ -11650,7 +11650,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
     _drop_shadowed_union_accessors!(union_accessor_chunks, added_union_accessors, func_chunks)
-    union_accessor_defs = join(union_accessor_chunks)
+    union_accessor_defs = _split_wide_readers(join(union_accessor_chunks))
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,
     # read off the final text (`_string_beside_char_pointer`).
@@ -11675,7 +11675,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # file, so the list of names exported and the text defining them cannot be
     # built from different inputs — which is exactly how 102 undefined exports
     # reached the Hub (see `_export_statement`). Must stay below the dedup.
-    _structs = join(struct_chunks)
+    _structs = _split_wide_readers(join(struct_chunks))
     _funcs   = join(func_chunks)
 
     # The thunk set is what the FINAL text calls. The loop recorded a thunk
