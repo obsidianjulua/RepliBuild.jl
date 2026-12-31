@@ -267,7 +267,7 @@ function _subprogram_linkages(output)
 end
 
 """
-    parse_dwarf_dump(output) -> (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records)
+    parse_dwarf_dump(output) -> (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records, type_typedefs)
 
 Parse a GNU `readelf --debug-dump=info` dump into the type/signature tables.
 
@@ -284,7 +284,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                           file_tables::Vector{Dict{Int,String}}=Vector{Dict{Int,String}}(),
                           exported::Union{Nothing,AbstractSet{String}}=nothing,
                           api::AbstractSet{String}=Set{String}()
-                         )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}}
+                         )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Vector{String}}}
     # Which CU we are inside, 1-based; readelf emits line programs and DIEs in the
     # same section order, so the Nth "Compilation Unit @ offset" uses the Nth table.
     cu_index = 0
@@ -733,7 +733,8 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 type_refs[current_type_offset] = Dict{String,Any}(
                     "kind" => "typedef",
                     "name" => nothing,
-                    "target" => nothing
+                    "target" => nothing,
+                    "scope_parent" => scope_parent(die_depth(line))
                 )
                 offset_to_kind[current_type_offset] = :typedef
             end
@@ -3218,6 +3219,9 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         end
     end
 
+    # ...and which typedef names are names of a record or an enum (`_type_typedefs`).
+    type_typedefs = _type_typedefs(type_refs)
+
     # ABI facts for every record a function takes or returns BY VALUE. The
     # Tier-2 thunk needs them for exactly the records `struct_defs` cannot
     # describe: an empty class (no members, so no entry), a filtered toolchain
@@ -3282,5 +3286,5 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
 
     _drop_force_helper_records!(struct_defs, record_abi)
 
-    return (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records)
+    return (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records, type_typedefs)
 end

@@ -373,7 +373,7 @@ end
 
 """
 Extract return types and struct definitions from DWARF debug info.
-Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records)
+Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records, type_typedefs)
   - return_types: Dict{mangled_name => {c_type, julia_type, size}}
   - struct_defs: Dict{struct_name => {members: [{name, type, offset}]}}
   - record_abi: Dict{record_name => {byte_size, pass, empty}} for by-value records
@@ -383,7 +383,7 @@ Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi, poi
 function extract_dwarf_return_types(binary_path::String;
                                     exported::Union{Nothing,AbstractSet{String}} = nothing,
                                     api::AbstractSet{String} = Set{String}(),
-                                    no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}}
+                                    no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Vector{String}}}
     # GNU binutils format only — `_dwarf_dumper()` picks readelf (ELF) or
     # objdump (PE). Both print from binutils' dwarf.c; llvm-dwarfdump is a
     # different dialect and is rejected there. A fallback that returns empty
@@ -420,7 +420,7 @@ function extract_dwarf_return_types(binary_path::String;
         end
     end
 
-    (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records) =
+    (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records, type_typedefs) =
         parse_dwarf_dump(output; file_tables=file_tables, exported=exported, api=api)
 
     # A non-empty dump that yields nothing is a dialect or format mismatch, not
@@ -447,7 +447,7 @@ function extract_dwarf_return_types(binary_path::String;
         error(_dwarf_format_mismatch_error(dumper, binary_path, dump_bytes))
     end
 
-    return (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records)
+    return (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records, type_typedefs)
 end
 
 """

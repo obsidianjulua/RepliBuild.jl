@@ -3022,6 +3022,16 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_type_underscores.jl`, devtests
   `test_type_underscores_live.jl` on `test/type_underscore_test`.)
+- **A record or enum also answers to the library's typedef names of it**
+  (2026-12-31, `_typedef_aliases`, both generators; libuv's `uv_loop_t`). The
+  alias gives way to every other name of the final text, enumerators and older
+  names included, so it is decided last; never move it ahead of the enum section.
+  Which names is the build's `type_typedefs` (`Compiler._type_typedefs`: every
+  target, typedefs of a file or a namespace alone), never `typedef_table`, which
+  keeps one of several targets by content. A name with two targets, or of a
+  `conflict` type, is bound to none and said in a `wrap:` line. Needs a rebuild.
+  (`test_typedef_names.jl`, devtests `test_typedef_names_live.jl` on
+  `test/typedef_name_test`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is

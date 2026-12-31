@@ -4970,6 +4970,14 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                         also = vcat(first.(legacy_enum_aliases), first.(underscore_aliases)),
                                         enumerator = n -> _sanitize_enumerator(:c, n))
 
+    # The library's typedef names of the types, which give way to every name
+    # bound by now (`_typedef_aliases`).
+    (_typedef_names, _typedefs_refused) = _typedef_aliases(
+        metadata, union(_layout_names, imported_jl_names), union(keys(taken), keys(_toplevel_names(_enums))),
+        vcat(legacy_enum_aliases, _moved_aliases), _sanitize_c_type_name)
+    _report_typedef_aliases(_typedefs_refused)
+    introspection *= _typedef_alias_chunk(_typedef_names, introspection)
+
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
     # imported enum's are the aliases the import section bound.
@@ -4981,7 +4989,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                   get(imported_enum_names, enum_name, String[])))
     end
     # ...and the old spellings, which 4.6.0 exported as the types' names.
-    append!(enum_exports, first.(legacy_enum_aliases), first.(_moved_aliases), first.(underscore_aliases))
+    append!(enum_exports, first.(legacy_enum_aliases), first.(_moved_aliases), first.(underscore_aliases),
+            first.(_typedef_names))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,
