@@ -5,7 +5,7 @@ using ..StructGen # for get_struct_type_string
 # One spelling-to-key lookup for signatures and struct bodies (TypeUtils, and the
 # package root, which the Builder reads too).
 import ..._scope_suffixes, ..._outside_template_args, ...C_LONG_DOUBLE_MLIR, ...host_record_abi
-import ..TypeUtils: _fuzzy_struct_lookup
+import ..TypeUtils: _fuzzy_struct_lookup, record_memo, note_record_cut
 # The compiler's own spelling of a declared constructor (`value_temporary`).
 import ...Compiler
 
@@ -180,7 +180,10 @@ _strip_top_cv(c_type) = String(replace(replace(strip(String(c_type)), r"^(?:(?:c
 # `(:missing, nothing)` for a record with no entry. `by_value_crossing` and
 # `conflicted_within` both look types up here, so a member resolves as a
 # parameter of its type would.
-function _table_entry(t::AbstractString, structs)
+_table_entry(t::AbstractString, structs)::Tuple{Symbol,Union{Nothing,String}} =
+    record_memo(() -> _find_table_entry(t, structs), structs, :entry, String(t))
+
+function _find_table_entry(t::AbstractString, structs)
     (isempty(t) || t in ("void", "unknown")) && return (:direct, nothing)
     (occursin(r"[*&(\[]", _outside_template_args(t)) || startswith(t, "function_ptr")) && return (:direct, nothing)
 
@@ -243,7 +246,10 @@ crosses with the kept definition's layout inside it, as wrong as passing that
 definition directly. llama.cpp's `graph` and `extra_buffer_type` even name
 themselves as their base; `seen` stops the walk there.
 """
-function conflicted_within(key, structs, seen::Set{String} = Set{String}())
+conflicted_within(key, structs)::Union{String,Nothing} =
+    record_memo(() -> conflicted_within(key, structs, Set{String}()), structs, :conflict, String(key))
+
+function conflicted_within(key, structs, seen::Set{String})
     key = String(key)
     _conflicted_entry(key, structs) && return key
     (startswith(key, "__enum__") || key in seen) && return nothing

@@ -625,6 +625,18 @@ function with_function_names(f, functions)
     end
 end
 
+"""
+    with_generator_scope(f, metadata)
+
+Run a generator's body `f` inside what lasts for one generation: the plan of
+its functions' names (`with_function_names`) and the index of its records
+(`TypeUtils.with_record_index`), which every lookup of a type by name asks.
+"""
+with_generator_scope(f, metadata) =
+    JLCSIRGenerator.TypeUtils.with_record_index(get(metadata, "struct_definitions", nothing)) do
+        with_function_names(f, get(metadata, "functions", Any[]))
+    end
+
 # The chosen name, or `nothing` when no key names this symbol: the caller then
 # records the name it binds (`rt.derived`), which the name screen may still move.
 function _apply_rename!(rt::_RenameTable, derived::String, mangled::AbstractString;

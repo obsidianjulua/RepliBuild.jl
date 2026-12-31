@@ -274,7 +274,7 @@ function _sysv_type_leaves!(out::Vector{_SysVLeaf}, c_type::AbstractString, juli
         push!(out, _SysVLeaf(bit, 8 * n, :int, n, false, what))
         return n
     elseif entry === :layout
-        key in seen && return unknown("`$key` holds itself by value")
+        key in seen && (note_record_cut(structs); return unknown("`$key` holds itself by value"))
         al = _sysv_record_align(key, structs, seen)
         push!(out, _SysVLeaf(bit, 8 * _sysv_record_size(structs[key]), :place, al, false, what))
         push!(seen, key)
@@ -430,7 +430,7 @@ from DWARF.
 """
 holds_vector(key, structs) =
     (key isa AbstractString && structs isa AbstractDict && haskey(structs, key)) ?
-    _sysv_holds_vector(String(key), structs, Set{String}()) : false
+    record_memo(() -> _sysv_holds_vector(String(key), structs, Set{String}()), structs, :vector, String(key))::Bool : false
 
 """
     _sysv_vector_leaves!(out, c_type, size, vs, bit, what)
@@ -497,7 +497,10 @@ answer is the members' and bases' alone (a nested record's own attribute still
 counts, through its type): clang's "unadjusted" alignment, which AAPCS64 reads
 for an argument (`aapcs64_record_abi`).
 """
-function _sysv_record_align(key::String, structs, seen::Set{String} = Set{String}(); own::Bool = true)
+_sysv_record_align(key::String, structs, seen::Set{String} = Set{String}(); own::Bool = true)::Int =
+    record_memo(() -> _sysv_read_align(key, structs, seen, own), structs, own ? :align : :align_unadjusted, key)
+
+function _sysv_read_align(key::String, structs, seen::Set{String}, own::Bool)
     info = structs[key]
     explicit = own ? _parse_num(get(info, "alignment", nothing)) : nothing
     explicit !== nothing && explicit > 0 && return explicit
@@ -550,8 +553,11 @@ of this file for the rules. With `vectors` off, a SIMD vector member is read as
 the array of lanes its `c_type` spells, which is how Julia's `ccall` classifies
 the `NTuple` that stands in for it (`sysv_vector_misread`).
 """
-function sysv_record_abi(key::AbstractString, structs; vectors::Bool = true)
-    key = String(key)
+sysv_record_abi(key::AbstractString, structs; vectors::Bool = true)::SysVRecordABI =
+    record_memo(() -> _sysv_read_record_abi(String(key), structs, vectors), structs,
+                vectors ? :sysv : :sysv_lanes, String(key))
+
+function _sysv_read_record_abi(key::String, structs, vectors::Bool)
     info = structs[key]
     size = _sysv_record_size(info)
     align = _sysv_record_align(key, structs)
@@ -739,7 +745,7 @@ record's slot is decided from the compiler's own `byval` alignment
 """
 function sysv_vector_misread(key, structs)::Union{String,Nothing}
     (key === nothing || !haskey(structs, key)) && return nothing
-    _sysv_holds_vector(String(key), structs, Set{String}()) || return nothing
+    holds_vector(key, structs) || return nothing
     c = sysv_record_abi(key, structs)
     j = sysv_record_abi(key, structs; vectors = false)
     (c.kind === j.kind && c.classes == j.classes) && return nothing

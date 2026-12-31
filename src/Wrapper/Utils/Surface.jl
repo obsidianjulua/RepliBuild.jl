@@ -125,7 +125,10 @@ end
 
 Every `struct_definitions` key REACHABLE from the wrap surface: each function's
 return type, parameter types and receiver `class`, plus the type of every
-global, then their members transitively.
+global, then their members and base classes transitively. A base, virtual or
+not, is found as the generator finds it (`_base_struct_key`): the derived
+struct's inherited fields, its by-value class and its upcasts all read the
+base's entry, and no signature need name it (2026-12-31).
 
 Resolution is deliberately over-inclusive. A spelling is matched whole (`Ptr{X}`
 is itself a key for some template spellings), in each of its undressed forms
@@ -144,6 +147,12 @@ identifier token equals it, and the one spelling that would, the signature's
 key whole. boostmath's five distributions, every `pdf`/`cdf` of which takes one
 by `const&`, were dropped and emitted as empty structs (2026-10-25).
 
+A type with no key of its own has no members to follow, so the types inside its
+spelling are resolved in its place (`_surface_inner_spellings`): the arguments
+of a `std::vector<ns::Point<long>>` or a smart pointer, the return and
+parameter types of a function pointer or a `std::function`. The identifier
+tokens reach only a type spelled like its key, never `ns::Point`'s `Point`.
+
 Seeding from `class` is not decorative: a C++ method records its receiver there
 rather than as a parameter, so without it `std::vector<int>` is unreachable from
 its own methods. Measured on the Hub — box2d3 41.8% -> 80.4% reachable, glfw
@@ -154,6 +163,71 @@ function _surface_type_keys(metadata::Dict{String,Any};
     return _surface_type_keys_impl(metadata, runtime_defined)
 end
 
+
+"""
+    _struct_type_names(structs) -> Set{String}
+
+The keys of `struct_definitions` that are records (not `__enum__` entries)
+with a member list.
+"""
+_struct_type_names(structs)::Set{String} =
+    Set{String}(String(k) for (k, info) in structs if !startswith(k, "__enum__") && haskey(info, "members"))
+
+"""
+    _RecordNames(types)
+
+The record keys a wrap knows, and for each Julia name the C++ sanitizer gives
+one, the smallest key of that name (never the Dict order). `_struct_key(names,
+t)` is the key a type spelling names, or `nothing`.
+"""
+struct _RecordNames
+    types::Set{String}
+    sanitized::Dict{String,String}
+end
+function _RecordNames(types::AbstractSet)
+    sanitized = Dict{String,String}()
+    for k in sort!(collect(types))
+        get!(sanitized, _sanitize_cpp_type_name(k), k)
+    end
+    return _RecordNames(types, sanitized)
+end
+_struct_key(names::_RecordNames, t::AbstractString) =
+    t in names.types ? String(t) : get(names.sanitized, _sanitize_cpp_type_name(String(t)), nothing)
+
+"""
+    _base_struct_key(names, base, key, structs) -> (key, other)
+
+The record key a base entry of class `key` names, or `nothing`. DWARF names a
+base by its bare name, which a type of this library can share with a base
+declared elsewhere (`mini::exception : std::exception`: the toolchain's
+`exception` has no entry, the library's has the key `exception`). A key that is
+the class itself, or whose scope is not the one the build read for the base
+(`scope`, metadata since 2026-12-11), is another C++ type: never taken for the
+base, and `other` is then the base as C++ spells it.
+
+The one answer for the C++ generator (conversions, inherited fields, struct
+order, `has_subclass`) and for the `surface_types_only` walk: a base the walk
+did not follow was a base the generator could not find.
+"""
+function _base_struct_key(names::_RecordNames, base, key, structs)
+    spelled = replace(String(get(base, "type", "")), r"^(class|struct)\s+" => "")
+    b = _struct_key(names, spelled)
+    b === nothing && return (key = nothing, other = nothing)
+    bs = get(base, "scope", nothing)
+    other = b == key
+    if !other
+        def = get(structs, b, nothing)
+        if bs isa AbstractString && def isa AbstractDict
+            kscopes = get(def, "scopes", nothing)
+            ks = get(def, "scope", nothing)
+            other = kscopes isa AbstractVector && !isempty(kscopes) ? !(bs in kscopes) :
+                    ks isa AbstractString && ks != bs
+        end
+    end
+    other || return (key = b, other = nothing)
+    return (key = nothing, other = bs isa AbstractString && !isempty(bs) ? "$(bs)::$(spelled)" :
+                                   "$(spelled), another type of that name")
+end
 
 """
     _surface_core_spellings(spelling) -> Vector{String}
@@ -190,20 +264,52 @@ function _surface_core_spellings(spelling::AbstractString)::Vector{String}
     return out
 end
 
+"""
+    _surface_inner_spellings(t) -> Vector{String}
+
+The types one level inside the spelling `t`: a template's arguments, the return
+and parameter types of `function_ptr(R; A, B)` and of a signature `R (A, B)`.
+Empty for any other spelling.
+"""
+function _surface_inner_spellings(t::AbstractString)::Vector{String}
+    list(s) = filter!(!isempty, JLCSIRGenerator.FunctionGen._template_arguments(String(s)))
+    m = match(r"^function_ptr\(([^;]*);?(.*)\)$"s, t)
+    m === nothing || return append!(list(m.captures[1]), list(m.captures[2]))
+    m = match(r"^[\w:]+\s*<(.*)>$"s, t)
+    m === nothing || return list(m.captures[1])
+    # The parameter list is the last group; a `(` inside `<…>` is an argument's.
+    endswith(t, ')') || return String[]
+    depth = 0
+    for i in Iterators.reverse(eachindex(t))
+        depth += t[i] == ')' ? 1 : t[i] == '(' ? -1 : 0
+        depth == 0 && return append!(list(t[1:prevind(t, i)]), list(t[nextind(t, i):prevind(t, lastindex(t))]))
+    end
+    return String[]
+end
+
 function _surface_type_keys_impl(metadata::Dict{String,Any},
                                  runtime_defined::Union{Set{String},Nothing})::Set{String}
     structs = get(metadata, "struct_definitions", nothing)
     structs isa Dict || return Set{String}()
     keyset = Set{String}(string(k) for k in keys(structs))
 
-    resolve = function (spelling)
+    resolved = Dict{String,Vector{String}}()
+    resolve(spelling) = spelling === nothing ? String[] :
+        get!(() -> resolve_new(string(spelling)), resolved, string(spelling))
+    function resolve_new(s::String)
         out = String[]
-        spelling === nothing && return out
-        s = string(spelling)
         isempty(s) && return out
-        for c in _surface_core_spellings(s)
+        cores = _surface_core_spellings(s)
+        for c in cores
             c in keyset && push!(out, c)
             ("__enum__" * c) in keyset && push!(out, "__enum__" * c)
+        end
+        # No key names it: the types inside are the only route to a record it
+        # holds or passes.
+        isempty(out) && for c in cores
+            inner = _surface_inner_spellings(c)
+            foreach(t -> append!(out, resolve(t)), inner)
+            isempty(inner) || break
         end
         for m in eachmatch(r"[A-Za-z_][A-Za-z0-9_:]*", s)
             t = m.match
@@ -269,19 +375,27 @@ function _surface_type_keys_impl(metadata::Dict{String,Any},
 
     reach = copy(seed)
     work = collect(seed)
+    function found(r)
+        r in reach && return
+        push!(reach, r)
+        push!(work, r)
+    end
+    names = _RecordNames(_struct_type_names(structs))
     while !isempty(work)
         k = pop!(work)
         info = get(structs, k, nothing)
         info isa Dict || continue
+        for base in something(get(info, "base_classes", nothing), ())
+            base isa AbstractDict || continue
+            b = _base_struct_key(names, base, k, structs).key
+            b === nothing || found(b)
+        end
         members = get(info, "members", nothing)
         members isa Vector || continue
         for mem in members
             mem isa Dict || continue
-            for mk in ("julia_type", "c_type"), r in resolve(get(mem, mk, nothing))
-                if !(r in reach)
-                    push!(reach, r)
-                    push!(work, r)
-                end
+            for mk in ("julia_type", "c_type")
+                foreach(found, resolve(get(mem, mk, nothing)))
             end
         end
     end
@@ -502,6 +616,11 @@ through its `function_ptr(R; P1, P2)*`), and a function returning plain `int`
 never names its error enum. md4c is both at once: every SAX callback gets its
 `MD_*_DETAIL` struct as `void *`.
 
+A kept class that a dropped one derives from is named in the metadata's
+`graph_subclassed`, as one a dependent library derives from is: whether a class
+has a subclass decides what may delete its objects (`has_subclass`), and with
+the subclass gone a factory's objects would be deleted as the base alone.
+
 Returns `(kept, dropped, unmatched)`. `unmatched` is the caller's problem to
 report, same contract as `_apply_symbol_filter!`.
 """
@@ -513,6 +632,8 @@ function _apply_surface_type_filter!(metadata::Dict{String,Any}, extra_patterns:
     reach = _surface_type_keys(metadata; runtime_defined=runtime_defined)
     (matches, hit) = _glob_matcher(extra_patterns)
 
+    names = _RecordNames(_struct_type_names(structs))
+    subclassed = Set{String}()       # the bases of what is dropped
     dropped = 0
     for k in collect(keys(structs))
         ks = string(k)
@@ -528,10 +649,19 @@ function _apply_surface_type_filter!(metadata::Dict{String,Any}, extra_patterns:
         m_key = matches(ks)
         m_bare = matches(bare)
         if !(ks in reach) && !m_key && !m_bare
+            info = structs[k]
+            for base in (info isa AbstractDict ? something(get(info, "base_classes", nothing), ()) : ())
+                base isa AbstractDict || continue
+                b = _base_struct_key(names, base, ks, structs).key
+                b === nothing || push!(subclassed, b)
+            end
             delete!(structs, k)
             dropped += 1
         end
     end
+    filter!(b -> haskey(structs, b), subclassed)
+    isempty(subclassed) || (metadata["graph_subclassed"] =
+        sort!(collect(union(subclassed, String.(get(metadata, "graph_subclassed", String[]))))))
 
     unmatched = [p for p in extra_patterns if hit[p] == 0]
     return (kept=length(structs), dropped=dropped, unmatched=unmatched)

@@ -219,6 +219,7 @@ const TESTS = TestFile[
     T("test_config_surface.jl", :unit, [:build]),
     T("test_exclude_symbols.jl", :unit, [:build, :c, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_surface_types.jl", :unit, [:c, :cpp]),
+    T("test_surface_bases.jl", :unit, [:c, :cpp, :Demangle, :Metadata, :TypeMap]),
     T("test_json_mmap_hygiene.jl", :unit, [:build]),
     T("test_cxx_personality.jl", :unit, [:dialect]),
     T("test_c_bucket_sysroot.jl", :unit, [:build, :CompileIR]),
@@ -309,6 +310,7 @@ const TESTS = TestFile[
     T("test_thunk_byte_regions.jl", :unit, [:dialect, :cpp]),
     T("test_const_members.jl", :unit, [:cpp, :dialect]),
     T("test_sysv_record_abi.jl", :unit, [:dialect, :cpp]),
+    T("test_record_index.jl", :unit, [:dialect, :c, :cpp]),
     T("test_aapcs64_record_abi.jl", :unit, [:dialect, :c, :cpp]),
     T("test_simd_vectors.jl", :unit, [:dwarf, :c, :cpp, PARSER...]),
     T("test_emission_determinism.jl", :unit, [:dwarf, :c, :cpp, PARSER..., :FirstPassUnits]),
@@ -405,6 +407,7 @@ const TESTS = TestFile[
     # Overloads told apart by what their containers hold (tinygltf::Value's shape).
     T("test_container_overloads_live.jl", :dev, [:build, :cpp], locks = ["container_overloads_test"]),
     T("test_underscore_names_live.jl", :dev, [:build, :cpp], locks = ["underscore_names_test"]),
+    T("test_surface_bases_live.jl", :dev, [:build, :cpp], locks = ["surface_bases_test"]),
     T("test_base_same_name_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["base_same_name_test"]),
     T("test_scoped_names_live.jl", :dev, [:dwarf, :cpp, :ParseDwarfDump, :DwarfRecords],
       locks = ["scoped_names_test"], toolchain = true),

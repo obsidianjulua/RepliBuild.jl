@@ -1757,7 +1757,9 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
         _apply_type_imports!(metadata, type_imports)
         dropped = _drop_functions_bound_earlier!(metadata, graph_imports.earlier)
         dropped > 0 && println("  types: $dropped function(s) an earlier library of the graph binds, not wrapped again")
-        metadata["graph_subclassed"] = String[String(x) for x in graph_imports.subclassed]
+        # With the classes a type `surface_types_only` dropped derives from.
+        metadata["graph_subclassed"] = String[String(x) for x in union(graph_imports.subclassed,
+                                                                      get(metadata, "graph_subclassed", String[]))]
         metadata["earlier_placeholders"] = _earlier_placeholders(metadata, graph_imports.earlier)
         if !isempty(type_imports)
             owners = sort!(unique!(String[String(v["module"]) for v in values(type_imports)]))
