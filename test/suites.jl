@@ -291,6 +291,7 @@ const TESTS = TestFile[
     T("test_overload_dispatch.jl", :unit, [:cpp]),
     T("test_real_params.jl", :unit, [:cpp]),
     T("test_string_beside_char_pointer.jl", :unit, [:cpp]),
+    T("test_view_overloads.jl", :unit, [:cpp]),
     T("test_base_same_name.jl", :unit, [:cpp]),
     T("test_argument_names.jl", :unit, [:c, :cpp]),
     T("test_identifier_names.jl", :unit, [:c, :cpp]),
@@ -416,6 +417,8 @@ const TESTS = TestFile[
     T("test_taken_refs_live.jl", :dev, [:build, :cpp, :dialect, :GeneratedUnits], locks = ["taken_refs_test"]),
     T("test_foreign_objects_live.jl", :dev, [:cpp, :dialect], locks = ["foreign_ref_test"]),
     T("test_overload_dispatch_live.jl", :dev, [:build, :cpp], locks = ["overload_dispatch_test"]),
+    # Overloads that take a view of characters at one position (toml++'s parse).
+    T("test_view_overloads_live.jl", :dev, [:build, :cpp, :GeneratedUnits], locks = ["view_overloads_test"]),
     T("test_real_params_live.jl", :dev, [:build, :cpp], locks = ["real_params_test"]),
     # Overloads told apart by what their containers hold (tinygltf::Value's shape).
     T("test_container_overloads_live.jl", :dev, [:build, :cpp], locks = ["container_overloads_test"]),

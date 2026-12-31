@@ -1693,8 +1693,9 @@ counted, so a member whose `this` DWARF gave lines up with one whose `this`
 the loop injects.
 
 A view of characters takes no Julia string at such a position
-(`_view_param_plan` is not asked there): the string goes where it went before
-there were views, to the `const char*` or the `std::string`. Two methods that
+(`_view_param_plan` is not asked there), unless the overloads' arguments leave
+every call one function anyway (`_views_taking_strings`): the string goes where it
+went before there were views, to the `const char*` or the `std::string`. Two methods that
 each took any string at one position would be ambiguous for a `String`, and
 pugixml's `append_child(const char*)`, already told apart from
 `append_child(xml_node_type)` by a spelling that names `AbstractString`, was
@@ -8640,7 +8641,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 !(String(get(f, "mangled", "")) in virtual_shadowed) &&
                                 !(String(get(f, "mangled", "")) in structor_skipped)]
     # Where another overload of a name takes text at the same position, a
-    # view takes no string there (`_text_overload_positions`).
+    # view takes no string there (`_text_overload_positions`), but for the ones
+    # `_views_taking_strings` finds below, once every argument is spelled.
     text_overloads = isempty(own_views) ? Dict{String,Set{Int}}() :
         _text_overload_positions(dispatch_functions, _ccall_param_type,
             (c, ct) -> (_points_to_plain_char(c) && !_points_to_writable_char(c)) ||
@@ -8955,6 +8957,29 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         text_form = (m, i) -> (t = _text_param(m, i); t === nothing ? nothing : t.form))
     spellings = Dict{String,Any}()
     strict_int_positions = _predict(spellings)
+    # A view beside other functions that take text takes a string after all where that
+    # leaves every call one function (`_views_taking_strings`), and the question is asked
+    # again with those.
+    if !isempty(text_overloads)
+        views_at = Dict{Tuple{String,Int},Tuple{String,Bool}}()
+        c_types = Dict{Tuple{String,Int},Tuple{String,String}}()
+        for f in dispatch_functions, (i, p) in enumerate(get(f, "parameters", Any[]))
+            (at, c, ct) = ((String(get(f, "mangled", "")), i), String(get(p, "c_type", "")), _ct_of(p))
+            c_types[at] = (c, ct)
+            vp = _function_param(c) === nothing ? _view_param_plan(c, ct, dwarf_structs, record_abi; own_views, bound = _sig_type_bound) : nothing
+            vp === nothing || (views_at[at] = (vp.key, vp.byref))
+        end
+        freed = _views_taking_strings(spellings, text_overloads, views_at, (m, i) -> begin
+            (c, ct) = get(c_types, (m, i), ("", "Any"))
+            # (Of the pointers, one to characters or bytes: a `char*` the function writes,
+            # a `void*` and a reference the wrapper builds nothing for refuse a string.)
+            something(get(text_positions, (m, i), nothing), (form = "",)).form == "AbstractString" || (m, i) in stream_text ||
+                _container_takes_vectors_or_text(_array_of(c)) ||
+                (occursin(r"^(?:Cstring|(?:Ptr|Ref)\{(?:UInt8|Int8|Cchar|Cuchar)\})$", ct) && !_points_to_writable_char(c))
+        end)
+        foreach(((m, i),) -> delete!(text_overloads[m], i), freed)
+        isempty(freed) || (strict_int_positions = _predict(empty!(spellings)))
+    end
     # Which pairs and tuples take a Julia value, as those spellings leave it, and the
     # question asked again with them.
     merge!(tuple_takes, _tuple_positions(dispatch_functions, spellings, p -> _tuple_at(get(p, "c_type", "")), (p, m, i) -> begin

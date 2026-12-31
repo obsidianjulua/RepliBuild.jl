@@ -4162,6 +4162,17 @@ the test named when you touch the area.
     newly takes a Julia value is checked against the STRICT spelling of
     every sibling overload, not only the relaxed one**, and on a Hub package
     that has such overloads.
+  - **A view gives way only where a string would have two functions, or was
+    another's** (2026-12-31, `_views_taking_strings`; toml++'s `parse`, two
+    views at one position, took no string at all). Asked once every argument
+    is spelled, and the prediction is made again with the answer: overloads
+    that take the SAME view the same way decide together (a string tells them
+    apart as the view does), and beside any other text a view takes the
+    string only where another argument keeps every call from both, read with
+    every waiting view as if it took strings already. Two different views, or
+    one by value and by `const&`, still leave the string to neither.
+    (`test_view_overloads.jl`, which calls every combination of arguments
+    before and after, devtests `test_view_overloads_live.jl`.)
   - A function with such a parameter takes its thunk even when `noexcept`,
     like one taking a `std::string`: one body builds a view.
   - `VIEW_PREAMBLE` is its own block, written only into a unit with a view
