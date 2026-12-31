@@ -2,8 +2,13 @@
 # C++ UTILITY FUNCTIONS
 # =============================================================================
 
-# Helper: sanitize a C++ type name to a valid Julia struct/type identifier
-function _sanitize_cpp_type_name(name::AbstractString)::String
+# Helper: sanitize a C++ type name to a valid Julia struct/type identifier. Two
+# types of one library whose names this would make one keep their own underscores
+# (`_type_name_plan`, Wrapper/Utils/TypeNames.jl).
+_sanitize_cpp_type_name(name::AbstractString)::String =
+    _planned_name(_TYPE_NAMES[], :type, name, _curated_cpp_type_name)
+
+function _cpp_type_punctuation(name::AbstractString)::String
     s = replace(string(name), "::" => "_")
     s = replace(s, "<"  => "_")
     s = replace(s, ">"  => "")
@@ -23,7 +28,13 @@ function _sanitize_cpp_type_name(name::AbstractString)::String
     # which is exactly the kind of disagreement a total function removes.
     # Same idiom already used for member names (GeneratorCpp.jl ~979). Runs
     # before the '_+' collapse so a run of substituted characters folds to one.
-    s = replace(s, r"[^A-Za-z0-9_]" => "_")
+    return replace(s, r"[^A-Za-z0-9_]" => "_")
+end
+
+# `own`: every underscore of `name` itself stays (`_own_underscores`).
+function _curated_cpp_type_name(name::AbstractString; own::Bool = false)::String
+    own && return _finished_cpp_type_name(_own_underscores(_cpp_type_punctuation, name))
+    s = _cpp_type_punctuation(name)
     # Collapse consecutive underscores and trim trailing ones so that every
     # call-site (struct definitions, field types, function parameters, …)
     # produces identical identifiers for the same C++ type.
@@ -62,6 +73,10 @@ function _sanitize_cpp_type_name(name::AbstractString)::String
     was_all_underscore = !isempty(s) && all(==('_'), s)
     s = String(rstrip(s, '_'))
     was_all_underscore && (s = "c__")
+    return _finished_cpp_type_name(s)
+end
+
+function _finished_cpp_type_name(s::String)::String
     if !isempty(s) && isdigit(s[1])
         s = "_" * s
     end

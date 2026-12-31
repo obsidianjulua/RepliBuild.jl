@@ -54,6 +54,11 @@ another. `wrap` prints each one, with the reason, on a line starting `names:`.
 | A global `conf` beside `struct conf`, or a function `pool(void)` beside `struct pool` | `conf_()` (its address is still `conf_ptr()`), `pool_()` | `conf()` and `pool()` make the zeroed struct |
 | A function `pair(int a, int b)` beside `struct pair { int a; int b; }` | `pair_(1, 2)` | `pair(1, 2)` makes the struct from its fields |
 
+A type or enum value is named without a doubled or a trailing underscore: a C
+`struct lone__s` is `M.lone_s`. Where a library has two names that only this
+would make one, each keeps its own spelling: `struct pt_s` and `struct pt__s`
+are `M.pt_s` and `M.pt__s`. `wrap` lists those names.
+
 Other names that Julia also has are kept: a function `length`, `open` or
 `string`, or a struct `Task`, is `M.length`, `M.open`, `M.string`, `M.Task`.
 To choose a function's name yourself, use [`[wrap.rename]`](toml.md#Names),

@@ -4247,8 +4247,11 @@ function _cpp_this_param(class_name::AbstractString, func_name::AbstractString,
     bare_class = _cpp_innermost_scope(class_name)
     safe_class = _sanitize_cpp_type_name(bare_class)
     safe_class = replace(safe_class, r"[^A-Za-z0-9_]" => "")
-    safe_class = replace(safe_class, r"_+"            => "_")
-    safe_class = String(strip(safe_class, '_'))
+    # A class that keeps its own underscores (`_type_name_plan`) is spelled so here.
+    if safe_class == _curated_cpp_type_name(bare_class)
+        safe_class = replace(safe_class, r"_+"        => "_")
+        safe_class = String(strip(safe_class, '_'))
+    end
     # Garbled (empty, or an operator spelling) — no usable Julia type name.
     if isempty(safe_class) || startswith(safe_class, "operator")
         safe_class = "Cvoid"
@@ -4632,17 +4635,20 @@ function _idiomatic_early_type(cls_nm::AbstractString, deleter_doc::AbstractStri
 end
 
 # Every name the generator derives reads one plan of its functions'
-# (`with_function_names`, `_function_name_plan`).
+# (`with_function_names`, `_function_name_plan`) and one of its types'
+# (`with_type_names`, `_type_name_plan`).
 function generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
                                       thunks_lib_path::String="";
                                       aot_stage::Union{Nothing,Function}=nothing,
                                       emitted_facts::Union{Nothing,AbstractDict}=nothing)
-    return with_function_names(get(metadata, "functions", Any[])) do
-        _generate_introspective_module_cpp(config, lib_path, metadata, module_name, registry,
-                                           generate_docs, thunks_lib_path;
-                                           aot_stage = aot_stage, emitted_facts = emitted_facts)
+    return with_type_names(metadata, :cpp) do
+        with_function_names(get(metadata, "functions", Any[])) do
+            _generate_introspective_module_cpp(config, lib_path, metadata, module_name, registry,
+                                               generate_docs, thunks_lib_path;
+                                               aot_stage = aot_stage, emitted_facts = emitted_facts)
+        end
     end
 end
 
@@ -5428,7 +5434,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 members = Pair{String,Any}[]
                 seen_names = Set{String}()
                 for enumerator in enumerators
-                    name = _sanitize_cpp_type_name(get(enumerator, "name", "Unknown"))
+                    name = _sanitize_enumerator(:cpp, get(enumerator, "name", "Unknown"))
                     name in seen_names && continue
                     push!(seen_names, name)
                     push!(members, name => _enumerator_value(get(enumerator, "value", 0), julia_underlying))
@@ -5531,7 +5537,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 emitted = Pair{String,Any}[]
                 seen_names = Set{String}()
                 for (member_name, value) in members
-                    n = _sanitize_cpp_type_name(string(member_name))
+                    n = _sanitize_enumerator(:cpp, member_name)
                     n in seen_names && continue
                     push!(seen_names, n)
                     push!(emitted, n => value)
@@ -11273,19 +11279,26 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _derived_aliases = _legacy_derived_aliases(dwarf_structs, _sanitize_cpp_type_name, upcast_pairs,
                                                union(_alias_taken, Set{String}(first.(_nested_aliases)),
                                                      Set{String}(first.(_shared_aliases))))
+    # What two types that differ only in underscores were called before
+    # (`_underscore_type_aliases`).
+    _moved_aliases = _underscore_type_aliases(
+        metadata, _layout_names,
+        union(_alias_taken, first.(_nested_aliases), first.(_shared_aliases), first.(_derived_aliases),
+              (String(first(m)) for c in enum_chunks if c isa _PendingEnum for m in c.members)), :cpp)
     # First, right after the structs: the records whose alignment Julia's placement
     # does not give, which the wrapper's own text (`T()`'s `Ref{T}()`) and every
     # caller then place through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
     introspection = _over_aligned_chunk(over_aligned, _structs) *
                     _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
-                                  aliases = vcat(_nested_aliases, _shared_aliases),
+                                  aliases = vcat(_nested_aliases, _shared_aliases, _moved_aliases),
                                   field_name = make_cpp_identifier,
                                   fields = _emitted_struct_fields(_structs),
                                   member_keys = blob_member_keys,
                                   sized = _sized_placeholders(_structs, placeholder_sizes)) *
                     _nested_type_alias_chunk(_nested_aliases) *
-                    _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases))
+                    _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases)) *
+                    _underscore_type_alias_chunk(_moved_aliases)
 
     # Also derived from the FINAL text: the thunk-address slots the emitted call
     # sites read. Must stay below the dedup for the same reason the tier table
@@ -11475,13 +11488,20 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         _legacy_enumerator_aliases(enums, union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
                                                 Set{String}(Iterators.flatten(values(enum_member_names)))))
     end
+    # An enumerator that was prefixed only because dropped underscores made it
+    # collide also answers to that name (`_underscore_enumerator_aliases`).
+    underscore_aliases = _underscore_enumerator_aliases(
+        enum_chunks, enum_member_names, union(keys(taken), first.(legacy_enumerator_aliases)), :cpp)
+    _report_type_names()
     # The constants of anonymous enums, against everything bound by now
     # (`_anon_enum_constants_chunk`).
     _enums = join(rendered_enums) * _shared_name_alias_chunk(legacy_enumerator_aliases) *
+             _underscore_enumerator_alias_chunk(underscore_aliases) *
              _anon_enum_constants_chunk(vcat(collect(Any, get(metadata, "header_anon_enum_constants", ())),
                                              _class_anon_enum_constants(dwarf_structs)),
                                         taken, enum_chunks, enum_member_names, _sanitize_cpp_type_name;
-                                        also = first.(legacy_enumerator_aliases))
+                                        also = vcat(first.(legacy_enumerator_aliases), first.(underscore_aliases)),
+                                        enumerator = n -> _sanitize_enumerator(:cpp, n))
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
@@ -11493,7 +11513,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         append!(enum_exports, get(enum_member_names, enum_name, get(imported_enum_names, enum_name, String[])))
     end
     # ...and the names that types and their values had before a split by scope.
-    append!(enum_exports, first.(_shared_aliases), first.(_derived_aliases), first.(legacy_enumerator_aliases))
+    append!(enum_exports, first.(_shared_aliases), first.(_derived_aliases), first.(legacy_enumerator_aliases),
+            first.(_moved_aliases), first.(underscore_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

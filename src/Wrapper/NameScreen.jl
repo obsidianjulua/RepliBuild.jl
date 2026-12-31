@@ -1397,26 +1397,31 @@ function _screen_verdict(sc::_NameScreen, text::AbstractString)::Union{Nothing,_
 end
 
 """
-    _screened_generations(generate, metadata, sanitize; what) -> (result, screen, wrap_metadata)
+    _screened_generations(generate, metadata, sanitize; what, type_names) -> (result, screen, wrap_metadata)
 
 Run `generate(wrap_metadata)` until the screen lets its text stand. `generate`
 returns `(text, rest)`; it is called under a `_NameScreen` with the metadata
 that screen's records are named in (`_screen_records`), first as the probe and
 then, when the verdict asks, with exactly the names that have to move. Returns
 the result of the generation that stood, its screen (what moved, for the
-report) and the metadata it read.
+report) and the metadata it read. `type_names` is the plan both the screen and
+the generations name types by (`_type_name_plan` of `metadata`, unless given).
 
 What a generation logs is held and released only for the one that stood, so a
 wrap that generates twice warns once.
 """
 function _screened_generations(generate, metadata::AbstractDict, sanitize;
-                               what::AbstractString = "the wrapper")
+                               what::AbstractString = "the wrapper",
+                               type_names::_TypeNamePlan =
+                                   _type_name_plan(metadata, sanitize === _sanitize_c_type_name ? :c : :cpp))
     screen = _NameScreen()
     generations = 0
     while true
         generations += 1
-        wrap_metadata = _screen_records(screen, metadata, sanitize)
-        (result, held) = _holding_logs(() -> with_name_screen(() -> generate(wrap_metadata), screen))
+        wrap_metadata = with_type_names(() -> _screen_records(screen, metadata, sanitize), type_names)
+        (result, held) = _holding_logs() do
+            with_type_names(() -> with_name_screen(() -> generate(wrap_metadata), screen), type_names)
+        end
         next = _screen_verdict(screen, String(first(result)))
         if next === nothing
             _release_logs(held)

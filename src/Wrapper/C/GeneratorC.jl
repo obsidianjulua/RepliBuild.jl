@@ -1102,17 +1102,20 @@ function _struct_has_float_member(struct_name::String, dwarf_structs, seen::Set{
 end
 
 # Every name the generator derives reads one plan of its functions'
-# (`with_function_names`, `_function_name_plan`).
+# (`with_function_names`, `_function_name_plan`) and one of its types'
+# (`with_type_names`, `_type_name_plan`).
 function generate_introspective_module_c(config::RepliBuildConfig, lib_path::String,
                                       metadata, module_name::String,
                                       registry::TypeRegistry, generate_docs::Bool,
                                       thunks_lib_path::String="";
                                       abi::Symbol = _c_record_abi(),
                                       emitted_facts::Union{Nothing,AbstractDict}=nothing)
-    return with_function_names(get(metadata, "functions", Any[])) do
-        _generate_introspective_module_c(config, lib_path, metadata, module_name, registry,
-                                         generate_docs, thunks_lib_path;
-                                         abi = abi, emitted_facts = emitted_facts)
+    return with_type_names(metadata, :c) do
+        with_function_names(get(metadata, "functions", Any[])) do
+            _generate_introspective_module_c(config, lib_path, metadata, module_name, registry,
+                                             generate_docs, thunks_lib_path;
+                                             abi = abi, emitted_facts = emitted_facts)
+        end
     end
 end
 
@@ -1541,7 +1544,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                 members = Pair{String,Any}[]
                 seen_names = Set{String}()
                 for enumerator in enumerators
-                    name = _sanitize_c_type_name(get(enumerator, "name", "Unknown"))
+                    name = _sanitize_enumerator(:c, get(enumerator, "name", "Unknown"))
                     name in seen_names && continue
                     push!(seen_names, name)
                     push!(members, name => _enumerator_value(get(enumerator, "value", 0), julia_underlying))
@@ -1625,7 +1628,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                 emitted = Pair{String,Any}[]
                 seen_names = Set{String}()
                 for (member_name, value) in members
-                    n = _sanitize_c_type_name(string(member_name))
+                    n = _sanitize_enumerator(:c, member_name)
                     n in seen_names && continue
                     push!(seen_names, n)
                     push!(emitted, n => value)
@@ -1898,6 +1901,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         dep_type = julia_type
                     end
 
+                    # An unnamed aggregate the build named with its record's name
+                    # (`in__s::in_s_v`): the table is keyed by Julia names.
+                    (dep_type !== nothing && occursin("::", dep_type)) &&
+                        (dep_type = _sanitize_c_type_name(dep_type))
                     if !isnothing(dep_type) && haskey(julia_to_cpp_struct, dep_type)
                         cpp_dep = julia_to_cpp_struct[dep_type]
                         if cpp_dep != struct_name
@@ -4733,16 +4740,23 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # First, right after the structs: the records whose alignment Julia's placement
     # does not give, which the wrapper's own text (`T()`'s `Ref{T}()`) and every
     # caller then place through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
+    _layout_names = setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
+                            imported_jl_names)
+    # What two types that differ only in underscores were called before
+    # (`_underscore_type_aliases`).
+    _moved_aliases = _underscore_type_aliases(
+        metadata, _layout_names,
+        union(keys(_toplevel_names(_structs * _unions * _funcs)), imported_jl_names,
+              (String(first(m)) for c in enum_chunks if c isa _PendingEnum for m in c.members)), :c)
     introspection = _over_aligned_chunk(over_aligned, _structs) *
                     _dispatch_tier_chunk(_tiers, _kernels) *
-                    _layout_chunk(dwarf_structs,
-                                  setdiff(union(_defined_type_names(_structs), _pending_enum_type_names(enum_chunks)),
-                                          imported_jl_names),
-                                  _sanitize_c_type_name;
+                    _layout_chunk(dwarf_structs, _layout_names, _sanitize_c_type_name;
+                                  aliases = _moved_aliases,
                                   field_name = make_c_identifier,
                                   fields = _emitted_struct_fields(_structs * _unions),
                                   member_keys = blob_member_keys,
-                                  sized = _sized_placeholders(_structs, placeholder_sizes))
+                                  sized = _sized_placeholders(_structs, placeholder_sizes)) *
+                    _underscore_type_alias_chunk(_moved_aliases)
 
     # The enum section last, against every other top-level name the module
     # binds, read off the text it will be written with (minus the enums and
@@ -4768,12 +4782,19 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
         enum_raw_names,
         union(Set{String}(keys(taken)), _pending_enum_type_names(enum_chunks),
               Set{String}(Iterators.flatten(values(enum_member_names)))))
+    # An enumerator that was prefixed only because dropped underscores made it
+    # collide also answers to that name (`_underscore_enumerator_aliases`).
+    underscore_aliases = _underscore_enumerator_aliases(
+        enum_chunks, enum_member_names, union(keys(taken), first.(legacy_enum_aliases)), :c)
+    _report_type_names()
     # The constants of anonymous enums, against everything bound by now
     # (`_anon_enum_constants_chunk`).
     _enums = join(rendered_enums) * _legacy_enum_alias_chunk(legacy_enum_aliases) *
+             _underscore_enumerator_alias_chunk(underscore_aliases) *
              _anon_enum_constants_chunk(get(metadata, "header_anon_enum_constants", ()), taken, enum_chunks,
                                         enum_member_names, _sanitize_c_type_name;
-                                        also = first.(legacy_enum_aliases))
+                                        also = vcat(first.(legacy_enum_aliases), first.(underscore_aliases)),
+                                        enumerator = n -> _sanitize_enumerator(:c, n))
 
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
@@ -4786,7 +4807,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                   get(imported_enum_names, enum_name, String[])))
     end
     # ...and the old spellings, which 4.6.0 exported as the types' names.
-    append!(enum_exports, first.(legacy_enum_aliases))
+    append!(enum_exports, first.(legacy_enum_aliases), first.(_moved_aliases), first.(underscore_aliases))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

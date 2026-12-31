@@ -406,7 +406,7 @@ function _render_enum_chunks(chunks::AbstractVector, taken::Dict{String,Symbol};
 end
 
 """
-    _anon_enum_constants_chunk(constants, taken, chunks, finals, sanitize; also) -> String
+    _anon_enum_constants_chunk(constants, taken, chunks, finals, sanitize; also, enumerator) -> String
 
 Bind the constants of a library's anonymous enums (`enum { A, B = 4 };`,
 `ClangJLBridge`'s `anon_enum_constants`, in declaration order) as
@@ -433,10 +433,11 @@ element is the class's key, `_class_anon_enum_constants`) is bound as
 for a taken name; and as `<name>` too only where every class constant of that
 name in the library has one value. Two classes that give one name different
 values give it to neither (no silent pick between two C++ constants): each is
-reached through its class (`TObject_kIsOnHeap`).
+reached through its class (`TObject_kIsOnHeap`). `enumerator` names a constant
+(`_sanitize_enumerator`), `sanitize` a class.
 """
 function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, finals::AbstractDict,
-                                    sanitize; also = ())::String
+                                    sanitize; also = (), enumerator = sanitize)::String
     isempty(constants) && return ""
     # Each enumerator as bound, with its enum and value.
     enumerator_of = Dict{String,Tuple{String,Any}}()
@@ -456,12 +457,15 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
     # The values each class constant's name has across the library's classes.
     class_values = Dict{String,Set{Any}}()
     for c in constants
-        length(c) >= 4 && push!(get!(() -> Set{Any}(), class_values, String(sanitize(String(c[1])))), c[3])
+        length(c) >= 4 && push!(get!(() -> Set{Any}(), class_values, String(enumerator(String(c[1])))), c[3])
     end
+    # `<Class>_<name>` as it was before the class or the constant kept its own
+    # underscores (`_type_name_plan`) => the names bound for it now.
+    earlier = Dict{String,Vector{String}}()
     for c in constants
         (name, jt, value) = (c[1], c[2], c[3])
         raw = String(name)
-        n = String(sanitize(raw))
+        n = String(enumerator(raw))
         if length(c) >= 4
             # `Class::name`: under the class's name, always.
             q = String(sanitize(String(c[4]))) * "_" * n
@@ -471,6 +475,8 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
             else
                 push!(bound, q)
                 push!(lines, "const $q = $jt($value)")
+                old = with_type_names(() -> String(sanitize(String(c[4]))) * "_" * String(enumerator(raw)), _NO_TYPE_NAMES)
+                push!(get!(() -> String[], earlier, old), q)
             end
             if length(class_values[n]) > 1
                 push!(notes, "`$raw` names constants of several classes with different values; " *
@@ -505,6 +511,12 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
         push!(bound, n)
         mine[n] = value
         push!(lines, "const $n = $jt($value)")
+    end
+    # The earlier name of one constant stays bound to it; one of two is neither's.
+    for old in sort!(collect(keys(earlier)))
+        (length(earlier[old]) == 1 && _free_alias_name(old, bound)) || continue
+        push!(bound, old)
+        push!(lines, "const $old = $(only(earlier[old]))")
     end
     isempty(notes) ||
         @info "wrap: $(length(lines)) constant(s) of anonymous enums bound, $(length(notes)) not: " *

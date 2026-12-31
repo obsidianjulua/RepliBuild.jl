@@ -24,6 +24,7 @@ const _INTERNAL_TYPE_BLOCKLIST = INTERNAL_TYPE_BLOCKLIST
 # no file depends on another at include time.
 include("Utils/Identifiers.jl")
 include("Utils/FunctionNames.jl")
+include("Utils/TypeNames.jl")
 include("Utils/DefinedNames.jl")
 include("Utils/Surface.jl")
 include("Utils/Enums.jl")
