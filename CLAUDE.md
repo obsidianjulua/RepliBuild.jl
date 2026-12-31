@@ -3272,8 +3272,20 @@ the test named when you touch the area.
   the file's own name (`_planned_name` in both sanitizers; where two files
   share a name, their path below the directory they share, `_place_files`). A
   new emitter or a build step that makes a name of a type's spelling goes
-  through a sanitizer or `_without_directories`. (`test_closure_names.jl`,
+  through a sanitizer or `_without_directories` (`_without_build_directory`
+  under the wrap's plan). (`test_closure_names.jl`,
   devtests `test_closure_names_live.jl`, which builds in two directories.)
+  - **A variable whose own name holds such a type** (a static member of a class
+    template over a closure, `callable_vtable<(lambda at …)>::s_vtable`) has an
+    accessor only where C++ code can name the type: the symbol says the closure
+    initialises a variable (`_names_local_type`), or a function a user can name
+    spells or reaches it. The others, and two kept ones with one spelling, are
+    left out and named in a `wrap:` line (`_drop_unnamed_type_globals!`).
+  - **`wrap` warns about any top-level name that holds the project's, a
+    dependency's or an include directory's path**, read off the final text
+    (`_names_holding_directory`). A warning and no refusal: the function is
+    right, and one name is not worth the module. (`test_closure_globals.jl`,
+    devtests `test_closure_globals_live.jl`.)
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be

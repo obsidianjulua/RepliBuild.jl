@@ -8,7 +8,7 @@
 # under the old name because it is referenced from six files in Wrapper.
 import ..INTERNAL_TYPE_BLOCKLIST
 import .._glob_to_regex, .._glob_matcher   # package level: the Builder asks them too
-import .._names_unnamed_type, .._place_files, .._without_directories   # a type spelled by its place
+import .._names_unnamed_type, .._place_files, .._without_directories, .._UNNAMED_TYPE_PLACE   # a type spelled by its place
 import .._outside_template_args            # a declarator inside template arguments is not the type's
 # `nm -D` reads ELF's dynamic symbol table and is a hard error on PE ("File
 # format has no dynamic symbol table"). The export directory is the same

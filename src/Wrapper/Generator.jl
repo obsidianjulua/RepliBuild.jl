@@ -1543,6 +1543,12 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
                   "($remaining kept)"
         end
     end
+    let unnamed = _drop_unnamed_type_globals!(metadata; runtime_defined = runtime_defined)
+        isempty(unnamed) ||
+            println("  wrap: $(length(unnamed)) global(s) of a lambda or another type with no name, which C++ code ",
+                    "using the library cannot name (or not tell apart), get no accessor: ",
+                    join(first(unnamed, 4), ", "), length(unnamed) > 4 ? ", …" : "")
+    end
     # Thread-local globals: read in the calling thread through the accessor
     # the build compiled, or refused (`_thread_local_global_chunk`).
     let globals = get(metadata, "globals", nothing)
@@ -1903,6 +1909,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     _check_renames(rename_table, wrapper_content, module_name)
     _report_uncalled_instances(config, wrapper_content, metadata;
                                earlier = graph_imports === nothing ? Any[] : graph_imports.earlier)
+    _report_names_holding_directory(config, wrapper_content, metadata)
     _assert_module_name_free(wrapper_content, module_name, config.config_file; graph = config.graph !== nothing)
     let report = _screen_report(screen)
         isempty(report) ||
@@ -2010,6 +2017,54 @@ function _report_uncalled_instances(config::RepliBuildConfig, text::AbstractStri
                 "not called by the wrapper, $why: ", join(("`$e`" for e in named), ", "))
     end
     return uncalled
+end
+
+# ── Names that hold the build's directory ────────────────────────────────────
+
+"""
+    _names_holding_directory(text, dirs) -> Vector{String}
+
+The top-level names of a wrapper's text that hold one of the directories
+`dirs`, sorted. A directory is looked for as each name derivation spells it
+(a type's, a function's, a global's), whole and between underscores. One of a
+single component (`/src`) is not looked for: `src` alone in a name says nothing.
+"""
+function _names_holding_directory(text::AbstractString, dirs)::Vector{String}
+    whole = sort!(unique!(String[rstrip(String(d), ['/', '\\']) for d in dirs if isabspath(String(d))]); by = length)
+    filter!(d -> count(!isempty, split(d, r"[/\\]")) > 1, whole)
+    tops = String[]                       # a directory below another is found by that one
+    foreach(d -> any(t -> startswith(d, t * "/"), tops) || push!(tops, d), whole)
+    forms = String[]
+    for d in tops
+        # A function's name spells `/` as a word, so what follows is no boundary.
+        push!(forms, "(?<![A-Za-z0-9])$(strip(_curated_cpp_type_name(d), '_'))(?![A-Za-z0-9])",
+              "(?<![A-Za-z0-9])$(strip(make_cpp_identifier(d), '_'))(?![A-Za-z0-9])",
+              "(?<![A-Za-z0-9])$(strip(_curated_function_name(d, ""), '_'))")
+    end
+    pattern = Regex(join(unique!(forms), "|"))
+    (isempty(forms) || !occursin(pattern, text)) && return String[]
+    return sort!([n for n in _defined_names(text) if occursin(pattern, n)])
+end
+
+"""
+Warn about every name of the wrapper that holds the directory it was built in
+(`_names_holding_directory`): the project's, its dependencies', an include
+directory's. Such a name is another one in every checkout, so no caller can
+rely on it. A warning and no refusal: the function behind it is right, and one
+name is not worth the module.
+"""
+function _report_names_holding_directory(config::RepliBuildConfig, text::AbstractString, metadata::AbstractDict)
+    dirs = String[abspath(config.project.root), abspath(get_cache_path(config))]
+    for dep in values(config.dependencies.items)
+        isempty(dep.path) || push!(dirs, abspath(joinpath(config.project.root, dep.path)))
+    end
+    append!(dirs, String.(something(get(metadata, "include_dirs", nothing), String[])))
+    names = _names_holding_directory(text, dirs)
+    isempty(names) ||
+        @warn "wrap: $(length(names)) name(s) of the wrapper hold the directory it was built in, and are other " *
+              "names in another checkout. This is a defect of RepliBuild, please report it: " *
+              join(first(names, 4), ", ") * (length(names) > 4 ? ", …" : "")
+    return names
 end
 
 # ── A failed AOT stage ───────────────────────────────────────────────────────
