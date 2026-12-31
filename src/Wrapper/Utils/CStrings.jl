@@ -188,6 +188,11 @@ function _points_to_writable_char(c_type::AbstractString)::Bool
     return !occursin(r"\bconst\b", t[1:prevind(t, i)])
 end
 
+# `void*`, `const void*`, and a `char const*` the metadata knows from a demangled
+# name alone (its ccall type is then `Ptr{Cvoid}`): where C takes any `char*`.
+_points_to_void_or_char(c_type::AbstractString)::Bool =
+    replace(c_type, r"\b(?:const|volatile|restrict)\b|\s+" => "") in ("void*", "char*")
+
 """
     _cstring_param_arg(name, c_type, ccall_type) -> Union{String,Nothing}
 
@@ -200,11 +205,15 @@ byte vector pass as before. The ccall type stays the byte pointer: as `Cstring`
 it would refuse those. A pointer whose `char` is not `const`
 (`_points_to_writable_char`) is a buffer the function may write into, and binds
 `RepliBuild.JITManager.char_buffer_arg(name)` instead, which refuses a Julia
-string and passes the rest as `cstring_arg` does. GeneratorC, GeneratorCpp's
+string and passes the rest as `cstring_arg` does. A `void*` binds
+`RepliBuild.JITManager.void_pointer_arg(name)`, which takes the `Cstring` a
+`<name>_ptr` function returned and passes everything else as it came. GeneratorC, GeneratorCpp's
 `ccall` path and the `[wrap.varargs]` fixed parameters all ask this.
 """
 function _cstring_param_arg(name::AbstractString, c_type::AbstractString,
                             ccall_type::AbstractString)::Union{String,Nothing}
+    ccall_type == "Ptr{Cvoid}" && _points_to_void_or_char(c_type) &&
+        return "RepliBuild.JITManager.void_pointer_arg($name)"
     _is_byte_pointer(ccall_type) || return nothing
     _points_to_plain_char(c_type) || return nothing
     _points_to_writable_char(c_type) && return "RepliBuild.JITManager.char_buffer_arg($name)"

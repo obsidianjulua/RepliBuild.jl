@@ -2243,6 +2243,15 @@ the test named when you touch the area.
   Reaches a package on a re-wrap. (`test_real_params.jl`, which calls every
   overload set with every kind of argument before and after, devtests
   `test_real_params_live.jl`.)
+- **A C++ `unsigned char`, `signed char` or `intN_t` takes any `Integer` only where
+  no other function of its name and arity takes an integer there as anything
+  else** (2026-12-31, `_fixed_integer_positions`, by `_real_kind`). The metadata
+  spells these `UInt8` to `Int64`, and they are never added to `_INTEGER_CTYPES`:
+  beside `f(int)` that makes both positions strict, and `f(5)`, the `int` one's
+  call, reaches neither. Beside another width, a `bool`, an enum or an optional it
+  keeps its exact type. Method proxies and factory constructors keep the C type of
+  every integer. Reaches a package on a re-wrap. (`test_integer_params.jl`, before
+  and after as above, devtests `test_integer_params_live.jl`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
@@ -2867,6 +2876,12 @@ the test named when you touch the area.
   `c_type`, rewriting only a spelling that names `signed char`. A typedef of
   `char*` the metadata records under its own name keeps what it had.
   (`test_cstring_params.jl`, devtests `test_cstring_params_live.jl`.)
+- **A `Cstring` is a pointer at a `void*`, on both call paths** (2026-12-31,
+  `JITManager.void_pointer_arg` through `_cstring_param_arg`, and `pointer_arg`):
+  it is what a `<name>_ptr` function returns, and C gives it back so
+  (`leveldb_free`). An object's, an `int*`'s or a function's position refuses one.
+  (`test_cstring_params.jl`, `test_tier2_pointer_args.jl`, devtests
+  `test_cstring_void_live.jl`.)
 - **A wrapper for a `const char*` holds no GC root when it is given a
   `String`** (2026-11-21, `JITManager.cstring_arg(::String)`). Some C functions
   never return to their caller: `luaL_error`, `png_error` and libjpeg's
@@ -6574,11 +6589,6 @@ struct. Still open:
   `Integer`. Relaxing it changes every factory class's text and makes
   collisions more frequent; `_factory_ctor_plan` must then key on the relaxed
   spelling.
-- **A C++ wrapper types a `const unsigned char` or `const signed char`
-  parameter strictly** (found 2026-11-21): `a::UInt8`, `b::Int8`, where the
-  unqualified spelling is `::Integer`. The list of relaxed C spellings is
-  matched before the qualifier is cut. A `MethodError` for an `Int`, never a
-  wrong call.
 - **A class template instantiated on a pointer type has two spellings**
   (found 2026-11-23): its functions' `class` is the demangler's
   (`Holder<int*>`), its layout is keyed by DWARF's (`Holder<int *>`), and

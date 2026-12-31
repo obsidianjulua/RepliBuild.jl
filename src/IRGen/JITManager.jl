@@ -862,6 +862,8 @@ Accepted:
     (a `char*` that is not `const`), a string, a `Symbol` or `codeunits` of a
     string is an `ArgumentError` (`char_buffer_arg`); bytes pass as for
     `Cstring`;
+  * a `Cstring` (what a `<name>_ptr` function returns) at any of those byte
+    pointers and at `void*`, as C passes a `char*`;
   * for `ByValue{V}`, a `V`;
   * a C++ object a wrapper holds (`CxxObjects.Owned`), by its address where
     it can be the declared pointee; a smart pointer at the class it points at
@@ -962,6 +964,19 @@ end
 cstring_arg(x::Cstring) = pointer(x)
 
 """
+    void_pointer_arg(x)
+
+What a `ccall` site passes for a `void*` parameter (`Wrapper._cstring_param_arg`):
+a `Cstring`, which is what a wrapper's `<name>_ptr` function returns, as its
+pointer (Base converts one to a `Ptr{Cvoid}` only when asked to), so that
+`release(make_text_ptr(3))` is the C call `release(make_text(3))`. Anything else
+is returned as it came, for `ccall` to convert as it always did, and gives the
+wrapper nothing new to hold (`cstring_arg`'s docstring).
+"""
+void_pointer_arg(x) = x
+void_pointer_arg(x::Cstring) = Ptr{Cvoid}(pointer(x))
+
+"""
     char_buffer_arg(x)
 
 What a `ccall` site passes for a parameter bound to a pointer to plain `char`
@@ -1012,7 +1027,7 @@ function _pointer_arg(::Type{P}, x::AbstractString) where {P}
 end
 
 _pointer_arg(::Type{P}, x::Cstring) where {P} =
-    (_char_pointee(P) || P === Ptr{UInt8} || P === Ptr{Int8}) ? PointerArg(Ptr{Cvoid}(pointer(x)), nothing) :
+    (_char_pointee(P) || P === Ptr{UInt8} || P === Ptr{Int8} || P === Ptr{Cvoid}) ? PointerArg(Ptr{Cvoid}(pointer(x)), nothing) :
                                                               _refuse_pointer_arg(P, x)
 
 # A `Symbol` is a C string to Julia (`ccall` passes one for `Cstring`).

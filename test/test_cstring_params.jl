@@ -56,7 +56,16 @@ const _CSP_JM = RepliBuild.JITManager
         @test _CSP_W._cstring_param_arg("s", "const unsigned char*", "Ptr{UInt8}") === nothing
         @test _CSP_W._cstring_param_arg("s", "const signed char*", "Ptr{Cchar}") === nothing
         @test _CSP_W._cstring_param_arg("s", "char**", "Ptr{Ptr{UInt8}}") === nothing
-        @test _CSP_W._cstring_param_arg("s", "const char*", "Ptr{Cvoid}") === nothing
+        # A `void*` takes the `Cstring` a `<name>_ptr` function returned
+        # (2026-12-31), and so does a char* whose ccall type is untyped.
+        void = "RepliBuild.JITManager.void_pointer_arg(s)"
+        for c in ("void*", "const void*", "void const *", "char const*")
+            @test (c, _CSP_W._cstring_param_arg("s", c, "Ptr{Cvoid}")) == (c, void)
+        end
+        # Any other pointer without a type here is no `void*`.
+        for c in ("FILE*", "void**", "function_ptr(void; void*)*", "const std::string&", "long double*", "")
+            @test (c, _CSP_W._cstring_param_arg("s", c, "Ptr{Cvoid}")) == (c, nothing)
+        end
         @test _CSP_W._cstring_param_arg("s", "", "Ptr{UInt8}") === nothing
     end
 
@@ -86,6 +95,18 @@ const _CSP_JM = RepliBuild.JITManager
         @test_throws ArgumentError _CSP_JM.pointer_arg(Cstring, "ab\0cd")
         pa = _CSP_JM.pointer_arg(Cstring, sub)
         @test pa.keep == "hello" && pa.keep isa String
+    end
+
+    @testset "JITManager.void_pointer_arg: a Cstring as its pointer, the rest as it came (2026-12-31)" begin
+        s = "plain"
+        GC.@preserve s begin
+            cs = Base.unsafe_convert(Cstring, s)
+            @test _CSP_JM.void_pointer_arg(cs) === Ptr{Cvoid}(pointer(s))
+        end
+        @test _CSP_JM.void_pointer_arg(Cstring(C_NULL)) === C_NULL
+        for x in (s, UInt8[1], Ref(1), C_NULL, Ptr{UInt8}(8), :sym, 5)
+            @test _CSP_JM.void_pointer_arg(x) === x
+        end
     end
 
     @testset "a char* that is not const is a buffer: a Julia string is refused (2026-11-23)" begin
