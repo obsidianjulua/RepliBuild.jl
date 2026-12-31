@@ -22,7 +22,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                                       overrides::Union{Nothing,AbstractDict}=nothing,
                                       thread_locals::Union{Nothing,Set{String}}=nothing,
                                       tls_accessors::Union{Nothing,AbstractVector}=nothing,
-                                      ownership::Union{Nothing,AbstractDict}=nothing)::Dict{String,Any}
+                                      ownership::Union{Nothing,AbstractDict}=nothing,
+                                      linked_ir=nothing, unit_ir=nothing)::Dict{String,Any}
     # Extract compilation metadata
     # The functions the recipe's `[types] instantiate` names are API whatever
     # namespace they are in (`_instantiated_symbols`, the sidecar the unit
@@ -43,6 +44,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
+    # The access of the members whose declaration the link replaced: before
+    # anything asks whether a member is public.
+    linked_ir === nothing || unit_ir === nothing || _restore_member_access!(record_abi, linked_ir, unit_ir)
     # A `std::string` this DWARF only declares is described by the toolchain
     # it was built with (`_describe_declared_strings!`).
     _describe_declared_strings!(config, record_abi, struct_defs)
@@ -844,7 +848,8 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                    overrides::Union{Nothing,AbstractDict}=nothing,
                                    thread_locals::Union{Nothing,Set{String}}=nothing,
                                    tls_accessors::Union{Nothing,AbstractVector}=nothing,
-                                   ownership::Union{Nothing,AbstractDict}=nothing)::String
+                                   ownership::Union{Nothing,AbstractDict}=nothing,
+                                   linked_ir=nothing, unit_ir=nothing)::String
     # Extract metadata
     metadata = extract_compilation_metadata(config, source_files, binary_path;
                                             nounwind=nounwind, byval=byval,
@@ -855,7 +860,8 @@ function save_compilation_metadata(config::RepliBuildConfig, source_files::Vecto
                                             overrides=overrides,
                                             thread_locals=thread_locals,
                                             tls_accessors=tls_accessors,
-                                            ownership=ownership)
+                                            ownership=ownership,
+                                            linked_ir=linked_ir, unit_ir=unit_ir)
 
     # Static-promotion map (old static name → exported __rb_* symbol), written
     # by link_optimize_ir when the promotion pass ran. Slices resolve their

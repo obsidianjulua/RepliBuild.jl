@@ -27,6 +27,25 @@ function _drop_force_helper_records!(struct_defs::AbstractDict, record_abi::Abst
 end
 
 """
+    _merge_declaration_facts(earlier, later) -> Dict
+
+One member's declaration facts from two of its declaration DIEs (`earlier` is
+`nothing` for the first): an attribute either DIE carries is the member's.
+Every copy of a class declares the member alike, so two DIEs differ only
+where one of them is a declaration the compiler made for a call site, which
+carries neither access nor virtuality. The result does not depend on which
+was read first.
+"""
+function _merge_declaration_facts(earlier::Union{Nothing,AbstractDict}, later::AbstractDict)
+    earlier === nothing && return later
+    either(k) = get(earlier, k, false) == true || get(later, k, false) == true
+    stated(k) = (v = get(later, k, nothing); v === nothing ? get(earlier, k, nothing) : v)
+    return Dict{String,Any}("artificial" => either("artificial"), "deleted" => either("deleted"),
+                            "accessibility" => stated("accessibility"), "virtual" => either("virtual"),
+                            "pure" => either("pure"), "vtable_slot" => stated("vtable_slot"))
+end
+
+"""
     _record_declared_constructors!(record_abi, struct_defs, constructors_by_name,
                                    kind_by_name, declaration_facts)
 

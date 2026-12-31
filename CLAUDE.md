@@ -1200,6 +1200,17 @@ the test named when you touch the area.
   cells were the ones that showed it (2026-11-15). Any other fact a
   definition DIE records outside that `Dict(...)` needs the same carry.
   (`test_dwarf_attribution.jl`, both link orders vendored.)
+- **A member's access is what its class's definition declares, and the link
+  can lose it** (2026-12-31, `_restore_member_access!`). An optimized unit
+  that only calls a member makes a declaration of it with no access;
+  llvm-link keeps the first one it reads, so the library's DWARF can hold that
+  one alone and a public member of a `class` read as `private`. The DWARF
+  cannot tell the two apart; the IR can (a call's has no `scopeLine`), so such
+  a member's access is read from the units' own IR, before the link. A new
+  caller of `save_compilation_metadata` passes `linked_ir` and `unit_ir`.
+  Several declaration DIEs of one member are merged, in any order
+  (`_merge_declaration_facts`). Needs a rebuild. (`test_call_site_decl.jl`,
+  devtests `test_call_site_decl_live.jl`.)
 - **A subprogram is the context of its own children** (2026-12-10,
   `set_ctx_at_depth!` in the type pass). Only type DIEs set one before, so
   a function template's parameters (`replibuild_force::del<T>`'s `T`) were
@@ -6158,19 +6169,6 @@ Where the time goes was measured on Jolt, the largest Hub package
   vptr is at 0 under Itanium; the `virtual_calls` probe of
   `test_scoped_names_live.jl`), but nothing else may read that type info's
   layout for a split class.
-- **A public member can read as `private` in `record_abi`** (found
-  2026-12-07 on the Hub's jsoncpp, built at `-O2`; not fixed). 31 of the 175
-  member declarations of `Json::Value` have no `DW_AT_accessibility`,
-  `asString()` and `operator[](const char*)` among them, though the header
-  declares them under `public:`, and the parser reads an absent attribute as
-  the class's default, `private`. The ones without it look like the members
-  other functions of the library call, which would fit a declaration DIE the
-  compiler first made for a call site (optimized builds only); that is a
-  guess, not confirmed. Whatever asks for `public` passes such a member
-  over: the forced unit's inline methods and the default-argument entry
-  points. What it costs a real package is not measured. Do not gate
-  anything new on a member's access until this is settled
-  (`_const_shadowed` does not).
 - **`Binutils_jll` is held at 2.47.0 or older** (2026-12-29, `Project.toml`'s
   compat `"2.41 - 2.47.0"`). On Julia 1.13 `detect_libstdcxx_version` answers
   `nothing` once the module `CompilerSupportLibraries_jll` is loaded

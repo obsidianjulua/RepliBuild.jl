@@ -346,6 +346,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
         # the rows the unit refused, which the wrap report names.
         metadata_path = save_compilation_metadata(config, u.sources, u.binary_path;
                                                   nounwind=u.nounwind, byval=u.byval,
+                                                  linked_ir=_ir_list(u.linked_ir), unit_ir=u.ir_files,
                                                   thread_locals=u.thread_locals,
                                                   inline_constructors=plan, inline_methods=mplan,
                                                   default_arguments=dplan, heap_constructors=hplan,
@@ -469,6 +470,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
             own_plan = oplan
             metadata_path = save_compilation_metadata(config, u.sources, u.binary_path;
                                                       nounwind=u.nounwind, byval=u.byval,
+                                                      linked_ir=_ir_list(u.linked_ir), unit_ir=u.ir_files,
                                                       thread_locals=u.thread_locals, ownership=own_plan,
                                                       (forced_plans === nothing ? (;) : forced_plans)...)
         end
@@ -505,6 +507,7 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
                             own_plan === nothing ? (;) : (; ownership = own_plan))
             metadata_path = save_compilation_metadata(config, u.sources, u.binary_path;
                                                       nounwind=u.nounwind, byval=u.byval,
+                                                      linked_ir=_ir_list(u.linked_ir), unit_ir=u.ir_files,
                                                       thread_locals=u.thread_locals, tls_accessors=tls_rows,
                                                       settled...)
         end
