@@ -59,6 +59,22 @@ A type or enum value is named without a doubled or a trailing underscore: a C
 would make one, each keeps its own spelling: `struct pt_s` and `struct pt__s`
 are `M.pt_s` and `M.pt__s`. `wrap` lists those names.
 
+A type answers to its `typedef` names as well as to its tag. With `typedef
+struct uv_loop_s uv_loop_t;`, `M.uv_loop_t` and `M.uv_loop_s` are the same type,
+so write the one the library's documentation uses:
+
+```julia
+loop = Ref{uv_loop_t}()
+M.struct_size(:uv_loop_t)
+```
+
+A `typedef` name that something else in the wrapper already has (a function, an
+enum value, another struct), that Julia has itself (`Dict`), or that means
+different types in different files of the library is not bound; `wrap` lists
+those, and the tag still works. A `typedef` no source file of the library uses is
+missing too. A library built with RepliBuild 5.1.0 or earlier gets
+its `typedef` names when it is built again.
+
 Other names that Julia also has are kept: a function `length`, `open` or
 `string`, or a struct `Task`, is `M.length`, `M.open`, `M.string`, `M.Task`.
 To choose a function's name yourself, use [`[wrap.rename]`](toml.md#Names),

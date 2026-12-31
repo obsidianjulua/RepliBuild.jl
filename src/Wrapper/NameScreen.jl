@@ -421,6 +421,11 @@ function _rename_record!(metadata::AbstractDict, from::String, to::String)
     for key in ("struct_definitions", "record_abi", "header_enums", "stl_methods", "type_registry")
         rekey!(get(metadata, key, nothing))
     end
+    # The typedefs that name a type: the type moves, its typedef name does not.
+    tds = get(metadata, "type_typedefs", nothing)
+    tds isa AbstractDict && for (k, v) in tds
+        v isa AbstractVector && (tds[k] = Any[tok(t) for t in v])
+    end
     # The exception classes the build has a function for, keyed as the records.
     own = get(metadata, "ownership", nothing)
     if own isa AbstractDict
