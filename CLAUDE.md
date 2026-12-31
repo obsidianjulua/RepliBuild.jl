@@ -1724,6 +1724,20 @@ the test named when you touch the area.
     `llama_model_get_vocab_safe`, which would delete the vocabulary the
     model keeps (the Hub check of 2026-12-10; `graph_units_test`'s
     `gu_shared_label`).
+  - **A class whose source declares no constructor is asked about too**
+    (2026-12-31, `_implicit_constructor_rows`; concurrencpp's `async_lock`).
+    The debug info has nothing for an implicit default constructor until the
+    library's code makes an object, so the row (`new T()`, marked `implicit`,
+    no `symbol`) names the class by scope and name, one per class a caller
+    could use an object of (`_classes_worth_making`). Such a row is a guess
+    the compiler answers: what it refuses is dropped without a word, a header
+    only such rows bring goes last in the include block, and where the unit
+    cannot be settled with them they leave (`drop_implicit!`), never another
+    row. In a graph the first library that describes the class makes it.
+    A class Julia can implement that has no virtual destructor keeps refusing
+    a raw pointer: the `delete` such a row brings is not its deleter.
+    Needs a rebuild. (`test_implicit_ctor.jl`, devtests
+    `test_implicit_ctor_live.jl`.)
   - Every `Managed<X>` ends once: `RepliBuild.release!(x)` deletes and
     nulls the handle, the finalizer skips a null handle, and passing a
     released object is an `ArgumentError` (`_rb_released`). A class made
@@ -5283,6 +5297,15 @@ the test named when you touch the area.
   naming each, and `_STATIC_VIRTUAL_DOC` in its docstring. Never silent.
   Needs a rebuild. (`test_virtual_record_dispatch.jl`, devtests
   `test_virtual_record_dispatch_live.jl`, `test_pure_virtual_live.jl`.)
+- **A call through the vtable refuses an object whose vtable pointer is
+  null** (2026-12-31, `JITManager.virtual_object`, written by
+  `_virtual_object_text`): `X()` is the zeroed record, and the call ended the
+  process. Every `jlcs.vcall` and every `replibuild_virtual` function's body
+  asks, a destructor's included (`delete` of null passes). A new body that
+  makes a virtual call does too. Not a member that is not virtual, nor a
+  `const X&` argument: the library's own code may still make a virtual call
+  on such an object. (`test_implicit_ctor.jl`, devtests
+  `test_implicit_ctor_live.jl`.)
 - **`ccall` passes `Int128`/`UInt128` as two halves**, which is C's placement
   only while both get registers (2026-11-18). `_c_int128_misplaced` traps in
   the C generator, `is_ccall_safe` sends C++ to the thunk (`i128`), and

@@ -321,7 +321,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                          "deleters" => Dict{String,Any}(get(heap_constructors, "deleters", Dict{String,Any}())))
     elseif config.wrap.language == :cpp
         _heap_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
-                               template_headers = config.types.template_headers, instantiated = instantiated)
+                               template_headers = config.types.template_headers, instantiated = instantiated,
+                               functions = functions)
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
     end

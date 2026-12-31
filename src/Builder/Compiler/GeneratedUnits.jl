@@ -261,6 +261,13 @@ function run_generated_units!(u::GeneratedUnits, metadata_path::String)::String
     # functions they become are named apart from another library's.
     dplan = _rows_from(dplan, u.row_base)
     hplan = _rows_from(hplan, u.row_base)
+    # (A class with no constructor in its source is made by the library that
+    # describes it first, as an override class is.)
+    let described = get(u.linked_records, "struct_definitions", Dict{String,Any}())
+        isempty(described) ||
+            (hplan["candidates"] = Any[r for r in get(hplan, "candidates", Any[])
+                                       if !(get(r, "implicit", false) == true && haskey(described, String(r["class"])))])
+    end
     # ...less what a library this one links defines already (graph mode).
     left = 0
     if plan isa AbstractDict && mplan isa AbstractDict && dplan isa AbstractDict

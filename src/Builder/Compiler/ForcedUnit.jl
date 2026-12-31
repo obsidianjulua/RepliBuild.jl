@@ -34,7 +34,7 @@ function _heap_line(f::AbstractDict)::String
     args = join(["static_cast<replibuild_force::id<$p>&&>(a$(i - 1))" for (i, p) in enumerate(params)], ", ")
     t = String(f["type"])
     return "namespace replibuild_new { replibuild_force::heap_object<$t>::replibuild_heap_type n$(id)($decl) { return new $t($args); } }" *
-           "   // $(f["symbol"]) less $(f["omitted"])"
+           (get(f, "implicit", false) == true ? "   // the implicit constructor of $t" : "   // $(f["symbol"]) less $(f["omitted"])")
 end
 
 "One class's delete row in the unit: `replibuild_force::del<T>` instantiated."
@@ -657,7 +657,20 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # out to be a header the unit must not include (`drop_defining_headers!`).
     shim_headers = String[String(h) for h in config.wrap.shim_headers]
     # A header that only defines a record's members comes last (`_include_block`).
-    unit_headers(rows) = _include_block(shim_headers, String[String(h) for f in rows for h in f["headers"]], late_headers)
+    # The headers only an `implicit` heap row brings (`_implicit_constructor_rows`)
+    # follow all the others, so every other row is judged as it is without them.
+    is_implicit(f) = get(f, "implicit", false) == true
+    function unit_headers(rows)
+        block = _include_block(shim_headers, String[String(h) for f in rows if !is_implicit(f) for h in f["headers"]], late_headers)
+        return unique(vcat(block, _include_block(String[], String[String(h) for f in rows if is_implicit(f) for h in f["headers"]], late_headers)))
+    end
+    # Those rows are a guess the compiler answers, so the unit never fails for
+    # one: they all leave where the unit cannot be settled with them.
+    function drop_implicit!()
+        any(is_implicit, hforced) || return false
+        hforced = Dict{String,Any}[h for h in hforced if !is_implicit(h)]
+        return true
+    end
     # Such a header the unit had to leave out, per class: the header and why,
     # for the reason a member it defines is then skipped with (`_no_body_reason`).
     left_out_of = Dict{String,Dict{String,String}}()
@@ -853,6 +866,25 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # check, which ran only once no row was named, could see the culprit.
     block_compiles() = first(_unit_probe(config, probe, _inline_ctor_unit_text(
         unit_headers(vcat(forced, mforced, dforced, hforced)), Any[])))
+    # A header only the implicit rows bring, and that does not compile after the
+    # others, takes those rows with it and nothing else.
+    if any(is_implicit, hforced) && !block_compiles()
+        implicit = Dict{String,Any}[h for h in hforced if is_implicit(h)]
+        drop_implicit!()
+        base = unit_headers(vcat(forced, mforced, dforced, hforced))
+        if first(_unit_probe(config, probe, _inline_ctor_unit_text(base, Any[])))
+            extra = setdiff(sort!(unique(String[h for f in implicit for h in f["headers"]])), base)
+            fits = Vector{Bool}(undef, length(extra))
+            Threads.@threads for i in eachindex(extra)
+                path = joinpath(cache_dir, "replibuild_ctors_probe_i_$(i).cpp")
+                fits[i] = first(_unit_probe(config, path, _inline_ctor_unit_text(vcat(base, [extra[i]]), Any[])))
+                rm(path; force = true)
+            end
+            bad = Set{String}(extra[i] for i in eachindex(extra) if !fits[i])
+            append!(hforced, Dict{String,Any}[h for h in implicit if !any(in(bad), h["headers"])])
+            block_compiles() || drop_implicit!()
+        end
+    end
     block_compiles() || check_headers!()
     text = unit_text()
     ok = false
@@ -869,6 +901,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     function drop_heap!(bad_heap)
         for (k, why) in bad_heap
             h = hforced[k]
+            is_implicit(h) && continue           # plain data, abstract, no usable default constructor
             if occursin("replibuild_plain_data", why)
                 push!(hplain, String(h["class"]))
             elseif Int(h["omitted"]) == 0
@@ -883,7 +916,8 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # unit showed to be implementation files, found by themselves and, where
     # that leaves a definition, in the include block.
     for pass in 1:3
-    for _ in 1:12
+    for round in 1:16
+        round == 13 && drop_implicit!() && (text = unit_text())
         (isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)) && break
         ptext = unit_text(probe = true)
         (ok, out) = _unit_probe(config, probe, ptext; ir = probe_ir)
@@ -988,7 +1022,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             foreach(k -> bx[k] === nothing || push!(dels_bad, dl[k]), eachindex(dl))
         else
             msg = _first_error_line(out)
-            break
+            drop_implicit!() || break
         end
         text = unit_text()
     end
@@ -1173,7 +1207,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                 x = reach([shim])
                 if x !== nothing
                     dm = _demangle(x)
-                    Int(h["omitted"]) == 0 &&
+                    (Int(h["omitted"]) == 0 && !is_implicit(h)) &&
                         push!(hskipped, merge(row(h), Dict{String,Any}("reason" =>
                             "its definition needs $(dm === nothing ? x : dm), which nothing the library loads with defines")))
                     continue
@@ -1258,7 +1292,8 @@ function _forced_rows_reaching(ir_path::AbstractString, plan::AbstractDict, mpla
         haskey(f, "shim") && reaches([String(f["shim"])]) && push!(out, String(get(f, "demangled", f["shim"])))
     end
     for f in get(heap, "bound", Any[])
-        haskey(f, "shim") && reaches([String(f["shim"])]) && push!(out, "new " * label(String(f["symbol"])))
+        haskey(f, "shim") && reaches([String(f["shim"])]) &&
+            push!(out, "new " * (get(f, "implicit", false) == true ? "$(f["type"])()" : label(String(f["symbol"]))))
     end
     return out
 end

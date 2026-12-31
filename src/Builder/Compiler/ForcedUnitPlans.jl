@@ -1307,6 +1307,92 @@ function _unbound_destructors(planned::AbstractDict, dplan::AbstractDict)::Vecto
 end
 
 """
+    _classes_worth_making(struct_defs, record_abi, functions) -> Function
+
+A predicate on a `struct_definitions` key: whether an object of the class is
+of any use to a caller, so that `_implicit_constructor_rows` asks the compiler
+about it. It is where the class, or a base of it, declares a public member
+function, or a function of the library names it in a parameter, unless it has
+nothing to construct (no member, no base, no destructor of its own). A library
+of templates has thousands of classes that are neither: Eigen's 4,364 with no
+constructor in the source come down to about a thousand.
+"""
+function _classes_worth_making(struct_defs::AbstractDict, record_abi::AbstractDict, functions)
+    named = Set{String}()
+    for f in functions, p in get(f, "parameters", Any[])
+        String(get(p, "name", "")) == "this" && continue
+        for w in eachmatch(r"\w+", String(get(p, "c_type", "")))
+            push!(named, String(w.match))
+        end
+    end
+    methods(key) = (e = get(record_abi, key, nothing); e isa AbstractDict ? get(e, "methods", Any[]) : Any[])
+    is_dtor(m) = occursin(r"D4(?:B[A-Za-z0-9_]+?)?Ev$", String(get(m, "symbol", "")))
+    bases(key) = String[replace(String(get(b, "type", "")), r"^(class|struct)\s+" => "")
+                        for b in get(struct_defs[key], "base_classes", Any[]) if b isa AbstractDict]
+    function offers(key, seen = Set{String}())
+        (key in seen || !(get(struct_defs, key, nothing) isa AbstractDict)) && return false
+        push!(seen, key)
+        return any(m -> m isa AbstractDict && !is_dtor(m) && get(m, "artificial", false) != true &&
+                        get(m, "deleted", false) != true && get(m, "accessibility", "public") == "public", methods(key)) ||
+               any(b -> offers(b, seen), bases(key))
+    end
+    return function (key)
+        (isempty(get(struct_defs[key], "members", Any[])) && isempty(bases(key)) &&
+         !any(m -> m isa AbstractDict && is_dtor(m), methods(key))) && return false
+        bare = last(_qualified_name_parts("$key::x()")[1:end-1])
+        return replace(bare, r"<.*"s => "") in named || offers(key)
+    end
+end
+
+"""
+    _implicit_constructor_rows(struct_defs, record_abi, exclude_patterns;
+                               template_headers, functions = nothing) -> Vector{Dict}
+
+The heap rows of the classes whose source declares no constructor, one each:
+`new T()`, which C++ answers with the class's implicit default constructor.
+The debug information has nothing for that constructor until some code of the
+library makes such an object, so the class is named by its definition's scope
+and name, and the row has no constructor symbol (`symbol` is `""`). It is
+marked `implicit`: most of these classes are plain data, abstract, or have a
+member with no default constructor, and the unit drops those rows without a
+word (`generate_inline_definitions`).
+
+No row for a class with a constructor the source declares (it has no implicit
+default one), or whose implicit one the debug information has already (that is
+the constructor's own row); with `functions`, the library's, none for a class
+no caller could use an object of (`_classes_worth_making`).
+"""
+function _implicit_constructor_rows(struct_defs::AbstractDict, record_abi::AbstractDict,
+                                    exclude_patterns::Vector{String}; template_headers = String[], functions = nothing)
+    rows = Dict{String,Any}[]
+    worth = functions === nothing ? _ -> true : _classes_worth_making(struct_defs, record_abi, functions)
+    for name in sort!(collect(String, keys(struct_defs)))
+        startswith(name, "__enum__") && continue
+        def = struct_defs[name]
+        def isa AbstractDict || continue
+        (get(def, "toolchain", false) == true || get(def, "conflict", false) == true) && continue
+        scope = get(def, "scope", nothing)
+        (scope isa AbstractString && !_is_stdlib_scope(scope)) || continue
+        entry = get(record_abi, name, nothing)
+        ctors = entry isa AbstractDict ? get(entry, "constructors", nothing) : nothing
+        any(c -> c isa AbstractDict && (get(c, "artificial", false) != true || endswith(String(get(c, "symbol", "")), "Ev")),
+            something(ctors, Any[])) && continue
+        type = isempty(scope) ? name : "$scope::$name"
+        (_class_spellable(type) && !occursin(r"lambda|unnamed|\{", type)) || continue
+        headers = _record_unit_headers(def, template_headers)
+        (isempty(headers) || !worth(name)) && continue
+        if !isempty(exclude_patterns)
+            last_part = replace(last(_qualified_name_parts("$type::x()")[1:end-1]), r"<.*" => "")
+            isempty(_without_excluded_symbols(Set{String}([""]),
+                [Dict{String,Any}("mangled" => "", "demangled" => "$type::$last_part()")], exclude_patterns)) && continue
+        end
+        push!(rows, Dict{String,Any}("class" => name, "symbol" => "", "type" => type, "parameters" => String[],
+                                     "full" => String[], "omitted" => 0, "headers" => headers, "implicit" => true))
+    end
+    return rows
+end
+
+"""
     _heap_constructor_plan(struct_defs, record_abi, symbols, exclude_patterns;
                            demangle = _demangle) -> Dict
 
@@ -1324,11 +1410,12 @@ object. Left out: what `_default_argument_plan` leaves out of a record, a
 deleted, private or protected constructor, a constructor template's instance
 `[types] instantiate` does not name (`instantiated`), one
 `[wrap] exclude_symbols` drops, and a prefix another constructor declares in
-full. Sorted by class, then symbol, longest prefix first.
+full. Sorted by class, then symbol, longest prefix first. Then one row per
+class whose source declares no constructor (`_implicit_constructor_rows`).
 """
 function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractDict, symbols,
                                 exclude_patterns::Vector{String}; demangle = _demangle,
-                                template_headers = String[], instantiated = Set{String}())
+                                template_headers = String[], instantiated = Set{String}(), functions = nothing)
     rows = Dict{String,Any}[]
     # A constructor template's instance is a row only where the recipe names
     # it (`instantiated`: the `[types] instantiate` symbols). The debug info
@@ -1386,6 +1473,7 @@ function _heap_constructor_plan(struct_defs::AbstractDict, record_abi::AbstractD
             end
         end
     end
+    append!(rows, _implicit_constructor_rows(struct_defs, record_abi, exclude_patterns; template_headers, functions))
     for (i, r) in enumerate(rows)
         r["id"] = i - 1
     end

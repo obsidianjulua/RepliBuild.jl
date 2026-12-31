@@ -177,6 +177,24 @@ function _tier2_invoke_args(names, ctypes, needs_conversion, enum_base,
 end
 
 """
+    _virtual_object_text(arg, func, demangled, made_types) -> String
+
+`arg`, the object's place in the argument list of a call through the vtable
+(`_tier2_invoke_args`'s `pointer_arg(P, x)`), inside the check that refuses an
+object no constructor has run on (`JITManager.virtual_object`): with the
+function's C++ name, and the owning type that makes such an object where the
+module has one (`made_types`). Any other text is given back as it is.
+"""
+@noinline function _virtual_object_text(arg::AbstractString, func, demangled, made_types)::String
+    startswith(arg, "RepliBuild.JITManager.pointer_arg(") || return String(arg)
+    name = _sanitize_cpp_type_name(_cpp_innermost_scope(String(get(func, "class", ""))))
+    vd = get(func, "virtual_dispatch", nothing)
+    null = vd isa AbstractDict && get(vd, "ends", "") == "delete" ? "; null = true" : ""
+    return "RepliBuild.JITManager.virtual_object($arg, $(repr(String(demangled))), " *
+           "$(repr(name in made_types ? "Managed$name" : ""))$null)"
+end
+
+"""
     _caller_made_class(c_type, class_raii, structs, record_abi) -> Bool
 
 Whether a by-value parameter of C type `c_type` is a class whose temporary
@@ -5152,8 +5170,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     #    (`heap_constructors.deleters`: `replibuild_force::del<X>`, C++
     #    `delete` through the class's own `operator delete`), for a class with
     #    a destructor that is not virtual, which has no deleting destructor.
+    #    Not where only the class's implicit constructor gave it one and Julia
+    #    can implement the class: a `delete` through a base with no virtual
+    #    destructor may be the wrong one, and its owning type takes no pointer.
+    implicit_made = Set{String}(String(get(r, "class", "")) for r in get(heap_meta, "bound", Any[])
+                                if r isa AbstractDict && get(r, "implicit", false) == true)
     for (cls, sym) in sort!(collect(get(heap_meta, "deleters", Dict{String,Any}())); by = first)
         cls = String(cls)
+        (cls in implicit_made && haskey(override_classes, cls) && override_classes[cls]["ends_any"] != true) && continue
         (cls in struct_types && !_imported(cls) && !haskey(deleters, cls)) || continue
         deleters[cls] = "delete"
         deleters_mangled[cls] = String(sym)
@@ -7585,10 +7609,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             deleter = deleters[s_name]
             if haskey(override_classes, s_name)
                 jn = _sanitize_cpp_type_name(s_name)
-                hn = s_name in deleting_dtors ? get(heap_ctors, s_name, nothing) : nothing
                 c = override_classes[s_name]
+                # Whether it owns an object given by its pointer, the one `new` made included.
+                adopts = !(s_name in override_only) || c["ends_any"] == true
+                hn = s_name in deleting_dtors && adopts ? get(heap_ctors, s_name, nothing) : nothing
                 chunk = _override_managed_chunk(c, jn, deleters_mangled[s_name],
-                                                !(s_name in override_only) || c["ends_any"] == true,
+                                                adopts,
                                                 hn === nothing ? nothing : first(hn),
                                                 String[b for b in _primary_bases(s_name) if _base_defined_here(b)])
                 push!(haskey(idiomatic_classes, jn) || haskey(idiomatic_classes, s_name) ? override_late : managed_chunks, chunk)
@@ -10051,11 +10077,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "    return GC.@preserve _rb_ret " * _with_strings("($raw; $value)")
             invoke_arg_list = _tier2_invoke_args(invoke_names, param_types, needs_conversion,
                                                  emitted_enum_base, invoke_pointer_types)
-            invoke_args = join(invoke_arg_list, ", ")
             # A view's own characters are read to its end: the object is asked where that is.
             view_chars_text = view_chars === nothing || length(invoke_arg_list) != 1 ? nothing :
                 _view_characters_text(view_chars, startswith(only(invoke_arg_list), "RepliBuild.JITManager.pointer_arg(") ? only(invoke_arg_list) :
                                                   "RepliBuild.JITManager.pointer_arg(Ptr{RepliBuild.JITManager.Opaque}, $(only(param_names)))", julia_name)
+            # A call made through the object's vtable: one no constructor has
+            # run on is refused (`JITManager.virtual_object`).
+            if !static_virtual && !isempty(invoke_arg_list) &&
+               (vtable_only || mangled in virtual_symbols || haskey(func, "virtual_dispatch"))
+                invoke_arg_list[1] = _virtual_object_text(invoke_arg_list[1], func, demangled, heap_owned_set)
+            end
+            invoke_args = join(invoke_arg_list, ", ")
             jit_ret_type = return_type["julia_type"]
             jit_c_ret = get(return_type, "c_type", "void")
 

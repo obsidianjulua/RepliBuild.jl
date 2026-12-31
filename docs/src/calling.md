@@ -500,7 +500,9 @@ RepliBuild.release!(n)                # delete it now; the garbage collector the
 ```
 
 One method covers every constructor, and every call that leaves default
-arguments out. A class that is plain data (only numbers and pointers, no
+arguments out. A class whose source declares no constructor at all is made with
+no arguments, as `new Lock()` makes one in C++: `ManagedLock()`. A package built
+with RepliBuild 5.1.0 or earlier needs a rebuild for that. A class that is plain data (only numbers and pointers, no
 destructor) has no such method: make it as a Julia value, `Rect(2, 3)` for
 its fields or its constructor wrapper on a `Ref`. `wrap` lists the classes
 it makes with `new` and the ones it treats as plain data.
@@ -552,8 +554,10 @@ that says how to end the object.
 !!! warning "`Rect()` is not a constructor"
     Every struct type has a zero-argument form that returns a value with all
     bytes zero. For a C++ class that is not a constructed object: no
-    constructor has run, and calling a virtual method on it crashes. Construct
-    objects with the constructor wrapper or a library function.
+    constructor has run. Calling a virtual method on it is an `ArgumentError`
+    that says so, but any other function that uses the object may crash or
+    answer nonsense. Make objects with `Managed<Class>(args...)`, the
+    constructor wrapper or a library function.
 
 ### Factory functions
 
