@@ -16,7 +16,7 @@ typedef enum mode_e { MODE_OFF = 0, MODE_ON = 7 } mode_kind;
 typedef struct { short x, y; } pair_t, couple_t;   /* no tag: the type has one of the names */
 typedef struct ghost_s ghost_t;               /* only declared */
 
-typedef struct tick_s *tick_ptr;              /* neither is a name of the struct */
+typedef struct tick_s *tick_ptr;              /* neither is a name of the struct itself */
 typedef struct tick_s tick_one[1];
 
 typedef struct dict_s { int n; } Dict;        /* Julia's own name */

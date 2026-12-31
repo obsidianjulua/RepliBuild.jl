@@ -3092,8 +3092,14 @@ the test named when you touch the area.
   target, typedefs of a file or a namespace alone), never `typedef_table`, which
   keeps one of several targets by content. A name with two targets, or of a
   `conflict` type, is bound to none and said in a `wrap:` line. Needs a rebuild.
-  (`test_typedef_names.jl`, devtests `test_typedef_names_live.jl` on
-  `test/typedef_name_test`.)
+  A typedef of a number or a pointer (`uv_thread_t`) is bound by the same
+  function to the type the generator's own `_ccall_param_type` gives a parameter
+  of it (`_typedef_value_type`), never to one of a second table; not a function
+  pointer, an array or `void`, nor a standard name the library declares again
+  (`uint32_t`).
+  (`test_typedef_names.jl`, `test_typedef_values.jl`, devtests
+  `test_typedef_names_live.jl` on `test/typedef_name_test`,
+  `test_typedef_values_live.jl` on `test/typedef_value_test`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is

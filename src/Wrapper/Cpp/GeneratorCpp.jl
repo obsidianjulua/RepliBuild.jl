@@ -11969,7 +11969,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # bound by now (`_typedef_aliases`).
     (_typedef_names, _typedefs_refused) = _typedef_aliases(
         metadata, union(_layout_names, imported_jl_names), union(keys(taken), keys(_toplevel_names(_enums))),
-        vcat(_nested_aliases, _shared_aliases, _derived_aliases, _moved_aliases), _sanitize_cpp_type_name)
+        vcat(_nested_aliases, _shared_aliases, _derived_aliases, _moved_aliases), _sanitize_cpp_type_name,
+        _ccall_param_type)
     _report_typedef_aliases(_typedefs_refused)
     introspection *= _typedef_alias_chunk(_typedef_names, introspection)
 

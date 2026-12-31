@@ -224,6 +224,7 @@ const TESTS = TestFile[
     # Closures and other unnamed types, spelled by the file they are in (llama.cpp).
     T("test_closure_names.jl", :unit, [:dwarf, :c, :cpp, PARSER...]),
     T("test_typedef_names.jl", :unit, [:c, :cpp, PARSER...]),
+    T("test_typedef_values.jl", :unit, [:c, :cpp, PARSER...]),
     T("test_member_twins.jl", :unit, [:c, :cpp]),
     T("test_name_screen.jl", :unit, [:c, :cpp]),
     T("test_type_name_collisions.jl", :unit, [:c, :cpp]),
@@ -445,6 +446,7 @@ const TESTS = TestFile[
     T("test_type_underscores_live.jl", :dev, [:build, :c, :cpp], locks = ["type_underscore_test"]),
     T("test_closure_names_live.jl", :dev, [:build, :dwarf, :cpp, :ParseDwarfDump], locks = ["closure_name_test"]),
     T("test_typedef_names_live.jl", :dev, [:build, :c, :cpp], locks = ["typedef_name_test"]),
+    T("test_typedef_values_live.jl", :dev, [:build, :c, :cpp], locks = ["typedef_value_test"]),
     T("test_member_twins_live.jl", :dev, [:build, :c, :cpp], locks = ["member_twins_test"]),
     T("test_surface_bases_live.jl", :dev, [:build, :cpp], locks = ["surface_bases_test"]),
     T("test_base_same_name_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["base_same_name_test"]),
