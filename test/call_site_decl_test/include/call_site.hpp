@@ -32,4 +32,18 @@ private:
     int hidden(int a, int b = 2) const;
 };
 inline int Box::both() const { return shown(1) + hidden(1); }
+// A class with virtual functions, described by the one unit that defines it,
+// which calls these members before it does: no declaration states their access
+// (concurrencpp::manual_executor::shutdown_requested()).
+class Gate {
+public:
+    explicit Gate(int v);
+    virtual ~Gate();
+    int first();
+    virtual void go(int x);
+    int size(int a, int b = 4) const;
+private:
+    int inner(int a, int b = 5) const;
+    int v_;
+};
 }

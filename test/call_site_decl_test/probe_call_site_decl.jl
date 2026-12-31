@@ -28,9 +28,13 @@ end
 re = M.ManagedRE("b@c")
 probe("short_call_owned", attempt(() -> M.cs_RE_match(re, "ab@cd")), true)
 probe("struct_short_call", attempt(() -> (b = Ref(M.Box(Cint(3))); M.cs_Box_shown(b, 1))), Cint(311))
+gate = M.ManagedGate(7)
+probe("unstated_whole_call", attempt(() -> M.cs_Gate_size(gate, 1, 2)), Cint(712))
+probe("unstated_short_call", attempt(() -> M.cs_Gate_size(gate, 1)), Cint(714))
 # Nobody but the class may call these: no call with the default left out.
 shorter(f, n) = isdefined(M, f) ? count(m -> m.nargs - 1 == n, methods(getfield(M, f))) : 0
 probe("private_no_short_call", shorter(:cs_RE_secret, 2), 0)
 probe("protected_no_short_call", shorter(:cs_RE_guarded, 2), 0)
 probe("struct_private_no_short_call", shorter(:cs_Box_hidden, 2), 0)
+probe("unstated_private_no_short_call", shorter(:cs_Gate_inner, 2), 0)
 println("PROBE_DONE")

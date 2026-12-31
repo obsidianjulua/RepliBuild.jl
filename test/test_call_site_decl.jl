@@ -87,12 +87,33 @@ _cs_access(abi) = Dict(r["symbol"] => r["accessibility"] for e in values(abi) fo
                         # No unit declares it with its class: the DWARF's reading stays.
                         "_ZNK2cs2RE6nobodyEi" => "private")
             for units in ([caller, definer], [definer, caller])
-                @test _cs_access(_CS._restore_member_access!(_cs_abi(), [linked], units)) == want
+                abi = _CS._restore_member_access!(_cs_abi(), [linked], units)
+                @test _cs_access(abi) == want
+                @test [r["symbol"] for e in values(abi) for r in get(e, "methods", []) if haskey(r, "access_unstated")] ==
+                      ["_ZNK2cs2RE6nobodyEi"]
             end
             # Linked with the defining unit first nothing is lost, and nothing changes.
             @test _CS._restore_member_access!(_cs_abi(), [definer], [caller, definer]) == _cs_abi()
         end
     end
+end
+
+@testset "a member of unstated access is the compiler's to judge" begin
+    defs = Dict{String,Any}("K" => Dict{String,Any}("kind" => "class", "byte_size" => 4, "members" => [], "scope" => "",
+                                                    "decl_files" => ["/p/include/k.h"]))
+    row(sym, access; more...) = Dict{String,Any}("symbol" => sym, "accessibility" => access, "artificial" => false,
+                                                 "deleted" => false, "virtual" => false,
+                                                 (String(k) => v for (k, v) in more)...)
+    abi = Dict{String,Any}("K" => Dict{String,Any}("methods" => [
+        row("_ZNK1K1fEii", "public"), row("_ZNK1K1gEii", "private"),
+        row("_ZNK1K1hEii", "private"; access_unstated = true),
+        # A constructor's call names a variant; its own declaration has the row.
+        row("_ZN1KC1Ei", "private"; access_unstated = true)]))
+    names = Dict("_ZNK1K1fEii" => "K::f(int, int) const", "_ZNK1K1gEii" => "K::g(int, int) const",
+                 "_ZNK1K1hEii" => "K::h(int, int) const", "_ZN1KC1Ei" => "K::K(int)")
+    syms = [Dict("mangled" => s) for s in keys(names)]
+    plan = _CS._default_argument_plan(defs, abi, syms, String[]; demangle = s -> get(names, s, nothing))
+    @test sort(unique(String[r["symbol"] for r in plan["candidates"]])) == ["_ZNK1K1fEii", "_ZNK1K1hEii"]
 end
 
 # A dump with two copies of one class's member declaration, one stating nothing

@@ -1206,7 +1206,12 @@ the test named when you touch the area.
   llvm-link keeps the first one it reads, so the library's DWARF can hold that
   one alone and a public member of a `class` read as `private`. The DWARF
   cannot tell the two apart; the IR can (a call's has no `scopeLine`), so such
-  a member's access is read from the units' own IR, before the link. A new
+  a member's access is read from the units' own IR, before the link. Where no
+  unit states it (a class with virtual functions, described by the one unit
+  that calls the member first) the row is `access_unstated` and still reads
+  as the class's default: only a plan whose rows the compiler judges may ask
+  about it (`_default_argument_plan`; a private member's row does not
+  compile). A new
   caller of `save_compilation_metadata` passes `linked_ir` and `unit_ir`.
   Several declaration DIEs of one member are merged, in any order
   (`_merge_declaration_facts`). Needs a rebuild. (`test_call_site_decl.jl`,

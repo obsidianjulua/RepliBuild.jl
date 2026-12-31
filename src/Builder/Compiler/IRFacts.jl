@@ -281,9 +281,11 @@ declaration states; `:default` for one made with its class and stating
 nothing, which is the class's default access; `:unstated` for one clang made
 to describe a CALL of the member.
 
-An optimized unit that calls a member of a class it does not define (its
-debug info has the class as a forward declaration) gets such a declaration
-(`CGDebugInfo::EmitFuncDeclForCallSite`). It names the member and its line
+An optimized unit that calls a member of a class it has not described yet
+gets such a declaration: a unit that never describes the class (its debug info
+has a forward declaration of it), and one that calls a member of a class with
+virtual functions ahead of the definition that makes it describe the class,
+which then lists the call's declaration as its own. It names the member and its line
 and carries no access and no virtuality. In the IR it has no `scopeLine`,
 which every declaration made with its class has; DWARF has no trace of the
 difference. Where several declarations of one member are read, one made with
@@ -321,10 +323,14 @@ identifier and the member's linkage name), the first it reads: where that is
 one made for a call (`_member_declarations`), the class's definition in the
 library's DWARF declares the member with no access, and a public or protected
 member of a `class` reads as `private`, a private one of a `struct` as
-`public`. The unit that defines the class still declares it in full, so the
+`public`. Another unit that describes the class may still declare it in full, so the
 answer is read from the units' own IR (`unit_ir`, the modules before the
 link), and only for the members whose linked declaration states nothing.
-A member no unit declares with its class keeps the DWARF's reading.
+A member no unit declares with its class (the class is described by one unit,
+which calls the member first) keeps the DWARF's reading, which is only the
+class's default, and is marked `access_unstated`: a plan whose rows the
+compiler judges may ask it (`_default_argument_plan`), and nothing else may
+take the member for a public one.
 """
 function _restore_member_access!(record_abi::AbstractDict, linked_ir, unit_ir)
     rows = Dict{String,Vector{Any}}()
@@ -340,9 +346,9 @@ function _restore_member_access!(record_abi::AbstractDict, linked_ir, unit_ir)
     said = _member_declarations(unit_ir)
     for s in lost
         access = get(said, s, :unstated)
-        access in (:public, :protected, :private) || continue
         for r in rows[s]
-            r["accessibility"] = String(access)
+            access === :unstated ? (r["access_unstated"] = true) :
+            access === :default || (r["accessibility"] = String(access))
         end
     end
     return record_abi

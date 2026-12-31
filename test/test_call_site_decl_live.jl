@@ -51,8 +51,9 @@ if requires("a member declared for a call, live", :libJLCS, :clangxx)
                 "_ZNK2cs3Box5shownEii" => "public", "_ZNK2cs3Box6hiddenEii" => "private")
     called = ["_ZNK2cs2RE5match$(STR)m", "_ZNK2cs2RE7guarded$(STR)m", "_ZNK2cs2RE6secret$(STR)m",
               "_ZNK2cs3Box5shownEii", "_ZNK2cs3Box6hiddenEii"]
+    clang_major = parse(Int, match(r"version (\d+)", read(`clang++ --version`, String)).captures[1])
     lost_somewhere = false
-    for order in (["re.cpp", "user.cpp"], ["user.cpp", "re.cpp"])   # the last one is wrapped
+    for order in (["re.cpp", "user.cpp", "gate.cpp"], ["user.cpp", "re.cpp", "gate.cpp"])   # the last one is wrapped
         write(toml_path, config(order))
         redirect_stdout(() -> RepliBuild.build(toml_path), devnull)
         md = RepliBuild._read_json(joinpath(CALL_SITE_DIR, "julia", "compilation_metadata.json"))
@@ -70,6 +71,19 @@ if requires("a member declared for a call, live", :libJLCS, :clangxx)
             for (s, access) in want
                 @test (s, s in got) == (s, access == "public")
             end
+        end
+        @testset "a member no unit states the access of, $(first(order)) first" begin
+            gate = Dict(String(r["symbol"]) => r for r in md["record_abi"]["Gate"]["methods"])
+            # Never taken for public, but asked about: the compiler keeps
+            # the public one's call and drops the private one's.
+            asked = get(gate["_ZNK2cs4Gate4sizeEii"], "access_unstated", false)
+            @test asked == get(gate["_ZNK2cs4Gate5innerEii"], "access_unstated", false)
+            @test gate["_ZNK2cs4Gate4sizeEii"]["accessibility"] == (asked ? "private" : "public")
+            @test gate["_ZNK2cs4Gate5innerEii"]["accessibility"] == "private"
+            of = [String(f["default_arguments"]["of"]) for f in md["functions"] if haskey(f, "default_arguments")]
+            @test "_ZNK2cs4Gate4sizeEii" in of
+            @test !("_ZNK2cs4Gate5innerEii" in of)
+            clang_major == 23 && @test asked
         end
         # Whether this library's DWARF, read alone, lost the member's access.
         lib = joinpath(CALL_SITE_DIR, "julia", "libcallsite.so")
@@ -92,8 +106,7 @@ if requires("a member declared for a call, live", :libJLCS, :clangxx)
     end
     unstated = get(made, called[1], :none) === :unstated
     @test lost_somewhere == unstated
-    major = parse(Int, match(r"version (\d+)", read(`clang++ --version`, String)).captures[1])
-    major == 23 && @test unstated
+    clang_major == 23 && @test unstated
 
     RepliBuild.wrap(toml_path)
     r = run_isolated(`$(joinpath(CALL_SITE_DIR, "probe_call_site_decl.jl")) $(joinpath(CALL_SITE_DIR, "julia", "Callsite.jl"))`)
@@ -103,7 +116,8 @@ if requires("a member declared for a call, live", :libJLCS, :clangxx)
     names = ["whole_call", "short_call_untyped", "short_call_untyped_no_match", "short_call_typed",
              "not_called_inline", "static_on_no_object", "static_no_match", "short_call_owned",
              "struct_short_call", "private_no_short_call", "protected_no_short_call",
-             "struct_private_no_short_call"]
+             "struct_private_no_short_call",
+             "unstated_whole_call", "unstated_short_call", "unstated_private_no_short_call"]
     for n in names
         @test (n, get(v, n, "no PROBE line")) == (n, "PASS")
     end
