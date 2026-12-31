@@ -1826,6 +1826,9 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     struct_member_fields = Dict{String,Set{String}}()  # the fields of a struct that are not padding
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     field_setters_emitted = false  # gates the helper the field-struct setters call
+    # The setters of the records `with` alone changes, written only beside a
+    # `setproperties` (`_member_setter_chunk`).
+    member_setters = String[]
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
     # (`_layout_chunk`'s `member_keys`). Also per struct of fields with two
@@ -2179,6 +2182,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     $julia_struct_name() = $julia_struct_name(ntuple(i -> 0x00, $byte_size))
 
                     """)
+                    push!(member_setters, _member_setter_chunk(julia_struct_name; signpost = false))
                     # A union is bytes too, and crosses by value as they do: the
                     # by-value verdict asks its size and whether a member is a
                     # float, as it asks a blob's. Left out of these tables, a
@@ -3026,7 +3030,9 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                                       bytes = _was_bytes && !("_data" in member_fields) ? byte_size : 0)
                         isempty(_g) || push!(struct_chunks, _g)
                     end
-                    isempty(_listed) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, _listed))
+                    let _n = _listed_names(_respelled, first.(_inject), _listed)
+                        isempty(_n) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, _n))
+                    end
                     if _was_bytes
                         push!(struct_chunks, """
                         # From its bytes, as when this record was held as them.
@@ -3044,6 +3050,8 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                                                  injected = _inject))
                         field_setters_emitted = true
                         blob_setters_emitted = true
+                    else
+                        push!(member_setters, _member_setter_chunk(julia_struct_name; respelled = _respelled))
                     end
 
                     # Embedding a type whose region misstates its SysV class makes
@@ -3075,6 +3083,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     end
 
                     """)
+                    push!(member_setters, _member_setter_chunk(julia_struct_name; signpost = false))
                 end
             else
                 # No DWARF info available — only safe behind Ptr{}, use pointer-sized placeholder
@@ -3085,6 +3094,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                 end
 
                 """)
+                push!(member_setters, _member_setter_chunk(julia_struct_name; signpost = false))
             end
         end
 
@@ -4744,6 +4754,14 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
             end
             push!(all_exports, julia_struct_name)
         end
+    end
+
+    # Every record `with` works on gets a `setproperty`, or none does: a library with no
+    # record that needs a setter keeps `with` alone, and gains no exported name.
+    if blob_setters_emitted && !isempty(member_setters)
+        field_setters_emitted = true
+        append!(struct_chunks, member_setters)
+        push!(struct_chunks, _member_setter_helper_chunk())
     end
 
     # The bulk setter, once, only if some struct actually got a `setproperty`.

@@ -309,10 +309,24 @@ The names a byte blob's `getproperty` branches answer, in order.
 _branch_names(branches) = unique!(String[m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b)])
 
 """
+    _listed_names(respelled, injected, readable = injected) -> Vector{String}
+
+What a struct of fields lists beside its fields: the C spelling of a member
+whose field is named otherwise (`type`, the field `type_`), and the names of an
+anonymous member. `respelled` is `_member_respellings`' answer, whose pairs for
+an injected name lead to that name; `readable` are the injected names a read
+answers.
+"""
+_listed_names(respelled, injected, readable = injected) =
+    vcat(String[c for (c, f) in respelled if !(f in injected)], collect(String, readable))
+
+"""
     _propertynames_chunk(name, extra) -> String
 
 `propertynames` of a record that answers more names than it has fields: its
-fields, then `extra`. Nothing for a record that answers its fields alone.
+fields, then `extra`. Nothing for a record that answers its fields alone. A
+struct of fields passes `_listed_names`; a byte blob's branches are the C
+spellings already.
 """
 function _propertynames_chunk(name::AbstractString, extra)::String
     isempty(extra) && return ""

@@ -7371,7 +7371,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     let _g = _field_getproperty_chunk(julia_struct_name, _respelled, _inject)
                         isempty(_g) || push!(struct_chunks, _g)
                     end
-                    isempty(_inject) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, first.(_inject)))
+                    let _n = _listed_names(_respelled, first.(_inject))
+                        isempty(_n) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, _n))
+                    end
                     member_reach[julia_struct_name] = _record_reach(vcat(
                         String[_blob_member_name(String(get(m, "name", "unknown")), make_cpp_identifier) for m in layout_members],
                         first.(_inject)))
