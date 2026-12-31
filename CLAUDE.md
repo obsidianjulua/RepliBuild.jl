@@ -1223,6 +1223,17 @@ the test named when you touch the area.
   record's `template_params` followed the order of the compile units
   (`test_determinism_fixture.jl`, once the forced unit gave it a fourth
   unit). Needs a rebuild.
+- **A `static` function describes no exported one** (2026-12-30,
+  `Compiler._subprogram_linkages`). A C function's key is its bare name, so a
+  subprogram with no `DW_AT_external` and no mangled name is recorded under no
+  key: another file's `static int half(int)` gave the exported `double
+  half(double)` its signature (in C++, a member of a function's local type did
+  it to an `extern "C"` export). The question is asked before the walk
+  (`external` follows `type` in the DIE), and a new write to a table keyed by
+  function name takes the key from `open_function_key`. A per-file IR fact
+  has the same rule (`_externally_defined`). Needs a rebuild.
+  (`test_static_shares_export.jl`, devtests
+  `test_static_shares_export_live.jl`, both file orders.)
 - **A function stays open across a subprogram nested in it** (2026-12-03).
   A function's DIE can hold another subprogram: the `operator()` of a
   lambda's closure class, a member of a local class. Where that local type

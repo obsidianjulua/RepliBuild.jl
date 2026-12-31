@@ -47,6 +47,36 @@ function _scan_noexcept_functions(source_files::Vector{String},
     return noexcept_names
 end
 
+# Whether a `define` line is a function only its own file can call.
+_file_local_define(line::AbstractString) = occursin(r"^define (?:internal|private) ", line)
+
+"""
+    _externally_defined(ir_files) -> Set{String}
+
+The symbols a file of `ir_files` defines and another file can call, when there
+are several files; empty for one. A linked module gives each name to one
+function (llvm-link renames the `static` one), but a library linked from
+several IR files can hold `define internal @half` in one beside the exported
+`@half` of another, and the exported symbol's facts are its own definition's,
+as its signature is (`_subprogram_linkages`).
+"""
+function _externally_defined(ir_files)::Set{String}
+    out = Set{String}()
+    length(ir_files) > 1 || return out
+    for f in ir_files
+        isfile(f) || continue
+        for line in eachline(f)
+            (startswith(line, "define ") && !_file_local_define(line)) || continue
+            m = match(r"@(\"(?:[^\"\\]|\\.)*\"|[-a-zA-Z$._][-a-zA-Z$._0-9]*)\(", line)
+            m === nothing && continue
+            n = String(m.captures[1])
+            push!(out, startswith(n, "\"") ?
+                  replace(n[2:end-1], r"\\([0-9A-Fa-f]{2})" => h -> string(Char(parse(UInt8, h[2:3], base=16)))) : n)
+        end
+    end
+    return out
+end
+
 """
     _nounwind_definitions(ir_files) -> Set{String}
 
@@ -75,6 +105,9 @@ An attribute group (`#N`) is resolved in the file that defines it: LLVM numbers
 groups per module, and a library linked from several IR files (llvm-link
 declined to merge, a graph library's per-TU list) has a `#0` in each. One table
 across files let the last file's `#0` decide for all of them.
+
+A name is one function's in a linked module, and not across several files: see
+`_externally_defined`.
 """
 function _nounwind_definitions(ir_files)::Set{String}
     unquote(n) = startswith(n, "\"") ?
@@ -82,11 +115,12 @@ function _nounwind_definitions(ir_files)::Set{String}
     has_nounwind(attrs) = occursin(r"(?:^|\s)nounwind(?:\s|$)", attrs)
 
     out = Set{String}()
+    external = _externally_defined(ir_files)
     for f in ir_files
         isfile(f) || continue
         # Per file: `#N` names a group of this module only (docstring).
         group_nounwind = Dict{String,Bool}()
-        defs = Tuple{String,String}[]     # (symbol, text after the parameter list)
+        defs = Tuple{String,String,Bool}[]     # (symbol, text after the parameter list, file-local)
         for line in eachline(f)
             if startswith(line, "define ")
                 m = match(r"@(\"(?:[^\"\\]|\\.)*\"|[-a-zA-Z$._][-a-zA-Z$._0-9]*)\(", line)
@@ -102,13 +136,14 @@ function _nounwind_definitions(ir_files)::Set{String}
                     c == UInt8(')') && (depth -= 1)
                     i += 1
                 end
-                push!(defs, (unquote(String(m.captures[1])), line[i:end]))
+                push!(defs, (unquote(String(m.captures[1])), line[i:end], _file_local_define(line)))
             elseif startswith(line, "attributes #")
                 g = match(r"^attributes (#\d+) = \{(.*)\}", line)
                 g === nothing || (group_nounwind[g.captures[1]] = has_nounwind(g.captures[2]))
             end
         end
-        for (name, tail) in defs
+        for (name, tail, file_local) in defs
+            file_local && name in external && continue
             if has_nounwind(tail) || any(r -> get(group_nounwind, r.match, false), eachmatch(r"#\d+", tail))
                 push!(out, name)
             end
@@ -152,12 +187,14 @@ function _byval_definitions(ir_files)::Dict{String,Vector{Dict{String,Any}}}
     unquote(n) = startswith(n, "\"") ?
         replace(n[2:end-1], r"\\([0-9A-Fa-f]{2})" => h -> string(Char(parse(UInt8, h[2:3], base=16)))) : n
     out = Dict{String,Vector{Dict{String,Any}}}()
+    external = _externally_defined(ir_files)
     for f in ir_files
         isfile(f) || continue
         for line in eachline(f)
             startswith(line, "define ") || continue
             m = match(r"@(\"(?:[^\"\\]|\\.)*\"|[-a-zA-Z$._][-a-zA-Z$._0-9]*)\(", line)
             m === nothing && continue
+            _file_local_define(line) && unquote(String(m.captures[1])) in external && continue
             # The parameter list: from after `@name(` to its matching paren.
             i = m.offset + ncodeunits(m.match)
             start = i
