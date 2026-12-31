@@ -190,15 +190,37 @@ skill drives adding a package.
 - **Consumer compensation is a feature request.** A workaround hand-rolled in several
   Hub consumers is evidence of a missing generator feature. When a policy moves into
   the generator, grep the consumers for the workaround.
-- **No workaround goes into a recipe or into the manual: the engine is fixed
-  first** (John, 2026-12-19). One recipe coping with an engine gap is enough to stop and fix the
-  gap; it does not take several. A recipe line that only works because of how
-  the engine happens to read something (earcut's second pattern for a return
-  type printed in front; a mangled prefix standing in for a namespace) is a
-  workaround, and so is documentation that teaches one. A recipe line that
-  states what the recipe's author wants (`exclude_symbols` naming internals)
-  is not. A session that writes such a line reports the gap instead of
-  leaving it in a comment.
+- **A workaround in a Hub recipe is tracked debt with a report behind it,
+  never a fix and never in the manual** (John, 2026-12-30, replacing "no
+  workaround goes into a recipe", 2026-12-19: a wrapping session should be
+  able to finish its wrap, and he had been deciding each one by hand).
+  - **The order is fixed.** The library is wrapped with no workaround and
+    every function of the wrapper is tested first (called with an assertion,
+    or marked broken with its report, or listed untested with a reason: the
+    package's `function_ledger.jl` check at the end of `test_deep.jl`). Each
+    engine gap gets its `GENERATOR-<slug>.md` report and a library-free
+    `repro/<slug>/`. Only then may the smallest workaround go in, and the
+    function-by-function test runs again.
+  - **What one may be:** a narrow recipe line (one symbol, not its
+    namespace), or a small C or C++ shim under `packages/<name>/shims/` that
+    the recipe compiles. Never hand-written Julia bindings, never an edit to
+    the upstream sources or to `src/`, never anything that changes a
+    function the workaround is not about.
+  - **Recorded three ways, or it does not go in:** a comment on the line
+    (`# WORKAROUND W1 (GENERATOR-<slug>.md): …`), a section in the package's
+    `WORKAROUNDS.md` (what it does, its report, what happens without it,
+    what a user loses, the lines to delete), and a testset "workaround W1 is
+    still needed" that is `@test_broken` on the report's reproduction
+    passing. When the engine is fixed that test reports an unexpected pass:
+    the workaround is deleted in the same change that marks the report
+    FIXED.
+  - **The engine is still fixed first where it counts:** a workaround never
+    replaces its report, a release does not claim what only a workaround
+    makes work, and the manual teaches none. A recipe line that states what
+    its author wants (`exclude_symbols` naming internals) was never a
+    workaround and needs none of this.
+  - A package with live workarounds is wrapped, not finished: count them
+    when reporting on the Hub.
 - **A red Hub test after a sweep is read for a closed gap before it is read
   as a regression** (2026-12-19, the 5.0.0 release pass: five of six reds).
   Hub tests pin the engine's gaps as well as its behaviour: a `@test_throws`
