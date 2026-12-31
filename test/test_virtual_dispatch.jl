@@ -346,10 +346,14 @@ end
         (code, thunks) = generate(rows)
         for (name, sym) in (("Animal_rank", "_ZNK6Animal4rankEv"), ("Dog_rank", "_ZNK3Dog4rankEv"))
             b = body(code, name)
-            @test (name, occursin("RepliBuild.JITManager.invoke(\"_mlir_ciface_$(sym)_thunk\", Cint, RepliBuild.JITManager.pointer_arg(", b)) == (name, true)
+            @test (name, occursin("RepliBuild.JITManager.invoke(\"_mlir_ciface_$(sym)_thunk\", Cint, ", b)) == (name, true)
+            @test (name, occursin("RepliBuild.JITManager.pointer_arg(", b)) == (name, true)
+            # ...on an object a constructor has run on (`JITManager.virtual_object`).
+            @test (name, occursin("RepliBuild.JITManager.virtual_object(", b)) == (name, true)
             @test (name, occursin("ccall(", b)) == (name, false)
             @test (name, sym in thunks) == (name, true)
         end
+        @test !occursin("virtual_object(", body(code, "Dog_fetch"))      # not virtual: no vtable is read
         # Metadata without the rows cannot say which methods are virtual: the
         # `noexcept` ones keep their `ccall` until the package is rebuilt.
         (old_code, old_thunks) = generate(Dict{String,Any}())

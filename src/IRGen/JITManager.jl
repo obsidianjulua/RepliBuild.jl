@@ -892,6 +892,34 @@ function pointer_arg(::Type{ByValue{V}}, x) where {V}
     return PointerArg(Base.unsafe_convert(Ptr{Cvoid}, r), r)
 end
 
+"""
+    virtual_object(a::PointerArg, call, maker; null = false) -> PointerArg
+
+`a`, the converted object a virtual call is made on. The call reads
+the object's vtable pointer, the first word of every object of a class with a
+virtual function, and that word is null in no object a constructor has run on:
+a zeroed `X()` has none, and the call would end the process. So a null one is
+an `ArgumentError` naming the function (`call`) and what makes an object
+(`maker`, the owning type's name, or `""`). A null pointer is one too, except with
+`null` (`delete p`, which does nothing for it). Only the call made through the
+vtable is checked: the library's own code may still make one on such an object.
+"""
+@inline function virtual_object(a::PointerArg, call::String, maker::String; null::Bool = false)
+    GC.@preserve a begin
+        live = a.ptr == C_NULL ? null : unsafe_load(Ptr{Ptr{Cvoid}}(a.ptr)) != C_NULL
+        live || _refuse_unmade(a.ptr == C_NULL, call, maker)
+    end
+    return a
+end
+
+@noinline function _refuse_unmade(null::Bool, call::String, maker::String)
+    what = null ? "the object is a null pointer" :
+        "no constructor has run on the object (its vtable pointer is null, as in the zeroed value `X()` of a struct)"
+    make = isempty(maker) ? "Pass an object the library made, or one a constructor wrapper has run on." :
+        "Make one with `$maker(args...)`, or pass one the library made."
+    throw(ArgumentError("`$call` is a virtual function, and $what: C++ has nothing to call. $make"))
+end
+
 # A raw pointer passes whatever its element type says: it is the caller's word, as
 # at a `ccall`. Arithmetic keeps the type (`Ptr{Outer}(p) + offset` is the address
 # of what `Outer` holds there), so the type is no evidence of what is pointed at.

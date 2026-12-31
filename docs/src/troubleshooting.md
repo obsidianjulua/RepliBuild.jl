@@ -99,6 +99,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | `no method matching unsafe_convert(::Type{Ptr{Nothing}}, ::Cstring)` | A `<name>_ptr` result was passed to a `void*` parameter. Wrap it: `Ptr{Cvoid}(p)`. |
 | `C++ exception: …` | The C++ code threw. Catch `RepliBuild.JITManager.CxxException`; the thrown object is `RepliBuild.exception_object(e, T)` ([Exceptions](calling.md#Exceptions)). |
 | A crash calling a C++ method on `T()` | `T()` is a zeroed value, not a constructed object ([Objects](calling.md#Objects)). |
+| `ArgumentError: … is a virtual function, and no constructor has run on the object` | The same `T()`: make the object with `ManagedT(args...)`. |
 | A function returning `std::string` returns raw bytes | The comment beside its call in the wrapper says why. If it mentions `string_layout`, rebuild: `build(toml; clean = true)`, then `wrap`. |
 | ``thunk `…` not found, but `…_inplace` is`` | The wrapper was written by an older RepliBuild. Run `wrap(toml)` again. |
 | `package MyPkg does not have Libdl in its dependencies` | A package that contains a wrapper must list `Libdl` as well as `RepliBuild`: `Pkg.add("Libdl")` in the package's environment. |
