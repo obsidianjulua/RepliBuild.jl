@@ -152,6 +152,17 @@ in your struct, or pass a `Ref` of a copy.
 `set_f(s, v)`, which returns a new struct, in a C wrapper; `set_f!(s, v)`,
 which changes it, in a C++ wrapper. A signed field (`int level : 7`) reads as
 a signed number, and its setter takes the values the field can hold.
+A `bool` field takes `true`, `false` or any integer, and as in C every integer
+but zero is `true`. The other members of a struct with bitfields have a getter
+and a setter of the same names, arrays included (an array is a tuple), except
+an array of structs or enums:
+
+```julia
+r = set_ids(set_symbol(r, 12), (1, 2, 3))     # C: unsigned short symbol, ids[3];
+r = with(r; symbol = 12, visible = 1)         # several at once, C wrapper
+r.symbol                                      # C wrapper
+set_symbol!(r, 12)                            # C++ wrapper
+```
 
 ## Enums
 

@@ -178,20 +178,45 @@ compiler reads an enum bitfield. A width the type cannot hold (C++ allows
 function _bitfield_signed_type(member, dwarf_structs)::Union{Nothing,String}
     bits = get(member, "bit_size", 0)
     bits isa Integer || return nothing
-    ct = String(strip(replace(String(get(member, "c_type", "")), r"\b(?:const|volatile)\b" => "")))
-    t = if ct == "char"
-        "Cchar"
-    elseif ct == "signed char"
-        "Int8"
-    else
-        name = replace(ct, r"^enum\s+" => "")
-        key = "__enum__" * name
-        haskey(dwarf_structs, key) || (key = "__enum__" * last(split(name, "::")))
-        haskey(dwarf_structs, key) ? String(get(dwarf_structs[key], "julia_type", "")) :
-                                     String(get(member, "julia_type", ""))
-    end
+    t = _bitfield_value_type(member, dwarf_structs)
     width = get(Dict("Int8" => 8, "Int16" => 16, "Int32" => 32, "Int64" => 64), _concrete_ctype(t), 0)
     return 1 <= bits <= width ? t : nothing
+end
+
+"""
+    _bitfield_value_type(member, dwarf_structs) -> String
+
+The Julia spelling of the type a bitfield's value has: its declared type's,
+plain `char` the host's `Cchar`, and an enum's its underlying integer's.
+"""
+function _bitfield_value_type(member, dwarf_structs)::String
+    ct = String(strip(replace(String(get(member, "c_type", "")), r"\b(?:const|volatile)\b" => "")))
+    ct == "char" && return "Cchar"
+    ct == "signed char" && return "Int8"
+    name = replace(ct, r"^enum\s+" => "")
+    key = "__enum__" * name
+    haskey(dwarf_structs, key) || (key = "__enum__" * last(split(name, "::")))
+    return haskey(dwarf_structs, key) ? String(get(dwarf_structs[key], "julia_type", "")) :
+                                        String(get(member, "julia_type", ""))
+end
+
+"""
+    _bitfield_store_prelude(setter, member, dwarf_structs) -> String
+
+The first lines of a bitfield's setter, which make `v` the value C stores
+before the setter keeps the field's low bits. Both generators write their
+setters with it.
+
+- A signed field: `_bitfield_signed_store`, its range or an `InexactError`.
+- A `bool` field: C converts to `bool` before it stores, so any integer but
+  zero is `true`. Kept by its low bits, 2, 4 and 256 were `false`.
+- An unsigned one: nothing. C keeps the low bits there too.
+"""
+function _bitfield_store_prelude(setter::AbstractString, member, dwarf_structs)::String
+    signed_t = _bitfield_signed_type(member, dwarf_structs)
+    signed_t === nothing || return _bitfield_signed_store(setter, member["bit_size"], signed_t)
+    _bitfield_value_type(member, dwarf_structs) == "Bool" && return "    v = !Base.iszero(v)\n"
+    return ""
 end
 
 """

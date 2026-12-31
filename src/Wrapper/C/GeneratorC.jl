@@ -194,9 +194,8 @@ function _exposed_member_names(jname::String, dwarf_structs,
     for m in get(info, "members", [])
         nm = get(m, "name", nothing)
         nm === nothing && continue
-        # Bitfields are reached through the generated `get_<name>(s)` accessors,
-        # not through `getproperty` — injecting them would emit a branch that
-        # delegates to a property the target type does not have.
+        # Bitfields are reached through the generated `get_<name>(s)` accessors
+        # of the record that has them; they are not injected.
         haskey(m, "bit_size") && continue
         if get(m, "anonymous_member", false) == true
             # `_anonN` is a name WE invented to give the region a field; C never
@@ -1770,6 +1769,9 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     # declared after the structs (`_over_aligned_chunk`).
     over_aligned = Dict{String,Int}()
     union_accessor_chunks = String[]  # Deferred union accessors (emitted after all struct defs)
+    # The `get_`/`set_` functions of a bitfield record's plain members, which
+    # give way to a library function of the same signature.
+    bits_member_chunks = Set{String}()
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
@@ -2202,6 +2204,10 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # Check if this struct has bitfield members
                     has_bitfields = any(m -> haskey(m, "bit_size"), members)
 
+                    bits_header_at = length(struct_chunks) + 1
+                    # The members with a `get_<name>` below; the rest get theirs
+                    # with the setters, from the byte blob's accessors.
+                    bits_getters = Set{String}()
                     if has_bitfields
                         byte_size = _parse_dwarf_size(struct_info)
                         if byte_size == 0; byte_size = 8; end
@@ -2260,15 +2266,15 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                 mask = (1 << bit_size) - 1
                                 # A signed field reads sign-extended as its declared
                                 # type and its setter takes that type's range
-                                # (`_bitfield_signed_type`); an unsigned one is as it was.
+                                # (`_bitfield_signed_type`); a `bool`'s setter stores
+                                # `true` for any integer but zero, as C does.
                                 signed_t = _bitfield_signed_type(member, dwarf_structs)
-                                signed_store = signed_t === nothing ? "" :
-                                    _bitfield_signed_store("set_$(safe_member)", bit_size, signed_t)
+                                store_prelude = _bitfield_store_prelude("set_$(safe_member)", member, dwarf_structs)
 
                                 # Getter with bit extraction
                                 if bit_size <= 8 && bit_within_byte + bit_size <= 8
                                     # Single byte access
-                                    getter_raw = "(s._data[$(byte_pos + 1)] >> $bit_within_byte) & $(mask)"
+                                    getter_raw = "(getfield(s, :_data)[$(byte_pos + 1)] >> $bit_within_byte) & $(mask)"
                                     push!(struct_chunks, """
                                     \"\"\"Get bitfield `$(_doc_member_name(member_name))` ($bit_size bits) from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$(something(signed_t, "UInt32"))
@@ -2278,7 +2284,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                                     \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name` (returns new instance).\"\"\"
                                     function set_$(safe_member)(s::$julia_struct_name, v::Integer)::$julia_struct_name
-                                    $(signed_store)    data = collect(s._data)
+                                    $(store_prelude)    data = collect(getfield(s, :_data))
                                         cleared = data[$(byte_pos + 1)] & ~UInt8($(mask) << $bit_within_byte)
                                         data[$(byte_pos + 1)] = cleared | UInt8((UInt32(v) & $(mask)) << $bit_within_byte)
                                         return $julia_struct_name(NTuple{$byte_size, UInt8}(data))
@@ -2306,7 +2312,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                     push!(struct_chunks, """
                                     \"\"\"Get bitfield `$(_doc_member_name(member_name))` ($bit_size bits) from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$(something(signed_t, ret_type))
-                                        data = s._data
+                                        data = getfield(s, :_data)
                                         acc = zero($acc_type)
                                         @inbounds for i in 0:$(n_bytes_span - 1)
                                             acc |= $acc_type(data[$(byte_pos + 1) + i]) << (8 * i)
@@ -2317,7 +2323,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                                     \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name` (returns new instance).\"\"\"
                                     function set_$(safe_member)(s::$julia_struct_name, v::Integer)::$julia_struct_name
-                                    $(signed_store)    data = collect(s._data)
+                                    $(store_prelude)    data = collect(getfield(s, :_data))
                                         acc = zero($acc_type)
                                         @inbounds for i in 0:$(n_bytes_span - 1)
                                             acc |= $acc_type(data[$(byte_pos + 1) + i]) << (8 * i)
@@ -2352,7 +2358,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                     push!(struct_chunks, """
                                     \"\"\"Get non-bitfield member `$(_doc_member_name(member_name))` from `$julia_struct_name`.\"\"\"
                                     function get_$(safe_member)(s::$julia_struct_name)::$julia_type
-                                        buf = collect(s._data)
+                                        buf = collect(getfield(s, :_data))
                                         GC.@preserve buf begin
                                             p = pointer(buf) + $byte_off
                                             return unsafe_load(Ptr{$julia_type}(p))
@@ -2360,12 +2366,17 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                     end
 
                                     """)
+                                    push!(bits_member_chunks, struct_chunks[end])
+                                    push!(bits_getters, safe_member)
                                     push!(exports, "get_$(safe_member)")
                                 end
                             end
                         end
 
-                        continue
+                        # No `continue`: the byte blob path below writes
+                        # `getproperty`, `setproperty` and what `with` needs, as
+                        # for any record held as bytes, and the plain members'
+                        # remaining `get_`/`set_` functions from those.
                     end
 
                     # Exact member-layout resolution: type every member with a
@@ -2376,6 +2387,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # Anything unprovable keeps the opaque byte blob: exact or
                     # opaque, never approximate.
                     byte_size = _parse_dwarf_size(struct_info)
+                    has_bitfields && byte_size == 0 && (byte_size = 8)   # as the struct above
                     layout_verified = false
                     struct_max_align = 1
                     exact_layout = _resolve_exact_layout(members, byte_size, resolved_layouts, enum_layouts)
@@ -2408,7 +2420,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         _region = nothing
                         _region_align = 0
                         _all_float = _struct_all_float_members(struct_name, dwarf_structs)
-                        if _is_anon_agg
+                        if _is_anon_agg && !has_bitfields
                             _al = _dwarf_aggregate_align(julia_struct_name, dwarf_structs,
                                                          best_dwarf_key, enum_layouts)
                             if _al !== nothing
@@ -2418,7 +2430,9 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                             end
                         end
 
-                        if _region !== nothing
+                        if has_bitfields
+                            blob_header_at = bits_header_at
+                        elseif _region !== nothing
                             _elem, _count = _region
                             resolved_layouts[julia_struct_name] = (byte_size, _region_align)
                             # MIXED float/non-float members: the region's single
@@ -2500,6 +2514,19 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                         for (mi, m) in enumerate(members)
                             m_name = _blob_names[mi]
                             isnothing(m_name) && continue
+                            # A bitfield is read and written by its own accessors.
+                            if haskey(m, "bit_size")
+                                _safe = replace(String(m["name"]), r"[^A-Za-z0-9_]" => "_")
+                                push!(_accessor_branches, """
+                                    if s === :$m_name
+                                        return get_$_safe(x)
+                                    end""")
+                                push!(_setter_delegates, """
+                                    if s === :$m_name
+                                        return set_$_safe(x, v)
+                                    end""")
+                                continue
+                            end
                             m_offset = _member_offsets[mi]
                             m_offset < 0 && continue
                             m_julia_type = get(m, "julia_type", "")
@@ -2704,6 +2731,13 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                                 push!(struct_chunks, setter_code)
                                 blob_setters_emitted = true
                             end
+                        end
+                        if has_bitfields
+                            _chunks, _names = _bits_member_accessors(julia_struct_name, members, _blob_names,
+                                                                     bits_getters, _accessor_branches, _setter_branches)
+                            append!(struct_chunks, _chunks)
+                            union!(bits_member_chunks, _chunks)
+                            append!(exports, _names)
                         end
 
                         continue
@@ -4690,6 +4724,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
     (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
     func_chunks = _dedup_method_chunks(func_chunks)
+    _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
 
     # Slices are written from the FINAL chunks, after dedup — see the docstring.
     tier1_emitted, tier1_declares = tier1_slices === nothing ?

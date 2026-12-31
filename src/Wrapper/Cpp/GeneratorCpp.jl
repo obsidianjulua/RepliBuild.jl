@@ -5681,6 +5681,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`_member_record`), for `_members_section`.
     member_records = Dict{String,Any}()
     union_accessor_defs = ""  # Deferred union accessors (emitted after all struct defs)
+    # The `get_`/`set_!` functions of a bitfield record's plain members, which
+    # give way to a library function of the same signature.
+    bits_member_chunks = Set{String}()
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
@@ -6374,10 +6377,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 mask = (1 << bit_size) - 1
                                 # A signed field reads sign-extended as its declared
                                 # type and its setter takes that type's range
-                                # (`_bitfield_signed_type`); an unsigned one is as it was.
+                                # (`_bitfield_signed_type`); a `bool`'s setter stores
+                                # `true` for any integer but zero, as C does.
                                 signed_t = _bitfield_signed_type(member, dwarf_structs)
-                                signed_store = signed_t === nothing ? "" :
-                                    _bitfield_signed_store("set_$(safe_member)!", bit_size, signed_t)
+                                store_prelude = _bitfield_store_prelude("set_$(safe_member)!", member, dwarf_structs)
 
                                 # Getter with bit extraction
                                 if bit_size <= 8 && bit_within_byte + bit_size <= 8
@@ -6392,7 +6395,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                                     \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name`.\"\"\"
                                     function set_$(safe_member)!(s::$julia_struct_name, v::Integer)
-                                    $(signed_store)    data = collect(s._data)
+                                    $(store_prelude)    data = collect(s._data)
                                         cleared = data[$(byte_pos + 1)] & ~UInt8($(mask) << $bit_within_byte)
                                         data[$(byte_pos + 1)] = cleared | UInt8((UInt32(v) & $(mask)) << $bit_within_byte)
                                         s._data = NTuple{$byte_size, UInt8}(data)
@@ -6425,7 +6428,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                                     \"\"\"Set bitfield `$(_doc_member_name(member_name))` ($bit_size bits) in `$julia_struct_name`.\"\"\"
                                     function set_$(safe_member)!(s::$julia_struct_name, v::Integer)
-                                    $(signed_store)    data = collect(s._data)
+                                    $(store_prelude)    data = collect(s._data)
                                         raw = $(gather("data"))
                                         m = $mask_lit << $bit_within_byte
                                         raw = (raw & ~m) | (((v % $raw_t) & $mask_lit) << $bit_within_byte)
@@ -6439,7 +6442,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 push!(exports, "set_$(safe_member)!")
                             else
                                 # Non-bitfield member in a bitfield struct — byte-offset accessor
-                                byte_off = parse(Int, get(member, "offset", "0x0"))
+                                # A static data member has no offset: it is no
+                                # part of the object (its accessor is a global's).
+                                get(member, "offset", nothing) === nothing && continue
+                                byte_off = parse(Int, member["offset"])
+                                # The write matching the getter, as a byte blob's
+                                # is (`_blob_store_expr`). None for a member C++
+                                # does not copy as its bytes, nor for a reference.
+                                store = ""
+                                settable = get(member, "nontrivial", false) != true &&
+                                           get(member, "readonly", nothing) != "reference"
+                                array_t = _byte_array_member_type(String(get(member, "julia_type", "Any")))
                                 if haskey(jl_byte_records, julia_type)
                                     # A named union or bitfield record is a `mutable struct`:
                                     # build it from its bytes (abi_fuzz X5).
@@ -6452,9 +6465,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                         end
 
                                         """)
+                                        push!(bits_member_chunks, struct_chunks[end])
+                                        store = _blob_store_expr(member_name, byte_off, :mutable_record;
+                                                                 struct_name = julia_type, nested_size = nb)
                                         push!(exports, "get_$(safe_member)")
                                     end
-                                elseif julia_type != "Any" && !startswith(julia_type, "NTuple{")
+                                elseif array_t !== nothing || (julia_type != "Any" && !startswith(julia_type, "NTuple{"))
+                                    array_t === nothing || (julia_type = array_t)
                                     # The bytes are read through a `Ref` the
                                     # getter holds and preserves, like a byte
                                     # blob's (below). It read
@@ -6473,7 +6490,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                     end
 
                                     """)
+                                    push!(bits_member_chunks, struct_chunks[end])
                                     push!(exports, "get_$(safe_member)")
+                                    store = startswith(julia_type, "Ptr{") ?
+                                        _blob_store_expr(member_name, byte_off, :pointer) :
+                                        _blob_store_expr(member_name, byte_off, :primitive; julia_type)
+                                end
+                                if settable && !isempty(store)
+                                    push!(struct_chunks, _bits_member_store_chunk(julia_struct_name, member_name, store))
+                                    push!(bits_member_chunks, struct_chunks[end])
+                                    push!(exports, "set_$(safe_member)!")
                                 end
                             end
                         end
@@ -11202,6 +11228,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # both take still calls neither.
         append!(func_chunks, _container_overlap_stubs(func_chunks, describe; kinds = argument_kinds))
     end
+    _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,
     # read off the final text (`_string_beside_char_pointer`).
