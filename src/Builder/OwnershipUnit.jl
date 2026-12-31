@@ -2023,7 +2023,10 @@ many elements' (`fixed_is`). So `std::span<T, N>` (its elements are elsewhere),
 counts, a zero-length array, and a class the compiler cannot make or ask at
 compile time are not. Asked of `data()` where a value made at compile time
 answers it (C++17's `std::array`), else of `[0]` (C++14's); a unit compiled as
-C++11 can ask neither, and states no fixed array.
+C++11 can ask neither, and states no fixed array. What a question's body needs
+of the type stands in its declaration too (`fixed_count`'s `size()`): an error
+in a body is no substitution failure, and refused the array around a class that
+only has `[0]` (a `glm::vec`), where the class is simply no array itself.
 
 `fixed_facts<n, version, fixed_codes<levels, N..., size, align, kind>>` states
 it in its name: how many levels of fixed arrays (`std::array<std::array<double,
@@ -2068,15 +2071,15 @@ template <class T> struct fixed_by_index<T, typename fixed_void<decltype(fixed_v
 // Asked of a value the compiler makes itself: where its first element is, and
 // how many it says it holds. A type that cannot be made, or asked, at compile
 // time says nothing (a substitution failure), and is no fixed array.
-template <class T> constexpr bool fixed_first_by_data() {
+template <class T> constexpr decltype(static_cast<void>(T{}), true) fixed_first_by_data() {
     T t{};
     return static_cast<const void*>(static_cast<const T&>(t).data()) == static_cast<const void*>(&t);
 }
-template <class T> constexpr bool fixed_first_by_index() {
+template <class T> constexpr decltype(static_cast<void>(T{}), true) fixed_first_by_index() {
     T t{};
     return static_cast<const void*>(&static_cast<const T&>(t)[0]) == static_cast<const void*>(&t);
 }
-template <class T> constexpr std::size_t fixed_count() { return static_cast<std::size_t>(T{}.size()); }
+template <class T> constexpr decltype(static_cast<std::size_t>(T{}.size())) fixed_count() { return static_cast<std::size_t>(T{}.size()); }
 
 template <class T, bool Ask, class = void> struct fixed_first_data { enum : bool { value = false }; };
 template <class T> struct fixed_first_data<T, true, typename fixed_void<char[fixed_first_by_data<T>() ? 1 : 2]>::type> {
