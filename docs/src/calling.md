@@ -135,7 +135,7 @@ ntoh(r[].sin_port)                      # 8080
 **A type the wrapper has no layout for** can only be pointed at. That is one the
 library only declares (`struct ctx;`), and one of the C++ standard library behind
 a pointer (`std::optional<int> *`). `T()`, `Ref{T}()`, `zeros(T, 1)` and an array
-of them are an `ArgumentError` that says what to do: use the `Ptr{T}` a library
+of them at any pointer parameter are an `ArgumentError` that says what to do: use the `Ptr{T}` a library
 function returned, or, where the wrapper knows the size, allocate the bytes
 yourself:
 
@@ -143,6 +143,10 @@ yourself:
 buf = zeros(UInt8, struct_size(:optional_int))
 GC.@preserve buf parse_digit('7', Ptr{optional_int}(pointer(buf)))
 ```
+
+A struct of your own that mirrors a C one must not have such a type as a field: it
+takes no room there, and `wrap` cannot see your struct to refuse it at every call.
+Use the bytes, `NTuple{n, UInt8}` with `n` from `struct_size`.
 
 **A struct whose layout Julia cannot reproduce** (unusual packing, some
 bitfields) has no named fields. It holds the raw bytes, and the wrapper gives

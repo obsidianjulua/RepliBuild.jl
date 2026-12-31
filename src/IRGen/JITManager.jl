@@ -13,6 +13,7 @@ import ..JLCSLibrary
 using Libdl
 import .._read_json
 import ..AlignedRecords
+import ..NoLayout
 import ..CxxClasses
 
 export get_jit_thunk, ensure_jit_initialized, JITContext, invoke, CxxException
@@ -852,6 +853,9 @@ Accepted:
     wrapper's owning types (`Managed*`, a factory struct), the STL wrappers,
     a `@cfunction` closure. Never for a `char*`: an object is not a C string.
 
+Storage Julia made of a type the wrapper cannot lay out, or of a tuple or struct
+that holds one, is an `ArgumentError` at every position (`NoLayout.check_storage`).
+
 Where the position points at an object of a class, an owning object or a `Ref`
 of a class that is certainly another one is an `ArgumentError` naming both
 (`CxxClasses`); one of a derived class passes at the address of its base part.
@@ -873,6 +877,7 @@ end
 _pointer_arg(::Type{P}, x::Ptr{X}) where {P, X} = PointerArg(Ptr{Cvoid}(_aligned(P, X, x)), nothing)
 
 function _pointer_arg(::Type{P}, x::Union{Base.RefValue{T}, Base.RefArray{T}}) where {P, T}
+    NoLayout.check_storage(T)
     (P === Ptr{Cvoid} || (P !== Ptr{Code} && _plain_data(T))) || _refuse_pointer_arg(P, x)
     _is_foreign(P, T) && _refuse_ref(P, T)
     at = _is_class(T) ? _base_part(_position(P), T) : 0
@@ -892,6 +897,7 @@ _pointee(::Type) = Nothing
 function _pointer_arg(::Type{P}, x::_MemoryArray) where {P}
     P === CharBuffer && x isa Base.CodeUnits && _refuse_string_at_char_buffer(x)
     E = eltype(x)
+    NoLayout.check_storage(E)
     (P === Ptr{Cvoid} || (isbitstype(E) && sizeof(E) > 0 && _array_matches(P, E))) || _refuse_pointer_arg(P, x)
     cx = Base.cconvert(Ptr{E}, x)
     return PointerArg(Ptr{Cvoid}(Base.unsafe_convert(Ptr{E}, cx)), cx)
@@ -1000,6 +1006,7 @@ _pointer_arg(::Type{P}, x::Symbol) where {P} =
 # costs a call nothing, and a value with no conversion is refused here, like
 # every other refusal, instead of as a `MethodError` of `unsafe_convert`.
 function _pointer_arg(::Type{P}, x) where {P}
+    x isa Base.GenericMemoryRef && NoLayout.check_storage(eltype(x))
     (_char_pointee(P) || (P === Ptr{Code} && !(x isa Base.CFunction))) && _refuse_pointer_arg(P, x)
     # A C++ function's address is no object (`void*` and code aside).
     (x isa Base.CFunction && _position(P) !== nothing) && _refuse_pointer_arg(P, x)
@@ -1190,6 +1197,7 @@ end
 # `Ref(x)`, `Ref(array, i)`, an `AlignedRef`: a struct of the class or of a
 # class derived from it, by the address of its bytes.
 function _class_arg(::Type{T}, x::Ref{X}) where {T, X}
+    NoLayout.check_storage(X)
     (_plain_data(X) && applicable(Base.unsafe_convert, Ptr{Cvoid}, x)) || _refuse_pointer_arg(ClassRef{T}, x)
     p = Ptr{Cvoid}(Base.unsafe_convert(Ptr{Cvoid}, x))
     return PointerArg(_as_base(T, X, Ptr{Cvoid}(AlignedRecords.checked(X, p)), x), x)

@@ -5123,6 +5123,15 @@ the test named when you touch the area.
     `struct T end`, except for a record with no bytes in C either (a tag:
     `std::nothrow_t`), whose `T()` is how a caller passes one. The refusals are
     methods on the supertype (`src/Runtime/NoLayout.jl`), none per type.
+  - **Storage of one is refused at every pointer, whatever its element type**: an
+    array converts to any `Ptr{P}`, and asked at `Ptr{T}` alone a
+    `Vector{sockaddr_storage}` went to a `struct sockaddr *`. A `ccall` refuses by
+    dispatch (`_Storage`, `_Held`: one, or a tuple with one in its first four), a
+    thunk by the type (`NoLayout.check_storage`, at any depth). A struct of the
+    caller's own that holds one passes a plain call: no method can name it. A new
+    `cconvert` method for a wrapper's type that takes a container needs a twin for
+    `_Storage{<:_Held}` (`@over_aligned` has them), or the two are ambiguous.
+    (`test_no_layout_storage.jl`, devtests `test_no_layout_storage_live.jl`.)
   - Which system structs is `Compiler._pointee_records`: exactly one pointer, a
     parameter, declared outside `std`, no template, not passed by address, whole
     by `_promote_toolchain_records!`'s own rule. They are the metadata's
