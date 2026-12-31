@@ -174,7 +174,7 @@ const TESTS = TestFile[
       [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_forced_unit_definitions.jl", :unit, [:build, :cpp, :Demangle, :UnitTools, :ForcedUnit]),
     # A member's access where the link kept a call's declaration of it (POCO's RegularExpression::match).
-    T("test_call_site_decl.jl", :unit, [:build, :dwarf, :cpp, PARSER..., :IRFacts]),
+    T("test_call_site_decl.jl", :unit, [:build, :dwarf, :cpp, PARSER..., :FirstPassUnits, :IRFacts]),
     T("test_default_args.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_default_arg_overloads.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
