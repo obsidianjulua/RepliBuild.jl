@@ -10657,6 +10657,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # non-virtual, no Cstring anywhere (llvmcall won't auto-convert String→Cstring like ccall does),
         # and NOT returning a struct by value (Base.llvmcall doesn't handle the sret ABI).
         lto_eligible = config.link.enable_lto &&
+            !_is_blocking(mangled) &&
             !is_virtual &&
             !returns_known_struct &&
             julia_return_type != "Cstring" &&
@@ -11755,6 +11756,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         emitted_facts["layouts"] = @isdefined(jl_layouts) ?
             Dict{String,Any}(k => Any[v[1], v[2]] for (k, v) in jl_layouts) : Dict{String,Any}()
         emitted_facts["class_risk"] = _blob_names
+        # What ends an object of each class (`_blocking_enders!`).
+        emitted_facts["deleters"] = vcat(sort!(collect(deleters_mangled)),
+            sort!(Pair{String,String}[String(c) => String(i["deleter"]) for (c, i) in idiomatic_classes]))
         emitted_facts["enumerators"] = _enumerator_facts(enum_chunks, enum_member_names)
     end
     return (wrapper_content, needed_function_thunks)

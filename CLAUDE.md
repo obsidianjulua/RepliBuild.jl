@@ -678,7 +678,7 @@ If you are asked to work on it:
   once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `AlignedRecords`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
+  file: `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -3451,6 +3451,37 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_foreign_objects.jl`, devtests
   `test_foreign_objects_live.jl` on `test/foreign_ref_test`.)
+- **`[wrap] blocking` names the functions that wait, and only their call changes**
+  (2026-12-31, `Wrapper/Utils/BlockingCalls.jl`, `Runtime/BlockingCalls.jl`). A
+  plain `ccall` keeps Julia's collector from running, so a function that waits
+  for a thread needing a collection hangs. A named one is called with `gc_safe`.
+  - **Empty by default, and a recipe without it wraps byte for byte as before.**
+    Never on by itself: a plain call guarantees nothing is collected while it
+    runs, and callers lean on that (`pointer(x)` with no `GC.@preserve`). A
+    function that leaves by `longjmp` must not be named: the thread stays marked
+    as outside Julia.
+  - **One derivation, by symbol, over the finished text**
+    (`_with_blocking_calls`, called once for both generators): `ccall` goes
+    inside `BlockingCalls.@gc_safe(…)`, `@ccall` gains `gc_safe = true`, a thunk
+    is called by `BlockingCalls.invoke`/`invoke_aot_ptr`, a `Kind` gets `waits!`.
+    An emitter that writes a call of a library function in another form is added
+    there; `test_blocking.jl` walks a `"*"` wrapper for a call it missed. What
+    has to know earlier asks `_is_blocking` (such a function is no `llvmcall`).
+  - The `ccall` text stays inside the macro, so every reader of `ccall((:f, LIB)`
+    (the write-time checks, the manifest scan, the two coverage tools) reads it.
+    A reader of `@ccall LIB` allows the option in front of `LIB`.
+  - **A named destructor covers every way the wrapper ends an object of the
+    class** (`_blocking_enders!`): its variants, what `Managed<X>` and a factory
+    class call (`emitted_facts["deleters"]`), an object held by value, a held
+    smart pointer to one. A new way of ending an object joins that list. The
+    record's destructor is matched even where the library has no symbol for it.
+  - A pattern that reaches no call is an error saying which of three it is; in a
+    graph it is judged over all the libraries (`_check_blocking_calls`).
+  - The safe call takes no GC frame the plain one does not, for a `String`, a
+    `Ptr` or an integer (`test_blocking.jl`).
+
+  Reaches a package on a re-wrap. (`test_blocking.jl`, devtests
+  `test_blocking_live.jl` on `test/blocking_test`.)
 - **`<X>_<X>` is the complete-object constructor (C1) and `<X>_destroy_<X>` the
   complete-object destructor (D1)** (2026-11-18, `_structor_bindings`). C2/D2
   stand in only for a class with no virtual base; with one and no C1/D1 the
@@ -3816,8 +3847,8 @@ the test named when you touch the area.
     `function_arg`: a `@cfunction` pointer is one.
   - Measured limits, both stated in `docs/src/calling.md`: a function the
     wrapper calls with a plain `ccall` (C++ declares it `noexcept`) that
-    blocks while a library thread's callback needs a collection hangs; a
-    kept function that throws when called from inside a `noexcept` function
+    blocks while a library thread's callback needs a collection hangs unless
+    `[wrap] blocking` names it; a kept function that throws when called from inside a `noexcept` function
     ends the process, as any C++ callable that throws there does.
   - Metadata without `function` facts wraps as it did: a package gets this
     on a rebuild, not a re-wrap.
@@ -6661,7 +6692,7 @@ DWARF-resolved destructors — **is** built.)
   reference to an object arrives as `Ptr{Cvoid}` and an enum as its
   integer: typing them from the type's spelling (`Ptr{Item}`, the wrapper's
   enum) is presentation, and not built. The plain-call path of a C++
-  wrapper is not collection-safe and sets no keep rule (the two measured
+  wrapper is not collection-safe but for `[wrap] blocking`, and sets no keep rule (the two measured
   limits above): lifting them means every `nounwind` function's wrapper, in
   a library with such types, making its call collection-safe and inside a
   frame the C function can see. A Julia error comes back as the error it

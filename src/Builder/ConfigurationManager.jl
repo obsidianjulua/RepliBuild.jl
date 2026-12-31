@@ -222,6 +222,14 @@ struct WrapConfig
     # one answer; the old name is bound nowhere. A key matching nothing and a
     # name colliding with another binding are wrap errors.
     rename::Dict{String,String}
+    # Patterns (the exclude_symbols dialect and spellings) for the functions that
+    # WAIT: for a thread, a lock, I/O, a loop that calls callbacks. A plain
+    # `ccall` keeps Julia's collector from running for its length, so another
+    # thread that needs a collection meanwhile waits for the caller; these are
+    # called with `gc_safe = true`. Only the call changes, and nothing the
+    # library says could stand in for the list. Empty by default and never on by
+    # itself: during a plain call nothing is collected, and callers lean on it.
+    blocking::Vector{String}
 end
 
 """Nested struct for [llvm] section"""
@@ -944,6 +952,17 @@ function parse_wrap_config(data::Dict)::WrapConfig
         end
     end
 
+    # [wrap] blocking = ["uv_run", "ns::Pool::~Pool()"]
+    # An error, not a warning: an entry that is dropped leaves the hang it was
+    # written for, with nothing to see.
+    blocking = get(wrap, "blocking", String[])
+    (blocking isa AbstractVector && all(p -> p isa AbstractString && !isempty(strip(p)), blocking)) || error("""
+        RepliBuild: [wrap] blocking is a list of names or patterns of the functions
+        that wait, e.g. blocking = ["uv_run", "uv_*_wait"]. Got: $(repr(blocking))""")
+    (isempty(blocking) || !(get(wrap, "language", "") == "rust" || haskey(data, "rust"))) || error("""
+        RepliBuild: [wrap] blocking is for C and C++ projects. A [rust] project's
+        functions cannot be named in it yet: remove the key.""")
+
     # [wrap] surface_types_only = true / surface_types_extra = ["MD_*_DETAIL"]
     # Same glob dialect as exclude_symbols, and for the same reason.
     surface_types_only = get(wrap, "surface_types_only", false)
@@ -1051,7 +1070,8 @@ function parse_wrap_config(data::Dict)::WrapConfig
         wrap_headers,
         cstring_owned,
         tier1,
-        rename
+        rename,
+        String[String(p) for p in blocking]
     )
 end
 
@@ -1632,7 +1652,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[], String[]),
         LinkConfig("2", false, String[], String[], false, true),
         BinaryConfig(:shared, "", false),
-        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}()),
+        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[]),
         LLVMConfig(:auto, ""),
         WorkflowConfig([:discover, :compile, :link, :binary, :wrap]),
         CacheConfig(true, ".replibuild_cache"),
@@ -1795,6 +1815,9 @@ function save_config(config::RepliBuildConfig)
     end
     if !isempty(config.wrap.exclude_symbols)
         wrap_dict["exclude_symbols"] = config.wrap.exclude_symbols
+    end
+    if !isempty(config.wrap.blocking)
+        wrap_dict["blocking"] = config.wrap.blocking
     end
     if config.wrap.surface_types_only
         wrap_dict["surface_types_only"] = config.wrap.surface_types_only

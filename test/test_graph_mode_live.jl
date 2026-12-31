@@ -141,6 +141,19 @@ else
     RepliBuild.wrap(toml)
     @test get(gml_run("include($(repr(graph_file)))"), "total", "") == "482"
 
+    # ── [wrap] blocking: one list, each pattern a function of some library ────
+    recipe = read(toml, String)
+    write(toml, recipe * "\n[wrap]\nblocking = [\"core_scale\", \"gm::total(int)\"]\n")
+    RepliBuild.wrap(toml)
+    waits(l) = [m[1] for m in eachmatch(r"@gc_safe\(ccall\(\(:(\w+),", read(out * "/" * l["wrapper"], String))]
+    @test waits.(libs) == [[], ["core_scale"], ["_ZN2gm5totalEi"]]
+    @test get(gml_run("include($(repr(graph_file)))"), "total", "") == "482"
+    write(toml, recipe * "\n[wrap]\nblocking = [\"core_scale\", \"core_scael\"]\n")
+    err = try RepliBuild.wrap(toml); "" catch e; sprint(showerror, e) end
+    @test occursin("\"core_scael\": matched nothing", err) && !occursin("\"core_scale\"", err)
+    write(toml, recipe)
+    RepliBuild.wrap(toml)
+
     # ── registry ─────────────────────────────────────────────────────────────
     config = RepliBuild.ConfigurationManager.load_config(toml)
     h = RepliBuild.PackageRegistry.hash_config(config)

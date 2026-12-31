@@ -815,6 +815,9 @@ function wrap_graph_project(config::RepliBuildConfig)::String
     # derives from. Topological order, so an owner is always wrapped first.
     metadatas = Dict{String,Any}(lib.id => _read_json(_metadata_path(lib)) for lib in plan.libraries)
     earlier = Any[]
+    # `[wrap] blocking` is one list for the graph's libraries: a pattern has to name a
+    # function of one of them.
+    blocking = W._BlockingCalls(config.wrap.blocking)
     for lib in plan.libraries
         if no_surface(metadatas[lib.id])
             println("  wrap: $(lib.name): $_NO_SURFACE_NOTE")
@@ -823,12 +826,13 @@ function wrap_graph_project(config::RepliBuildConfig)::String
         cfg = library_config(config, lib, names)
         subclassed = W._graph_subclassed([metadatas[o.id] for o in plan.libraries if o.id != lib.id])
         path = W.wrap_library(cfg, lib.library; generate_docs = true,
-                              graph_imports = (earlier = copy(earlier), subclassed = subclassed))
+                              graph_imports = (earlier = copy(earlier), subclassed = subclassed), blocking)
         push!(entries, names[lib.id] => replace(relpath(path, dirname(graph_file)), '\\' => '/'))
         manifest = W._read_type_manifest(dirname(lib.library))
         manifest === nothing && error("graph mode: wrap of $(lib.name) wrote no $(W.TYPE_MANIFEST)")
         push!(earlier, W._earlier_library(names[lib.id], manifest, metadatas[lib.id], lib.library))
     end
+    W._check_blocking_calls(blocking)
     # The run tree again, so the graph module opens each library through it.
     runs = GraphRunTree.lay_out_graph(gc.out_dir, CMakeGraph.read_cmake_graph(gc.cmake_dir),
                                       [lib.id => _rel(gc, lib.library) for lib in plan.libraries])

@@ -57,6 +57,7 @@ Read the library's public headers and its build files (`CMakeLists.txt`,
 | C++: do you want `std::vector`, `std::map`, or a library template? | `[types] templates` | [C++ templates and containers](#C-templates-and-containers) |
 | C++: are function templates, or inline functions nothing calls, missing? | `[types] instantiate` | [C++ functions only the headers define](#C-functions-only-the-headers-define) |
 | Does the wrapper carry internal functions or types? | `visibility`, `exclude_symbols`, `surface_types_only` | [Leaving things out](#Leaving-things-out) |
+| Does a function wait for a thread, a lock or an event loop? | `[wrap] blocking` | [Functions that wait](calling.md#Functions-that-wait) |
 | Is a name unusable? | `[wrap.rename]` | [Names](#Names) |
 | Must one recipe work on Linux and Windows? | `[platform.*]` | [Linux and Windows in one file](#Linux-and-Windows-in-one-file) |
 | Is it a CMake project of several libraries? | `[graph]` | [CMake projects](graph.md) |

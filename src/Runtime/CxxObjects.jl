@@ -29,6 +29,7 @@
 module CxxObjects
 
 import Libdl
+import ..BlockingCalls
 import ..CxxClasses
 import ..JITManager
 import ..StdStrings
@@ -102,10 +103,12 @@ mutable struct Kind
     # For text that is no `std::string`, how it is read (`CxxTexts.Text`, which
     # `CxxTexts.is_text!` sets); `nothing` for every other type.
     text::Any
+    # Whether its destructor waits (`waits!`, which sets it).
+    waits::Bool
     Kind(name, size, align, ends, copies, moves, end_symbol, copy_symbol, move_symbol) =
         new(String(name), Int(size), Int(align), Bool(ends), Bool(copies), Bool(moves),
             String(end_symbol), String(copy_symbol), String(move_symbol), C_NULL, C_NULL, C_NULL, UInt(0), "",
-            nothing, nothing, "", (), "", C_NULL, nothing, nothing, nothing)
+            nothing, nothing, "", (), "", C_NULL, nothing, nothing, nothing, false)
 end
 
 """
@@ -217,9 +220,24 @@ function _end(o::Owned)
     _state(o) == LIVE || return nothing
     setfield!(o, :state, ENDED)
     p = _kind(o).ender
-    (_kind(o).ends && p != C_NULL) && ccall(p, Cvoid, (Ptr{Cvoid},), pointer_from_objref(o))
+    (_kind(o).ends && p != C_NULL) || return nothing
+    if _kind(o).waits
+        # `o` is an argument here, so it stays where it is while the collector runs.
+        GC.@preserve o BlockingCalls.@gc_safe ccall(p, Cvoid, (Ptr{Cvoid},), pointer_from_objref(o))
+    else
+        ccall(p, Cvoid, (Ptr{Cvoid},), pointer_from_objref(o))
+    end
     return nothing
 end
+
+"""
+    waits!(kind) -> kind
+
+The destructor of `kind` waits for something (the recipe names it in `[wrap]
+blocking`): an object Julia holds is ended by a call during which the collector
+may run (`BlockingCalls`). A wrapper writes a line per such kind.
+"""
+waits!(k::Kind) = (k.waits = true; k)
 
 """
     release!(x) -> nothing

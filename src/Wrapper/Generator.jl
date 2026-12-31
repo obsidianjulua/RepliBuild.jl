@@ -29,6 +29,8 @@ wrapper is generated again with JIT dispatch.
   manifest. Inert when `use_clang_jl = false`.
 - `generate_tests`: Generate test file (default: false, TODO)
 - `generate_docs`: Include comprehensive documentation (default: true)
+- `blocking`: Where a graph's libraries collect what `[wrap] blocking` names, for
+  the caller to check over all of them; without it this wrap checks its own.
 - `aot_compile`: The AOT stage, called as
   `aot_compile(config, library_path; needed_symbols) -> Bool`. Defaults to
   `ThunkBuilder.build_aot_thunks`; tests pass a stand-in.
@@ -41,7 +43,8 @@ function wrap_library(config::RepliBuildConfig, library_path::String;
                      generate_tests::Bool=false,
                      generate_docs::Bool=true,
                      aot_compile=nothing,
-                     graph_imports=nothing)
+                     graph_imports=nothing,
+                     blocking::Union{Nothing,_BlockingCalls}=nothing)
 
     # The two generators read C and C++ metadata, and take any language that
     # is not C for C++. A Rust project's metadata is another shape.
@@ -73,7 +76,7 @@ function wrap_library(config::RepliBuildConfig, library_path::String;
     end
 
     return wrap_introspective(config, library_path, headers, generate_docs=generate_docs,
-                              aot_compile=aot_compile, graph_imports=graph_imports)
+                              aot_compile=aot_compile, graph_imports=graph_imports, blocking=blocking)
 end
 
 # ThunkBuilder is loaded after Wrapper (it imports from it), so the default AOT
@@ -313,7 +316,7 @@ function _assert_no_any_ccall_return(wrapper_content::AbstractString,
         best
     end
     # @ccall form: `@ccall LIB.var"sym"(…)::Any`
-    for m in eachmatch(r"@ccall\s+[A-Za-z_][\w.]*\.var\"[^\"]*\"\([^)]*\)::Any\b", wrapper_content)
+    for m in eachmatch(r"@ccall\s+(?:gc_safe = true\s+)?[A-Za-z_][\w.]*\.var\"[^\"]*\"\([^)]*\)::Any\b", wrapper_content)
         push!(offenders, (enclosing(m.offset), "@ccall"))
     end
     # classic form: `ccall((:sym, LIB), Any, (…), …)`
@@ -1153,6 +1156,9 @@ function wrap_basic(config::RepliBuildConfig, library_path::String; generate_doc
         [wrap.rename] needs compilation metadata: this wrap has none ($(metadata_file)
         is absent), so the basic generator binds every function under its symbol name.
         Build first, or drop the table.""")
+    isempty(config.wrap.blocking) || error("""
+        [wrap] blocking needs compilation metadata: this wrap has none ($(metadata_file)
+        is absent). Build first, or drop the key.""")
     wrapper_content = generate_basic_module(config, library_path, functions, data_symbols,
                                            module_name, registry, generate_docs)
 
@@ -1419,7 +1425,8 @@ This is the culmination of RepliBuild's vision: automatic, accurate, language-ag
 `aot_compile` is the AOT stage; see `wrap_library`.
 """
 function wrap_introspective(config::RepliBuildConfig, library_path::String, headers::Vector{String};
-                           generate_docs::Bool=true, aot_compile=nothing, graph_imports=nothing)
+                           generate_docs::Bool=true, aot_compile=nothing, graph_imports=nothing,
+                           blocking::Union{Nothing,_BlockingCalls}=nothing)
 
     if !isfile(library_path)
         error("Library not found: $library_path")
@@ -1460,6 +1467,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # [wrap] exclude_symbols — drop symbols the wrapper should not contain.
     # Before the module generators see the metadata, so an excluded
     # symbol produces neither a binding nor a thunk site.
+    before_filter = isempty(config.wrap.exclude_symbols) ? Any[] : metadata["functions"]      # (`_match_blocking!`)
     if !isempty(config.wrap.exclude_symbols)
         filt = _apply_symbol_filter!(metadata, config.wrap.exclude_symbols)
 
@@ -1780,6 +1788,10 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
                                               _type_sanitizer(config.wrap.language == :c ? :c : :cpp))
     end
 
+    # The functions that wait (`[wrap] blocking`), of those left to bind.
+    blocking_calls = blocking === nothing ? _BlockingCalls(config.wrap.blocking) : blocking
+    _match_blocking!(blocking_calls, metadata, before_filter; cpp = config.wrap.language != :c)
+
     # Store function pointer typedefs for callback documentation
     if haskey(header_types, "function_pointers") && !isempty(header_types["function_pointers"])
         metadata["function_pointer_typedefs"] = header_types["function_pointers"]
@@ -1859,7 +1871,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
             # `[wrap.rename]` is active for exactly the generator run (`with_renames`),
             # and checked against the text it produced: every key renamed something,
             # and no chosen name collides with another binding.
-            ((text, needed), renames) = with_renames(config.wrap.rename) do
+            ((text, needed), renames) = with_blocking_calls(blocking_calls, config.wrap.rename) do
                 if registry.language == :c
                     # C path: Julia's internal LLVM handles the C ABI.
                     # All dispatch goes through is_c_lto_safe() heuristics alone.
@@ -1894,6 +1906,13 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     aot_failure[] === nothing ||
         (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
+    if !isempty(blocking_calls.patterns)
+        already = Set(keys(blocking_calls.called))
+        _blocking_enders!(blocking_calls, metadata, get(emitted_facts, "deleters", ()))
+        wrapper_content = _with_blocking_calls(wrapper_content, blocking_calls)
+        blocking === nothing && _check_blocking_calls(blocking_calls)
+        _report_blocking_calls(String[n for (s, n) in blocking_calls.called if !(s in already)])
+    end
     _report_uncalled_instances(config, wrapper_content, metadata;
                                earlier = graph_imports === nothing ? Any[] : graph_imports.earlier)
     _assert_module_name_free(wrapper_content, module_name, config.config_file; graph = config.graph !== nothing)

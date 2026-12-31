@@ -425,6 +425,7 @@ function _tier1_slice_prepass(config::RepliBuildConfig, functions, dwarf_structs
         mangled = String(get(func, "mangled", get(func, "name", "")))
         isempty(mangled) && continue
         (mangled in tier1.exclude || String(get(func, "name", "")) in tier1.exclude) && continue
+        _is_blocking(mangled) && continue          # `[wrap] blocking`: a `ccall` the collector can run during
         is_c_lto_safe(func, dwarf_structs) || continue
         push!(candidates, mangled)
     end

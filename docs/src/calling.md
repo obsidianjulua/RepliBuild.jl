@@ -344,6 +344,63 @@ Some callbacks have no such line, and the docstring says why: a variadic one, or
 one that passes a struct by value in a way `@cfunction` does not. Write those in
 C.
 
+If the library calls your function from a thread of its own while your call
+waits, name the function that waits in the recipe: see the next section.
+
+## Functions that wait
+
+Some functions do not return until something else has happened: another thread
+is done (`uv_thread_join`), a lock is free, data has arrived, an event loop has
+run all its callbacks (`uv_run`). Name those in the recipe and wrap again:
+
+```toml
+[wrap]
+blocking = ["uv_run", "uv_thread_join", "uv_*_wait", "leveldb::DB::~DB()"]
+```
+
+You call them exactly as before. What changes is that Julia's other threads keep
+running while the call waits:
+
+```julia
+work(req::Ptr{Cvoid})::Cvoid = (push!(LOG, rand(1000)); nothing)      # runs on a thread of the library
+
+M.uv_queue_work(loop, req, @cfunction(work, Cvoid, (Ptr{Cvoid},)), after)
+M.uv_run(loop, M.UV_RUN_DEFAULT)                                       # returns when the work is done
+```
+
+Without the key this can hang, with no error and no CPU use. Julia's garbage
+collector stops every thread for a moment, and it cannot stop one that is inside
+an ordinary call to C. So as soon as `work` needs a collection it waits for the
+thread in `uv_run`, which waits for `work`. No callback is needed for it: a
+second Julia task that allocates while it holds the lock your call is waiting
+for hangs the same way. It may work for a long time first, since not every
+allocation collects.
+
+A C++ object can wait too, in its destructor. Name the destructor
+(`"ns::Pool::~Pool()"`), and every way the wrapper ends such an object is
+covered: when Julia collects it, `RepliBuild.release!(x)`, and the class's
+delete function. Name it for the class you hold: an object you have as a
+`ManagedDB` is ended as a `DB`, whatever class derives from it.
+
+Two things to mind:
+
+- **During such a call the garbage collector can run.** Objects you pass
+  (a string, a vector, a `Ref`) are kept for you. Memory you hand over as an
+  address you took yourself is not:
+
+  ```julia
+  GC.@preserve buf M.read_all(fd, pointer(buf), length(buf))
+  ```
+
+  That was always the rule. With an ordinary call, leaving it out often went
+  unnoticed.
+- **Do not name a function that never returns to its caller**, such as
+  `luaL_error` or `png_error`, which jump out of the call. Julia would go on
+  believing the thread is still in C.
+
+`"*"` names every function. The cost is under a nanosecond per call, but the two
+points above then hold for all of them.
+
 ## Memory the library allocated
 
 Free it with the library's own function. For a buffer the library got from
@@ -2235,12 +2292,14 @@ A library may call your function from threads it started, while your call
 waits inside C++ or after it returned. Both work, and your function may
 allocate there.
 
-One arrangement is not supported and hangs: your function is called from a
+One arrangement hangs unless the recipe names the function that waits: your function is called from a
 library thread while a Julia thread waits inside a function that C++ declares
 `noexcept` and that takes no `std::function` itself (for example a
 `wait() noexcept` that blocks until worker threads are done). Julia's
 collector cannot run while that call waits, so your function stops at its
-first allocation that needs it.
+first allocation that needs it. A destructor that waits for such a thread hangs
+the same way, also when Julia collects the object. Name the function or the
+destructor in `[wrap] blocking` ([Functions that wait](@ref)), and it works.
 
 ### Making one, holding one, calling one
 
@@ -2398,7 +2457,8 @@ returns. With no call running it is printed. A pure virtual function you did not
 give is such an error, and names the function.
 
 The library may call your functions from its own threads, during your call or
-later.
+later. Where a function or a destructor waits for such a thread, name it in
+`[wrap] blocking` ([Functions that wait](@ref)).
 
 Your function must not throw when the library calls it from inside a `noexcept`
 function that was not given the object: that ends the process, as in C++.
