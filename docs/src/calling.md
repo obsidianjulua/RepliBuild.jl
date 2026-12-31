@@ -849,7 +849,7 @@ What `std_string` returns:
 - It is passed as the object itself where a `std::string` is taken by
   `const&` or by `&`, and is never copied or freed by the call. A function
   that changes it (`void append(std::string& s, …)`) changes `s`, and you
-  read the change back.
+  read the change back. `s[] = "text"` and `append!(s, "text")` change it from Julia.
 - Where a `std::string` is taken by value it is copied, as C++ copies a
   string there: the function gets its own copy, and `s` is left as it was.
 - It is a Julia `AbstractString`: `String(s)`, `s == "text"`, `length(s)` and
@@ -2141,7 +2141,8 @@ returns is converted to the C++ return type as a C return value is:
 | `std::string`, `const std::string&`, `std::string&&` | A `String` |
 | `const char*` | A `Cstring`; read it with `unsafe_string` |
 | `float&`, `int*` | `Ptr{Cfloat}`, `Ptr{Cint}`; read and write with `unsafe_load` and `unsafe_store!` |
-| A pointer or reference to an object (`const Item&`, `Item*`), and a `std::string&` your function is to fill | `Ptr{Cvoid}`, the object's address |
+| A pointer or reference to an object (`const Item&`, `Item*`) | `Ptr{Cvoid}`, the object's address |
+| A `std::string&` or `std::string*` your function is to fill | `Ptr{Cvoid}`, the string's address: `M.std_string(address)` reads and writes it |
 
 ```julia
 M.fnl_measure(s -> length(unsafe_string(s)), "héllo")      # std::function<unsigned long(const char*)>: 5
@@ -2180,14 +2181,32 @@ M.ManagedComparator(Name = () -> "my order", Compare = f)  # virtual const char*
 - A string with a zero byte in it is an `ArgumentError`, as for any `const char*`.
 
 An object's address passes to any wrapper function that takes the object, and
-reads as the wrapper's struct where there is one. A `std::string&` is such an
-address: C++ gave your function a string to fill, and a function of the
-library fills it.
+reads as the wrapper's struct where there is one:
 
 ```julia
 M.fnl_visit((item, out) -> unsafe_load(Ptr{M.Item}(item)).weight, 4)   # 6.0
-M.fnl_fill_text(s -> M.fnl_set_text(s, "written"))         # std::function<void(std::string&)>: 7
 ```
+
+A `std::string&` or a `std::string*` that is not `const` is a string C++ gave your
+function to fill. Name it with the module's `std_string`, and write it:
+
+```julia
+M.fnl_fill_text(s -> (M.std_string(s)[] = "written"))      # std::function<void(std::string&)>: 7
+
+function create_filter(keys, n, dst)                       # virtual void CreateFilter(…, std::string* dst) const
+    append!(M.std_string(dst), my_filter_bytes(keys, n))   # text, or a Vector{UInt8}
+    nothing
+end
+```
+
+- `t = M.std_string(address)` is the C++ string itself, not a copy. `t[]` is its text,
+  `t[] = text` replaces it, `append!(t, text)` adds to it.
+- Use it only until your function returns. The string is C++'s, and Julia never frees it.
+- The address must be that of a `std::string`. Nothing can check that.
+- The address passes to a function of the library that takes the string, as before:
+  `M.fnl_set_text(s, "written")`.
+
+A wrapper made by an earlier RepliBuild gets this on a re-wrap.
 
 A `std::function` whose call takes or returns any other class by value, or a
 `long double`, is not made from a Julia function yet. `wrap` prints a line

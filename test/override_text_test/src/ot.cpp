@@ -44,4 +44,11 @@ std::string kept_function_labels(int a, int b) {
 }
 void drop_text_function() { kept_function = nullptr; }
 
+Filter::~Filter() {}
+std::string build(const Filter& f, int n, const std::string& start) { std::string s = start; f.create(n, &s); s += '|'; return s; }
+std::string build_none(const Filter& f) { f.create(0, nullptr); return "returned"; }
+std::string shortened(const Filter& f, const std::string& start) { std::string s = start; f.shorten(s); return s; }
+void append_twice(std::string* dst, int n) { *dst += std::to_string(n) + std::to_string(n); }
+std::string filled(const std::function<void(std::string&)>& f, const std::string& start) { std::string s = start; f(s); return s; }
+
 }  // namespace ot

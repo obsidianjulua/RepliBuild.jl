@@ -24,4 +24,17 @@ void keep_text_function(std::function<const char*(int)> f);
 std::string kept_function_labels(int a, int b);    // two results of the kept one, held at once
 void drop_text_function();
 
+// A std::string a Julia function is to fill.
+class Filter {
+public:
+    virtual ~Filter();
+    virtual void create(int n, std::string* dst) const = 0;   // appends to *dst
+    virtual void shorten(std::string& s) const { s += "/own"; }
+};
+std::string build(const Filter& f, int n, const std::string& start);
+std::string build_none(const Filter& f);                      // create() given a null pointer
+std::string shortened(const Filter& f, const std::string& start);
+void append_twice(std::string* dst, int n);                   // the library's own way to write one
+std::string filled(const std::function<void(std::string&)>& f, const std::string& start);
+
 }  // namespace ot

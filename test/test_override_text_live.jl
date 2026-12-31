@@ -6,7 +6,9 @@
 # child:
 #
 #   * a `const char*` a Julia function gives back is a Julia string, good for
-#     as long as C++ holds the function.
+#     as long as C++ holds the function;
+#   * a `std::string` a Julia function is given to fill is read and written
+#     through the module's `std_string(address)`, and stays C++'s.
 #
 # Needs clang++ and libJLCS. test_override_text.jl holds the rules.
 # =============================================================================
@@ -59,6 +61,6 @@ if requires("text between C++ and Julia functions, live", :libJLCS, :clangxx)
     for name in sort!(collect(keys(verdicts)))
         @test (name, verdicts[name]) == (name, "PASS")
     end
-    @test length(verdicts) == count("\nprobe(\"", read(joinpath(OTL_DIR, "probe.jl"), String)) > 10
+    @test length(verdicts) == count("\nprobe(\"", read(joinpath(OTL_DIR, "probe.jl"), String)) > 22
 end
 end # requires

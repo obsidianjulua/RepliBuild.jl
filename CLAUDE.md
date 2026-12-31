@@ -4017,6 +4017,13 @@ the test named when you touch the area.
     keeps `_STD_STRING_PARAM`, and the more specific methods take it before
     the `AbstractString` ones. A new runtime arm that takes `AbstractString`
     and builds a copy must not catch it where the object is wanted.
+  - **`std_string(address)` is the string at that address, which is C++'s**
+    (2026-12-31, `existing`): what a virtual function's or a `std::function`'s
+    `std::string*` / `&` is written through. Never ended by Julia, never a copy;
+    `s[] = text` ends the old text and constructs the new one in place, with the
+    type's own two functions, so it is for the standard string alone (another
+    allocator could hold something). The argument itself stays a `Ptr{Cvoid}`.
+    (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Each module with a parameter naming a buildable, readable string type
     gets `std_string(text)` (`_string_maker_plans`, `_string_maker_chunk`;
     another allocator's type `std_string_<type>`, a library name

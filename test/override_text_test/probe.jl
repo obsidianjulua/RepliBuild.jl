@@ -77,4 +77,64 @@ probe("a std::function the library keeps") do
     same((r, CF.alive()), ("label-4,label-5", 0))
 end
 
+# ── a std::string to fill ────────────────────────────────────────────────────
+
+const LONG = "a text longer than the short buffer of any std::string there is, 1234567890"
+build(create, start = "head:"; n = 3) = T.ot_build_abi_cxx11(T.ManagedFilter(create = create), n, start)
+
+probe("append to it") do
+    same(build((n, dst) -> append!(T.std_string(dst), "x"^n)), "head:xxx|")
+end
+probe("replace it, short and long, each over the other") do
+    set(text) = (n, dst) -> (T.std_string(dst)[] = text)
+    same([build(set(a), b) for a in ("", "new", LONG) for b in ("", "old", LONG * "!")],
+         [a * "|" for a in ("", "new", LONG) for _ in 1:3])
+end
+probe("many writes to one, and its own text") do
+    f(n, dst) = (s = T.std_string(dst); for i in 1:n; append!(s, string(i), ","); end; append!(s, s); s[] = SubString(s[], 6))
+    want = "head:" * join((string(i, ",") for i in 1:200))
+    same(build(f; n = 200), (want * want)[6:end] * "|")
+end
+probe("bytes, a zero byte among them, and the vector left as it was") do
+    b = UInt8[0x00, 0xff, 0x41]
+    got = build((n, dst) -> append!(T.std_string(dst), b, "é\0"))
+    same((codeunits(got), b), (codeunits("head:\0\xffAé\0|"), UInt8[0x00, 0xff, 0x41]))
+end
+probe("read what C++ put there") do
+    seen = Any[]
+    build((n, dst) -> (s = T.std_string(dst); push!(seen, s[], s == "head:", length(s)); nothing))
+    same(seen, Any["head:", true, 5])
+end
+probe("the address passes to the library as it did") do
+    same(build((n, dst::Ptr{Cvoid}) -> T.ot_append_twice(dst, n)), "head:33|")
+end
+probe("the string passes to the library as the object") do
+    same(build((n, dst) -> T.ot_append_twice(T.std_string(dst), n)), "head:33|")
+end
+probe("Julia never ends it") do
+    before = RepliBuild.StdStrings.LASTING_ENDED[]
+    r = build((n, dst) -> (s = T.std_string(dst); s[] = LONG; RepliBuild.release!(s); s = nothing; GC.gc()))
+    same((r, RepliBuild.StdStrings.LASTING_ENDED[] - before), (LONG * "|", 0))
+end
+probe("by reference, and the class's own") do
+    f = T.ManagedFilter(create = (n, d) -> nothing, shorten = s -> (T.std_string(s)[] = "short"))
+    g = T.ManagedFilter(create = (n, d) -> nothing)
+    same((T.ot_shortened_abi_cxx11(f, LONG), T.ot_shortened_abi_cxx11(g, "x")), ("short", "x/own"))
+end
+probe("through a std::function") do
+    same(T.ot_filled_abi_cxx11(s -> append!(T.std_string(s), "def"), "abc"), "abcdef")
+end
+probe("a null pointer is an error that comes back") do
+    e = thrown(() -> T.ot_build_none_abi_cxx11(T.ManagedFilter(create = (n, d) -> append!(T.std_string(d), "x"))))
+    same(e isa ArgumentError && occursin("null pointer", e.msg), true)
+end
+probe("a string Julia made is written the same way") do
+    s = T.std_string("a")
+    s[] = LONG
+    append!(s, "b", "c")
+    r = (s[], String(s))
+    RepliBuild.release!(s)
+    same((r, thrown(() -> (s[] = "x")) isa ArgumentError), ((LONG * "bc", LONG * "bc"), true))
+end
+
 println("PROBE_DONE")

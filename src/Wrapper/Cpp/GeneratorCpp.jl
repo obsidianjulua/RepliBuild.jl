@@ -2918,15 +2918,20 @@ The `std::string` types a module makes a lasting string of
 maker function's name, the plan the wrapper builds a temporary with
 (`_string_param_plan`) and how its characters are read. A type gets a maker
 when a parameter of some function names it (by value or through any
-reference or pointer) and the module can both build it from text and read it
+reference or pointer), or a Julia function is given one to write (`given`: the
+C++ types of what the library calls Julia functions with), and the module can
+both build it from text and read it
 back. The standard string's maker is `std_string`; another string type (an
 allocator of its own) is `std_string_<its Julia name>`; a name in `taken` (a
 function of the library) is passed over for `make_<name>`.
 """
 function _string_maker_plans(functions, record_abi; own_types = _NO_STRING_OWN,
-                             own_skipped = _NO_STRING_OWN, taken = Set{String}())
+                             own_skipped = _NO_STRING_OWN, taken = Set{String}(), given = String[])
     FG = JLCSIRGenerator.FunctionGen
     keys_seen = Set{String}()
+    for t in given, key in keys(record_abi)
+        startswith(key, "basic_string<") && _names_written(t, key) && push!(keys_seen, String(key))
+    end
     for f in functions
         for p in get(f, "parameters", Any[])
             # The type the parameter names, its declarators and qualifiers cut.
@@ -2954,21 +2959,46 @@ function _string_maker_plans(functions, record_abi; own_types = _NO_STRING_OWN,
             name = "make_" * name
         end
         push!(taken, name)
-        out[key] = (name = name, plan = plan, reader = reader)
+        out[key] = (name = name, plan = plan, reader = reader, standard = standard)
     end
     return out
 end
+
+# Whether the C++ type `t` (a parameter of a virtual function, or a
+# `std::function` with its call) names the standard library's `key` as something
+# to write: by a pointer or a reference that is not `const`, in the DWARF's
+# spelling or the demangler's.
+_names_written(t::AbstractString, key::AbstractString) =
+    any(eachmatch(r"\bstd::(?:__\w+::)?", t)) do m
+        rest = SubString(t, m.offset + ncodeunits(m.match))
+        startswith(rest, key) && !endswith(SubString(t, 1, prevind(t, m.offset)), "const ") &&
+            occursin(r"^\s*(?:\*|&(?!&))", chopprefix(rest, key))
+    end
 
 """
     _string_maker_chunk(maker, key) -> String
 
 The function a module makes a lasting `std::string` with (`_string_maker_plans`).
+The standard string's also names one that exists, by its address: another
+type's allocator could hold something a new string would not have.
 """
 function _string_maker_chunk(maker, key::AbstractString)
     (k, bytes, ctor, alloc, dtor) = maker.plan
     built = alloc === nothing ?
         "RepliBuild.StdStrings.Builder($(repr(ctor))), $(repr(dtor))" :
         "$(repr(ctor)), $(alloc), $(repr(dtor))"
+    reader = _reader_literal(maker.reader)
+    at = maker.standard ? """
+
+        $(maker.name)(address::Ptr{Cvoid})
+
+    The C++ `std::string` at `address`, which C++ owns: the one a Julia function was
+    given to fill. Nothing is copied. Use it only while C++ has the string there.
+    """ : ""
+    at_method = maker.standard ? """
+    $(maker.name)(address::Ptr{Cvoid}) =
+        RepliBuild.StdStrings.existing(address, LIBRARY_PATH, $built, $reader)
+    """ : ""
     return """
     \"\"\"
         $(maker.name)(text) -> RepliBuild.StdStrings.StdString
@@ -2977,11 +3007,12 @@ function _string_maker_chunk(maker, key::AbstractString)
     `RepliBuild.release!(s)` ends it. Pass it where a function keeps a reference to
     the string it is given; it is passed as the object itself (copied only where a
     function takes a `std::string` by value), and reads what C++ writes into it.
-    `String(s)` copies its text out.
-    \"\"\"
+    `String(s)` copies its text out, `s[] = text` replaces it and `append!(s, text)` adds
+    to it.
+    $(at)\"\"\"
     $(maker.name)(text::AbstractString) =
-        RepliBuild.StdStrings.lasting(text, $bytes, LIBRARY_PATH, $built, $(_reader_literal(maker.reader)))
-
+        RepliBuild.StdStrings.lasting(text, $bytes, LIBRARY_PATH, $built, $reader)
+    $at_method
     """
 end
 
@@ -8628,7 +8659,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`std_string`, `_string_maker_plans`), and each class's deleted rows,
     # read once (`_kept_string_positions`).
     string_makers = _string_maker_plans(functions, record_abi; own_types, own_skipped,
-                                        taken = union(library_function_names, Set{String}(String.(defined_struct_names))))
+                                        taken = union(library_function_names, Set{String}(String.(defined_struct_names))),
+                                        given = String[_function_types; [String(p) for c in values(override_classes)
+                                                                         for m in c["methods"] for p in m["parameters"]]])
     kept_rows_cache = Dict{String,Any}()
     kept_string_functions = Set{String}()
     view_kept_functions = Set{String}()     # those that make or set a view of characters (`_view_keeping`)
