@@ -1612,6 +1612,12 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
                 "dropped $(tf.dropped)" *
                 (isempty(config.wrap.surface_types_extra) ? "" :
                  " (with $(length(config.wrap.surface_types_extra)) keep-pattern(s))"))
+    else
+        # The filter above leaves these out too, and its keep-patterns decide.
+        let n = _drop_unnamed_type_records!(metadata; runtime_defined = runtime_defined)
+            n > 0 && println("  wrap: $n record(s) of a lambda or another type with no name, which no exported ",
+                             "function takes or returns, get no struct")
+        end
     end
 
     functions = metadata["functions"]
