@@ -301,6 +301,7 @@ const TESTS = TestFile[
     T("test_noexcept_routing.jl", :unit, [:cpp, :IRFacts, :Metadata, :Project]),
     T("test_c_linkage_unwind.jl", :unit, [:build, :c, :cpp, :IRFacts, :Metadata]),
     T("test_alias_signatures.jl", :unit, [:build, :c, :cpp, :Metadata]),
+    T("test_static_shares_export.jl", :unit, [:dwarf, PARSER..., :IRFacts]),
     T("test_by_value_crossing.jl", :unit, [:dialect, :cpp, PARSER...]),
     T("test_template_arg_records.jl", :unit, [:build, :dialect, :cpp, :DwarfRecords]),
     T("test_placeholder_references.jl", :unit, [:cpp]),
@@ -321,7 +322,7 @@ const TESTS = TestFile[
     T("test_graph_generators.jl", :unit, [:graph]),
     T("test_graph_run_tree.jl", :unit, [:graph]),
     T("test_graph_project_targets.jl", :unit, [:graph]),
-    T("test_graph_mode.jl", :unit, [:graph, :cpp, :dwarf, :Cache, :DwarfDump, :Symbols]),
+    T("test_graph_mode.jl", :unit, [:graph, :cpp, :dwarf, :Cache, :DwarfDump, :ParseDwarfDump, :Symbols]),
     T("test_graph_units.jl", :unit, [:graph, :build, :Cache, :Demangle, :GeneratedUnits, :ForcedUnitPlans]),
     T("test_graph_types.jl", :unit, [:graph, :build, :cpp, :Cache, :FirstPassUnits]),
     T("test_forced_unit_reach.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :UnitTools, :ForcedUnit]),
@@ -587,6 +588,9 @@ const TESTS = TestFile[
     T("test_longjmp_wrappers_live.jl", :dev, [:build, :c], locks = ["longjmp_wrapper_test"]),
     T("test_alias_signatures_live.jl", :dev, [:build, :c, :cpp, :Symbols, :DwarfDump, :Metadata],
       locks = ["alias_signature_test", "alias_signature_cpp_test"]),
+    # A static function of an exported one's name in another file, C and C++.
+    T("test_static_shares_export_live.jl", :dev, [:build, :dwarf, :c, :cpp, PARSER...],
+      locks = ["static_name_test", "static_name_cpp_test"], toolchain = true),
     T("test_convenience_overloads.jl", :dev, [:cpp], locks = ["convenience_overload_test"]),
     T("test_anonymous_unions.jl", :dev, [:c], locks = ["c_abomination_test"], after = ["fixture:c_abomination_test"]),
     # Graph mode.

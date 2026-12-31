@@ -206,7 +206,65 @@ end
 # the text at all. The parser makes three passes, so a source is iterated
 # three times.
 _dump_lines(output::AbstractString) = eachsplit(output, '\n')
-_dump_lines(output::LibDW.DumpLines) = output
+_dump_lines(output) = output                      # lines already (`LibDW.DumpLines`)
+
+"""
+    _subprogram_linkages(output) -> (; linkage_by_offset, file_local)
+
+What the second pass has to know of every subprogram DIE BEFORE it walks them.
+
+`linkage_by_offset` is each one's `DW_AT_linkage_name`: a definition names its
+declaration by offset (`DW_AT_specification`), and the declaration can come
+later in the unit. Clang 22 put a class's DIE after the out-of-line definitions
+of its members for one fixture, so each definition's reference pointed forward,
+the definition was dropped whole, and every member of the class kept the
+declaration's facts alone: no parameter names, and a static member wrapped with
+a receiver (CI's LLVM 22 cells, 2026-11-15; clang 18 and 23 emit the class
+first).
+
+`file_local` is the offsets of the functions only their own file can call (a
+C `static` function): a name, no `DW_AT_external`, and no reference to a DIE
+that holds the rest (`DW_AT_specification`, `DW_AT_abstract_origin`). A C function's key is its bare name, so `static int
+half(int)` in one file and the exported `double half(double)` of another were
+one entry, and whichever came last in the dump gave the exported symbol its
+signature: `half(3)` was called as `Cint(Cint)` and returned garbage with no
+error (capstone, 2026-12-30). Known up front because clang writes
+`DW_AT_external` after `DW_AT_type`, where the entry is made. A C++ function's
+`static` is in its symbol (`_ZL4halfi`, `_ZN12_GLOBAL__N_14halfEi`), which no
+exported function has, so those entries stand and are asked for by nobody. The
+one C++ function clang gives a bare name alone is a member of a type local to a
+function: `half` in a local struct gave its return type to `extern "C" half`.
+"""
+function _subprogram_linkages(output)
+    linkage_by_offset = Dict{String,String}()
+    file_local = Set{String}()
+    sub = nothing                         # the open subprogram DIE's offset
+    name = nothing                        # its key: linkage name, else name
+    reachable = false                     # external, or completed by another DIE
+    close_die!() = (sub !== nothing && name !== nothing && !reachable && !startswith(name, "_Z") &&
+                    push!(file_local, sub); nothing)
+    for line in _dump_lines(output)
+        h = match(r"^\s*<\d+><([0-9a-fA-F]+)>: Abbrev Number", line)
+        if h !== nothing
+            close_die!()
+            sub = occursin("DW_TAG_subprogram", line) ? "0x" * h.captures[1] : nothing
+            name = nothing
+            reachable = false
+        elseif sub === nothing
+            continue
+        elseif occursin("DW_AT_linkage_name", line)
+            m = match(r":\s*([^:\s]+)\s*$", line)
+            m === nothing || (name = linkage_by_offset[sub] = String(m.captures[1]))
+        elseif occursin("DW_AT_name", line)
+            name === nothing && (name = "")
+        elseif occursin("DW_AT_external", line) || occursin("DW_AT_specification", line) ||
+               occursin("DW_AT_abstract_origin", line)
+            reachable = true
+        end
+    end
+    close_die!()
+    return (; linkage_by_offset, file_local)
+end
 
 """
     parse_dwarf_dump(output) -> (return_types, struct_defs, global_vars, typedef_table, record_abi)
@@ -1664,7 +1722,14 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     # DW_AT_specification (see the handler below). It is filled before the
     # walk (below): a declaration usually precedes its out-of-line definition
     # in a unit, but not always.
-    linkage_by_offset = Dict{String,String}()
+    (; linkage_by_offset, file_local) = _subprogram_linkages(output)
+
+    # The key the open function is recorded under: its linkage name, else (C)
+    # its name. `nothing` for a function only its own file can call
+    # (`file_local`): it is walked like any other, since what is nested in it
+    # is read, and recorded nowhere.
+    open_function_key() = current_function_offset in file_local ? nothing :
+                          something(current_function_linkage, current_function_name, Some(nothing))
 
     # NEW: Track global variables
     current_variable_offset = nothing
@@ -1685,7 +1750,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     # been recorded.
     function finalize_current_function!()
         isnothing(current_function_offset) && return
-        function_key = !isnothing(current_function_linkage) ? current_function_linkage : current_function_name
+        function_key = open_function_key()
 
         if !isnothing(function_key)
             # Snapshot: `params_for_this_function` is rebound per function, but
@@ -1843,26 +1908,6 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     # destructor from a method by the demangled name, not here.
     methods_of = Dict{String,Vector{String}}()
 
-    # Every subprogram's linkage name by DIE offset, BEFORE the walk: a
-    # definition names its declaration by offset (`DW_AT_specification`), and
-    # the declaration can come later in the unit. Clang 22 put a class's DIE
-    # after the out-of-line definitions of its members for one fixture, so
-    # each definition's reference pointed forward, the definition was dropped
-    # whole, and every member of the class kept the declaration's facts
-    # alone: no parameter names, and a static member wrapped with a receiver
-    # (CI's LLVM 22 cells, 2026-11-15; clang 18 and 23 emit the class first).
-    let sub = nothing
-        for line in _dump_lines(output)
-            h = match(r"^\s*<\d+><([0-9a-fA-F]+)>: Abbrev Number", line)
-            if h !== nothing
-                sub = occursin("DW_TAG_subprogram", line) ? "0x" * h.captures[1] : nothing
-            elseif sub !== nothing && occursin("DW_AT_linkage_name", line)
-                m = match(r":\s*([^:\s]+)\s*$", line)
-                m === nothing || (linkage_by_offset[sub] = String(strip(m.captures[1])))
-            end
-        end
-    end
-
     for line in _dump_lines(output)
         line = strip(line)
 
@@ -1930,7 +1975,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         # when the DIE closes, not here.
         if !isnothing(current_function_offset) && !isnothing(current_level) && !isnothing(current_function_level)
             if current_level > current_function_level && !function_processed
-                function_key = !isnothing(current_function_linkage) ? current_function_linkage : current_function_name
+                function_key = open_function_key()
                 if !isnothing(function_key) && !haskey(return_types, function_key)
                     return_types[function_key] = Dict(
                         "c_type" => "void",
@@ -2049,7 +2094,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                    end
                    
                    # Update return_types if function is already registered
-                   function_key = !isnothing(current_function_linkage) ? current_function_linkage : current_function_name
+                   function_key = open_function_key()
                    if !isnothing(function_key) && haskey(return_types, function_key)
                        return_types[function_key]["is_vararg"] = true
                    end
@@ -2324,7 +2369,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 type_size = get_type_size(c_type)
 
                 # Use linkage name (C++) or fall back to function name (C)
-                function_key = !isnothing(current_function_linkage) ? current_function_linkage : current_function_name
+                function_key = open_function_key()
 
                 # Check for virtuality, varargs, and noexcept stored earlier
                 is_virtual = false
