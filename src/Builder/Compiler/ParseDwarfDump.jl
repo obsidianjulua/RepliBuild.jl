@@ -1412,8 +1412,10 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                 else
                     string(mname)
                 end
-                base = synth_type_name(pname, suffix)
-                sigkey = base * "\0" * agg_signature(child)
+                # A parent that names a closure by its file is named without the
+                # directory, but two parents stay two (`sigkey`).
+                base = synth_type_name(_without_directories(pname), suffix)
+                sigkey = synth_type_name(pname, suffix) * "\0" * agg_signature(child)
                 child["name"] = get!(claimed_by_sig, sigkey) do
                     claim_type_name!(base)
                 end

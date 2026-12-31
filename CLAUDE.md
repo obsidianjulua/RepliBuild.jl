@@ -3167,6 +3167,17 @@ the test named when you touch the area.
   an enum by its bare name, so `Generator.jl` drops a header enum whose bare
   name a split DWARF enum has: emitted, it was a third `Mode`. Taking the
   type aliases out is `_shared_name_aliases` and its call sites.
+- **No Julia name holds the directory of the build** (2026-12-31). clang spells
+  a type with no name by its file, `(lambda at /…/x.cpp:3:7)`, and the build
+  calls a closure by the first typedef that names it, libstdc++'s included
+  (`type<(lambda at …), …>`). A record so spelled that no exported function
+  reaches gets no struct and is counted in a `wrap:` line
+  (`_drop_unnamed_type_records!`); one that is reached keeps its struct under
+  the file's own name (`_planned_name` in both sanitizers; where two files
+  share a name, their path below the directory they share, `_place_files`). A
+  new emitter or a build step that makes a name of a type's spelling goes
+  through a sanitizer or `_without_directories`. (`test_closure_names.jl`,
+  devtests `test_closure_names_live.jl`, which builds in two directories.)
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be

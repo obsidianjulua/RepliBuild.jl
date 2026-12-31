@@ -621,11 +621,14 @@ A kept class that a dropped one derives from is named in the metadata's
 has a subclass decides what may delete its objects (`has_subclass`), and with
 the subclass gone a factory's objects would be deleted as the base alone.
 
+`among` narrows what may be dropped to the keys it answers `true` for.
+
 Returns `(kept, dropped, unmatched)`. `unmatched` is the caller's problem to
 report, same contract as `_apply_symbol_filter!`.
 """
 function _apply_surface_type_filter!(metadata::Dict{String,Any}, extra_patterns::Vector{String};
-                                     runtime_defined::Union{Set{String},Nothing}=nothing)
+                                     runtime_defined::Union{Set{String},Nothing}=nothing,
+                                     among = Returns(true))
     structs = get(metadata, "struct_definitions", nothing)
     structs isa Dict || return (kept=0, dropped=0, unmatched=String[])
 
@@ -648,7 +651,7 @@ function _apply_surface_type_filter!(metadata::Dict{String,Any}, extra_patterns:
         # compiled `copy(path, path, copy_options)`, 2026-10-31).
         m_key = matches(ks)
         m_bare = matches(bare)
-        if !(ks in reach) && !m_key && !m_bare
+        if !(ks in reach) && !m_key && !m_bare && among(ks)
             info = structs[k]
             for base in (info isa AbstractDict ? something(get(info, "base_classes", nothing), ()) : ())
                 base isa AbstractDict || continue
@@ -665,4 +668,36 @@ function _apply_surface_type_filter!(metadata::Dict{String,Any}, extra_patterns:
 
     unmatched = [p for p in extra_patterns if hit[p] == 0]
     return (kept=length(structs), dropped=dropped, unmatched=unmatched)
+end
+
+"""
+    _drop_unnamed_type_records!(metadata; runtime_defined) -> Int
+
+Remove from `struct_definitions` every record whose name holds a type with no
+name (`_names_unnamed_type`) and that the wrap surface does not reach, and
+return how many.
+
+DWARF gives a closure's class no name, and the build calls a nameless record by
+the first typedef that names it. For a lambda handed to `std::all_of` that is a
+member of a libstdc++ template, `type<(lambda at <file>:<line>:<col>), …>`, and
+the closure is declared in the project, so the provenance gate keeps it: five
+exported structs on llama.cpp that nothing took, named after the directory of
+the build. A class template of the library's over a closure (`Guard<(lambda at
+…)>`) is another. No caller can write such a type. One that an exported function
+takes, returns or holds keeps its struct (a lambda in an inline function has
+linkage, and so do its templates' instances), under a name without the directory
+(`_planned_name`). An enum keeps its entry: its enumerators have names.
+
+The closure such a template holds is named by the build after the template
+(`Guard_lambda_at_…_f`, marked `anonymous`) and goes with it.
+"""
+function _drop_unnamed_type_records!(metadata::Dict{String,Any};
+                                     runtime_defined::Union{Set{String},Nothing}=nothing)::Int
+    structs = get(metadata, "struct_definitions", nothing)
+    unnamed(k) = !startswith(k, "__enum__") &&
+        (_names_unnamed_type(k) ||
+         (occursin(r"_(lambda|(unnamed|anonymous)(_[a-z]+)?)_at_", k) && structs[k] isa AbstractDict &&
+          get(structs[k], "anonymous", false) == true))
+    (structs isa Dict && any(k -> unnamed(string(k)), keys(structs))) || return 0
+    return _apply_surface_type_filter!(metadata, String[]; runtime_defined = runtime_defined, among = unnamed).dropped
 end

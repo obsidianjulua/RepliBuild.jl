@@ -236,6 +236,70 @@ function _outside_template_args(t::AbstractString)::String
     return String(take!(io))
 end
 
+# How clang spells a type with no name: `(lambda at <file>:<line>:<col>)`,
+# `(unnamed struct at …)`, `(anonymous union at …)`. The file is spelled as the
+# compile was given it, an absolute path.
+const _UNNAMED_TYPE_PLACE = r"\((lambda|(?:unnamed|anonymous)(?: \w+)?) at (.*?):(\d+):(\d+)\)"
+
+"""
+    _names_unnamed_type(name) -> Bool
+
+Whether a C++ type's spelling holds a type that has no name, spelled by where it
+is declared (`Guard<(lambda at /a/b.cpp:3:7)>`).
+"""
+_names_unnamed_type(name::AbstractString)::Bool = occursin(" at ", name) && occursin(_UNNAMED_TYPE_PLACE, name)
+
+"""
+    _place_files(names) -> Dict{String,String}
+
+For the files the unnamed types in `names` are declared in, what each is called
+in a Julia name where its own name does not tell it from another
+(`a/util.cpp` and `b/util.cpp`): its path below the directory they share. Files
+whose own name is enough are not in it.
+"""
+function _place_files(names)::Dict{String,String}
+    same_name = Dict{String,Set{String}}()
+    for n in names
+        _names_unnamed_type(n) || continue
+        for m in eachmatch(_UNNAMED_TYPE_PLACE, n)
+            file = String(m.captures[2])
+            push!(get!(() -> Set{String}(), same_name, String(last(split(file, r"[/\\]")))), file)
+        end
+    end
+    out = Dict{String,String}()
+    for files in values(same_name)
+        length(files) > 1 || continue
+        parts = Dict(f => split(f, r"[/\\]") for f in files)
+        shared = 0
+        while all(p -> length(p) > shared + 1, values(parts)) && allequal(p[shared + 1] for p in values(parts))
+            shared += 1
+        end
+        for (f, p) in parts
+            out[f] = join(p[shared+1:end], "/")
+        end
+    end
+    return out
+end
+
+"""
+    _without_directories(name, files = Dict()) -> String
+
+`name` with each unnamed type's file spelled without its directory, or as
+`files` (`_place_files`) calls it. A Julia name made of the whole path was
+another name in every checkout (llama.cpp, 2026-12-31).
+
+At package level because the build names an unnamed member's type after its
+parent (`Compiler.parse_dwarf_dump`), and the wrap every other type.
+"""
+function _without_directories(name::AbstractString,
+                              files::AbstractDict = Dict{String,String}())::String
+    _names_unnamed_type(name) || return String(name)
+    return replace(String(name), _UNNAMED_TYPE_PLACE => function (s)
+        kind, file, line, col = match(_UNNAMED_TYPE_PLACE, s).captures
+        return "($kind at $(get(() -> last(split(file, r"[/\\]")), files, String(file))):$line:$col)"
+    end)
+end
+
 """
     _glob_to_regex(pattern) -> Regex
 
