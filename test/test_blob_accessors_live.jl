@@ -63,8 +63,8 @@ function blob_accessors_check(lang)
     wrapper = joinpath(root, "julia", lang == "c" ? "Blobsc.jl" : "Blobscpp.jl")
     @test isfile(wrapper)
     text = isfile(wrapper) ? read(wrapper, String) : ""
-    @test !occursin("Left out, no accessor", text)
-    @test !occursin("@pointee", text)
+    # Lines, not the text: a failure prints what it compared.
+    @test filter(l -> occursin("Left out, no accessor", l) || occursin("@pointee", l), split(text, '\n')) == []
     r = run_isolated(`$(joinpath(BLOB_ACCESSORS_DIR, "probe.jl")) $wrapper $lang`)
     v = probe_verdicts(r.output)
     @test r.ok
