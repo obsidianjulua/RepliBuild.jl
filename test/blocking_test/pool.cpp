@@ -21,12 +21,6 @@ Held::~Held() { if (worker_.joinable()) worker_.join(); }
 Held make_held(Job f) { return Held(f); }
 std::shared_ptr<Held> share_held(Job f) { return std::make_shared<Held>(f); }
 
-Gate::Gate(Job f) : worker_(later(f)) {}
-Gate::~Gate() { worker_.join(); }
-int Gate::id() const { return 7; }
-Gate* gate_open(Job f) { return new Gate(f); }
-void gate_delete(Gate* g) { delete g; }
-
 Runner::~Runner() {}
 int Runner::id() const { return 1; }
 struct Threaded : Runner {
@@ -43,3 +37,9 @@ std::string wait_name(Job f, const std::string& prefix) { return prefix + std::t
 int answers() { return sum; }
 
 }
+
+Gate::Gate(bl::Job f) : worker_(bl::later(f)) {}
+Gate::~Gate() { worker_.join(); }
+int Gate::id() const { return 7; }
+Gate* create_gate(bl::Job f) { return new Gate(f); }
+void delete_gate(Gate* g) { delete g; }

@@ -50,7 +50,7 @@ const CASES = Dict{String,Function}(
     "by_value" => () -> (n = M.bl_answers(); h = M.bl_make_held(C_F); RepliBuild.release!(h); answered(n) => 42),
     "by_value_collected" => () -> (n = M.bl_answers(); dropped(() -> M.bl_make_held(C_F)); twice(); answered(n) => 42),
     "shared" => () -> (n = M.bl_answers(); h = M.bl_share_held(C_F); RepliBuild.release!(h); answered(n) => 42),
-    "deleter" => () -> (n = M.bl_answers(); g = M.bl_gate_open(C_F); M.bl_gate_delete(g); answered(n) => 42),
+    "deleter" => () -> (n = M.bl_answers(); g = M.create_gate(C_F); M.delete_gate(g); answered(n) => 42),
     "factory_collected" => () -> (n = M.bl_answers(); dropped(() -> M.Gate(C_F)); twice(); answered(n) => 42),
     "virtual" => () -> (n = M.bl_answers(); r = M.ManagedRunner(M.bl_start_runner(C_F)); RepliBuild.release!(r); answered(n) => 42),
     "virtual_delete" => () -> (n = M.bl_answers(); r = M.bl_start_runner(C_F); M.bl_Runner_delete_Runner(r); answered(n) => 42),

@@ -41,7 +41,7 @@ function bl_build(name, language, source, blocking; extra = "")
     root = "$(escape_string(dir))"
 
     [compile]
-    flags = ["-O2", "-fPIC"$(language == "cpp" ? ", \"-std=c++17\", \"-fstandalone-debug\"" : "")]
+    flags = ["-O2", "-fPIC"$(language == "cpp" ? ", \"-std=c++17\", \"-fstandalone-debug\"" : "")]$(language == "cpp" ? "\n    aot_thunks = true" : "")
     source_files = ["$source"]
     include_dirs = ["."]
 
@@ -96,7 +96,7 @@ end
     if requires("[wrap] blocking, C++", :libJLCS, :clangxx)
         @testset "C++" begin
             (plain, waits) = bl_build("pools", "cpp", "pool.cpp",
-                ["bl::Pool::~Pool()", "~Held", "bl::gate_delete*", "bl::Runner::~Runner()", "wait_*"];
+                ["bl::Pool::~Pool()", "~Held", "delete_gate(Gate*)", "bl::Runner::~Runner()", "wait_*"];
                 extra = "shim_headers = [\"pool.hpp\"]")
             cases = ["released", "collected", "by_value", "by_value_collected", "shared", "deleter", "factory_collected",
                      "virtual", "virtual_delete", "thunk", "plain", "in_place"]

@@ -30,18 +30,6 @@ private:
 Held make_held(Job f);
 std::shared_ptr<Held> share_held(Job f);
 
-// Made and deleted by the library's own functions.
-class Gate {
-public:
-    explicit Gate(Job f);
-    ~Gate();
-    int id() const;
-private:
-    std::thread worker_;
-};
-Gate* gate_open(Job f);
-void gate_delete(Gate* g);
-
 // Deleted through its vtable.
 class Runner {
 public:
@@ -56,3 +44,15 @@ std::string wait_name(Job f, const std::string& prefix);
 int answers();
 
 }
+
+// Made and deleted by the library's own functions: the wrapper has a class that calls them.
+class Gate {
+public:
+    explicit Gate(bl::Job f);
+    ~Gate();
+    int id() const;
+private:
+    std::thread worker_;
+};
+Gate* create_gate(bl::Job f);
+void delete_gate(Gate* g);
