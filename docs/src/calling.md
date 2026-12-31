@@ -59,6 +59,22 @@ A type or enum value is named without a doubled or a trailing underscore: a C
 would make one, each keeps its own spelling: `struct pt_s` and `struct pt__s`
 are `M.pt_s` and `M.pt__s`. `wrap` lists those names.
 
+A type answers to its `typedef` names as well as to its tag. With `typedef
+struct uv_loop_s uv_loop_t;`, `M.uv_loop_t` and `M.uv_loop_s` are the same type,
+so write the one the library's documentation uses:
+
+```julia
+loop = Ref{uv_loop_t}()
+M.struct_size(:uv_loop_t)
+```
+
+A `typedef` name that something else in the wrapper already has (a function, an
+enum value, another struct), that Julia has itself (`Dict`), or that means
+different types in different files of the library is not bound; `wrap` lists
+those, and the tag still works. A `typedef` no source file of the library uses is
+missing too. A library built with RepliBuild 5.1.0 or earlier gets
+its `typedef` names when it is built again.
+
 Other names that Julia also has are kept: a function `length`, `open` or
 `string`, or a struct `Task`, is `M.length`, `M.open`, `M.string`, `M.Task`.
 To choose a function's name yourself, use [`[wrap.rename]`](toml.md#Names),
@@ -78,7 +94,7 @@ filter(l -> occursin("Safety Trap", l), readlines("julia/Mathlib.jl"))
 
 | C | Julia |
 |:--|:------|
-| `int`, `long`, `size_t`, … | Pass any `Integer`. It is converted, and checked for range. |
+| `int`, `long`, `size_t`, `uint8_t`, `unsigned char`, … | Pass any `Integer`. It is converted, and checked for range. |
 | `int32_t`, `uint8_t`, … | `Int32`, `UInt8`, … |
 | `char` by value | Pass any `Integer` from -128 to 255. A `char` result is a `Cchar`. |
 | `double`, `float` | Pass any `Real`: `2`, `1//3`, `pi`. It is rounded to the C type, and a value too large for a `float` is `Inf`. In a C++ wrapper, overloads can narrow this (see [Overloads](#Overloads-and-default-arguments)). |
@@ -111,6 +127,25 @@ is an error. Make a new one instead: `ml_vec2(9.0, v.y)`. Where the wrapper
 defines them, `setproperties(v; x = 9.0)` and `setproperty(v, :x, 9.0)` return
 a changed copy.
 
+A struct whose members leave gaps between them shows the gaps as fields
+(`_pad_0`, `_pad_tail`). Give the members alone and they are zero:
+
+```julia
+op = cs_opt_mnem(3, p)     # struct { unsigned int id; const char *mnemonic; }
+```
+
+The constructor with every field, gaps included, works too. It is the only one
+where the library has a function of the struct's name that takes as many
+arguments as the struct has members; `wrap` names such structs.
+
+**The text in a `char name[32]` member** is read with `RepliBuild.text`. The
+member itself is the tuple of its bytes, as a `uint8_t raw[32]` is:
+
+```julia
+RepliBuild.text(insn.mnemonic)     # "mov", up to the first NUL
+RepliBuild.text(rec.names, 16)     # a String per row, from char names[4][16]
+```
+
 **A struct argument takes the struct. A pointer argument takes a `Ref`.**
 
 ```julia
@@ -135,14 +170,18 @@ ntoh(r[].sin_port)                      # 8080
 **A type the wrapper has no layout for** can only be pointed at. That is one the
 library only declares (`struct ctx;`), and one of the C++ standard library behind
 a pointer (`std::optional<int> *`). `T()`, `Ref{T}()`, `zeros(T, 1)` and an array
-of them are an `ArgumentError` that says what to do: use the `Ptr{T}` a library
+of them at any pointer parameter are an `ArgumentError` that says what to do: use the `Ptr{T}` a library
 function returned, or, where the wrapper knows the size, allocate the bytes
 yourself:
 
 ```julia
 buf = zeros(UInt8, struct_size(:optional_int))
-GC.@preserve buf parse_digit('7', Ptr{optional_int}(pointer(buf)))
+GC.@preserve buf parse_digit(UInt8('7'), Ptr{optional_int}(pointer(buf)))   # bool parse_digit(char, std::optional<int>*)
 ```
+
+A struct of your own that mirrors a C one must not have such a type as a field: it
+takes no room there, and `wrap` cannot see your struct to refuse it at every call.
+Use the bytes, `NTuple{n, UInt8}` with `n` from `struct_size`.
 
 **A struct whose layout Julia cannot reproduce** (unusual packing, some
 bitfields) has no named fields. It holds the raw bytes, and the wrapper gives
@@ -155,6 +194,8 @@ and text (`char *`) is a pointer for `unsafe_string`.
 
 **A member whose C name Julia keeps for itself** has two names, and both work:
 C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`.
+Members whose names differ only in underscores (`_` and `__`, `a_b` and
+`a__b`) are each read under their own C name.
 
 **A struct the library aligns to more than 16 bytes** (`_Alignas(64)`,
 `alignas(32)`; xxHash's `XXH3_state_t` is one) cannot be placed by Julia,
@@ -179,7 +220,19 @@ in your struct, or pass a `Ref` of a copy.
 
 **Unions** hold their bytes and have a getter and a setter per member:
 `get_U_m(u)` and `set_U_m!(u, v)` in a C wrapper, `get_m(u)` and
-`set_m!(u, v)` in a C++ wrapper. `U()` makes a zeroed one.
+`set_m!(u, v)` in a C++ wrapper. `U()` makes a zeroed one. A setter converts
+what it is given (`set_U_i!(u, 5)`), and an array member is a tuple. A member
+with no accessor is named in a comment above the union in the wrapper.
+
+**An unnamed union or struct inside another** gives its members to the struct
+around it, as in C. For `struct op { int kind; union { int reg; long long imm; }; };`:
+
+```julia
+o.imm                                # read
+o = with(o; kind = 2, imm = -5)      # a changed copy, C wrapper
+o = setproperties(o; imm = -5)       # the same, C or C++ wrapper
+M.member_offset(:op, :imm)           # C's offsetof(struct op, imm)
+```
 
 **Bitfields** have a getter and a setter per field: `get_f(s)`, and
 `set_f(s, v)`, which returns a new struct, in a C wrapper; `set_f!(s, v)`,
@@ -209,7 +262,8 @@ An enum is its own type, and its values are constants in the module. As in C,
 any integer of the right size is a valid value: `ml_status(7)` works, and
 prints as `ml_status(0x00000007)` because it has no name. Values combine with
 `|`, `&` and `xor`, and an `Int` is accepted where a field or argument wants
-the enum.
+the enum. A struct's integer field takes an enum value the same way:
+`with(options(); flags = OPT_STACK)`, or `setproperties` in a C++ wrapper.
 
 An enum whose values are bit flags is a plain integer type with named
 constants. Combine them with `|`; an argument of that type in a C wrapper
@@ -254,7 +308,8 @@ value in the same module, it gets its enum's name in front: with a C++ class
   [`[wrap.cstring_owned]`](toml.md#Strings-the-caller-must-free), and the
   wrapper frees it after copying.
 - Every such function also has a `<name>_ptr` version that returns the raw
-  pointer and frees nothing, for when you need the pointer itself.
+  pointer and frees nothing, for when you need the pointer itself. The result
+  goes where C takes a `char*`, a `void*` included: `M.lib_free(M.lib_text_ptr(3))`.
 
 ## `long double`
 
@@ -500,7 +555,9 @@ RepliBuild.release!(n)                # delete it now; the garbage collector the
 ```
 
 One method covers every constructor, and every call that leaves default
-arguments out. A class that is plain data (only numbers and pointers, no
+arguments out. A class whose source declares no constructor at all is made with
+no arguments, as `new Lock()` makes one in C++: `ManagedLock()`. A package built
+with RepliBuild 5.1.0 or earlier needs a rebuild for that. A class that is plain data (only numbers and pointers, no
 destructor) has no such method: make it as a Julia value, `Rect(2, 3)` for
 its fields or its constructor wrapper on a `Ref`. `wrap` lists the classes
 it makes with `new` and the ones it treats as plain data.
@@ -552,8 +609,10 @@ that says how to end the object.
 !!! warning "`Rect()` is not a constructor"
     Every struct type has a zero-argument form that returns a value with all
     bytes zero. For a C++ class that is not a constructed object: no
-    constructor has run, and calling a virtual method on it crashes. Construct
-    objects with the constructor wrapper or a library function.
+    constructor has run. Calling a virtual method on it is an `ArgumentError`
+    that says so, but any other function that uses the object may crash or
+    answer nonsense. Make objects with `Managed<Class>(args...)`, the
+    constructor wrapper or a library function.
 
 ### Factory functions
 
@@ -662,6 +721,9 @@ must pass the right type:
 - an overload taking an enum takes the enum value, not an integer;
 - overloads that differ in integer width take that exact type (`Int32(1)` or
   `Int64(1)`);
+- a `uint8_t`, `unsigned char` or other fixed-width integer beside an overload that
+  takes an integer, a `bool` or an enum takes its exact type: with `f(uint8_t)`
+  and `f(int)`, `f(0x05)` calls the first and `f(5)` the second;
 - where one overload takes a `double` or a `float` and another an integer, an
   integer goes to the second and any other real number (`1.5`, `1.5f0`, `3//2`,
   `pi`) to the first. Beside a `bool` the first takes the same, `true` and
@@ -849,7 +911,7 @@ What `std_string` returns:
 - It is passed as the object itself where a `std::string` is taken by
   `const&` or by `&`, and is never copied or freed by the call. A function
   that changes it (`void append(std::string& s, …)`) changes `s`, and you
-  read the change back.
+  read the change back. `s[] = "text"` and `append!(s, "text")` change it from Julia.
 - Where a `std::string` is taken by value it is copied, as C++ copies a
   string there: the function gets its own copy, and `s` is left as it was.
 - It is a Julia `AbstractString`: `String(s)`, `s == "text"`, `length(s)` and
@@ -914,6 +976,13 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
 - Where C++ has both `f(const char*)` and `f(std::string_view)`, a Julia
   `String` goes to the `const char*`, as it always did. The same holds
   beside `f(const std::string&)`. The view then takes only its own struct.
+  Where another argument tells the two apart (`f(std::string_view, int)`
+  beside `f(const char*, double)`), the string goes to the one the other
+  arguments fit.
+- Overloads that take the same view and differ elsewhere each take a
+  `String` there: `parse("a = 1", "file.toml")` calls
+  `parse(std::string_view, std::string_view)` beside
+  `parse(std::string_view, std::string&&)`.
 - The view's own struct still goes there, as before.
 
 A `std::string_view` a function **returns**, by value or by `const&`, comes back as
@@ -1255,7 +1324,14 @@ words                                    # ["AB", "CD", "DONE"]
 
 ### What is not converted
 
-- A pointer to a vector (`std::vector<T>*`).
+- A pointer to a vector (`std::vector<T>*`). Make a C++ one with the module's own
+  function and pass that ([A container the library keeps](@ref)):
+
+  ```julia
+  atoms = M.std_vector_std_string()           # an empty std::vector<std::string>
+  M.lib_words(atoms)                          # void words(std::vector<std::string>* out)
+  collect(RepliBuild.elements(atoms))         # ["alpha", "beta"]
+  ```
 
 `std::vector<bool>` has [a section of its own](@ref "Vectors of bool").
 
@@ -1791,7 +1867,8 @@ same elements, a number beside an `int` where this one takes a `std::optional<in
 - `std::stack`, `std::queue` and `std::priority_queue`, which have no way to
   visit their elements; `std::any`. A view (`std::span`) has
   [rules of its own](@ref "std::span and other views of elements").
-- A pointer to a container (`std::map<K, V>*`).
+- A pointer to a container (`std::map<K, V>*`). Pass one made with the module's own
+  function, `M.std_map_std_string_int()` ([A container the library keeps](@ref)).
 
 `wrap` names each type it found and does not convert, with the reason. A library
 built by an earlier RepliBuild gets all of this on a rebuild, not on a re-wrap.
@@ -1954,7 +2031,8 @@ reads them.
 
 A Julia vector you pass becomes a C++ one for the length of the call. A function that
 keeps the address of what it is given needs one that lasts. The module has a function
-that makes one for every vector, list, set and map type its functions and structs use:
+that makes one for every vector, list, set and map type its functions and structs use,
+behind a pointer too:
 
 ```julia
 x = M.std_vector_int([1, 2, 3])             # a std::vector<int> holding a copy
@@ -2003,7 +2081,7 @@ shapes_total_area(v)                  # double total_area(const std::vector<doub
 ```
 
 `std::vector`, `std::string`, `std::map` and `std::unordered_map` are
-supported this way.
+supported this way, with `aot_thunks = true` too.
 
 ### Objects returned by value
 
@@ -2109,6 +2187,22 @@ M.own_Shape_adopt(shape, b)           # int Shape::adopt(std::unique_ptr<Tracked
 RepliBuild.isalive(b)                 # false
 ```
 
+A smart pointer to a derived class goes where the function takes one to its base, as
+it does in C++. The library makes the one the function takes, for the call, and it
+shares the object with yours:
+
+```julia
+d = M.up_make_derived()               # std::shared_ptr<up::Derived>
+M.up_use(d)                           # int use(std::shared_ptr<up::Base>)
+M.up_use_ref(d)                       # int use_ref(const std::shared_ptr<up::Base>&)
+M.up_take_unique(M.up_make_unique_derived())   # int take_unique(std::unique_ptr<up::Base>): takes it
+```
+
+A `std::unique_ptr` is taken only by value, and only where the base's destructor is
+virtual. At a `const std::shared_ptr<Base>&` beside an overload that takes another
+smart pointer by reference, the call stays a `MethodError`.
+A package gets this when it is built again.
+
 These rules need a package built with a RepliBuild newer than 4.6. A wrapper
 made from an older build returns such an object as its raw bytes and lends
 those bytes to a by-value parameter. Build the package again to get the
@@ -2141,7 +2235,8 @@ returns is converted to the C++ return type as a C return value is:
 | `std::string`, `const std::string&`, `std::string&&` | A `String` |
 | `const char*` | A `Cstring`; read it with `unsafe_string` |
 | `float&`, `int*` | `Ptr{Cfloat}`, `Ptr{Cint}`; read and write with `unsafe_load` and `unsafe_store!` |
-| A pointer or reference to an object (`const Item&`, `Item*`), and a `std::string&` your function is to fill | `Ptr{Cvoid}`, the object's address |
+| A pointer or reference to an object (`const Item&`, `Item*`) | `Ptr{Cvoid}`, the object's address |
+| A `std::string&` or `std::string*` your function is to fill | `Ptr{Cvoid}`, the string's address: `M.std_string(address)` reads and writes it |
 
 ```julia
 M.fnl_measure(s -> length(unsafe_string(s)), "héllo")      # std::function<unsigned long(const char*)>: 5
@@ -2163,15 +2258,54 @@ M.fnl_decorate(uppercase, "hey")                           # std::function<std::
 M.fnl_repeat_text((s, n) -> s ^ n, "ab", 3)                # std::function<std::string(std::string, int)>: "ababab"
 ```
 
+Where the C++ return type is `const char*`, your function returns a Julia string
+too, or `nothing` for a null pointer. C++ is given an address there and may keep
+it, so RepliBuild keeps the text for as long as C++ holds your function (for a
+[virtual function](@ref "Implement a class's virtual functions"), until the object
+is deleted):
+
+```julia
+M.ManagedComparator(Name = () -> "my order", Compare = f)  # virtual const char* Name() const
+```
+
+- Each different text is kept once. The same text is the same address at every
+  call, and a later call never changes or frees what an earlier one returned.
+- A function that returns a new text at every call therefore keeps them all. Where
+  that is too much memory, return a pointer to characters you keep yourself.
+- A string with a zero byte in it is an `ArgumentError`, as for any `const char*`.
+- Where the return type is a `char*` that is not `const`, or a pointer to `unsigned
+  char` or `signed char`, a string is an `ArgumentError`: C++ may write there. Return
+  `pointer(buf)` of a byte buffer you keep.
+- Only strings are kept. An array, a `Ref` or a pointer you return is yours to keep
+  for as long as C++ may use it.
+
 An object's address passes to any wrapper function that takes the object, and
-reads as the wrapper's struct where there is one. A `std::string&` is such an
-address: C++ gave your function a string to fill, and a function of the
-library fills it.
+reads as the wrapper's struct where there is one:
 
 ```julia
 M.fnl_visit((item, out) -> unsafe_load(Ptr{M.Item}(item)).weight, 4)   # 6.0
-M.fnl_fill_text(s -> M.fnl_set_text(s, "written"))         # std::function<void(std::string&)>: 7
 ```
+
+A `std::string&` or a `std::string*` that is not `const` is a string C++ gave your
+function to fill. Name it with the module's `std_string`, and write it:
+
+```julia
+M.fnl_fill_text(s -> (M.std_string(s)[] = "written"))      # std::function<void(std::string&)>: 7
+
+function create_filter(keys, n, dst)                       # virtual void CreateFilter(…, std::string* dst) const
+    append!(M.std_string(dst), my_filter_bytes(keys, n))   # text, or a Vector{UInt8}
+    nothing
+end
+```
+
+- `t = M.std_string(address)` is the C++ string itself, not a copy. `t[]` is its text,
+  `t[] = text` replaces it, `append!(t, text)` adds to it.
+- Use it only until your function returns. The string is C++'s, and Julia never frees it.
+- The address must be that of a `std::string`. Nothing can check that.
+- The address passes to a function of the library that takes the string, as before:
+  `M.fnl_set_text(s, "written")`.
+
+A wrapper made by an earlier RepliBuild gets this on a re-wrap.
 
 A `std::function` whose call takes or returns any other class by value, or a
 `long double`, is not made from a Julia function yet. `wrap` prints a line
@@ -2335,6 +2469,19 @@ functions of one name, your function implements each one it has a method for:
 ```julia
 scale(v::Int32) = v + 100             # implements scale(int); scale(double) stays the class's own
 t = M.ManagedTracked(scale = scale)
+```
+
+A `va_list` (`virtual void Logv(const char* format, std::va_list ap)`) arrives as a
+pointer. Its values can be read only by something that knows their types, so give it,
+once, to the C library with the format it came with:
+
+```julia
+function logv(format, ap)
+    buf = zeros(UInt8, 4096)                   # a longer message is cut
+    @ccall vsnprintf(buf::Ptr{UInt8}, length(buf)::Csize_t, format::Cstring, ap::Ptr{Cvoid})::Cint
+    println(GC.@preserve buf unsafe_string(pointer(buf)))
+end
+logger = M.ManagedLogger(Logv = logv)
 ```
 
 A function can use the class's own version of itself. It has the name of the

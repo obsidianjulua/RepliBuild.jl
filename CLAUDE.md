@@ -992,7 +992,10 @@ the test named when you touch the area.
   `thunk_manifest.json` on **every** wrap, JIT included (JITManager compiles only
   what it lists), then hands the same set to `ThunkBuilder.build_aot_thunks`
   (`wrap_library`'s `aot_compile` stage), and `_assert_aot_thunks_present` checks
-  the library's exports. Build ran before the set existed and had to guess it, so
+  the library's exports. The thunks library has the container methods' thunks as well,
+  which `create_std_*` factories call by name: `JITManager._lookup_cached` looks in the
+  open thunks libraries (`_AOT_LIBRARIES`) after the engines (2026-12-31). Build ran before
+  the set existed and had to guess it, so
   a new AOT package took two build-and-wrap passes. A stage that writes no library
   (`AOTStageFailed`) gives a JIT wrapper. **A failed stage is the wrap's, not a
   generation's**: the stage runs in the first generation only, so what it logs
@@ -1724,6 +1727,20 @@ the test named when you touch the area.
     `llama_model_get_vocab_safe`, which would delete the vocabulary the
     model keeps (the Hub check of 2026-12-10; `graph_units_test`'s
     `gu_shared_label`).
+  - **A class whose source declares no constructor is asked about too**
+    (2026-12-31, `_implicit_constructor_rows`; concurrencpp's `async_lock`).
+    The debug info has nothing for an implicit default constructor until the
+    library's code makes an object, so the row (`new T()`, marked `implicit`,
+    no `symbol`) names the class by scope and name, one per class a caller
+    could use an object of (`_classes_worth_making`). Such a row is a guess
+    the compiler answers: what it refuses is dropped without a word, a header
+    only such rows bring goes last in the include block, and where the unit
+    cannot be settled with them they leave (`drop_implicit!`), never another
+    row. In a graph the first library that describes the class makes it.
+    A class Julia can implement that has no virtual destructor keeps refusing
+    a raw pointer: the `delete` such a row brings is not its deleter.
+    Needs a rebuild. (`test_implicit_ctor.jl`, devtests
+    `test_implicit_ctor_live.jl`.)
   - Every `Managed<X>` ends once: `RepliBuild.release!(x)` deletes and
     nulls the handle, the finalizer skips a null handle, and passing a
     released object is an `ArgumentError` (`_rb_released`). A class made
@@ -2240,6 +2257,15 @@ the test named when you touch the area.
   Reaches a package on a re-wrap. (`test_real_params.jl`, which calls every
   overload set with every kind of argument before and after, devtests
   `test_real_params_live.jl`.)
+- **A C++ `unsigned char`, `signed char` or `intN_t` takes any `Integer` only where
+  no other function of its name and arity takes an integer there as anything
+  else** (2026-12-31, `_fixed_integer_positions`, by `_real_kind`). The metadata
+  spells these `UInt8` to `Int64`, and they are never added to `_INTEGER_CTYPES`:
+  beside `f(int)` that makes both positions strict, and `f(5)`, the `int` one's
+  call, reaches neither. Beside another width, a `bool`, an enum or an optional it
+  keeps its exact type. Method proxies and factory constructors keep the C type of
+  every integer. Reaches a package on a re-wrap. (`test_integer_params.jl`, before
+  and after as above, devtests `test_integer_params_live.jl`.)
 - **A C wrapper's integer parameter takes an enum too** (2026-11-15,
   `_C_INTEGER_PARAM`, `Union{Integer, Base.Enum}`): C converts an enumerator
   silently and raylib's `IsKeyDown(int key)` is called with `KEY_SPACE`, an
@@ -2263,6 +2289,17 @@ the test named when you touch the area.
   0)` was a `MethodError`. C++ was left: its relaxed spelling of the position
   is `::Any`, which `ccall` converts and range-checks itself, and inside an
   overload set the enum stays strict. (`test_bitflag_enum_params.jl`.)
+- **A padded struct also takes its members alone, and Julia's constructor with
+  every field stays** (2026-12-31, `_member_constructor_chunk`, both
+  generators). Consumer code calls the positional constructor, so the padding
+  fields are never dropped for this; the second method fills them with zeros.
+  Which fields are padding is recorded where the struct is written
+  (`struct_member_fields`), never read off a name. No method is added where
+  the final text has another of the struct's name that takes as many
+  arguments. An enumerator goes into an integer field through `OpenEnums`'
+  `Base.convert`, and a `char[N]` member's text is `RepliBuild.text`: the field
+  keeps its tuple type. (`test_struct_values.jl`, devtests
+  `test_struct_values_live.jl`.)
 - **A by-value `char` is the host's `char`, and a bitfield has its declared
   type's sign** (2026-11-18). The metadata spells `char` as `UInt8` (pointer
   positions rely on it), so a by-value `char` parameter was `zeroext` and a
@@ -2853,6 +2890,12 @@ the test named when you touch the area.
   `c_type`, rewriting only a spelling that names `signed char`. A typedef of
   `char*` the metadata records under its own name keeps what it had.
   (`test_cstring_params.jl`, devtests `test_cstring_params_live.jl`.)
+- **A `Cstring` is a pointer at a `void*`, on both call paths** (2026-12-31,
+  `JITManager.void_pointer_arg` through `_cstring_param_arg`, and `pointer_arg`):
+  it is what a `<name>_ptr` function returns, and C gives it back so
+  (`leveldb_free`). An object's, an `int*`'s or a function's position refuses one.
+  (`test_cstring_params.jl`, `test_tier2_pointer_args.jl`, devtests
+  `test_cstring_void_live.jl`.)
 - **A wrapper for a `const char*` holds no GC root when it is given a
   `String`** (2026-11-21, `JITManager.cstring_arg(::String)`). Some C functions
   never return to their caller: `luaL_error`, `png_error` and libjpeg's
@@ -2945,6 +2988,25 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_blob_accessors.jl`, devtests
   `test_blob_accessors_live.jl` on `test/blob_accessors_test`.)
+- **So does a union, and an anonymous member's names are the record's around
+  it** (2026-12-31, `Utils/BlobAccessors.jl`, both generators; tree-sitter,
+  capstone, glm).
+  - A union's accessors have one emitter (`_union_accessors`, over
+    `_blob_store_expr` and `_blob_array_branches`); each generator only says
+    what a member that is no array is read as (its `_leaf`). One that is a
+    `mutable struct` of its bytes is built from them, never `unsafe_load`ed.
+  - A kind of member that newly gets an accessor goes into
+    `added_union_accessors`: it gives way to a library function of its name and
+    number of arguments, whose calls `u::T` would take.
+  - What names an anonymous member exposes, and where, is `_exposed_members`
+    alone: reads, `setproperty`, C's `with`, `member_offset`, `propertynames`.
+    In C++ the text that reaches one is a `reach` (`UtilsCpp.jl`). A union's
+    field `data` stays its bytes.
+  - Not answered: a bitfield, here as elsewhere, and a named union's own
+    anonymous member's names (`get_U__anon1(u).x`).
+
+  Reaches a package on a re-wrap. (`test_union_members.jl`, devtests
+  `test_union_members_live.jl` on `test/union_members_test`.)
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
@@ -3022,6 +3084,16 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_type_underscores.jl`, devtests
   `test_type_underscores_live.jl` on `test/type_underscore_test`.)
+- **A record or enum also answers to the library's typedef names of it**
+  (2026-12-31, `_typedef_aliases`, both generators; libuv's `uv_loop_t`). The
+  alias gives way to every other name of the final text, enumerators and older
+  names included, so it is decided last; never move it ahead of the enum section.
+  Which names is the build's `type_typedefs` (`Compiler._type_typedefs`: every
+  target, typedefs of a file or a namespace alone), never `typedef_table`, which
+  keeps one of several targets by content. A name with two targets, or of a
+  `conflict` type, is bound to none and said in a `wrap:` line. Needs a rebuild.
+  (`test_typedef_names.jl`, devtests `test_typedef_names_live.jl` on
+  `test/typedef_name_test`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is
@@ -3167,6 +3239,17 @@ the test named when you touch the area.
   an enum by its bare name, so `Generator.jl` drops a header enum whose bare
   name a split DWARF enum has: emitted, it was a third `Mode`. Taking the
   type aliases out is `_shared_name_aliases` and its call sites.
+- **No Julia name holds the directory of the build** (2026-12-31). clang spells
+  a type with no name by its file, `(lambda at /…/x.cpp:3:7)`, and the build
+  calls a closure by the first typedef that names it, libstdc++'s included
+  (`type<(lambda at …), …>`). A record so spelled that no exported function
+  reaches gets no struct and is counted in a `wrap:` line
+  (`_drop_unnamed_type_records!`); one that is reached keeps its struct under
+  the file's own name (`_planned_name` in both sanitizers; where two files
+  share a name, their path below the directory they share, `_place_files`). A
+  new emitter or a build step that makes a name of a type's spelling goes
+  through a sanitizer or `_without_directories`. (`test_closure_names.jl`,
+  devtests `test_closure_names_live.jl`, which builds in two directories.)
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be
@@ -3213,6 +3296,12 @@ the test named when you touch the area.
   `getEnumDeclIntegerType`), never through `Clang.value`, which read a
   negative enumerator of an `int` enum as unsigned (`-1` as 4294967295).
   (`test_header_enum_provenance.jl`.)
+  **A C project's headers are parsed as C, and one nothing was read from is
+  said** (2026-12-31): the language is `[wrap] language`, never the file's
+  name; a header C refuses by itself is then tried as C++, as all were up to
+  5.1.0, so none that was read is lost. `_report_unread_headers` names the
+  rest in a `wrap:` line with the first error. (`test_c_header_walk.jl`,
+  devtests `test_c_header_walk_live.jl`.)
   **An anonymous enum's constants are bound** (2026-12-06,
   `anon_enum_constants`, `_anon_enum_constants_chunk`, both generators).
   `enum { A, B = 4 };` has no type to emit; the walk keeps its constants in
@@ -3373,6 +3462,13 @@ the test named when you touch the area.
   nameless member (`_anon1`) steps aside the same way for a member of that
   name (`Compiler`, needs a rebuild); generators find such a member by its
   `anonymous_member` mark, never by the name.
+  **Two members the namer gives one field name each have a field**
+  (2026-12-31, `_twin_member_fields`; oneDNN's `_` and `__`): the one that
+  spells the name keeps it, the others take their C spelling. The struct
+  loops, `_layout_chunk` and `emitted_pad_ranges` read that one answer
+  (`blob_member_keys`); a new reader of a struct's field names does too. A
+  record with no such pair is named as before. (`test_member_twins.jl`,
+  devtests `test_member_twins_live.jl`.)
 - **A parameter's name is one its function can be written with**
   (2026-11-28, `Wrapper._argument_name`, `_argument_reads_as_itself`). Inside
   a wrapper function the library's parameter name means the argument, so
@@ -3685,6 +3781,25 @@ the test named when you touch the area.
   (`test_cxx_objects.jl`, `test_ownership_unit.jl`, `test_taken_refs.jl`,
   devtests `test_smart_pointee_live.jl` on `test/smart_pointee_test`,
   `test_taken_refs_live.jl`.)
+- **One smart pointer is made from another by the library, never read as it**
+  (2026-12-31, `Builder/OwnershipConversions.jl`, `CxxObjects.converts_from!`). A
+  `std::shared_ptr<Derived>` given where a `std::shared_ptr<Base>` is taken by value,
+  by `const&` or by `&&` goes through `replibuild_own_conv_<n>`: the base may be at an
+  offset, and the owners are shared.
+  - A pair is asked about only where a target some parameter takes and a smart pointer
+    a wrapper can hold have related classes in the metadata's base lists; the
+    compiler says whether it converts (`conv_facts`).
+  - A pair's row is no type: a reader of the plan's rows, or of `skipped`, leaves
+    `conversion` and `convert_only` rows out (`_is_conv_key`). A target taken only by
+    reference is in `ownership.conversions` alone, never in `types`, or the positions
+    of an overload set would widen.
+  - At a reference the position takes the held object only where
+    `_positions_taking_more` says no overload loses a call; that function takes its
+    thunk.
+  - `CONV_VERSION` and `CxxObjects.CONVERSION_VERSION` are one number. Needs a rebuild.
+
+  (`test_smart_upcast.jl`, devtests `test_smart_upcast_live.jl` on
+  `test/smart_upcast_test`.)
 - **A `std::function` is made, called and described by the build's compiler**
   (2026-12-02, `CxxFunctions`, `OwnershipUnit.FN_PREAMBLE`). A wrapped
   function that takes one by value, `const&` or `&&` takes a Julia function;
@@ -3750,8 +3865,8 @@ the test named when you touch the area.
       default argument is no substitution failure).
     - Not text, on purpose: a view (no allocator; built from Julia's
       characters it would outlive them), and a string the callee writes
-      (`std::string&`), which stays an address a function of the library
-      writes through. Without that second guard the row does not compile.
+      (`std::string&`), which stays an address, written through the module's
+      `std_string(address)`. Without that second guard the row does not compile.
   - **Two `std::function` types can have one Julia name**
     (`_sanitize_cpp_type_name` drops `&` and `&&`: `function<void (T&)>`
     beside `function<void (T&&)>`). `P(f)` and `(f::Ptr{P})(args...)` are one
@@ -3819,6 +3934,13 @@ the test named when you touch the area.
     blocks while a library thread's callback needs a collection hangs; a
     kept function that throws when called from inside a `noexcept` function
     ends the process, as any C++ callable that throws there does.
+  - **A string given back as a `const char*` is kept by the function that gave
+    it** (2026-12-31, `CxxFunctions.Texts`: one per `Holder` and per
+    `CxxOverrides.Slot`), each different text once, until C++ lets go of the
+    function. Never replace or free one at a later call: C++ compares two
+    results, keeps one, and calls from several threads. At a `char*` that is
+    not `const` and at `unsigned`/`signed char` a string is refused.
+    (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Metadata without `function` facts wraps as it did: a package gets this
     on a rebuild, not a re-wrap.
 
@@ -3866,6 +3988,9 @@ the test named when you touch the area.
     overridden.** Nothing in Julia reads or writes a vtable. One class member is
     one line of the unit, compiled or dropped with its message; a function no C
     call carries keeps the class's version, and a pure one refuses the class.
+    A parameter type the demangler names and no source can (`va_list`'s
+    `__va_list_tag*`) is respelled by `Compiler._source_types`, which every
+    line of this unit and of the forced unit takes its parameters through.
   - **The call is the `std::function` unit's** (`FN_PREAMBLE`, included whole,
     and `CxxFunctions.c_type`): no second copy of the text, error or code
     rules. `OverrideUnit.VERSION` and `CxxOverrides.CONVENTION` are one number,
@@ -4011,6 +4136,13 @@ the test named when you touch the area.
     keeps `_STD_STRING_PARAM`, and the more specific methods take it before
     the `AbstractString` ones. A new runtime arm that takes `AbstractString`
     and builds a copy must not catch it where the object is wanted.
+  - **`std_string(address)` is the string at that address, which is C++'s**
+    (2026-12-31, `existing`): what a virtual function's or a `std::function`'s
+    `std::string*` / `&` is written through. Never ended by Julia, never a copy;
+    `s[] = text` ends the old text and constructs the new one in place, with the
+    type's own two functions, so it is for the standard string alone (another
+    allocator could hold something). The argument itself stays a `Ptr{Cvoid}`.
+    (`test_override_text.jl`, devtests `test_override_text_live.jl`.)
   - Each module with a parameter naming a buildable, readable string type
     gets `std_string(text)` (`_string_maker_plans`, `_string_maker_chunk`;
     another allocator's type `std_string_<type>`, a library name
@@ -4113,6 +4245,11 @@ the test named when you touch the area.
     (`_maker_type`); two types of one name have none (`_container_makers`), one type
     under two spellings has one. A class of the library's is held as the wrapper's
     struct of it, which `CxxObjects._byvalue` takes at a position of its bytes.
+  - **A container only a pointer parameter names has a row and a maker** (2026-12-31,
+    `FunctionGen.pointed_container`, `behind` in `OwnershipUnit.plan`): nothing is
+    converted at the position, which takes what it took. Asked last, and only for a key no
+    other position found, so a library whose types a reference names has the unit it had.
+    (`test_pointed_containers.jl`, devtests `test_pointed_containers_live.jl`.)
   - `CONTAINER_VERSION` is 2: 1 and the two functions `ctrdata` and `ctrfind`. A
     library built at 1 is served, without lookup and with no index into a
     `std::vector` of objects.
@@ -4162,6 +4299,17 @@ the test named when you touch the area.
     newly takes a Julia value is checked against the STRICT spelling of
     every sibling overload, not only the relaxed one**, and on a Hub package
     that has such overloads.
+  - **A view gives way only where a string would have two functions, or was
+    another's** (2026-12-31, `_views_taking_strings`; toml++'s `parse`, two
+    views at one position, took no string at all). Asked once every argument
+    is spelled, and the prediction is made again with the answer: overloads
+    that take the SAME view the same way decide together (a string tells them
+    apart as the view does), and beside any other text a view takes the
+    string only where another argument keeps every call from both, read with
+    every waiting view as if it took strings already. Two different views, or
+    one by value and by `const&`, still leave the string to neither.
+    (`test_view_overloads.jl`, which calls every combination of arguments
+    before and after, devtests `test_view_overloads_live.jl`.)
   - A function with such a parameter takes its thunk even when `noexcept`,
     like one taking a `std::string`: one body builds a view.
   - `VIEW_PREAMBLE` is its own block, written only into a unit with a view
@@ -4526,6 +4674,12 @@ the test named when you touch the area.
   - `FIXED_PREAMBLE` is a block of its own, written only into a unit with
     such a row; it compiles no function and includes `<cstddef>` alone.
     `FIXED_VERSION` is what its codes mean.
+  - **What a question's body needs of the type stands in its declaration**
+    (`decltype` in `fixed_count`, `fixed_first_by_*`; 2026-12-31): the element
+    is asked too, and an error in a body is no substitution failure, so a class
+    with `[0]` and no `size()` (`glm::vec`) refused the array around it. An
+    array whose row did not compile is a `wrap:` line (`_unanswered_fixed`).
+    (`test_array_of_class.jl`, devtests `test_array_of_class_live.jl`.)
   - Metadata without `fixed_arrays` wraps as it did: a package gets this on
     a rebuild.
 
@@ -5123,6 +5277,15 @@ the test named when you touch the area.
     `struct T end`, except for a record with no bytes in C either (a tag:
     `std::nothrow_t`), whose `T()` is how a caller passes one. The refusals are
     methods on the supertype (`src/Runtime/NoLayout.jl`), none per type.
+  - **Storage of one is refused at every pointer, whatever its element type**: an
+    array converts to any `Ptr{P}`, and asked at `Ptr{T}` alone a
+    `Vector{sockaddr_storage}` went to a `struct sockaddr *`. A `ccall` refuses by
+    dispatch (`_Storage`, `_Held`: one, or a tuple with one in its first four), a
+    thunk by the type (`NoLayout.check_storage`, at any depth). A struct of the
+    caller's own that holds one passes a plain call: no method can name it. A new
+    `cconvert` method for a wrapper's type that takes a container needs a twin for
+    `_Storage{<:_Held}` (`@over_aligned` has them), or the two are ambiguous.
+    (`test_no_layout_storage.jl`, devtests `test_no_layout_storage_live.jl`.)
   - Which system structs is `Compiler._pointee_records`: exactly one pointer, a
     parameter, declared outside `std`, no template, not passed by address, whole
     by `_promote_toolchain_records!`'s own rule. They are the metadata's
@@ -5283,6 +5446,15 @@ the test named when you touch the area.
   naming each, and `_STATIC_VIRTUAL_DOC` in its docstring. Never silent.
   Needs a rebuild. (`test_virtual_record_dispatch.jl`, devtests
   `test_virtual_record_dispatch_live.jl`, `test_pure_virtual_live.jl`.)
+- **A call through the vtable refuses an object whose vtable pointer is
+  null** (2026-12-31, `JITManager.virtual_object`, written by
+  `_virtual_object_text`): `X()` is the zeroed record, and the call ended the
+  process. Every `jlcs.vcall` and every `replibuild_virtual` function's body
+  asks, a destructor's included (`delete` of null passes). A new body that
+  makes a virtual call does too. Not a member that is not virtual, nor a
+  `const X&` argument: the library's own code may still make a virtual call
+  on such an object. (`test_implicit_ctor.jl`, devtests
+  `test_implicit_ctor_live.jl`.)
 - **`ccall` passes `Int128`/`UInt128` as two halves**, which is C's placement
   only while both get registers (2026-11-18). `_c_int128_misplaced` traps in
   the C generator, `is_ccall_safe` sends C++ to the thunk (`i128`), and
@@ -6440,11 +6612,6 @@ struct. Still open:
   `Integer`. Relaxing it changes every factory class's text and makes
   collisions more frequent; `_factory_ctor_plan` must then key on the relaxed
   spelling.
-- **A C++ wrapper types a `const unsigned char` or `const signed char`
-  parameter strictly** (found 2026-11-21): `a::UInt8`, `b::Int8`, where the
-  unqualified spelling is `::Integer`. The list of relaxed C spellings is
-  matched before the qualifier is cut. A `MethodError` for an `Int`, never a
-  wrong call.
 - **A class template instantiated on a pointer type has two spellings**
   (found 2026-11-23): its functions' `class` is the demangler's
   (`Holder<int*>`), its layout is keyed by DWARF's (`Holder<int *>`), and
@@ -6655,8 +6822,9 @@ DWARF-resolved destructors — **is** built.)
 - `std::function`, what is left (2026-12-02; text built 2026-12-04). A
   signature whose call takes or returns a class by value other than a
   `std::string`, or a `long double`, is not made from Julia nor called (the
-  wrap names each). Of strings: a `std::string&` the callee writes and a
-  `const std::string&` it returns are addresses, a `std::string_view` is a
+  wrap names each). Of strings: a `std::string&` the callee writes is an
+  address (`std_string(address)` names it), and so is a
+  `const std::string&` it returns, a `std::string_view` is a
   class by value, and wide strings are not text. A pointer or
   reference to an object arrives as `Ptr{Cvoid}` and an enum as its
   integer: typing them from the type's spelling (`Ptr{Item}`, the wrapper's

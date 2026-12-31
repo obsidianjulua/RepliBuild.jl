@@ -194,7 +194,7 @@ function _note_members_left_out!(chunks, at::Integer, members, branches; names =
     end
     isempty(left) && return nothing
     chunk = chunks[at]
-    i = findfirst("\nstruct ", chunk)
+    i = findfirst(r"\n(?:mutable )?struct ", chunk)      # a named union is mutable
     i === nothing && return nothing
     chunks[at] = chunk[1:first(i)] * "# Left out, no accessor: " * join(left, ", ") * "\n" *
                  chunk[(first(i) + 1):end]

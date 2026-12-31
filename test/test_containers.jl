@@ -78,14 +78,15 @@ end
     m = "map<int, int>"
     fns = Any[_ct_fn("_Zf1", "lib::f(std::map<int, int> const&)", [("const $m&", "Ref{Any}")]),
               _ct_fn("_Zf2", "lib::g(std::map<int, int>&)", [("$m&", "Ref{Any}")]),
-              _ct_fn("_Zf3", "lib::p(std::map<int, int>*)", [("deque<int>*", "Ptr{Cvoid}")]),
+              _ct_fn("_Zf3", "lib::p(std::deque<int>*)", [("deque<int>*", "Ptr{Cvoid}")]),
               _ct_fn("_Zf4", "lib::l(std::initializer_list<std::pair<int, int> >)", [("initializer_list<std::pair<int, int> >", "Any")])]
     c = _CT_OU.plan(fns, Dict{String,Any}(), Dict{String,Any}(); demangle = _ -> nothing)["candidates"]
     maps = [r for r in c if r["key"] == m]
     @test !isempty(maps) && all(r -> r["container"] && r["container_only"] && r["container_key"] == m, maps)
     @test any(r -> r["expr"] == "std::map<int, int>" && "<map>" in r["headers"], maps)
     @test all(r -> _CT_OU.row_kind(r) === :container && !("<memory>" in r["headers"]), maps)
-    @test !any(r -> occursin("deque", r["key"]), c)                # a pointer to one is an address
+    # One a pointer alone names is asked about, for its maker (test_pointed_containers.jl).
+    @test Set(r["expr"] for r in c if r["key"] == "deque<int>") == Set(["std::deque<int>"])
     pairs = [r for r in c if r["key"] == "pair<int, int>"]
     @test !isempty(pairs) && all(r -> r["container"] && r["container_only"], pairs)
     @test _CT_OU.row_helpers(maps[1]) == ("end", "copy", "move", "ctrwhere", "ctrmake", "ctrassign", "ctrdata", "ctrfind")

@@ -251,7 +251,7 @@ function _plain_call_refusal(entry, dwarf_structs, record_abi;
 end
 
 """
-    emitted_pad_ranges(struct_text, dwarf_structs, julia_name; skip) -> Function
+    emitted_pad_ranges(struct_text, dwarf_structs, julia_name; skip, member_keys) -> Function
 
 The byte ranges each struct of fields a C++ wrapper emitted holds as padding,
 read off the wrapper's own text (`struct_text`), as a function of a record's
@@ -267,14 +267,15 @@ emitter's: it writes `_pad_N::NTuple{k, UInt8}` between members and
 `_pad_tail` after them, and a struct with no padding field where the record
 has a gap (`a::Cfloat; b::Cdouble`, which Julia aligns as C does) is passed
 right. A field is a member when its name is one the record's members are
-emitted under (`make_cpp_identifier`), and it then ends where the member does
-in DWARF, which is where the emitter starts the next padding field; any other
+emitted under (`make_cpp_identifier`, or what `member_keys` says for a record
+with two members of one such name: `_twin_member_fields`), and it then ends
+where the member does in DWARF, which is where the emitter starts the next padding field; any other
 field is padding when it is `NTuple{k, UInt8}`. A struct with a field that is
 neither cannot be placed, and is padding throughout: the gate then sends its
 crossings to the thunk, which is right for any record.
 """
 function emitted_pad_ranges(struct_text::AbstractString, dwarf_structs, julia_name;
-                            skip = Set{String}())
+                            skip = Set{String}(), member_keys = Dict{String,Dict{String,String}}())
     fields = Dict{String,Vector{Tuple{String,String}}}()
     for m in eachmatch(r"^struct ([A-Za-z_][A-Za-z0-9_]*)\n((?:    [^\n]*\n)*?)end$"m, struct_text)
         name = String(m.captures[1])
@@ -303,7 +304,8 @@ function emitted_pad_ranges(struct_text::AbstractString, dwarf_structs, julia_na
         place = Dict{String,Tuple{Int,Int}}()
         for mem in get(info, "members", [])
             (mem isa AbstractDict && get(mem, "offset", nothing) !== nothing) || continue
-            id = make_cpp_identifier(replace(String(get(mem, "name", "unknown")), '\$' => '_'))
+            raw = String(get(mem, "name", "unknown"))
+            id = get(() -> make_cpp_identifier(replace(raw, '\$' => '_')), get(member_keys, jn, Dict{String,String}()), raw)
             place[id] = (_parse_int_or_hex(mem["offset"]), _parse_int_or_hex(get(mem, "size", 0)))
         end
         out = UnitRange{Int}[]

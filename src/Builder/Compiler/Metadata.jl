@@ -40,7 +40,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     exported = _runtime_defined_names(binary_path)
     exported === nothing ||
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
-    (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records) =
+    (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records, type_typedefs) =
         extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
@@ -321,7 +321,8 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
                          "deleters" => Dict{String,Any}(get(heap_constructors, "deleters", Dict{String,Any}())))
     elseif config.wrap.language == :cpp
         _heap_constructor_plan(struct_defs, record_abi, symbols, config.wrap.exclude_symbols;
-                               template_headers = config.types.template_headers, instantiated = instantiated)
+                               template_headers = config.types.template_headers, instantiated = instantiated,
+                               functions = functions)
     else
         Dict{String,Any}("candidates" => Any[], "bound" => Any[])
     end
@@ -417,6 +418,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         # and the layout of those a caller has to allocate (`_pointee_records`).
         "pointee_records" => pointee_records,
         "typedef_table" => typedef_table,      # Typedef name -> Julia type resolution
+        "type_typedefs" => type_typedefs,      # Typedef name -> the records and enums it names (`_type_typedefs`)
         # Inline constructors declared in headers and defined by no translation
         # unit: the rows the forced unit defines and the ones it skipped, with
         # reasons (`_inline_constructor_plan`, `generate_inline_constructors`).

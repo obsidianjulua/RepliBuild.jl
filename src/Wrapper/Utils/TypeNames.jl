@@ -9,11 +9,14 @@ The names of one library that the type sanitizers would make one Julia name
 and that their own underscores tell apart. `split` holds those shared Julia
 names, per kind (`:type`, records, unions and enums; `:enumerator`), each with
 the Julia names its members have instead, sorted. A name whose sanitized
-spelling is not in it is named as if there were no plan.
+spelling is not in it is named as if there were no plan. `files` is what the
+files of unnamed types are called where two have one name (`_place_files`).
 """
 struct _TypeNamePlan
     split::Dict{Symbol,Dict{String,Vector{String}}}
+    files::Dict{String,String}
 end
+_TypeNamePlan(split) = _TypeNamePlan(split, Dict{String,String}())
 
 # No name keeps its own underscores: how the sanitizers read without a plan.
 const _NO_TYPE_NAMES = _TypeNamePlan(Dict(:type => Dict{String,Vector{String}}(),
@@ -31,6 +34,8 @@ _own_underscores(punctuation, name::AbstractString)::String =
 
 function _planned_name(plan::Union{Nothing,_TypeNamePlan}, kind::Symbol, name::AbstractString,
                        curated)::String
+    # No Julia name holds the directory the library was built in.
+    name = plan === nothing ? _without_directories(name) : _without_directories(name, plan.files)
     cur = curated(name)
     plan === nothing && return cur
     groups = plan.split[kind]
@@ -127,15 +132,17 @@ function _type_name_plan(metadata::AbstractDict, language::Symbol)::_TypeNamePla
     foreach(spelled!, values(something(get(metadata, "globals", nothing), Dict{String,Any}())))
 
     curated = _curated_type_name(language)
+    files = _place_files(types)
     split_names(names) = begin
         groups = Dict{String,Set{String}}()
         for n in names
             isempty(n) && continue
+            n = _without_directories(n, files)
             push!(get!(() -> Set{String}(), groups, curated(n)), curated(n; own = true))
         end
         Dict{String,Vector{String}}(cur => sort!(collect(kept)) for (cur, kept) in groups if length(kept) > 1)
     end
-    return _TypeNamePlan(Dict(:type => split_names(types), :enumerator => split_names(enumerators)))
+    return _TypeNamePlan(Dict(:type => split_names(types), :enumerator => split_names(enumerators)), files)
 end
 
 """

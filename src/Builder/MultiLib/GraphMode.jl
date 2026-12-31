@@ -399,10 +399,10 @@ they compiled generated units (v2), before the override unit (v3), before
 the ownership unit's list, stream, container, member and view rows (v4), or
 before its rows for exception classes (v5), or before the system records a
 pointer names and a member's access read from the units' own IR (v6 and
-earlier), has another metadata key, and is extracted again (with its units) on
+earlier), or before its smart pointer conversions (v7), has another metadata key, and is extracted again (with its units) on
 its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v7: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
+const METADATA_STEPS = "replibuild-graph-metadata-v8: generated units, the override unit, smart pointer conversions, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
 
 """
     metadata_key(link_key; row_base = 0) -> String

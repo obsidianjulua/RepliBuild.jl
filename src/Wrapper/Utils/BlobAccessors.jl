@@ -137,8 +137,9 @@ _respelling_lines(respelled) = String["    s === :$o && (s = :$a)" for (o, a) in
 
 `getproperty` of a struct of fields whose members have a second name
 (`_member_respellings`) or that has a C11 anonymous member, whose names C puts
-in this scope: `injected` is `(name, field that holds it)`. A real field always
-falls through to `getfield`. `bytes` is the size of a record that wrappers up to
+in this scope: `injected` is `(name, field that holds it)`, or in C++ `(name,
+field, read, write)` with the expressions that reach it in that field's value. A
+real field always falls through to `getfield`. `bytes` is the size of a record that wrappers up to
 5.1.0 held as bytes: its `_data` still reads them.
 """
 function _field_getproperty_chunk(name::AbstractString, respelled, injected; bytes::Int = 0)::String
@@ -148,8 +149,8 @@ function _field_getproperty_chunk(name::AbstractString, respelled, injected; byt
     isempty(respelled) || push!(L, "# A member answers to its C name and to its field's name.")
     push!(L, "function Base.getproperty(x::$name, s::Symbol)")
     append!(L, _respelling_lines(respelled))
-    for (n, f) in injected
-        push!(L, "    s === :$n && return getproperty(getfield(x, :$f), :$n)")
+    for (n, f, how...) in injected
+        push!(L, "    s === :$n && return $(isempty(how) ? "getproperty(getfield(x, :$f), :$n)" : how[1])")
     end
     if bytes > 0
         push!(L, "    if s === :_data      # the record's bytes")
@@ -159,4 +160,161 @@ function _field_getproperty_chunk(name::AbstractString, respelled, injected; byt
     end
     push!(L, "    return getfield(x, s)", "end", "")
     return join(L, "\n") * "\n"
+end
+
+# =============================================================================
+# A UNION'S MEMBERS
+# =============================================================================
+#
+# A union is held as its bytes, so its members are read and written as a byte
+# blob's are: the same types, and the same writes (`_blob_store_expr`). Its
+# accessors used to have rules of their own: an array and an enum had none, a
+# setter took the exact type alone, and a union or bitfield record among the
+# members was read with `unsafe_load`, which takes C's bytes for an object
+# reference (the Hub's tree-sitter and glm, 2026-12-31).
+
+"""
+    _union_member_type(julia_type, leaf) -> Union{Nothing,Tuple{String,Int}}
+
+The type a union's member is read as, or `nothing` for one with no accessor.
+`leaf(t, in_array)` answers for what is no array: the type as the module spells
+it, with the size of one that is a `mutable struct` of its C bytes (0 for any
+other), which is built from those bytes.
+"""
+function _union_member_type(julia_type::AbstractString, leaf; in_array::Bool = false)
+    parts = _array_type_parts(julia_type)
+    parts === nothing && return leaf(String(julia_type), in_array)
+    el = _union_member_type(parts[2], leaf; in_array = true)
+    (el === nothing || (el[2] > 0 && _array_type_parts(el[1]) !== nothing)) && return nothing
+    return ("NTuple{$(parts[1]), $(el[1])}", el[2])
+end
+
+"""
+    _new_union_accessor(member) -> Bool
+
+Whether a union's member is of a kind that had no accessor up to 5.1.0 and may
+have one: not a bitfield, whose bits are not the whole value, nor a static
+member, which is not in the union.
+"""
+_new_union_accessor(m) = !haskey(m, "bit_size") && get(m, "offset", "0x0") !== nothing
+
+"""
+    _union_accessors(name, suffix, member_name, T; elem_bytes, held_by_value) -> (getter, setter)
+
+`get_<suffix>` and `set_<suffix>!` for a union's member read as `T`
+(`_union_member_type`). A union that is a `mutable struct` is changed by its
+setter; one `held_by_value` (an anonymous union) is immutable, and its setter
+returns the changed one.
+"""
+function _union_accessors(name::AbstractString, suffix::AbstractString, member_name::AbstractString,
+                          T::AbstractString; elem_bytes::Int = 0, held_by_value::Bool = false)
+    parts = _array_type_parts(T)
+    raw = elem_bytes == 0 ? T : parts === nothing ? "NTuple{$elem_bytes, UInt8}" :
+          "NTuple{$(parts[1]), NTuple{$elem_bytes, UInt8}}"
+    root = held_by_value ? "r" : "u"
+    load = "GC.@preserve $root unsafe_load(Ptr{$raw}(pointer_from_objref($root)))"
+    elem_bytes == 0 || (load = parts === nothing ? "$T($load)" : "Base.map($(parts[2]), $load)")
+    branch = parts !== nothing ? last(_blob_array_branches("r", "m", 0, parts[1], parts[2]; elem_bytes)) :
+             elem_bytes > 0 ? _blob_store_expr("m", 0, :mutable_record; struct_name = String(T), nested_size = elem_bytes) :
+             startswith(T, "Ptr{") ? _blob_store_expr("m", 0, :pointer) :
+             _blob_store_expr("m", 0, :primitive; julia_type = String(T))
+    store = strip(split(branch, '\n'; limit = 2)[2])      # without the `s === :m` line
+    bytes = held_by_value ? "    r = Ref(getfield(u, :data))\n" : ""
+    doc = _doc_member_name(member_name)
+    getter = """
+    \"\"\"Get union member `$doc` as `$T` from `$name`.\"\"\"
+    function get_$suffix(u::$name)::$T
+    $(bytes)    return $load
+    end
+
+    """
+    setter = """
+    \"\"\"Set union member `$doc` as `$T` in `$name`$(held_by_value ? " (returns new instance)" : "").\"\"\"
+    function set_$(suffix)!(u::$name, v)
+    $(bytes)    GC.@preserve $root begin
+            p = Ptr{UInt8}(pointer_from_objref($root))
+            $store
+        end$(held_by_value ? "\n    return $name(r[])" : "")
+    end
+
+    """
+    return (getter, setter)
+end
+
+"""
+    _drop_shadowed_union_accessors!(chunks, added, func_chunks)
+
+A union's accessor gives way to a library function of its signature, as a
+bitfield record's does (`_drop_shadowed_member_accessors!`). One of `added`
+(the accessors a union did not have up to 5.1.0) also gives way to any library
+function of its name and number of arguments: the accessor's `u::T` is the more
+specific method, and would take the calls that function was given.
+"""
+function _drop_shadowed_union_accessors!(chunks, added, func_chunks)
+    isempty(chunks) && return nothing
+    _drop_shadowed_member_accessors!(chunks, Set{String}(chunks), func_chunks)
+    shape(k) = let (f, args) = split(chop(k), '('; limit = 2)
+        (f, isempty(args) ? 0 : length(_split_toplevel_commas(args)))
+    end
+    taken = Set(shape(k) for c in func_chunks for k in _method_sig_keys(c))
+    for (i, c) in enumerate(chunks)
+        c in added && any(k -> shape(k) in taken, _method_sig_keys(c)) && (chunks[i] = "")
+    end
+    return nothing
+end
+
+# =============================================================================
+# THE NAMES OF AN ANONYMOUS MEMBER
+# =============================================================================
+#
+# C and C++ put the members of an anonymous union or struct in the scope of the
+# record around it: `op.imm`, `offsetof(op, imm)`. Every way a record answers a
+# member's name (reads, `setproperty`, `with`, `member_offset`, `propertynames`)
+# takes these names from `_exposed_members`.
+
+"""
+    _exposed_members(info, lookup) -> Vector{Tuple{String,Int}}
+
+The names a record or union gives the one around it when it is an anonymous
+member there, each with its offset in `info` (-1 for a member that has none):
+its own members, and in place of each anonymous one, what that one exposes.
+`_anonN` is a name the build made up; C never shows it. A bitfield is left out:
+it is reached through the `get_<name>` of the record that has it. `lookup(member)`
+is the definition of a member's type, or `nothing`.
+"""
+function _exposed_members(info, lookup, at::Int = 0, seen::Vector{Any} = Any[])
+    out = Tuple{String,Int}[]
+    (info === nothing || any(s -> s === info, seen)) && return out
+    push!(seen, info)
+    for m in get(info, "members", [])
+        nm = get(m, "name", nothing)
+        (nm === nothing || haskey(m, "bit_size")) && continue
+        o = get(m, "offset", "0x0")
+        off = o === nothing || at < 0 ? -1 : at + _parse_int_or_hex(o)
+        if get(m, "anonymous_member", false) == true
+            append!(out, _exposed_members(lookup(m), lookup, off, seen))
+        else
+            push!(out, (String(nm), off))
+        end
+    end
+    pop!(seen)
+    return out
+end
+
+"""
+    _branch_names(branches) -> Vector{String}
+
+The names a byte blob's `getproperty` branches answer, in order.
+"""
+_branch_names(branches) = unique!(String[m.captures[1] for b in branches for m in eachmatch(r"s === :(\S+)", b)])
+
+"""
+    _propertynames_chunk(name, extra) -> String
+
+`propertynames` of a record that answers more names than it has fields: its
+fields, then `extra`. Nothing for a record that answers its fields alone.
+"""
+function _propertynames_chunk(name::AbstractString, extra)::String
+    isempty(extra) && return ""
+    return "Base.propertynames(::$name) = (Base.fieldnames($name)..., $(join((":$n" for n in extra), ", ")))\n\n"
 end

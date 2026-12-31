@@ -27,6 +27,7 @@ import .._metadata_int
 import ..stl_container_size, .._scope_suffixes, .._outside_template_args, ..INTERNAL_TYPE_BLOCKLIST
 import ..host_record_abi
 import .._glob_matcher
+import .._without_directories
 import ..StdStrings
 
 export compile_to_ir, link_optimize_ir, create_library, create_executable, compile_project,

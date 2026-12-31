@@ -177,6 +177,24 @@ function _tier2_invoke_args(names, ctypes, needs_conversion, enum_base,
 end
 
 """
+    _virtual_object_text(arg, func, demangled, made_types) -> String
+
+`arg`, the object's place in the argument list of a call through the vtable
+(`_tier2_invoke_args`'s `pointer_arg(P, x)`), inside the check that refuses an
+object no constructor has run on (`JITManager.virtual_object`): with the
+function's C++ name, and the owning type that makes such an object where the
+module has one (`made_types`). Any other text is given back as it is.
+"""
+@noinline function _virtual_object_text(arg::AbstractString, func, demangled, made_types)::String
+    startswith(arg, "RepliBuild.JITManager.pointer_arg(") || return String(arg)
+    name = _sanitize_cpp_type_name(_cpp_innermost_scope(String(get(func, "class", ""))))
+    vd = get(func, "virtual_dispatch", nothing)
+    null = vd isa AbstractDict && get(vd, "ends", "") == "delete" ? "; null = true" : ""
+    return "RepliBuild.JITManager.virtual_object($arg, $(repr(String(demangled))), " *
+           "$(repr(name in made_types ? "Managed$name" : ""))$null)"
+end
+
+"""
     _caller_made_class(c_type, class_raii, structs, record_abi) -> Bool
 
 Whether a by-value parameter of C type `c_type` is a class whose temporary
@@ -245,7 +263,9 @@ function _by_address_ctype(ctype::AbstractString, c_type::AbstractString; object
     # object itself (`owned_ref`), that object and a `Ref` of it as well.
     if value_ref_bytes > 0
         bytes = "NTuple{$(value_ref_bytes), UInt8}"
-        owned = owned_ref ? ", $(_OWNED){$bytes}, Base.RefValue{$(_OWNED){$bytes}}" : ""
+        # ...or where one is made from the object it holds of another type
+        # (`smart_forms`, `_conversion_target`).
+        owned = owned_ref ? ", $(_OWNED){$bytes}, Base.RefValue{$(_OWNED){$bytes}}" : join(", " * f for f in smart_forms)
         return "Union{$(ctype), Base.RefValue{$bytes}$owned}"
     end
     # A library class taken by value that the wrapper returns as the object
@@ -1693,8 +1713,9 @@ counted, so a member whose `this` DWARF gave lines up with one whose `this`
 the loop injects.
 
 A view of characters takes no Julia string at such a position
-(`_view_param_plan` is not asked there): the string goes where it went before
-there were views, to the `const char*` or the `std::string`. Two methods that
+(`_view_param_plan` is not asked there), unless the overloads' arguments leave
+every call one function anyway (`_views_taking_strings`): the string goes where it
+went before there were views, to the `const char*` or the `std::string`. Two methods that
 each took any string at one position would be ambiguous for a `String`, and
 pugixml's `append_child(const char*)`, already told apart from
 `append_child(xml_node_type)` by a spelling that names `AbstractString`, was
@@ -2918,15 +2939,20 @@ The `std::string` types a module makes a lasting string of
 maker function's name, the plan the wrapper builds a temporary with
 (`_string_param_plan`) and how its characters are read. A type gets a maker
 when a parameter of some function names it (by value or through any
-reference or pointer) and the module can both build it from text and read it
+reference or pointer), or a Julia function is given one to write (`given`: the
+C++ types of what the library calls Julia functions with), and the module can
+both build it from text and read it
 back. The standard string's maker is `std_string`; another string type (an
 allocator of its own) is `std_string_<its Julia name>`; a name in `taken` (a
 function of the library) is passed over for `make_<name>`.
 """
 function _string_maker_plans(functions, record_abi; own_types = _NO_STRING_OWN,
-                             own_skipped = _NO_STRING_OWN, taken = Set{String}())
+                             own_skipped = _NO_STRING_OWN, taken = Set{String}(), given = String[])
     FG = JLCSIRGenerator.FunctionGen
     keys_seen = Set{String}()
+    for t in given, key in keys(record_abi)
+        startswith(key, "basic_string<") && _names_written(t, key) && push!(keys_seen, String(key))
+    end
     for f in functions
         for p in get(f, "parameters", Any[])
             # The type the parameter names, its declarators and qualifiers cut.
@@ -2954,21 +2980,46 @@ function _string_maker_plans(functions, record_abi; own_types = _NO_STRING_OWN,
             name = "make_" * name
         end
         push!(taken, name)
-        out[key] = (name = name, plan = plan, reader = reader)
+        out[key] = (name = name, plan = plan, reader = reader, standard = standard)
     end
     return out
 end
+
+# Whether the C++ type `t` (a parameter of a virtual function, or a
+# `std::function` with its call) names the standard library's `key` as something
+# to write: by a pointer or a reference that is not `const`, in the DWARF's
+# spelling or the demangler's.
+_names_written(t::AbstractString, key::AbstractString) =
+    any(eachmatch(r"\bstd::(?:__\w+::)?", t)) do m
+        rest = SubString(t, m.offset + ncodeunits(m.match))
+        startswith(rest, key) && !endswith(SubString(t, 1, prevind(t, m.offset)), "const ") &&
+            occursin(r"^\s*(?:\*|&(?!&))", chopprefix(rest, key))
+    end
 
 """
     _string_maker_chunk(maker, key) -> String
 
 The function a module makes a lasting `std::string` with (`_string_maker_plans`).
+The standard string's also names one that exists, by its address: another
+type's allocator could hold something a new string would not have.
 """
 function _string_maker_chunk(maker, key::AbstractString)
     (k, bytes, ctor, alloc, dtor) = maker.plan
     built = alloc === nothing ?
         "RepliBuild.StdStrings.Builder($(repr(ctor))), $(repr(dtor))" :
         "$(repr(ctor)), $(alloc), $(repr(dtor))"
+    reader = _reader_literal(maker.reader)
+    at = maker.standard ? """
+
+        $(maker.name)(address::Ptr{Cvoid})
+
+    The C++ `std::string` at `address`, which C++ owns: the one a Julia function was
+    given to fill. Nothing is copied. Use it only while C++ has the string there.
+    """ : ""
+    at_method = maker.standard ? """
+    $(maker.name)(address::Ptr{Cvoid}) =
+        RepliBuild.StdStrings.existing(address, LIBRARY_PATH, $built, $reader)
+    """ : ""
     return """
     \"\"\"
         $(maker.name)(text) -> RepliBuild.StdStrings.StdString
@@ -2977,11 +3028,12 @@ function _string_maker_chunk(maker, key::AbstractString)
     `RepliBuild.release!(s)` ends it. Pass it where a function keeps a reference to
     the string it is given; it is passed as the object itself (copied only where a
     function takes a `std::string` by value), and reads what C++ writes into it.
-    `String(s)` copies its text out.
-    \"\"\"
+    `String(s)` copies its text out, `s[] = text` replaces it and `append!(s, text)` adds
+    to it.
+    $(at)\"\"\"
     $(maker.name)(text::AbstractString) =
-        RepliBuild.StdStrings.lasting(text, $bytes, LIBRARY_PATH, $built, $(_reader_literal(maker.reader)))
-
+        RepliBuild.StdStrings.lasting(text, $bytes, LIBRARY_PATH, $built, $reader)
+    $at_method
     """
 end
 
@@ -3774,8 +3826,22 @@ function _report_lists(plans::AbstractDict, refusals::AbstractDict, not_lists, t
     return
 end
 
+# The types named like a `std::array` that `functions` take or return and the build has
+# no answer for, each with the build's reason (`skipped`: its row did not compile, no
+# header declares it), less the ones its compiler said are none (`named`).
+function _unanswered_fixed(functions, own_fixed, skipped, named)
+    out = Dict{String,String}()
+    for func in functions, x in Any[get(func, "return_type", nothing); get(func, "parameters", Any[])]
+        x isa AbstractDict || continue
+        key = JLCSIRGenerator.FunctionGen.fixed_array_key(String(something(get(x, "c_type", ""), "")))
+        (key === nothing || haskey(own_fixed, key) || key in named || !haskey(skipped, key)) && continue
+        out[key] = String(skipped[key])
+    end
+    return sort!(collect(out))
+end
+
 "What the wrapper does with each fixed array the build described: the tuple types taken, and the refusals, printed once."
-function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed)
+function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed, unanswered = ())
     used = sort!(unique(String[p.jtype for p in values(plans) if p isa NamedTuple]))
     isempty(used) ||
         println("  wrap: $(length(used)) C++ fixed array type(s) (std::array) also take a Julia tuple or a Ref of one, as: ",
@@ -3787,6 +3853,10 @@ function _report_fixed(plans::AbstractDict, refusals::AbstractDict, not_fixed)
     isempty(names) ||
         println("  wrap: $(length(names)) type(s) named like a std::array take no Julia tuple (the build's compiler says ",
                 "each is no fixed array): ", join(first(names, 6), "; "), length(names) > 6 ? "; …" : "")
+    for (k, why) in unanswered
+        println("  wrap: C++ `", replace(k, r"[\r\n`]" => " "), "` takes no Julia tuple: ",
+                "the build could not ask its compiler what it is (", replace(why, r"[\r\n]+" => " "), ")")
+    end
     return
 end
 
@@ -4913,6 +4983,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         t = o isa AbstractDict ? get(o, "types", nothing) : nothing
         t isa AbstractDict ? t : Dict{String,Any}()
     end
+    # What makes a smart pointer from one to a derived class (`ConversionsCpp.jl`).
+    own_conversions = _served_conversions(metadata)
     # The types the build's compiler said are views of characters, with the
     # function that builds one (`_view_param_plan`).
     own_views = let o = get(metadata, "ownership", nothing)
@@ -5152,8 +5224,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     #    (`heap_constructors.deleters`: `replibuild_force::del<X>`, C++
     #    `delete` through the class's own `operator delete`), for a class with
     #    a destructor that is not virtual, which has no deleting destructor.
+    #    Not where only the class's implicit constructor gave it one and Julia
+    #    can implement the class: a `delete` through a base with no virtual
+    #    destructor may be the wrong one, and its owning type takes no pointer.
+    implicit_made = Set{String}(String(get(r, "class", "")) for r in get(heap_meta, "bound", Any[])
+                                if r isa AbstractDict && get(r, "implicit", false) == true)
     for (cls, sym) in sort!(collect(get(heap_meta, "deleters", Dict{String,Any}())); by = first)
         cls = String(cls)
+        (cls in implicit_made && haskey(override_classes, cls) && override_classes[cls]["ends_any"] != true) && continue
         (cls in struct_types && !_imported(cls) && !haskey(deleters, cls)) || continue
         deleters[cls] = "delete"
         deleters_mangled[cls] = String(sym)
@@ -5748,14 +5826,23 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # ...and the members of every type emitted here, by its Julia name
     # (`_member_record`), for `_members_section`.
     member_records = Dict{String,Any}()
-    union_accessor_defs = ""  # Deferred union accessors (emitted after all struct defs)
+    union_accessor_chunks = String[]  # Deferred union accessors (emitted after all struct defs)
+    # ...and those of the kinds of member that had none up to 5.1.0
+    # (`_drop_shadowed_union_accessors!`).
+    added_union_accessors = String[]
+    # Per record that can be an anonymous member, by its Julia name: how the
+    # record around it reads and writes each name it exposes, as expressions of
+    # its value (`_union_reach`, `_record_reach`).
+    member_reach = Dict{String,Any}()
     # The `get_`/`set_!` functions of a bitfield record's plain members, which
     # give way to a library function of the same signature.
     bits_member_chunks = Set{String}()
+    struct_member_fields = Dict{String,Set{String}}()  # the fields of a struct that are not padding
     blob_setters_emitted = false  # gates the one module-level `setproperties`
     # Per byte blob, each member's C name => the name its accessors answer
     # (`_blob_member_name`): the layout table keys the member by it
-    # (`_layout_chunk`'s `member_keys`).
+    # (`_layout_chunk`'s `member_keys`). Also per struct of fields with two
+    # members of one field name, each member's field (`_twin_member_fields`).
     blob_member_keys = Dict{String,Dict{String,String}}()
     field_setters_emitted = false  # gates the helper the field-struct setters call
     # Seeded inside the struct-emission block. Must exist even when DWARF
@@ -6303,68 +6390,83 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         "Bool", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32",
                         "Int64", "UInt64", "Float32", "Float64", "Nothing"])
 
+                    # What a member that is no array is read as (`_union_member_type`).
+                    _leaf = function (t, in_array)
+                        startswith(t, "Vector{") && return nothing
+                        # An enum, under the name the module emits it with.
+                        if _is_enum_name(t)
+                            en = _sanitize_cpp_type_name(t)
+                            haskey(emitted_enum_layout, en) && return (en, 0)
+                        end
+                        # A pointer, typed as a byte blob's is once every type
+                        # is written (`_type_blob_pointers!`). Read before the
+                        # sanitizer, which folds `Ptr{Cint}` into a name nothing
+                        # binds.
+                        pm = match(r"^((?:Ptr\{)+)([^{}]+)(\}+)$", t)
+                        if pm !== nothing
+                            to = String(pm.captures[2])
+                            _stl_internal(to) && return ("Ptr{Cvoid}", 0)
+                            to in emitted_record_names && (to = _sanitize_cpp_type_name(to))
+                            return (_blob_pointer_mark(pm.captures[1] * to * pm.captures[3]), 0)
+                        end
+                        # Sanitize member type name to match struct definitions
+                        t = _sanitize_cpp_type_name(t)
+                        (t in julia_builtins || haskey(_C_PRIM_FIELD_LAYOUT, t)) && return (t, 0)
+                        # Non-pointer, non-primitive, non-emitted struct — skip.
+                        # `defined_struct_names`, not `known_struct_names`: the
+                        # accessors' annotations are eager, so a name that DWARF
+                        # mentions but no chunk declares takes the whole module
+                        # down at load, not just this accessor.
+                        t in defined_struct_names || return nothing
+                        # (An owning factory type is no element: it holds a pointer.)
+                        in_array && haskey(idiomatic_classes, t) && return nothing
+                        # A named union or a bitfield record is a `mutable
+                        # struct`: built from its bytes (abi_fuzz X5).
+                        return (t, get(jl_byte_records, t, 0))
+                    end
+
                     # Generate typed accessor functions for each union member
+                    read_members = String[]
+                    reached = Tuple{Any,String,Bool}[]      # (member, type, settable)
                     for m in members
                         m_name = get(m, "name", "")
                         m_julia_type = get(m, "julia_type", "Any")
                         if isempty(m_name) || m_julia_type == "Any"
                             continue
                         end
-
-                        # Sanitize member type name to match struct definitions
-                        m_julia_type = _sanitize_cpp_type_name(m_julia_type)
+                        member_type = _union_member_type(m_julia_type, _leaf)
+                        member_type === nothing && continue
+                        added = _array_type_parts(m_julia_type) !== nothing || startswith(m_julia_type, "Ptr{") ||
+                                haskey(emitted_enum_layout, member_type[1])
+                        added && !_new_union_accessor(m) && continue
+                        settable = !added || get(m, "nontrivial", false) != true
 
                         # Sanitize member name for Julia identifier
                         safe_m_name = replace(m_name, r"[^A-Za-z0-9_]" => "_")
-
-                        # Skip complex types (nested structs, arrays) — only primitive/pointer accessors
-                        if startswith(m_julia_type, "NTuple{") || startswith(m_julia_type, "Vector{")
-                            continue
-                        end
-
-                        # Check that Ptr{X} inner types are defined; fall back to Ptr{Cvoid} if not
-                        ptr_match = match(r"^Ptr\{(.+)\}$", m_julia_type)
-                        if !isnothing(ptr_match)
-                            inner = ptr_match.captures[1]
-                            # Recursively unwrap nested Ptr{}
-                            while (pm = match(r"^Ptr\{(.+)\}$", inner)) !== nothing
-                                inner = pm.captures[1]
-                            end
-                            if inner ∉ julia_builtins && inner ∉ defined_struct_names
-                                m_julia_type = "Ptr{Cvoid}"
-                            end
-                        elseif m_julia_type ∉ julia_builtins && m_julia_type ∉ defined_struct_names
-                            # Non-pointer, non-primitive, non-emitted struct — skip.
-                            # Both arms test `defined_struct_names`, not
-                            # `known_struct_names`: the annotations below are eager,
-                            # so a name that DWARF mentions but no chunk declares
-                            # takes the whole module down at load, not just this
-                            # accessor.
-                            continue
-                        end
-
-                        # Immutable unions have no object identity to store through.
-                        # Read and write a `Ref` of the byte tuple instead.
-                        _get_body = anon_union ?
-                            "r = Ref(u.data)\n    return GC.@preserve r unsafe_load(Ptr{$m_julia_type}(pointer_from_objref(r)))" :
-                            "return unsafe_load(Ptr{$m_julia_type}(pointer_from_objref(u)))"
-                        _set_body = anon_union ?
-                            "r = Ref(u.data)\n    GC.@preserve r unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(r)), v)\n    return $julia_struct_name(r[])" :
-                            "unsafe_store!(Ptr{$m_julia_type}(pointer_from_objref(u)), v)"
-                        union_accessor_defs *= """
-                        \"\"\"Get union member `$(_doc_member_name(m_name))` as `$m_julia_type` from `$julia_struct_name`.\"\"\"
-                        function get_$(safe_m_name)(u::$julia_struct_name)::$m_julia_type
-                            $_get_body
-                        end
-
-                        \"\"\"Set union member `$(_doc_member_name(m_name))` as `$m_julia_type` in `$julia_struct_name`.\"\"\"
-                        function set_$(safe_m_name)!(u::$julia_struct_name, v::$m_julia_type)
-                            $_set_body
-                        end
-
-                        """
+                        # Immutable unions have no object identity to store through:
+                        # their accessors read and write a `Ref` of the byte tuple.
+                        (getter, setter) = _union_accessors(julia_struct_name, safe_m_name, m_name, member_type[1];
+                                                            elem_bytes = member_type[2], held_by_value = anon_union)
+                        push!(union_accessor_chunks, getter)
+                        settable && push!(union_accessor_chunks, setter)
+                        # Nothing in the library takes an unnamed union by its name.
+                        added && !anon_union && push!(added_union_accessors, getter, setter)
+                        push!(read_members, "s === :$m_name")
+                        push!(reached, (m, member_type[1], settable))
                         push!(exports, "get_$(safe_m_name)")
-                        push!(exports, "set_$(safe_m_name)!")
+                        settable && push!(exports, "set_$(safe_m_name)!")
+                    end
+                    _note_members_left_out!(struct_chunks, length(struct_chunks), members, read_members)
+
+                    # An anonymous union answers its members' names, as a byte
+                    # blob does, and hands them to the record around it. `data`
+                    # stays its bytes.
+                    if get(struct_info, "anonymous", false) == true
+                        reach = _union_reach(reached, member_reach, m -> _member_definition_cpp(m, dwarf_structs, best_dwarf_key),
+                                             make_cpp_identifier)
+                        member_reach[julia_struct_name] = reach
+                        append!(union_accessor_chunks, _union_property_chunks(julia_struct_name, reach, make_cpp_identifier))
+                        blob_setters_emitted |= !isempty(reach)
                     end
 
                     continue
@@ -7063,12 +7165,32 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 end
                             end
                         end
+                        # An anonymous member's names, through the member.
+                        _injected = _injected_members(members, struct_info, member_reach,
+                                                      m -> _member_definition_cpp(m, dwarf_structs, best_dwarf_key),
+                                                      make_cpp_identifier)
+                        _setter_delegates = String[]
+                        let answered = _branch_names(_accessor_branches)
+                            filter!(e -> _blob_names[e.at] in answered, _injected)
+                        end
+                        for e in _injected
+                            _holder = "getproperty(x, :$(_blob_names[e.at]))"
+                            push!(_accessor_branches, """
+                                    if s === :$(e.name)
+                                        return $(e.read(_holder))
+                                    end""")
+                            e.write === nothing || push!(_setter_delegates, """
+                                    if s === :$(e.name)
+                                        return setproperty(x, :$(_blob_names[e.at]), $(e.write(_holder, "v")))
+                                    end""")
+                        end
+                        member_reach[julia_struct_name] = _record_reach(_branch_names(_accessor_branches))
                         _note_members_left_out!(struct_chunks, blob_header_at, members, _accessor_branches;
                                                 names = _blob_names)
                         blob_member_keys[julia_struct_name] = Dict{String,String}(
                             String(m["name"]) => n for (m, n) in zip(members, _blob_names) if n !== nothing)
                         _respelled = _member_respellings(filter(!isnothing, [get(m, "name", nothing) for m in members]),
-                                                         String[], make_cpp_identifier; fields = false)
+                                                         String[e.raw for e in _injected], make_cpp_identifier; fields = false)
                         if !isempty(_accessor_branches)
                             # Each branch is column-0 text; indented here to sit
                             # in the function body (whitespace only).
@@ -7082,8 +7204,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                             end
 
                             """)
+                            push!(struct_chunks, _propertynames_chunk(julia_struct_name, _branch_names(_accessor_branches)))
                             filter!(!isempty, _setter_branches)
-                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches; respelled = _respelled)
+                            setter_code = _blob_setter_chunk(julia_struct_name, _setter_branches, _setter_delegates;
+                                                             respelled = _respelled)
                             if !isempty(setter_code)
                                 push!(struct_chunks, setter_code)
                                 blob_setters_emitted = true
@@ -7121,8 +7245,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     pad_idx = 0
                     # The fields the library's own members are, so the padding
                     # this struct adds takes a name beside them (`_own_field_name`).
-                    member_fields = Set{String}(
-                        make_cpp_identifier(replace(String(get(m, "name", "unknown")), '$' => '_')) for m in layout_members)
+                    # Two members one field name would hold each keep their own
+                    # (`_twin_member_fields`).
+                    _twins = _twin_member_fields([String(get(m, "name", "unknown")) for m in layout_members], make_cpp_identifier)
+                    _field_of = _member_field_namer(_twins, make_cpp_identifier)
+                    isempty(_twins) || (blob_member_keys[julia_struct_name] = _twins)
+                    member_fields = Set{String}(_field_of(String(get(m, "name", "unknown"))) for m in layout_members)
 
                     # The `std::string` members among the fields, with how each is
                     # read (`_string_member_reader`): they are fields of bytes.
@@ -7144,8 +7272,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         end
 
                         # Sanitize member name for Julia (replace invalid characters and keywords)
-                        sanitized_name = replace(member_name, '$' => '_')
-                        sanitized_name = make_cpp_identifier(sanitized_name)
+                        sanitized_name = _field_of(member_name)
 
                         sanitized_type = _member_field_type(member)
                         # A factory class this field names must be defined
@@ -7174,6 +7301,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         pad_size = byte_size - current_offset
                         push!(struct_chunks, "    $(_own_field_name("_pad_tail", member_fields))::NTuple{$(pad_size), UInt8}\n")
                     end
+                    struct_member_fields[julia_struct_name] = member_fields
                     layout_proof isa Tuple && (field_layouts[julia_struct_name] = layout_proof)
                     member_records[julia_struct_name] = _member_record(:fields, record_fields)
 
@@ -7194,14 +7322,30 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                         push!(struct_chunks, _text_members_chunk(julia_struct_name, text_fields))
                         text_member_structs[julia_struct_name] = String[f for (f, _) in text_fields]
                     end
-                    # The setters a byte blob gets, so a record keeps them when
-                    # the struct emitter can lay it out instead.
+                    # An anonymous member's names are this record's, as in C
+                    # (GeneratorC's `_inject`), where the field that holds it has
+                    # its type.
+                    _inject = Tuple{String,String,String,String}[]
+                    _injected = _injected_members(layout_members, struct_info, member_reach,
+                                                  m -> _member_definition_cpp(m, dwarf_structs, best_dwarf_key),
+                                                  make_cpp_identifier)
+                    filter!(e -> e.write !== nothing && !last(_member_field(layout_members[e.at])), _injected)
+                    for e in _injected
+                        _f = _field_of(String(layout_members[e.at]["name"]))
+                        push!(_inject, (e.name, _f, e.read("getfield(x, :$_f)"), e.write("getfield(x, :$_f)", "v")))
+                    end
                     _respelled = _member_respellings([String(get(m, "name", "unknown")) for m in layout_members],
-                                                     String[], make_cpp_identifier; fields = true)
-                    let _g = _field_getproperty_chunk(julia_struct_name, _respelled, Tuple{String,String}[])
+                                                     String[e.raw for e in _injected], _field_of; fields = true)
+                    let _g = _field_getproperty_chunk(julia_struct_name, _respelled, _inject)
                         isempty(_g) || push!(struct_chunks, _g)
                     end
-                    push!(struct_chunks, _field_setter_chunk(julia_struct_name; respelled = _respelled))
+                    isempty(_inject) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, first.(_inject)))
+                    member_reach[julia_struct_name] = _record_reach(vcat(
+                        String[_blob_member_name(String(get(m, "name", "unknown")), make_cpp_identifier) for m in layout_members],
+                        first.(_inject)))
+                    # The setters a byte blob gets, so a record keeps them when
+                    # the struct emitter can lay it out instead.
+                    push!(struct_chunks, _field_setter_chunk(julia_struct_name; respelled = _respelled, injected = _inject))
                     field_setters_emitted = true
                     blob_setters_emitted = true
                 else
@@ -7252,9 +7396,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         merge!(jl_layouts, pointee_layouts)       # what every type measures as, from here on
 
         push!(struct_chunks, "\n")
-        _type_blob_pointers!(struct_chunks,
-                             union(_typed_return_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks),
-                                   _imported_value_type_names(dwarf_structs, _sanitize_cpp_type_name)))
+        let names = union(_typed_return_names(join(struct_chunks)), _pending_enum_type_names(enum_chunks),
+                          _imported_value_type_names(dwarf_structs, _sanitize_cpp_type_name))
+            foreach(c -> _type_blob_pointers!(c, names), (struct_chunks, union_accessor_chunks, added_union_accessors))
+        end
     end
 
     # =============================================================================
@@ -7585,10 +7730,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             deleter = deleters[s_name]
             if haskey(override_classes, s_name)
                 jn = _sanitize_cpp_type_name(s_name)
-                hn = s_name in deleting_dtors ? get(heap_ctors, s_name, nothing) : nothing
                 c = override_classes[s_name]
+                # Whether it owns an object given by its pointer, the one `new` made included.
+                adopts = !(s_name in override_only) || c["ends_any"] == true
+                hn = s_name in deleting_dtors && adopts ? get(heap_ctors, s_name, nothing) : nothing
                 chunk = _override_managed_chunk(c, jn, deleters_mangled[s_name],
-                                                !(s_name in override_only) || c["ends_any"] == true,
+                                                adopts,
                                                 hn === nothing ? nothing : first(hn),
                                                 String[b for b in _primary_bases(s_name) if _base_defined_here(b)])
                 push!(haskey(idiomatic_classes, jn) || haskey(idiomatic_classes, s_name) ? override_late : managed_chunks, chunk)
@@ -8001,7 +8148,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _pad_ranges = emitted_pad_ranges(join(struct_chunks), dwarf_structs,
         key -> replace(replace(replace(_sanitize_cpp_type_name(String(key)), "*" => "Ptr"), "&" => "Ref"),
                        r"[^a-zA-Z0-9_]" => "_");
-        skip = _blob_names)
+        skip = _blob_names,
+        member_keys = blob_member_keys)
 
     # A parameter's `ccall` type, from its metadata julia_type. The parameter
     # loop below spells each parameter so, and a callback's `@cfunction`
@@ -8628,7 +8776,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # (`std_string`, `_string_maker_plans`), and each class's deleted rows,
     # read once (`_kept_string_positions`).
     string_makers = _string_maker_plans(functions, record_abi; own_types, own_skipped,
-                                        taken = union(library_function_names, Set{String}(String.(defined_struct_names))))
+                                        taken = union(library_function_names, Set{String}(String.(defined_struct_names))),
+                                        given = String[_function_types; [String(p) for c in values(override_classes)
+                                                                         for m in c["methods"] for p in m["parameters"]]])
     kept_rows_cache = Dict{String,Any}()
     kept_string_functions = Set{String}()
     view_kept_functions = Set{String}()     # those that make or set a view of characters (`_view_keeping`)
@@ -8640,7 +8790,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                 !(String(get(f, "mangled", "")) in virtual_shadowed) &&
                                 !(String(get(f, "mangled", "")) in structor_skipped)]
     # Where another overload of a name takes text at the same position, a
-    # view takes no string there (`_text_overload_positions`).
+    # view takes no string there (`_text_overload_positions`), but for the ones
+    # `_views_taking_strings` finds below, once every argument is spelled.
     text_overloads = isempty(own_views) ? Dict{String,Set{Int}}() :
         _text_overload_positions(dispatch_functions, _ccall_param_type,
             (c, ct) -> (_points_to_plain_char(c) && !_points_to_writable_char(c)) ||
@@ -8955,6 +9106,29 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         text_form = (m, i) -> (t = _text_param(m, i); t === nothing ? nothing : t.form))
     spellings = Dict{String,Any}()
     strict_int_positions = _predict(spellings)
+    # A view beside other functions that take text takes a string after all where that
+    # leaves every call one function (`_views_taking_strings`), and the question is asked
+    # again with those.
+    if !isempty(text_overloads)
+        views_at = Dict{Tuple{String,Int},Tuple{String,Bool}}()
+        c_types = Dict{Tuple{String,Int},Tuple{String,String}}()
+        for f in dispatch_functions, (i, p) in enumerate(get(f, "parameters", Any[]))
+            (at, c, ct) = ((String(get(f, "mangled", "")), i), String(get(p, "c_type", "")), _ct_of(p))
+            c_types[at] = (c, ct)
+            vp = _function_param(c) === nothing ? _view_param_plan(c, ct, dwarf_structs, record_abi; own_views, bound = _sig_type_bound) : nothing
+            vp === nothing || (views_at[at] = (vp.key, vp.byref))
+        end
+        freed = _views_taking_strings(spellings, text_overloads, views_at, (m, i) -> begin
+            (c, ct) = get(c_types, (m, i), ("", "Any"))
+            # (Of the pointers, one to characters or bytes: a `char*` the function writes,
+            # a `void*` and a reference the wrapper builds nothing for refuse a string.)
+            something(get(text_positions, (m, i), nothing), (form = "",)).form == "AbstractString" || (m, i) in stream_text ||
+                _container_takes_vectors_or_text(_array_of(c)) ||
+                (occursin(r"^(?:Cstring|(?:Ptr|Ref)\{(?:UInt8|Int8|Cchar|Cuchar)\})$", ct) && !_points_to_writable_char(c))
+        end)
+        foreach(((m, i),) -> delete!(text_overloads[m], i), freed)
+        isempty(freed) || (strict_int_positions = _predict(empty!(spellings)))
+    end
     # Which pairs and tuples take a Julia value, as those spellings leave it, and the
     # question asked again with them.
     merge!(tuple_takes, _tuple_positions(dispatch_functions, spellings, p -> _tuple_at(get(p, "c_type", "")), (p, m, i) -> begin
@@ -8968,8 +9142,26 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     smart_wants = _smart_ref_wants(dispatch_functions, spellings, _smart_pointers_held(), _ccall_param_type,
                                    n -> _class_ref(n * "&", "Ref{$n}") === nothing ? String[] : _sig_ref_derived(n))
+    # A `const&` or `&&` to a smart pointer that is made from one to a derived class
+    # takes the held object such a one is, where no overload beside it would.
+    for f in (isempty(own_conversions) ? () : dispatch_functions), (i, p) in enumerate(get(f, "parameters", Any[]))
+        c = String(get(p, "c_type", ""))
+        t = _conversion_target(c, own_conversions)
+        n = t === nothing ? 0 : _value_ref_bytes(_ct_of(p), c, placeholder_struct_names, record_abi)
+        (n == 0 || n != t.kind.size || _owned_ref(c) || !haskey(spellings, String(get(f, "mangled", "")))) && continue
+        smart_wants[(String(get(f, "mangled", "")), i)] =
+            (id = t.key, forms = ["$(_OWNED){NTuple{$n, UInt8}}", "Base.RefValue{$(_OWNED){NTuple{$n, UInt8}}}"])
+    end
     taking_more = _positions_taking_more(spellings, smart_wants)
     foreach(k -> smart_ref_forms[k] = smart_wants[k].forms, taking_more)
+    # Such a position, where the held object goes in: the kind of what is made there.
+    _converted_at(mangled, raw_i, c, ct) = begin
+        t = _conversion_target(String(c), own_conversions)
+        (t !== nothing && _value_ref_bytes(ct, String(c), placeholder_struct_names, record_abi) == t.kind.size) || return nothing
+        (_owned_ref(c) || (String(mangled), raw_i) in taking_more) || return nothing
+        k = _own_kind(t.key)
+        return k !== nothing && k.id == t.kind.id ? k : t.kind
+    end
     own_streams = _string_stream_positions(functions, stream_plans, dwarf_structs, record_abi, spellings)
     merge!(stream_positions, own_streams)
     union!(stream_text, _stream_text(own_streams))
@@ -8980,7 +9172,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     (isempty(taking_more) && isempty(own_streams)) || (strict_int_positions = _predict(empty!(spellings)))
     # What a `double` or `float` position takes of Julia's real numbers, asked of every
     # function of the name as the loop spells it (`_real_levels`).
-    real_levels = _real_param_levels(dispatch_functions, struct_types, (f, i) -> begin
+    _number_at = (f, i) -> begin
         p = f["parameters"][i]
         (m, c, ct) = (String(get(f, "mangled", "")), String(get(p, "c_type", "")), _ct_of(p))
         s = get(spellings, m, nothing)          # (a variadic function has none: its C type)
@@ -8990,7 +9182,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         anything = ap !== nothing ? (_is_container(ap) && ap.form in ("optional", "variant") ? :number : :none) :
                    (_function_param(c) !== nothing || startswith(ct, r"Ptr\{|Ref\{") || ct == "Cstring") ? :none : :number
         _real_kind(s === nothing ? ct : s.types[i+s.shift], ct; is_enum = _sig_is_enum, anything)
-    end, proxy_kinds)
+    end
+    real_levels = _real_param_levels(dispatch_functions, struct_types, _number_at, proxy_kinds)
+    # The `uint8_t`-like positions that take any integer (`_fixed_integer_positions`).
+    fixed_integers = _fixed_integer_positions(dispatch_functions, struct_types,
+                                              (f, i) -> (_number_at(f, i), _ct_of(f["parameters"][i])), proxy_kinds)
     # A method proxy hands the raw function `obj.handle`, an untyped pointer,
     # which a strict receiver does not take: there it hands over `obj`, the
     # owning object, which the receiver's spelling names (`_sig_owners`).
@@ -9107,6 +9303,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # So is text built from a Julia string, or read into one (`_text_positions`).
         use_mlir_dispatch = use_mlir_dispatch || any(pi -> _text_param(mangled, pi) !== nothing, eachindex(func["parameters"])) ||
                             _text_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
+        # So is a smart pointer made from one to a derived class (`_converted_at`).
+        use_mlir_dispatch = use_mlir_dispatch ||
+                            any(((pi, p),) -> _converted_at(mangled, pi, String(get(p, "c_type", "")), _ct_of(p)) !== nothing,
+                                enumerate(func["parameters"]))
         # So is a string stream made for a Julia `IO` (`_stream_positions`).
         use_mlir_dispatch = use_mlir_dispatch ||
                             any(pi -> _stream_param(mangled, pi) !== nothing, eachindex(func["parameters"]))
@@ -9274,6 +9474,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 jt = String(get(p, "julia_type", "Any"))
                 real_level = get(get(real_levels, mangled, _NO_LEVELS), pi - (this_injected ? 1 : 0), nothing)
                 real_level === nothing || return merge(p, Dict{String,Any}("real_type" => _real_param_spelling(jt, real_level)))
+                pi - (this_injected ? 1 : 0) in get(fixed_integers, mangled, _NO_POSITIONS) &&
+                    return merge(p, Dict{String,Any}("real_type" => "Integer"))
                 (get(p, "name", "") == "varargs..." || !occursin(r"::|[<>]", jt)) && return p
                 q = copy(p)
                 q["julia_type"] = _resolve_forward_ptr(_ccall_param_type(jt, String(get(p, "c_type", ""))),
@@ -9315,6 +9517,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         elem_view_params = Any[]                  # per parameter: nothing, or the plan of a view of elements a Julia vector is taken for (`_elem_view_plan`)
         stream_params = Any[]                     # per parameter: nothing, or the standard stream a Julia `IO` is taken for (`_stream_positions`)
         text_params = Any[]                       # per parameter: nothing, or what a Julia string, or a `Ref` of one, becomes (`_text_positions`)
+        converted_params = Any[]                  # per parameter: the kind a smart pointer to a derived class is made into (`_converted_at`)
         smart_params = Bool[]                     # per parameter: a reference that also takes a held smart pointer to its class (`_smart_ref_forms`)
         class_refs = Union{Nothing,String}[]      # per parameter: nothing, or the class a reference to a class others derive from names (`_class_ref_name`)
 
@@ -9453,7 +9656,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     xparam !== nothing || lparam !== nothing || is_receiver) ? nothing :
                    _class_ref_at(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type)
             push!(class_refs, cref)
-            push!(smart_params, !isempty(_smart_ref(mangled, raw_i)))
+            push!(converted_params, _converted_at(mangled, raw_i, String(get(param, "c_type", "")), actual_c_type))
+            push!(smart_params, converted_params[end] === nothing && !isempty(_smart_ref(mangled, raw_i)))
             let spelled = splan isa Tuple ? _STD_STRING_PARAM :
                           fparam !== nothing ? (strict ? _std_function_strict(_function_pointer_type(fparam), fparam.kind.size) : "Any") :
                           (aplan !== nothing && strict) ? (_is_container(aplan) ?
@@ -9488,7 +9692,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # converted in the body as an integer is.
             real_level = get(get(real_levels, mangled, _NO_LEVELS), raw_i, nothing)
             real_level === nothing || (julia_param_types[end] = _real_param_spelling(actual_c_type, real_level))
-            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES || real_level !== nothing)
+            # So does an `unsigned char`, a `signed char` or an `intN_t` with any integer
+            # (`_fixed_integer_positions`).
+            fixed_integer = raw_i in get(fixed_integers, mangled, _NO_POSITIONS)
+            fixed_integer && (julia_param_types[end] = "Integer")
+            push!(needs_conversion, actual_c_type in _INTEGER_CTYPES || real_level !== nothing || fixed_integer)
             push!(cstring_args, _cstring_param_arg(safe_name, String(get(param, "c_type", "")), actual_c_type))
             # What the Tier 2 body converts a pointer argument to. A `std::string`
             # the wrapper builds is passed by the address `string_arg` gives.
@@ -9807,6 +10015,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     invoke_names[vi] = "$sym.arg"
                 end
             end
+            # ...and a reference to a smart pointer that one to a derived class is given
+            # for (`converted_params`): made for the call, or the argument as it came.
+            for (vi, kind) in enumerate(converted_params)
+                kind === nothing && continue
+                ownership_kinds[kind.id] = kind
+                sym = "_rb_v$(vi)"
+                push!(own_syms, sym)
+                string_setup *= "$sym = RepliBuild.CxxObjects.converted(NTuple{$(kind.size), UInt8}, " *
+                                "$(_ownership_const(kind)), LIBRARY_PATH, $(param_names[vi]))\n    "
+                invoke_names[vi] = "$sym.arg"
+            end
             # A `std::function` parameter (`function_params`): `_rb_fN` is the
             # object the call is given, made from a Julia function or naming
             # an existing one (`CxxFunctions.function_arg`), settled after the
@@ -10051,11 +10270,17 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "    return GC.@preserve _rb_ret " * _with_strings("($raw; $value)")
             invoke_arg_list = _tier2_invoke_args(invoke_names, param_types, needs_conversion,
                                                  emitted_enum_base, invoke_pointer_types)
-            invoke_args = join(invoke_arg_list, ", ")
             # A view's own characters are read to its end: the object is asked where that is.
             view_chars_text = view_chars === nothing || length(invoke_arg_list) != 1 ? nothing :
                 _view_characters_text(view_chars, startswith(only(invoke_arg_list), "RepliBuild.JITManager.pointer_arg(") ? only(invoke_arg_list) :
                                                   "RepliBuild.JITManager.pointer_arg(Ptr{RepliBuild.JITManager.Opaque}, $(only(param_names)))", julia_name)
+            # A call made through the object's vtable: one no constructor has
+            # run on is refused (`JITManager.virtual_object`).
+            if !static_virtual && !isempty(invoke_arg_list) &&
+               (vtable_only || mangled in virtual_symbols || haskey(func, "virtual_dispatch"))
+                invoke_arg_list[1] = _virtual_object_text(invoke_arg_list[1], func, demangled, heap_owned_set)
+            end
+            invoke_args = join(invoke_arg_list, ", ")
             jit_ret_type = return_type["julia_type"]
             jit_c_ret = get(return_type, "c_type", "void")
 
@@ -11424,6 +11649,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         append!(func_chunks, _container_overlap_stubs(func_chunks, describe; kinds = argument_kinds))
     end
     _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
+    _drop_shadowed_union_accessors!(union_accessor_chunks, added_union_accessors, func_chunks)
+    union_accessor_defs = join(union_accessor_chunks)
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,
     # read off the final text (`_string_beside_char_pointer`).
@@ -11489,6 +11716,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # First, right after the structs: the records whose alignment Julia's placement
     # does not give, which the wrapper's own text (`T()`'s `Ref{T}()`) and every
     # caller then place through `RepliBuild.AlignedRecords` (`_over_aligned_chunk`).
+    _definition_keys = @isdefined(best_dwarf_key) ? best_dwarf_key : Dict{String,String}()
     introspection = _over_aligned_chunk(over_aligned, _structs) *
                     _dispatch_tier_chunk(_tiers, _kernels) *
                     _layout_chunk(dwarf_structs, _layout_names, _sanitize_cpp_type_name;
@@ -11496,10 +11724,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                   field_name = make_cpp_identifier,
                                   fields = _emitted_struct_fields(_structs),
                                   member_keys = blob_member_keys,
+                                  member_type = m -> _member_definition_cpp(m, dwarf_structs, _definition_keys),
                                   sized = _sized_placeholders(_structs, placeholder_sizes)) *
                     _nested_type_alias_chunk(_nested_aliases) *
                     _shared_name_alias_chunk(vcat(_shared_aliases, _derived_aliases)) *
                     _underscore_type_alias_chunk(_moved_aliases)
+    # A padded struct also takes its members alone (`_member_constructor_chunk`).
+    introspection *= _member_constructor_chunk(_structs, struct_member_fields, _structs * _funcs)
     # The records with a callback among their members: their docstrings say what
     # each is called with (`_callback_member_docs_chunk`). An owning factory type
     # stands for its class and has a docstring of its own.
@@ -11567,6 +11798,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_members(member_section, members_not_read)
     # What `RepliBuild.elements` reads in place, and the makers of a container that
     # lasts (`_held_containers_section`), for the calls' containers and the members'.
+    # (One a parameter points at too: a maker is how a caller has one to pass.)
+    for f in functions, p in get(f, "parameters", Any[])
+        key = JLCSIRGenerator.FunctionGen.pointed_container(String(get(p, "c_type", "")))
+        key === nothing || _array_of(key)
+    end
     held_plans = _held_container_plans(merge(array_plan_of, Dict{String,Any}(k => _in_place_plan(k, containers) for k in keys(container_refusals))),
                                        own_member_types, member_section, member_context)
     foreach(p -> foreach(k -> ownership_kinds[k.id] = k, _is_container(p) ? p.node.kinds : (p.kind,)), held_plans)
@@ -11603,6 +11839,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     function_section *= member_section * held_section
     function_section = _tuple_layout_chunk(_funcs * function_section, values(tuple_plans)) * function_section
     function_section *= _pointee_chunk(_funcs * container_section * override_smart, ownership_kinds, _pointee_struct)
+    # ...and which it is made from (`_conversions_chunk`).
+    function_section *= _conversions_chunk(_funcs, ownership_kinds, own_conversions)
     # ...and the classes whose virtual functions Julia can implement.
     function_section *= join(override_late) *
                         _override_section(override_classes, n -> (s = _pointee_struct(n); s === nothing ? nothing : s[1])) * override_smart
@@ -11624,7 +11862,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
              "one: the wrapper has no struct for its element type")
     end
     _report_arrays(array_plans, array_refusals, own_not_arrays, _funcs)
-    _report_fixed(fixed_plans, fixed_refusals, own_not_fixed)
+    _report_fixed(fixed_plans, fixed_refusals, own_not_fixed,
+                  _unanswered_fixed(functions, own_fixed, own_skipped, Set{String}(String(get(n, "key", "")) for n in own_not_fixed if n isa AbstractDict)))
     _report_tuples(tuple_plans, own_not_tuples)
     _report_lists(list_plans, list_refusals, own_not_lists, _funcs)
     _report_elem_views(elem_view_plans, elem_view_refusals, own_not_elem_views, _funcs)
@@ -11726,6 +11965,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                         also = vcat(first.(legacy_enumerator_aliases), first.(underscore_aliases)),
                                         enumerator = n -> _sanitize_enumerator(:cpp, n))
 
+    # The library's typedef names of the types, which give way to every name
+    # bound by now (`_typedef_aliases`).
+    (_typedef_names, _typedefs_refused) = _typedef_aliases(
+        metadata, union(_layout_names, imported_jl_names), union(keys(taken), keys(_toplevel_names(_enums))),
+        vcat(_nested_aliases, _shared_aliases, _derived_aliases, _moved_aliases), _sanitize_cpp_type_name)
+    _report_typedef_aliases(_typedefs_refused)
+    introspection *= _typedef_alias_chunk(_typedef_names, introspection)
+
     # The enum segment of the export list, at the position recorded above, in
     # the names the `@enum`s bind. An alias carries its canonical's members; an
     # imported enum's are the aliases the import section bound.
@@ -11737,7 +11984,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     # ...and the names that types and their values had before a split by scope.
     append!(enum_exports, first.(_shared_aliases), first.(_derived_aliases), first.(legacy_enumerator_aliases),
-            first.(_moved_aliases), first.(underscore_aliases))
+            first.(_moved_aliases), first.(underscore_aliases), first.(_typedef_names))
     splice!(all_exports, enum_exports_at:enum_exports_at-1, enum_exports)
 
     export_statement = _export_statement(all_exports,

@@ -62,6 +62,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | A macro is not in the wrapper | [`[wrap.macros]`](toml.md#Macros) |
 | A macro has the wrong value | `shim_headers` found a different copy of the header. Give a longer path. |
 | An inline function or method is missing | [Header-only libraries](header-only.md) |
+| A header's enum or constant is missing | `wrap` names the headers that `could not be read by themselves`, with the first error. List in `[wrap] headers` one that includes them after what they need. |
 | A struct or class has no fields | [`-fstandalone-debug`](toml.md#Types-declared-only-in-headers) |
 | A C++ class has no constructor | The same flag. If the class is still missing, [`[types] records`](toml.md#Types-declared-only-in-headers). |
 | A template type or a container is missing | [`[types] templates`](toml.md#C-templates-and-containers) |
@@ -98,6 +99,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | `no method matching unsafe_convert(::Type{Ptr{Nothing}}, ::Cstring)` | A `<name>_ptr` result was passed to a `void*` parameter. Wrap it: `Ptr{Cvoid}(p)`. |
 | `C++ exception: …` | The C++ code threw. Catch `RepliBuild.JITManager.CxxException`; the thrown object is `RepliBuild.exception_object(e, T)` ([Exceptions](calling.md#Exceptions)). |
 | A crash calling a C++ method on `T()` | `T()` is a zeroed value, not a constructed object ([Objects](calling.md#Objects)). |
+| `ArgumentError: … is a virtual function, and no constructor has run on the object` | The same `T()`: make the object with `ManagedT(args...)`. |
 | A function returning `std::string` returns raw bytes | The comment beside its call in the wrapper says why. If it mentions `string_layout`, rebuild: `build(toml; clean = true)`, then `wrap`. |
 | ``thunk `…` not found, but `…_inplace` is`` | The wrapper was written by an older RepliBuild. Run `wrap(toml)` again. |
 | `package MyPkg does not have Libdl in its dependencies` | A package that contains a wrapper must list `Libdl` as well as `RepliBuild`: `Pkg.add("Libdl")` in the package's environment. |

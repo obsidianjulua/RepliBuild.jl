@@ -310,9 +310,9 @@ function _field_setter_chunk(name::String; respelled=Pair{String,String}[], inje
         "setproperty(x::$name, s::Symbol, v) = _rb_setfield_copy(x, s, v)")
     L = String["function setproperty(x::$name, s::Symbol, v)"]
     append!(L, _respelling_lines(respelled))
-    for (n, f) in injected
+    for (n, f, how...) in injected
         push!(L, "    s === :$n &&")
-        push!(L, "        return _rb_setfield_copy(x, :$f, setproperty(getfield(x, :$f), :$n, v))")
+        push!(L, "        return _rb_setfield_copy(x, :$f, $(isempty(how) ? "setproperty(getfield(x, :$f), :$n, v)" : how[2]))")
     end
     push!(L, "    return _rb_setfield_copy(x, s, v)", "end")
     return _field_setter_text(name, join(L, "\n"))
