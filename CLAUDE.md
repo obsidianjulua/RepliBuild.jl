@@ -992,7 +992,10 @@ the test named when you touch the area.
   `thunk_manifest.json` on **every** wrap, JIT included (JITManager compiles only
   what it lists), then hands the same set to `ThunkBuilder.build_aot_thunks`
   (`wrap_library`'s `aot_compile` stage), and `_assert_aot_thunks_present` checks
-  the library's exports. Build ran before the set existed and had to guess it, so
+  the library's exports. The thunks library has the container methods' thunks as well,
+  which `create_std_*` factories call by name: `JITManager._lookup_cached` looks in the
+  open thunks libraries (`_AOT_LIBRARIES`) after the engines (2026-12-31). Build ran before
+  the set existed and had to guess it, so
   a new AOT package took two build-and-wrap passes. A stage that writes no library
   (`AOTStageFailed`) gives a JIT wrapper. **A failed stage is the wrap's, not a
   generation's**: the stage runs in the first generation only, so what it logs
@@ -4194,6 +4197,11 @@ the test named when you touch the area.
     (`_maker_type`); two types of one name have none (`_container_makers`), one type
     under two spellings has one. A class of the library's is held as the wrapper's
     struct of it, which `CxxObjects._byvalue` takes at a position of its bytes.
+  - **A container only a pointer parameter names has a row and a maker** (2026-12-31,
+    `FunctionGen.pointed_container`, `behind` in `OwnershipUnit.plan`): nothing is
+    converted at the position, which takes what it took. Asked last, and only for a key no
+    other position found, so a library whose types a reference names has the unit it had.
+    (`test_pointed_containers.jl`, devtests `test_pointed_containers_live.jl`.)
   - `CONTAINER_VERSION` is 2: 1 and the two functions `ctrdata` and `ctrfind`. A
     library built at 1 is served, without lookup and with no index into a
     `std::vector` of objects.

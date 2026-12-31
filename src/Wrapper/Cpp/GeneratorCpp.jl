@@ -11673,6 +11673,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     _report_members(member_section, members_not_read)
     # What `RepliBuild.elements` reads in place, and the makers of a container that
     # lasts (`_held_containers_section`), for the calls' containers and the members'.
+    # (One a parameter points at too: a maker is how a caller has one to pass.)
+    for f in functions, p in get(f, "parameters", Any[])
+        key = JLCSIRGenerator.FunctionGen.pointed_container(String(get(p, "c_type", "")))
+        key === nothing || _array_of(key)
+    end
     held_plans = _held_container_plans(merge(array_plan_of, Dict{String,Any}(k => _in_place_plan(k, containers) for k in keys(container_refusals))),
                                        own_member_types, member_section, member_context)
     foreach(p -> foreach(k -> ownership_kinds[k.id] = k, _is_container(p) ? p.node.kinds : (p.kind,)), held_plans)
