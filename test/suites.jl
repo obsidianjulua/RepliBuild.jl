@@ -259,7 +259,7 @@ const TESTS = TestFile[
     T("test_cpp_globals.jl", :unit, [:dwarf, :cpp, PARSER...]),
     # Each instance of a variable template has an accessor of its own.
     T("test_variable_templates.jl", :unit, [:dwarf, :cpp, :c, :Demangle, :TlsUnit]),
-    T("test_tls_globals.jl", :unit, [:build, :dwarf, :c, :cpp, :Symbols, :UnitTools, :TlsUnit, :IRFacts]),
+    T("test_tls_globals.jl", :unit, [:build, :dwarf, :c, :cpp, :Demangle, :Symbols, :UnitTools, :TlsUnit, :IRFacts]),
     T("test_jlcs_library.jl", :unit, [:build, :dialect]),
     T("test_jlcs_abi_version.jl", :unit, [:build, :dialect]),
     T("test_jlcs_soname.jl", :unit, [:build, :dialect]),
