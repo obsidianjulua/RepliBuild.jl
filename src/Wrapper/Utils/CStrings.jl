@@ -38,7 +38,7 @@ function _libc_free_block(lib_path::AbstractString;
 end
 
 """
-    _cstring_policy_lines(free_sym; indent="    ") -> String
+    _cstring_policy_lines(free_sym; indent="    ", text="unsafe_string(ptr)") -> String
 
 Shared body for every `Cstring`-returning wrapper, applied after the call
 result is bound to `ptr`:
@@ -54,37 +54,37 @@ Every emission site (base wrapper, array convenience, vararg base and typed
 overloads, C and C++ generators) splices these same lines so the policy
 cannot drift between sites again.
 """
-function _cstring_policy_lines(free_sym::String; indent::String="    ")::String
+function _cstring_policy_lines(free_sym::String; indent::String="    ", text::AbstractString="unsafe_string(ptr)")::String
     # Plain `free` is the C runtime's, not the library's: a DLL does not export
     # what it imports, so looking it up through LIBRARY_PATH fails on Windows.
     free_line = isempty(free_sym) ? "" :
         free_sym == "free" ? "$(indent)libc_free(ptr)\n" :
         "$(indent)ccall((:$(free_sym), LIBRARY_PATH), Cvoid, (Cstring,), ptr)\n"
     return "$(indent)ptr == C_NULL && return nothing\n" *
-           "$(indent)s = unsafe_string(ptr)\n" *
+           "$(indent)s = $text\n" *
            free_line *
            "$(indent)return s"
 end
 
 """
-    _cstring_block(call, free_sym) -> String
+    _cstring_block(call, free_sym; text="Base.unsafe_string(ptr)") -> String
 
 The policy of `_cstring_policy_lines` as one expression around `call`, for a
 body that copies the characters inside the call (`_within_call`): nothing in it
 may leave the function, since an array the call wrote is written back after it.
 """
-function _cstring_block(call::AbstractString, free_sym::String)::String
+function _cstring_block(call::AbstractString, free_sym::String; text::AbstractString="Base.unsafe_string(ptr)")::String
     isempty(free_sym) && return """
     begin
             ptr = $call
-            ptr == C_NULL ? nothing : Base.unsafe_string(ptr)
+            ptr == C_NULL ? nothing : $text
         end"""
     free = free_sym == "free" ? "libc_free(ptr)" : "ccall((:$(free_sym), LIBRARY_PATH), Cvoid, (Cstring,), ptr)"
     return """
     begin
             ptr = $call
             ptr == C_NULL ? nothing : begin
-                _rb_text = Base.unsafe_string(ptr)
+                _rb_text = $text
                 $free
                 _rb_text
             end
@@ -257,6 +257,10 @@ copied before it is ended or let go, and the policy is one expression inside
 the call (`_cstring_block`), after `head`. Without it the text is `raw_bind` and
 `_cstring_policy_lines`.
 
+`text` is the expression that copies the characters at `ptr` where they do not run to
+a NUL: a member of a view of characters (`_view_characters_text`). NULL, the free and
+the sibling are the same.
+
 **Why this is one function and not a branch in each caller.** It used to be
 inline in the ccall path of both generators, so the C++ MLIR-dispatch path —
 which `continue`s past that code — emitted a bare `Cstring` instead: 77
@@ -268,9 +272,11 @@ presented. [`_assert_cstring_policy`](@ref) enforces that on the way out.
 function _cstring_wrapper_pair(julia_name::AbstractString, param_sig::AbstractString,
                                raw_bind::AbstractString, raw_return::AbstractString,
                                free_sym::AbstractString; doc_comment::AbstractString="",
-                               head::AbstractString="", within::Union{Nothing,Function}=nothing)::String
-    body = within === nothing ? "$raw_bind\n$(_cstring_policy_lines(String(free_sym)))" :
-                                "$(head)return " * within(c -> _cstring_block(c, String(free_sym)))
+                               head::AbstractString="", within::Union{Nothing,Function}=nothing,
+                               text::Union{Nothing,AbstractString}=nothing)::String
+    as = text === nothing ? (;) : (; text)
+    body = within === nothing ? "$raw_bind\n$(_cstring_policy_lines(String(free_sym); as...))" :
+                                "$(head)return " * within(c -> _cstring_block(c, String(free_sym); as...))
     owned_note = isempty(free_sym) ? "" : ", NOT freed — caller owns the buffer"
     return """
     $doc_comment

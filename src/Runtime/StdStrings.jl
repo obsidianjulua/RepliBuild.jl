@@ -579,6 +579,42 @@ The refusal is out of line, so the argument path holds nothing new for a
     "when the call returns. Make one that lasts, `s = $maker(text)`, keep `s` for as long as the " *
     "object uses it, and pass `s`."))
 
+"""
+    kept_by_view(x, fname, maker, view) -> x
+
+`kept_string` where the function makes or sets a view of characters (C++ `view`, which
+the build's compiler said keeps a pointer and a count and owns nothing) from a string
+object: a view built from a string always points at that string's characters, deleted
+overload or none. The same refusal of a Julia string, and the same things pass.
+"""
+@inline kept_by_view(x, fname, maker, view) = x
+@inline kept_by_view(x::StdString, fname, maker, view) = x
+@inline kept_by_view(x::AbstractString, fname, maker, view) = _refuse_viewed_temporary(x, fname, maker, view)
+
+@noinline _refuse_viewed_temporary(x, fname, maker, view) = throw(ArgumentError(
+    "$fname keeps the address of the string it is given (a C++ `$view` is a view: it points at characters and " *
+    "owns none), and a `$(nameof(typeof(x)))` would become a C++ string that ends when the call returns. Make one " *
+    "that lasts, `s = $maker(text)`, keep `s` for as long as the `$view` is used, and pass `s`. A function that " *
+    "takes a `$view` takes the Julia string itself."))
+
+"""
+    kept_characters(x, fname, view) -> x
+
+What a wrapper does first with an argument whose characters a view of characters (C++
+`view`) is made over: a `const char*`, or another view. The characters of a `String` are
+the caller's own, good for as long as the caller keeps it, and it passes. Any other string
+(a `SubString`, a `StdString`) goes there as a copy nothing holds after the call, and is an
+`ArgumentError`. A pointer, a buffer and anything else pass.
+"""
+@inline kept_characters(x, fname, view) = x
+@inline kept_characters(x::String, fname, view) = x
+@inline kept_characters(x::AbstractString, fname, view) = _refuse_copied_characters(x, fname, view)
+
+@noinline _refuse_copied_characters(x, fname, view) = throw(ArgumentError(
+    "$fname keeps the address of the characters it is given (a C++ `$view` is a view: it points at characters and " *
+    "owns none), and a `$(nameof(typeof(x)))` is passed there as a copy that ends when the call returns. Make a " *
+    "`String` of it, `s = String(text)`, pass `s`, and keep it (`GC.@preserve s`) for as long as the `$view` is used."))
+
 # ── A view of characters built from a Julia string (2026-12-05) ──────────────
 
 """
@@ -671,13 +707,41 @@ function read_view(p::Ptr, lib::AbstractString, symbol::AbstractString, fname::A
     return read_view(p, c, fname)
 end
 function read_view(p::Ptr, reader::Ptr{Cvoid}, fname)::String
+    (data, len) = _view_extent(p, reader, fname)
+    len == 0 && return ""
+    data == C_NULL && error("$fname: a C++ view of $(Int(len)) character(s) points at none (its `data()` is null).")
+    return unsafe_string(data, len)
+end
+
+# Where the characters of the view at `p` are, and how many: its `data()` and `size()`.
+function _view_extent(p::Ptr, reader::Ptr{Cvoid}, fname)::Tuple{Ptr{UInt8},Csize_t}
     data = Ref{Ptr{UInt8}}(C_NULL)
     len = Ref{Csize_t}(0)
     status = ccall(reader, Cint, (Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{Csize_t}), p, data, len)
     status == 0 || error("$fname: reading a C++ view of characters threw a C++ exception.")
-    len[] == 0 && return ""
-    data[] == C_NULL && error("$fname: a C++ view of $(Int(len[])) character(s) points at none (its `data()` is null).")
-    return unsafe_string(data[], len[])
+    return (data[], len[])
+end
+
+"""
+    view_characters(p, view, lib, symbol, fname) -> String
+
+The text at `p`, a `const char*` a member of the view of characters `view` returned
+(`data()`, `begin()`, `end()`; `view.ptr` is the object's address, a
+`JITManager.PointerArg`): a view's characters have no terminator, so they are the ones
+from `p` to the view's own end, a NUL among them. `symbol` is `read_view`'s. A pointer that
+is not into the view's characters is a C string of its own.
+"""
+function view_characters(p::Cstring, view, lib::AbstractString, symbol::AbstractString, fname::AbstractString)::String
+    c = destructor(lib, symbol)
+    c == C_NULL && _no_view_reader(lib, symbol, fname)
+    return view_characters(p, view, c, fname)
+end
+function view_characters(p::Cstring, view, reader::Ptr{Cvoid}, fname)::String
+    q = Base.reinterpret(Ptr{UInt8}, p)
+    GC.@preserve view begin
+        (data, len) = _view_extent(view.ptr, reader, fname)
+        return data <= q <= data + len ? unsafe_string(q, (data + len) - q) : unsafe_string(p)
+    end
 end
 @noinline _no_view_reader(lib, symbol, fname) =
     error("$fname: `$lib` has no `$symbol`, the function its wrapper reads a view of characters with. The wrapper and " *

@@ -2784,7 +2784,7 @@ end
 
 """
     _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
-                       module_name, julia_name) -> (setup, syms, addresses, kept)
+                       module_name, julia_name; view) -> (setup, syms, addresses, kept)
 
 The lines a Tier 2 body runs before the call for its `std::string`
 parameters (`string_plans`, one entry per entry of `params`): a reason beside
@@ -2799,13 +2799,17 @@ written. Where C++ takes the string BY VALUE the argument is wrapped in
 named string, and is never lent to a callee that may move out of it. A
 `const&` line is the argument as it is.
 
+`view` is the class where the function makes or sets a view of characters
+(`_view_keeping`): there every `const&` string is kept, and the check is
+`StdStrings.kept_by_view`.
+
 The parameter indices are found by walking `params` once into sets, never by
 indexing a vector built beside `string_plans` (on Julia 1.13.4 an inference
 change in the generator made such a lookup fail at an index the vector had).
 Never inlined into the generator's loop, so its code is compiled by itself.
 """
 @noinline function _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
-                            module_name, julia_name)
+                            module_name, julia_name; view::Union{Nothing,String} = nothing)
     kept_si = Set{Int}()
     if !isempty(kept_positions)
         written = 0
@@ -2828,12 +2832,13 @@ Never inlined into the generator's loop, so its code is compiled by itself.
         if splan isa String
             setup *= "# $(splan)\n    "
         elseif splan isa Tuple
-            if si in kept_si
-                kept = true
+            viewed = view !== nothing && !(si in byvalue_si) && !(si in kept_si)
+            if si in kept_si || viewed
+                kept |= !viewed
                 maker = get(string_makers, splan[1], nothing)
                 maker_name = maker === nothing ? "std_string" : "$(module_name).$(maker.name)"
-                setup *= "RepliBuild.StdStrings.kept_string($(param_names[si]), " *
-                         "$(repr(julia_name)), $(repr(maker_name)))\n    "
+                setup *= "RepliBuild.StdStrings.$(viewed ? "kept_by_view" : "kept_string")($(param_names[si]), " *
+                         "$(repr(julia_name)), $(repr(maker_name))$(viewed ? ", " * repr(replace(view, r"[\r\n]" => " ")) : ""))\n    "
             end
             sym = "_rb_s$(si)"
             push!(syms, sym)
@@ -8432,6 +8437,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                         taken = union(library_function_names, Set{String}(String.(defined_struct_names))))
     kept_rows_cache = Dict{String,Any}()
     kept_string_functions = Set{String}()
+    view_kept_functions = Set{String}()     # those that make or set a view of characters (`_view_keeping`)
     # The functions the loop emits, as the overload questions see them.
     dispatch_functions = Any[_declared_structor(f) for f in functions
                              if !(String(get(f, "mangled", "")) in rvalue_shadowed) &&
@@ -8898,6 +8904,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # A view of characters returned is read there too.
         use_mlir_dispatch = use_mlir_dispatch || (!isempty(own_views) &&
                             _text_view_returned(String(get(get(func, "return_type", Dict()), "c_type", "void")), _ct_of(get(func, "return_type", Dict()))) isa NamedTuple)
+        # So are the characters a view's own member gives (`_view_characters_plan`).
+        # Characters `[wrap.cstring_owned]` says the caller frees are a C string.
+        view_chars = isempty(get(config.wrap.cstring_owned, func_name, "")) ?
+            _view_characters_plan(func, dwarf_structs, record_abi; own_views) : nothing
+        use_mlir_dispatch = use_mlir_dispatch || view_chars !== nothing
+        view_keeping = _view_keeping(func, dwarf_structs, record_abi; own_views)
         # So is text built from a Julia string, or read into one (`_text_positions`).
         use_mlir_dispatch = use_mlir_dispatch || any(pi -> _text_param(mangled, pi) !== nothing, eachindex(func["parameters"])) ||
                             _text_returned(String(get(get(func, "return_type", Dict()), "c_type", "void"))) !== nothing
@@ -9539,20 +9551,21 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _kept_string_positions(func, record_abi, kept_rows_cache) : Set{Int}()
             (string_setup, string_syms, string_addresses, string_kept) =
                 _string_setup_text(string_plans, params, param_names, kept_positions, string_makers,
-                                   module_name, julia_name)
+                                   module_name, julia_name; view = view_keeping)
             string_kept && push!(kept_string_functions, julia_name)
             for (si, a) in string_addresses
                 invoke_names[si] = a
             end
+            _text_maker_of(t) = module_name * "." * (t.out !== nothing ?
+                (haskey(string_makers, t.key) ? string_makers[t.key].name : "std_string") :
+                something(findfirst(m -> m.plan.key == t.key, text_makers) |> k -> k === nothing ? nothing : text_makers[k].name, "std_string"))
             # Text beside `std::string` (`text_params`): `_rb_uN` is the object made of a
             # Julia string, or the argument as it came, and goes on in the argument's
             # place to where the position converts it. What the function wrote goes to
             # the `Ref` it was given once the call has returned (`written!`).
             (text_setup, text_syms, text_given, text_outs) =
                 _text_setup_text(text_params, params, param_names, param_types, own_plans, julia_name;
-                    maker_of = !_is_stream_keeping_constructor(func) ? nothing : t -> module_name * "." * (t.out !== nothing ?
-                        (haskey(string_makers, t.key) ? string_makers[t.key].name : "std_string") :
-                        something(findfirst(m -> m.plan.key == t.key, text_makers) |> k -> k === nothing ? nothing : text_makers[k].name, "std_string")))
+                    maker_of = _is_stream_keeping_constructor(func) ? _text_maker_of : nothing)
             string_setup *= text_setup
             length(text_outs) >= 2 &&
                 (string_setup = "$(_TXT).distinct_refs(" * join((param_names[ti] for (ti, t) in enumerate(text_params)
@@ -9803,6 +9816,12 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 (string_setup = (isempty(container_outs) ? "RepliBuild.CxxArrays" : _CTR) * ".distinct_outputs(" *
                                 join((param_names[oi] for (oi, w) in enumerate(array_outs) if w !== nothing), ", ") *
                                 ")\n    " * string_setup)
+            # What makes or sets a view of characters keeps what it is given: text
+            # that would be a copy made for the call is refused before anything is made.
+            if view_keeping !== nothing
+                string_setup = _view_kept_text(view_keeping, params, param_names, text_params, view_plans, _text_maker_of, julia_name) * string_setup
+                occursin("StdStrings.kept_by_view(", string_setup) && push!(view_kept_functions, julia_name)
+            end
             # The last line before the call: nothing between it and the call throws.
             no_throw_scope && (string_setup *= "_rb_k = RepliBuild.CxxOverrides.NoThrow()\n    ")
             _checked(call) = foldl((c, f) -> "RepliBuild.CxxFunctions.checked($f, $c)", fn_syms; init = call)
@@ -9839,8 +9858,13 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                                                                      !(inside && !isempty(held)) ?
                 "    GC.@preserve _rb_ret $call\n    return $value" :
                 "    return GC.@preserve _rb_ret " * _with_strings("($raw; $value)")
-            invoke_args = join(_tier2_invoke_args(invoke_names, param_types, needs_conversion,
-                                                  emitted_enum_base, invoke_pointer_types), ", ")
+            invoke_arg_list = _tier2_invoke_args(invoke_names, param_types, needs_conversion,
+                                                 emitted_enum_base, invoke_pointer_types)
+            invoke_args = join(invoke_arg_list, ", ")
+            # A view's own characters are read to its end: the object is asked where that is.
+            view_chars_text = view_chars === nothing || length(invoke_arg_list) != 1 ? nothing :
+                _view_characters_text(view_chars, startswith(only(invoke_arg_list), "RepliBuild.JITManager.pointer_arg(") ? only(invoke_arg_list) :
+                                                  "RepliBuild.JITManager.pointer_arg(Ptr{RepliBuild.JITManager.Opaque}, $(only(param_names)))", julia_name)
             jit_ret_type = return_type["julia_type"]
             jit_c_ret = get(return_type, "c_type", "void")
 
@@ -10160,7 +10184,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
                         _aot_head * "ptr = " * invoke_call,
                         _aot_head * "return " * invoke_call,
-                        cstring_free_sym; doc_comment=doc_comment, head=_aot_head, within=within)
+                        cstring_free_sym; doc_comment=doc_comment, head=_aot_head, within=within, text=view_chars_text)
                 elseif string_ref_reader !== nothing
                     func_def = _string_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR AOT Thunk; the std::string is read where the library keeps it\n    " *
@@ -10229,7 +10253,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
                         _jit_head * "ptr = " * invoke_call,
                         _jit_head * "return " * invoke_call,
-                        cstring_free_sym; doc_comment=doc_comment, head=_jit_head, within=within)
+                        cstring_free_sym; doc_comment=doc_comment, head=_jit_head, within=within, text=view_chars_text)
                 elseif string_ref_reader !== nothing
                     func_def = _string_ref_wrapper_pair(julia_name, param_sig,
                         "    # [Tier 2] Dispatch to MLIR JIT; the std::string is read where the library keeps it\n    " *
@@ -10306,7 +10330,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         vtable_only && Base.error("internal error: the pure virtual `$demangled` reached the ccall path")
 
         # Build conversion logic for parameters
-        conversion_code = ""
+        # (What makes or sets a view of characters is given no copy of any: `_view_kept_text`.)
+        conversion_code = view_keeping === nothing ? "" : _view_kept_lines(view_keeping, params, param_names, julia_name)
         ccall_param_names = String[]
 
         for (i, (name, c_type, needs_conv)) in enumerate(zip(param_names, param_types, needs_conversion))
@@ -10817,6 +10842,11 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 "are given (C++ deletes the overload for a temporary), and take no Julia string there: ",
                 join(first(sort!(collect(kept_string_functions)), 6), ", "),
                 length(kept_string_functions) > 6 ? ", …" : "")
+    isempty(view_kept_functions) ||
+        println("  wrap: $(length(view_kept_functions)) function(s) make a view of characters over the string they are given, and take ",
+                "no Julia string there (a String becomes a copy that ends with the call): ",
+                join(first(sort!(collect(view_kept_functions)), 6), ", "),
+                length(view_kept_functions) > 6 ? ", …" : "")
     isempty(vtable_refusals) ||
         println("  wrap: $(length(vtable_refusals)) pure virtual member function(s) are refusals (a record by value: ",
                 "a call through the vtable carries scalars and pointers only): ",

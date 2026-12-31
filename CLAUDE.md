@@ -3840,7 +3840,8 @@ the test named when you touch the area.
   of an `AbstractString` is an `ArgumentError` out of line (no GC frame on
   the argument path); the signature does not move, so a pointer, a
   `CppString` and a `StdString` still pass.
-  - **Only that sign, never a name or a class's shape.** A free function's
+  - **Only that sign, never a name or a class's shape** (a class the compiler
+    proved a view of characters aside, below). A free function's
     deleted overload leaves no DIE, a DWARF 4 build has no `DW_AT_deleted`,
     and a function that keeps a view with no twin (simdjson's
     `padded_string_view(const std::string&)`) says nothing: all three still
@@ -4050,6 +4051,24 @@ the test named when you touch the area.
   (`test_text_views.jl`, devtests `test_text_views_live.jl` on
   `test/text_views_test`, whose `Owner` and `Bytes` are the types that only
   look like a view, and `test_text_views_back_live.jl` on `test/text_views_back_test`.)
+- **A class the compiler proved a view of characters is one in its own
+  members too** (2026-12-31, `ViewsCpp._view_class`: the `ownership.views`
+  entry, never the class's name or shape).
+  - `data()`, `begin()`, `end()` and `c_str()` are read to the end the object
+    gives, never to a NUL (`_view_characters_plan`,
+    `StdStrings.view_characters`, the `text` of `_cstring_wrapper_pair`), and
+    take their thunk even when `noexcept`. A pointer outside the view's
+    characters is a C string.
+  - Its constructors and `operator=`, `assign`, `set`, `reset`
+    (`_view_keeping`) keep what they are given, so nothing made for the call
+    goes there: a Julia string at a string object, or one a `const char*`
+    takes as a copy, is an `ArgumentError` (`kept_by_view`,
+    `kept_characters`). A view is plain data in the caller's `Ref`, so no
+    owner could hold the string. A member that only reads a string
+    (`consume`) takes one.
+  - An entry with no reader (convention 1), or none: as before. Re-wrap.
+
+  (`test_own_view.jl`, devtests `test_own_view_live.jl`.)
 - **A string with an allocator of its own is built and ended by the build's
   functions, never by a symbol** (2026-12-05). `_string_constructor`
   recognises only the standard allocator, on purpose: the constructor takes

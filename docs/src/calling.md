@@ -786,7 +786,10 @@ What `std_string` returns:
   not exported: call it as `M.std_string`. A string type with its own
   allocator gets its own maker, `M.std_string_<type name>`.
 
-Only the deleted overload is read. A function that keeps the string and has
+A library's own view of characters needs no such overload: its constructors and its
+assignment always take a string that lasts ([A library's own view](@ref)).
+
+For any other class only the deleted overload is read. A function that keeps the string and has
 no deleted overload (simdjson's `padded_string_view(const std::string&)`)
 still takes a Julia `String`, and keeps freed memory: pass a `std_string` to
 such a function yourself. A free function's deleted overload is invisible to
@@ -834,6 +837,7 @@ M.txt_view_count("banana", Int('a'))     # 3   (int view_count(const std::string
   Julia may have freed, as with a `const char*`.
 - A library's own view type works the same way when it is built from a
   pointer and a length, is read by `data()` and `size()`, and is plain data.
+  Its own functions are in [A library's own view](@ref).
 - Where C++ has both `f(const char*)` and `f(std::string_view)`, a Julia
   `String` goes to the `const char*`, as it always did. The same holds
   beside `f(const std::string&)`. The view then takes only its own struct.
@@ -862,6 +866,34 @@ M.tvb_word_struct(7)                     # the view itself: a pointer and a leng
   (`std::wstring_view`), and one C++ passes to your own function. Read such a one by hand
   while the call that gave it to you runs.
 - Not text: `std::span<const char>`, which is a vector of bytes.
+
+#### A library's own view
+
+Where a function takes a library's own view (leveldb's `Slice`), pass the Julia string
+itself. To hold a view as an object, make one from a string that lasts:
+
+```julia
+M.ov_length("text")                      # 4   (size_t length(const Slice&)): no Slice to make
+
+s = M.std_string("alpha beta")           # keep s for as long as v is used
+v = Ref(M.Slice())
+M.ov_Slice_Slice(v, s)                   # Slice(const std::string&)
+M.ov_Slice_data(v)                       # "alpha beta"
+M.ov_Slice_remove_prefix(v, 6)
+M.ov_Slice_data(v)                       # "beta"
+```
+
+- A view keeps the address of what it is made from. Its constructors, `operator=`,
+  `assign`, `set` and `reset` do not take a Julia `String` where C++ takes a
+  `const std::string&`: the C++ string made from it would be gone when the call returns.
+  That is an `ArgumentError` naming the function that makes one that lasts.
+- Made from a `const char*`, with or without a length, a view points at the Julia
+  `String` you pass. Keep that string (`GC.@preserve`). A `SubString` would be passed as a
+  copy, and is an `ArgumentError`: pass `String(x)`.
+- `data()`, `begin()` and `c_str()` give the view's own characters, as many as its
+  `size()`, with a NUL among them kept; `end()` is `""`. The addresses are under
+  `<name>_ptr`. Any other function of the view that returns a `const char*` is read up to a
+  NUL.
 
 A `std::vector<std::string_view>` takes a vector of Julia strings, and one a function
 returns is a `Vector{String}`. So do a `std::span<const std::string_view>` and a
