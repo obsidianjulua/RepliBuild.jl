@@ -249,7 +249,9 @@ _tu_libref() = abspath(first(filter(p -> occursin("libjulia", basename(p)), Libd
                                                       _TU_W.create_type_registry(cfg), true)
         code = first(out)
         for n in ("pt_s", "pt__s", "op_q", "op__q", "tie__a", "tie_a_", "lone_s")
-            @test (n, count(Regex("^struct \\Q$n\\E(?: end)?\$", "m"), code)) == (n, 1)
+            # Declared once, whatever follows the name: fields, `end`, or the supertype of a
+            # class the library only declares.
+            @test (n, count(Regex("^struct \\Q$n\\E(?:\$| end\$| <: )", "m"), code)) == (n, 1)
         end
         for n in ("md_e", "md__e", "solo_e")
             @test (n, count(Regex("^primitive type \\Q$n\\E <:", "m"), code)) == (n, 1)
