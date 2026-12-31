@@ -7435,8 +7435,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # method is (`cfg_depth`, `geo_Vec3_live_count`). Metadata older
             # than `symbol` and `scope` keys a global by its name.
             symbol = _global_symbol(var_name, var_info)
-            scope = String(something(get(var_info, "scope", ""), ""))
-            bare = String(get(var_info, "name", var_name))
+            scope = _without_build_directory(String(something(get(var_info, "scope", ""), "")))
+            bare = _without_build_directory(String(get(var_info, "name", var_name)))
             qualified = isempty(scope) ? bare : scope * "::" * bare
             # The value and the pointer accessor are screened apart, both named
             # from the library's spelling (GeneratorC's loop says why).
