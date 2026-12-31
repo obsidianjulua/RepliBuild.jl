@@ -402,7 +402,7 @@ pointer names and a member's access read from the units' own IR (v6 and
 earlier), has another metadata key, and is extracted again (with its units) on
 its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v7: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
+const METADATA_STEPS = "replibuild-graph-metadata-v8: generated units, the override unit, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
 
 """
     metadata_key(link_key; row_base = 0) -> String

@@ -225,7 +225,7 @@ const TESTS = TestFile[
     T("test_demangle_fallback.jl", :unit, [:build, :dwarf, :c, :cpp, :Demangle]),
     T("test_symbol_hygiene.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :TypeMap, :Metadata]),
     T("test_config_surface.jl", :unit, [:build]),
-    T("test_blocking.jl", :unit, [:build, :c, :cpp]),
+    T("test_blocking.jl", :unit, [:build, :c, :cpp, :IRFacts, :Metadata]),
     T("test_exclude_symbols.jl", :unit, [:build, :c, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_surface_types.jl", :unit, [:c, :cpp]),
     T("test_surface_bases.jl", :unit, [:c, :cpp, :Demangle, :Metadata, :TypeMap]),

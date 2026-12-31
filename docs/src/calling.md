@@ -394,9 +394,14 @@ Two things to mind:
 
   That was always the rule. With an ordinary call, leaving it out often went
   unnoticed.
-- **Do not name a function that never returns to its caller**, such as
-  `luaL_error` or `png_error`, which jump out of the call. Julia would go on
-  believing the thread is still in C.
+- **A function that jumps out of the call must not be made this way**, such as
+  `luaL_error` or `png_error`: Julia would go on believing the thread is still in
+  C. RepliBuild recognises a function that never returns to its caller and leaves
+  its call as it was, and `wrap` names it. It cannot recognise one that returns
+  sometimes and jumps at other times (`luaL_checkinteger`): do not name those,
+  unless the function they jump back into (`lua_pcall`) is named too, which `"*"`
+  does. A library built with an older RepliBuild has to be built again first;
+  `wrap` says so.
 
 `"*"` names every function. The cost is under a nanosecond per call, but the two
 points above then hold for all of them.

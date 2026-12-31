@@ -154,6 +154,51 @@ end
         @test _bl_calls(first(_bl_wrap(_bl_c_metadata(), "c"; varargs, blocking = ["up_*", "up_run"])))[1] > 0
     end
 
+    @testset "a function that never returns stays a plain call" begin
+        ir = """
+        define i32 @up_run(ptr %0, i32 %1) #0 {
+        }
+        define void @up_fail(ptr noundef "x"(1) %0) local_unnamed_addr #1 {
+        }
+        define dso_local i32 @up_error() noreturn nounwind {
+        }
+        declare void @up_away() #1
+        attributes #0 = { nounwind "no-return"="noreturn" }
+        attributes #1 = { mustprogress noreturn nounwind }
+        """
+        # `#1` of another file is another group.
+        other = "define void @up_other() #1 {\n}\nattributes #1 = { nounwind }\n"
+        md = mktempdir() do dir
+            files = joinpath.(dir, ["a.ll", "b.ll"])
+            write.(files, (ir, other))
+            @test RepliBuild.Compiler._noreturn_definitions(files) == Set(["up_fail", "up_error"])
+            md = _bl_c_metadata()
+            push!(md["functions"], _bl_c("up_fail", ("Cvoid", "void"), _bl_param("s", "Ptr{UInt8}", "const char*")),
+                  _bl_c("up_error", ("Cint", "int")),
+                  merge(_bl_c("up_also", ("Cint", "int")), Dict{String,Any}("alias_of" => "up_error")))
+            RepliBuild.Compiler._mark_noreturn!(md["functions"], files)
+        end
+        never = [f["name"] for f in md if f["noreturn"]]
+        @test never == ["up_fail", "up_error", "up_also"] && length(md) == 8
+        whole = merge(_bl_c_metadata(), Dict{String,Any}("functions" => md))
+        (plain, _) = _bl_wrap(whole, "c"; varargs)
+        (text, said) = _bl_wrap(whole, "c"; varargs, blocking = ["*"])
+        for f in never
+            @test _bl_body(text, f) == _bl_body(plain, f) != ""
+        end
+        @test occursin("@gc_safe(", _bl_body(text, "up_run"))
+        @test occursin("3 function(s) named in [wrap] blocking never return to their caller, and are called as before: up_also, up_error, up_fail", said)
+        @test !occursin("Run RepliBuild.build again", said)
+        @test occursin("\"up_[fe]*\": matched nothing", _bl_error(() -> _bl_wrap(whole, "c"; varargs, blocking = ["up_[fe]*"])))
+        e = _bl_error(() -> _bl_wrap(whole, "c"; varargs, blocking = ["up_run", "up_fail"]))
+        @test occursin("\"up_fail\": matched only functions that never return to their caller, which cannot be called so: up_fail", e)
+        # Metadata from before the build recorded it.
+        (_, old) = _bl_wrap(_bl_c_metadata(), "c"; varargs, blocking = ["up_run"])
+        @test occursin("cannot tell which functions never return", old) && occursin("Run RepliBuild.build again", old)
+        # No IR to read (ingest): no answer, not "returns".
+        @test !any(f -> haskey(f, "noreturn"), RepliBuild.Compiler._mark_noreturn!(_bl_c_metadata()["functions"], nothing))
+    end
+
     @testset "C++: a plain call, a thunk, and every way an object is ended" begin
         md = _bl_stress()
         (plain, _) = _bl_wrap(md, "cpp")

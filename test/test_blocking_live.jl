@@ -28,8 +28,8 @@ haskey(ENV, "REPLIBUILD_HOME") || (ENV["REPLIBUILD_HOME"] = mktempdir())
 const BL_DIR = joinpath(@__DIR__, "blocking_test")
 
 # The library built once, in a directory of its own, and wrapped without the key
-# and with it: (wrapper without, wrapper with).
-function bl_build(name, language, source, blocking; extra = "")
+# and with each list: (wrapper without, wrapper with, …).
+function bl_build(name, language, source, lists...; extra = "")
     dir = mktempdir()
     for f in readdir(BL_DIR)
         endswith(f, ".jl") || cp(joinpath(BL_DIR, f), joinpath(dir, f))
@@ -61,11 +61,11 @@ function bl_build(name, language, source, blocking; extra = "")
         redirect_stdout(devnull) do
             write(toml, recipe(""))
             RepliBuild.build(toml)
-            wrapper = RepliBuild.wrap(toml)
-            plain = joinpath(dirname(wrapper), "Plain.jl")
-            cp(wrapper, plain)
-            write(toml, recipe("blocking = $(repr(blocking))"))
-            (plain, RepliBuild.wrap(toml))
+            map(enumerate(("", ("blocking = $(repr(l))" for l in lists)...))) do (i, key)
+                write(toml, recipe(key))
+                wrapper = RepliBuild.wrap(toml)
+                cp(wrapper, joinpath(dir, "wrapper$i.jl"))
+            end
         end
     end
 end
@@ -84,13 +84,20 @@ end
 
 @testset "[wrap] blocking: a function that waits" begin
     @testset "C" begin
-        (plain, waits) = bl_build("waits", "c", "waits.c",
-            ["bl_run", "bl_lock", "bl_rest", "bl_scale", "bl_dot", "bl_s?m"]; extra = "[wrap.varargs]\nbl_sum = [[\"Cint\", \"Cdouble\"]]")
+        (plain, waits, all_) = bl_build("waits", "c", "waits.c",
+            ["bl_run", "bl_lock", "bl_rest", "bl_scale", "bl_dot", "bl_s?m", "bl_fail*"], ["*"]; extra = "[wrap.varargs]\nbl_sum = [[\"Cint\", \"Cdouble\"]]")
         hang = ["collects", "allocates", "lock"]
         @test bl_cases(waits, [hang; "values"], 60) == [c => "PASS" for c in [hang; "values"]]
         # The same calls as the wrapper made them before.
         @test bl_cases(plain, hang, 6) == [c => "killed" for c in hang]
         @test bl_cases(plain, ["values"], 60) == ["values" => "PASS"]
+        # A function that jumps out of the call stays a plain one, whatever names it:
+        # declared never to return, and one the compiler proves so.
+        safe(w) = Set(m[1] for m in eachmatch(r"@gc_safe\(ccall\(\(:(\w+),", read(w, String)))
+        @test "bl_failures" in safe(waits) && isempty(intersect(safe(waits), ["bl_fail", "bl_fail_with"]))
+        @test issubset(["bl_failures", "bl_protected"], safe(all_)) && isempty(intersect(safe(all_), ["bl_fail", "bl_fail_with"]))
+        @test bl_cases(waits, ["jumped", "unguarded"], 60) == ["jumped" => "PASS", "unguarded" => "PASS"]
+        @test bl_cases(all_, ["jumped", "collects"], 60) == ["jumped" => "PASS", "collects" => "PASS"]
     end
 
     if requires("[wrap] blocking, C++", :libJLCS, :clangxx)

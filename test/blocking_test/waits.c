@@ -1,5 +1,6 @@
 /* C functions that wait for another thread (test_blocking_live.jl). */
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 
@@ -69,4 +70,17 @@ int bl_sum(const char *kinds, ...) {
   va_end(ap);
   return s;
 }
+
+/* The shape of lua_pcall and lua_error: bl_fail never returns to its caller. */
+static jmp_buf back;
+static int failures;
+int bl_protected(void (*f)(void)) {
+  if (setjmp(back)) return 7;
+  f();
+  return 0;
+}
+__attribute__((noreturn)) void bl_fail(const char *why) { failures += why[0] != 0; longjmp(back, 1); }
+int bl_fail_with(int n) { failures += n; bl_fail(""); }   /* declared to return, and never does */
+int bl_failures(void) { return failures; }
+
 int bl_refused(long double x) { return (int)x; }

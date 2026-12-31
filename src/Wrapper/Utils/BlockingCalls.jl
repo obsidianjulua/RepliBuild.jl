@@ -14,7 +14,8 @@
 What `[wrap] blocking` comes to in one wrap, or over the libraries of a graph.
 Per pattern: `symbols`, the functions it names (and, by class, what ends an
 object whose destructor it names); `classes`, those destructors' classes;
-`excluded`, whether it names a function `exclude_symbols` left out. `called`:
+`excluded`, whether it names a function `exclude_symbols` left out; `never`, the
+functions it names that never return, whose calls stay plain. `called`:
 the symbols the wrappers' text calls so, each with the name to report.
 """
 struct _BlockingCalls
@@ -22,12 +23,14 @@ struct _BlockingCalls
     symbols::Dict{String,Set{String}}
     classes::Dict{String,Set{String}}
     excluded::Set{String}
+    never::Dict{String,Set{String}}
     called::Dict{String,String}
     labels::Dict{String,String}
 end
 _BlockingCalls(patterns::AbstractVector) =
     _BlockingCalls(unique(String[String(p) for p in patterns]), Dict(String(p) => Set{String}() for p in patterns),
-                   Dict(String(p) => Set{String}() for p in patterns), Set{String}(), Dict{String,String}(), Dict{String,String}())
+                   Dict(String(p) => Set{String}() for p in patterns), Set{String}(),
+                   Dict(String(p) => Set{String}() for p in patterns), Dict{String,String}(), Dict{String,String}())
 
 # The wrap's own, while a generator runs: `_is_blocking`.
 const _BLOCKING = Ref{Union{Nothing,_BlockingCalls}}(nothing)
@@ -84,7 +87,14 @@ _destructor_spelling(cls) = (n = replace(_cpp_innermost_scope(cls), r"<.*$"s => 
 Try every pattern of `b` on every function the wrap may bind
 (`metadata["functions"]`), exactly as `exclude_symbols` is tried, and on the
 destructor of every C++ record, which need not be a function of the library (the
-build then compiled the `delete`). `before` holds the functions as they were
+build then compiled the `delete`).
+
+A function the build knows never returns (`noreturn`, `Compiler._mark_noreturn!`)
+is left a plain call whatever names it: one that leaves by `longjmp`
+(`luaL_error`, `png_error`) skips the end of the call, where Julia hears that the
+thread is back, and the collector then runs without stopping a thread that is in
+Julia code again (measured 2026-12-31). `wrap` names them, and says so when the
+metadata is from before the build recorded it. `before` holds the functions as they were
 before `exclude_symbols`.
 """
 function _match_blocking!(b::_BlockingCalls, metadata::AbstractDict, before::AbstractVector; cpp::Bool)
@@ -105,6 +115,10 @@ function _match_blocking!(b::_BlockingCalls, metadata::AbstractDict, before::Abs
         hit(xs) = any(x -> occursin(re, x), xs)
         for (f, xs) in spelled
             hit(xs) || continue
+            if get(f, "noreturn", false) === true
+                push!(b.never[p], b.labels[String(get(f, "mangled", ""))])
+                continue
+            end
             push!(b.symbols[p], String(get(f, "mangled", "")))
             _is_destructor_row(f) && push!(b.classes[p], _no_spaces(get(f, "class", "")))
         end
@@ -113,6 +127,13 @@ function _match_blocking!(b::_BlockingCalls, metadata::AbstractDict, before::Abs
         end
         any(hit, gone) && push!(b.excluded, p)
     end
+    left = sort!(collect(union(Set{String}(), values(b.never)...)))
+    isempty(left) ||
+        println("  wrap: $(length(left)) function(s) named in [wrap] blocking never return to their caller, and are called as before: ",
+                join(first(left, 8), ", "), length(left) > 8 ? ", …" : "")
+    all(f -> haskey(f, "noreturn"), rows) ||
+        println("  wrap: [wrap] blocking cannot tell which functions never return to their caller (`luaL_error`), and those must ",
+                "not be named: the library was built before RepliBuild recorded it. Run RepliBuild.build again")
     # Every variant of a named destructor, whichever a pattern named by symbol.
     for f in rows, p in b.patterns
         _is_destructor_row(f) && _no_spaces(get(f, "class", "")) in b.classes[p] && push!(b.symbols[p], String(get(f, "mangled", "")))
@@ -276,6 +297,8 @@ function _check_blocking_calls(b::_BlockingCalls)
             (!isempty(found) ? "matched only functions the wrapper makes no call to (it refuses them, ends no object with them, " *
                                "or calls another overload in their place): " *
                                join(first(found, 4), ", ") * (length(found) > 4 ? ", …" : "") :
+             !isempty(b.never[p]) ? "matched only functions that never return to their caller, which cannot be called so: " *
+                                    join(sort!(collect(b.never[p])), ", ") :
              p in b.excluded ? "matched only functions that [wrap] exclude_symbols leaves out" :
                                "matched nothing"))
     end

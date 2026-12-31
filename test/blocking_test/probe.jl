@@ -24,6 +24,27 @@ twice() = (GC.gc(); GC.gc())                          # finalizers run here
 # An object made in a function of its own, so that nothing holds it after.
 @noinline dropped(make) = (make(); nothing)
 
+# 0 while Julia knows this thread is in Julia code, 2 while it takes it to be in C.
+gc_state() = (s = ccall(:jl_gc_unsafe_enter, Int8, ()); ccall(:jl_gc_unsafe_leave, Cvoid, (Int8,), s); s)
+jumps()::Cvoid = (M.bl_fail("out"); nothing)
+jumps_too()::Cvoid = (M.bl_fail_with(1); nothing)
+# (Text as an address: converted here it gives the function a GC frame, and jumping
+# over one of those ends the process whichever way the call is made.)
+const OUT = "out"
+jumps_unguarded(why::Ptr{UInt8}) = RepliBuild.BlockingCalls.@gc_safe(ccall((:bl_fail, M.LIBRARY_PATH), Cvoid, (Ptr{UInt8},), why))
+jumps_unguarded()::Cvoid = (jumps_unguarded(pointer(OUT)); nothing)
+# Back from the jump: lists of new objects, checked, while another thread collects.
+function sound()
+    stop = Threads.Atomic{Bool}(false)
+    t = Threads.@spawn while !stop[]; GC.gc(); sleep(0.001); end
+    good = all(1:200) do i
+        v = [string(i, "-", j) for j in 1:1000]
+        all(j -> v[j] == string(i, "-", j), 1:1000)
+    end
+    stop[] = true; wait(t); GC.gc()
+    return good
+end
+
 const CASES = Dict{String,Function}(
     "collects" => () -> M.bl_run(C_F) => 42,
     "allocates" => () -> M.bl_run(C_F) => 42,
@@ -45,6 +66,15 @@ const CASES = Dict{String,Function}(
          M.bl_dot([1.0, 2.0], [3.0, 4.0], 2), M.bl_sum_Cint_Cdouble("id", 3, 4.0), M.bl_sum("")) =>
             ("rest", "llo", true, (2.0, 4.0, 6.0), 11.0, 7, 0)
     end,
+    "jumped" => () -> begin
+        n = M.bl_failures()
+        r = M.bl_protected(@cfunction(jumps, Cvoid, ())); s = gc_state()
+        q = M.bl_protected(@cfunction(jumps_too, Cvoid, ())); z = gc_state()
+        (r, s, q, z, sound(), M.bl_failures() - n) => (7, 0, 7, 0, true, 2)
+    end,
+    # What the wrapper does not do: the thread is left marked as in C, and a
+    # collection on another thread no longer waits for it.
+    "unguarded" => () -> (ccall((:bl_protected, M.LIBRARY_PATH), Cint, (Ptr{Cvoid},), @cfunction(jumps_unguarded, Cvoid, ())), gc_state()) => (7, 2),
     "released" => () -> (n = M.bl_answers(); p = M.ManagedPool(i -> F(Cint(i))); RepliBuild.release!(p); answered(n) => 42),
     "collected" => () -> (n = M.bl_answers(); dropped(() -> M.ManagedPool(i -> F(Cint(i)))); twice(); answered(n) => 42),
     "by_value" => () -> (n = M.bl_answers(); h = M.bl_make_held(C_F); RepliBuild.release!(h); answered(n) => 42),

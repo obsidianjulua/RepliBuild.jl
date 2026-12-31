@@ -3457,9 +3457,14 @@ the test named when you touch the area.
   for a thread needing a collection hangs. A named one is called with `gc_safe`.
   - **Empty by default, and a recipe without it wraps byte for byte as before.**
     Never on by itself: a plain call guarantees nothing is collected while it
-    runs, and callers lean on that (`pointer(x)` with no `GC.@preserve`). A
-    function that leaves by `longjmp` must not be named: the thread stays marked
-    as outside Julia.
+    runs, and callers lean on that (`pointer(x)` with no `GC.@preserve`).
+  - **A function that never returns stays a plain call, whatever names it**
+    (metadata `noreturn`, read off the linked IR like `nounwind`: declared, or
+    proven by LLVM). A `longjmp` out of a safe call skips its end: the thread
+    stays marked as in C, and another thread's collection runs while it is in
+    Julia code. One that jumps only sometimes is not recognised; the state is
+    right again where the call it lands in was a safe one itself (`"*"`).
+    Needs a rebuild; `wrap` says so on older metadata.
   - **One derivation, by symbol, over the finished text**
     (`_with_blocking_calls`, called once for both generators): `ccall` goes
     inside `BlockingCalls.@gc_safe(…)`, `@ccall` gains `gc_safe = true`, a thunk
