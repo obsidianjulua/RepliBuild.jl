@@ -9,8 +9,31 @@ All notable changes to RepliBuild.jl are documented in this file.
 Version 5.0.0 → 5.1.0; Julia compat `1.13` (CI tests 1.13 and 1.14); Linux
 x86-64. The JLCS dialect is ABI 4 (libJLCS 4.0.0, release `jlcs-v4.0.0`).
 
-Everything merged since 5.0.0, #257 to #282, under the pull requests' own
+Everything merged since 5.0.0, #257 to #286, under the pull requests' own
 headings, newest first.
+
+### 2026-12-29: RepliBuild loads after CompilerSupportLibraries_jll on Julia 1.13 (#286)
+
+- **Found.** On a fresh install `using SparseArrays; using RepliBuild` (also Enzyme or Flux first) was an `InitError` from `Binutils_jll` 2.47.1: Julia 1.13 drops the host platform's `libstdcxx_version` tag once `CompilerSupportLibraries_jll` is loaded (JuliaLang/julia#63967), and that build of the package refuses a host platform other than the one it was precompiled with. Registered 5.0.0 is affected.
+- **Shipped.** `Binutils_jll` is held at 2.47.0 or older until Julia 1.13 is fixed.
+- **Tests.** `test_load_order.jl` (unit, new): fails on a fresh resolve without the cap, passes with it.
+
+### 2026-12-29: the members probe's counting window is closed to the collector (#285)
+
+- **What the check is.** The case writes a vector whose second element cannot be copied, and expects every copy made in the attempt to be ended: it reads the fixture's process-wide counts of objects made and ended before and after, and compares the two differences.
+- **What went wrong.** Nothing leaked: more objects were ended than made. A collection between the two readings ended objects that were not the attempt's: what earlier cases and the refusals above it had left for the collector, and the two elements of the case's own input vector, which nothing uses after the call.
+- **The fix.** The collector is run before the first reading (as `ended_once` already did), and the input vector is held until the second (`GC.@preserve`).
+- **Shown.** With a collection forced inside the window: the case fails as CI did without either half (got 1, want 11), fails with only the first (want 3: the two inputs) and with only the second (want 14), and passes with both. `test_members_live.jl` passes as committed (26 of 26, Julia 1.13.5).
+- The same pattern was fixed in the held-elements probe by #273. The other counting windows in this probe were read: `ended_once` settles first and keeps its inputs in use.
+
+### 2026-12-25: the C++ type matrix with the positions that took no Julia value closed (#283)
+
+- `docs/updates/CPP_TYPE_MATRIX.md` is the measurement on the tree that #282 merged: 393 cases, 360 work, 11 are handles, 3 take no plain Julia value, 4 are refused, 12 have nothing to pass or cannot be used, 3 are errors. No case is wrong and none kills the process. The record before had 392 cases with 334 working; registered 5.0.0 has 157 of 223 on its own probes.
+- The 25 cases that moved are the positions #282 closed (a Julia real at a floating-point position, pairs and tuples, text, `std::vector<bool>`, variants of plain data) and what those types give back. One case was added (a wide string member, written) and one renamed.
+- `docs/src/calling.md`: the by-value table said a `std::array<double, 2>` is the struct `array_double_2UL`. It is a tuple both ways, as the manual's own `std::array` section says, with the struct under `<name>_struct`.
+- `CLAUDE.md`: two lines brought in step with the measurement (what the coverage tool reads of these libraries; a string inside an `optional`, which is read since members and containers were built).
+
+Measured on Linux x86-64, Julia 1.13, clang 23 with libstdc++ 16, thunks compiled at load. Not measured: thunks compiled ahead of time, libc++.
 
 ### 2026-12-25: Julia values at the positions that still took none (#282)
 
