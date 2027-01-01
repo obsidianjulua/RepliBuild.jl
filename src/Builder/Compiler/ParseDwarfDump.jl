@@ -284,7 +284,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                           file_tables::Vector{Dict{Int,String}}=Vector{Dict{Int,String}}(),
                           exported::Union{Nothing,AbstractSet{String}}=nothing,
                           api::AbstractSet{String}=Set{String}()
-                         )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Vector{String}}}
+                         )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Vector{Any}}}
     # Which CU we are inside, 1-based; readelf emits line programs and DIEs in the
     # same section order, so the Nth "Compilation Unit @ offset" uses the Nth table.
     cu_index = 0
@@ -3219,8 +3219,12 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
         end
     end
 
-    # ...and which typedef names are names of a record or an enum (`_type_typedefs`).
-    type_typedefs = _type_typedefs(type_refs)
+    # ...and what each typedef name of the library's own names, every target of
+    # it (`_type_typedefs`), a number or a pointer as a parameter of it is.
+    type_typedefs = _type_typedefs(type_refs, off -> begin
+        c = resolve_type(String(off), type_refs)
+        startswith(c, "unknown") ? nothing : (c, cpp_to_julia_type(c, struct_names, enum_names))
+    end)
 
     # ABI facts for every record a function takes or returns BY VALUE. The
     # Tier-2 thunk needs them for exactly the records `struct_defs` cannot

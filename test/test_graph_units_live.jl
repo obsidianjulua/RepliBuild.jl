@@ -123,15 +123,15 @@ else
                                                   occursin("open", String(f["demangled"])))
         @test sopen["has_object_pointer"] == false && length(sopen["parameters"]) == 1
         @test sopen["parameters"][1]["name"] == "path"
-        # note.h compiles only after <string>: what only it declares is
+        # note.h compiles only in shapes.cpp: what only it declares is
         # skipped with the compiler's message, which has no colour codes in
         # it although the library is built with -fdiagnostics-color=always.
         @test _gu_no_body.([String(s["reason"]) for s in ctors["skipped"] if s["symbol"] == "_ZN2gu4RectC4EPKS0_"];
                            nowhere = true) == [true]
         note = [String(s["reason"]) for s in ctors["skipped"] if s["class"] == "Note"]
         @test length(note) == 2
-        @test all(r -> startswith(r, "its header does not compile on its own (note.h: "), note)
-        @test all(r -> occursin("error: use of undeclared identifier 'std'", r), note)
+        @test all(r -> startswith(r, RepliBuild.Compiler._LEFT_OUT_HEADER * " (note.h: "), note)
+        @test all(r -> occursin("error: unknown type name 'GU_NOTE_TEXT'", r), note)
         @test !any(r -> occursin('\e', r), note)
         # The ownership unit's answers: Label is ended, a vector of int is an array.
         own = sh["ownership"]

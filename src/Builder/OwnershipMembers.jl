@@ -499,7 +499,7 @@ function generate_beside_members(config, cpp_files::Vector{String}, plan::Abstra
     text === nothing ? rm(path; force = true) : Compiler._write_if_changed(path, text)
     return made
 end
-const _LOST_TO_HEADERS = r"the unit did not compile|the unit would define|undeclared|unknown type name|no (?:member|type|template) named|redefinition|incomplete type|ambiguous"
+const _LOST_TO_HEADERS = r"the unit did not compile|its header does not compile|the unit would define|undeclared|unknown type name|no (?:member|type|template) named|redefinition|incomplete type|ambiguous"
 
 "The metadata's `ownership.members`: the convention, `types` and why the rest have no answer; `nothing` where no member was asked about."
 function members_metadata(types::AbstractDict, plan::AbstractDict)

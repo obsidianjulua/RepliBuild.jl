@@ -8,7 +8,7 @@
 # under the old name because it is referenced from six files in Wrapper.
 import ..INTERNAL_TYPE_BLOCKLIST
 import .._glob_to_regex, .._glob_matcher   # package level: the Builder asks them too
-import .._names_unnamed_type, .._place_files, .._without_directories   # a type spelled by its place
+import .._names_unnamed_type, .._place_files, .._without_directories, .._UNNAMED_TYPE_PLACE   # a type spelled by its place
 import .._outside_template_args            # a declarator inside template arguments is not the type's
 # `nm -D` reads ELF's dynamic symbol table and is a hard error on PE ("File
 # format has no dynamic symbol table"). The export directory is the same
@@ -19,6 +19,8 @@ import ..Compiler: _pe_exported_names, _nm_dynamic_names, _runtime_defined_names
 import ..Compiler: _operator_token_at, _qualified_name_parts, _demangle
 # What an `exclude_symbols` pattern is matched against (no return type).
 import ..Compiler: _own_signature
+# Which instance of a variable template a global is.
+import ..Compiler: _variable_template_args, _demangle_many
 const _INTERNAL_TYPE_BLOCKLIST = INTERNAL_TYPE_BLOCKLIST
 
 # The shared derivations, by what they decide. Each file is part of `module Wrapper`;
@@ -43,4 +45,5 @@ include("Utils/Traps.jl")
 include("Utils/BlobSetters.jl")
 include("Utils/BlobAccessors.jl")
 include("Utils/BlockingCalls.jl")
+include("Utils/WideReaders.jl")
 include("Utils/MemberConstructors.jl")

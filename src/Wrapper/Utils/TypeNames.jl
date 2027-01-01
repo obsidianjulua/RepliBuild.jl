@@ -32,10 +32,16 @@ _own_underscores(punctuation, name::AbstractString)::String =
     (!isempty(name) && all(==('_'), name)) ? "c_" * String(name) :
                                              _joined_own_underscores(punctuation, name)
 
+# `name` with no build directory in it, for any name made of a C++ spelling:
+# what `_without_directories` answers under the plan of the wrap in progress.
+_without_build_directory(name::AbstractString,
+                         plan::Union{Nothing,_TypeNamePlan} = _TYPE_NAMES[])::String =
+    plan === nothing ? _without_directories(name) : _without_directories(name, plan.files)
+
 function _planned_name(plan::Union{Nothing,_TypeNamePlan}, kind::Symbol, name::AbstractString,
                        curated)::String
     # No Julia name holds the directory the library was built in.
-    name = plan === nothing ? _without_directories(name) : _without_directories(name, plan.files)
+    name = _without_build_directory(name, plan)
     cur = curated(name)
     plan === nothing && return cur
     groups = plan.split[kind]
@@ -132,7 +138,10 @@ function _type_name_plan(metadata::AbstractDict, language::Symbol)::_TypeNamePla
     foreach(spelled!, values(something(get(metadata, "globals", nothing), Dict{String,Any}())))
 
     curated = _curated_type_name(language)
-    files = _place_files(types)
+    # A global's accessor is named by its scope, which is no key above.
+    scopes = (string(get(g, k, "")) for g in values(something(get(metadata, "globals", nothing), Dict{String,Any}()))
+              if g isa AbstractDict for k in ("scope", "name"))
+    files = _place_files(union(types, scopes))
     split_names(names) = begin
         groups = Dict{String,Set{String}}()
         for n in names

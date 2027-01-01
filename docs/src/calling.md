@@ -68,12 +68,25 @@ loop = Ref{uv_loop_t}()
 M.struct_size(:uv_loop_t)
 ```
 
+A `typedef` of a number or a pointer is bound to the Julia type the calls take
+for it: with `typedef pthread_t uv_thread_t;` and `typedef int uv_file;`,
+`M.uv_thread_t` is `Culong` and `M.uv_file` is `Cint`; `typedef struct node
+*node_ptr;` gives `M.node_ptr`, which is `Ptr{node}`. So the storage a function
+fills is written with the header's own name:
+
+```julia
+thread = Ref{uv_thread_t}(0)
+M.uv_thread_create(thread, entry, arg)
+```
+
+A `typedef` of a function pointer, an array or `void` has no name in the wrapper.
+
 A `typedef` name that something else in the wrapper already has (a function, an
 enum value, another struct), that Julia has itself (`Dict`), or that means
 different types in different files of the library is not bound; `wrap` lists
-those, and the tag still works. A `typedef` no source file of the library uses is
-missing too. A library built with RepliBuild 5.1.0 or earlier gets
-its `typedef` names when it is built again.
+those, and the type's own name still works. A `typedef` no source file of the
+library uses is missing too. A library built with RepliBuild 5.1.0 or earlier
+gets its `typedef` names when it is built again.
 
 Other names that Julia also has are kept: a function `length`, `open` or
 `string`, or a struct `Task`, is `M.length`, `M.open`, `M.string`, `M.Task`.
@@ -123,9 +136,19 @@ ml_vec2()                  # every field zero
 ```
 
 Structs are **immutable values**, because C passes them by value. `v.x = 9.0`
-is an error. Make a new one instead: `ml_vec2(9.0, v.y)`. Where the wrapper
-defines them, `setproperties(v; x = 9.0)` and `setproperty(v, :x, 9.0)` return
-a changed copy.
+is an error. Make a new one instead, with `ml_vec2(9.0, v.y)` or as a changed
+copy:
+
+```julia
+v = M.with(v; x = 9.0)           # any C wrapper (`M` is the module)
+v = setproperties(v; x = 9.0)    # any C++ wrapper
+v = setproperty(v, :x, 9.0)      # one member, where `setproperties` is
+```
+
+A C wrapper has `setproperties` and `setproperty` too when its library has a
+struct with an unnamed union or struct inside it, with bitfields, or with a
+layout Julia cannot give a struct (`#pragma pack`). They then work on every
+struct of the module, as `with` does.
 
 A struct whose members leave gaps between them shows the gaps as fields
 (`_pad_0`, `_pad_tail`). Give the members alone and they are zero:
@@ -137,6 +160,19 @@ op = cs_opt_mnem(3, p)     # struct { unsigned int id; const char *mnemonic; }
 The constructor with every field, gaps included, works too. It is the only one
 where the library has a function of the struct's name that takes as many
 arguments as the struct has members; `wrap` names such structs.
+
+A struct whose members are behind an unnamed union takes the values of the
+members C lists first, as C++'s `vec3{1, 2, 3}` does:
+
+```julia
+v = vec3(1, 2, 3)          # struct { union { float x, r; }; union { float y, g; }; ... }
+v.y, v.g                   # 2.0f0, 2.0f0
+```
+
+So does a packed struct. There is no such constructor where the union could as
+well take other types (`union { int i; float f; }`) or the library has a
+function of the struct's name with as many arguments: `wrap` names those
+structs, and `setproperties(T(); i = 1)` makes one.
 
 **The text in a `char name[32]` member** is read with `RepliBuild.text`. The
 member itself is the tuple of its bytes, as a `uint8_t raw[32]` is:
@@ -193,7 +229,8 @@ A pointer to a C union, or to a type only declared, is a `Ptr{Cvoid}` there,
 and text (`char *`) is a pointer for `unsafe_string`.
 
 **A member whose C name Julia keeps for itself** has two names, and both work:
-C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`.
+C's `int type;` is `x.type` and `x.type_`. `fieldnames` shows `type_`, and
+`propertynames(x)` (what tab completion offers) lists both.
 Members whose names differ only in underscores (`_` and `__`, `a_b` and
 `a__b`) are each read under their own C name.
 
@@ -229,7 +266,7 @@ around it, as in C. For `struct op { int kind; union { int reg; long long imm; }
 
 ```julia
 o.imm                                # read
-o = with(o; kind = 2, imm = -5)      # a changed copy, C wrapper
+o = M.with(o; kind = 2, imm = -5)    # a changed copy, C wrapper
 o = setproperties(o; imm = -5)       # the same, C or C++ wrapper
 M.member_offset(:op, :imm)           # C's offsetof(struct op, imm)
 ```
@@ -490,6 +527,14 @@ member `geo::Vec3::live_count` is `geo_Vec3_live_count()`. A private or
 protected static member has no accessor, and neither does a `constexpr`
 member, which has no storage to read. A global whose type is a C++ library
 type (`std::string`) has the `_ptr` accessor only.
+
+Each instance of a variable template is a variable of its own, named with its
+template arguments: `cfg::slot<int>` is `cfg_slot_int()` and `cfg::slot<cfg::Key>`
+is `cfg_slot_cfg_Key()`. An older RepliBuild gave all of them the one name
+`cfg_slot()`, which read an arbitrary one of them; that name is gone. When two
+instances come out as the same Julia name, neither has an accessor and `wrap`
+names both. An instance of a `thread_local` variable template has accessors
+that raise an error saying so.
 
 A thread-local global (`_Thread_local`, `__thread`, C++ `thread_local`) has
 one instance per thread, and its accessors read the instance of the thread

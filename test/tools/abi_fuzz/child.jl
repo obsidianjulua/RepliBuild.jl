@@ -411,7 +411,8 @@ const BLOB_FIELDS = (:_data, :data)
 # "No such field" from a plain struct or a generated getproperty's fallthrough
 # is the absence of an accessor; any other exception is the accessor failing.
 nofield(e) = (isdefined(Base, :FieldError) && e isa Base.FieldError) ||
-             (e isa ErrorException && (occursin("has no field", e.msg) || occursin("has no settable field", e.msg)))
+             (e isa ErrorException && (occursin("has no field", e.msg) || occursin("has no settable field", e.msg))) ||
+             (e isa ArgumentError && occursin("has no field", e.msg))
 
 # Read member `nm` of `x` the ways a generated wrapper offers: a real field,
 # a `getproperty` overload, or a `get_<member>` / `get_<Type>_<member>`

@@ -419,7 +419,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         # and the layout of those a caller has to allocate (`_pointee_records`).
         "pointee_records" => pointee_records,
         "typedef_table" => typedef_table,      # Typedef name -> Julia type resolution
-        "type_typedefs" => type_typedefs,      # Typedef name -> the records and enums it names (`_type_typedefs`)
+        "type_typedefs" => type_typedefs,      # Typedef name -> every type it names (`_type_typedefs`)
         # Inline constructors declared in headers and defined by no translation
         # unit: the rows the forced unit defines and the ones it skipped, with
         # reasons (`_inline_constructor_plan`, `generate_inline_constructors`).

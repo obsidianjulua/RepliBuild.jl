@@ -54,7 +54,9 @@ symbol names; `nothing` is "could not look" and refuses none), which gets
 no accessor as no other such global does; a static data member
 (`record_member`: it can be declared only inside its class, and the unit
 has no class definition); a scope that is no namespace a unit can open
-(template arguments, an anonymous namespace); a name or symbol that is not
+(template arguments, an anonymous namespace); an instance of a variable
+template (declared by its bare name it is another variable, defined nowhere,
+and the library would not link with the unit); a name or symbol that is not
 an identifier; and a C variable whose symbol is not its name. A private or
 protected member has no row (no accessor either way).
 """
@@ -76,6 +78,8 @@ function _tls_accessor_plan(globals::AbstractDict, language::Symbol;
             "its name or symbol is not an identifier a unit can declare"
         elseif get(g, "record_member", false) == true
             "it is a static data member, which can be declared only inside its class"
+        elseif _variable_template_args(symbol, name) !== nothing
+            "it is an instance of a variable template, which the accessors' unit does not declare"
         elseif language == :c && (symbol != name || !isempty(scope))
             "its symbol is not its name"
         elseif !all(c -> occursin(_C_IDENTIFIER, c), filter(!isempty, split(scope, "::")))

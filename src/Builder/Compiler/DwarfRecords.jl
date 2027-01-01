@@ -777,33 +777,51 @@ function _die_type_spelling(ref, type_refs::AbstractDict, depth::Int = 0)::Strin
 end
 
 """
-    _type_typedefs(type_refs) -> Dict{String,Vector{String}}
+    _type_typedefs(type_refs, other = _ -> nothing) -> Dict{String,Vector{Any}}
 
-Per typedef name, the records and enums it is another name of, as their
-`struct_definitions` keys spell them (without `__enum__`), sorted:
-`typedef struct uv_loop_s uv_loop_t;` gives `"uv_loop_t" => ["uv_loop_s"]`.
+Per typedef name, what it is another name of, sorted. A record or enum is its
+`struct_definitions` key (without `__enum__`): `typedef struct uv_loop_s
+uv_loop_t;` gives `"uv_loop_t" => ["uv_loop_s"]`. Anything else is what a
+parameter of the typedef's type is in the metadata: `typedef int uv_file;` gives
+`"uv_file" => [Dict("c_type" => "int", "julia_type" => "Cint")]`. `other(offset)`
+answers that `(c_type, julia_type)` for a typedef's DIE.
+
 `typedef_table` resolves every typedef and keeps one target per name by
 content; this one is for a wrapper that binds the name, so it states every
 target: more than one is a name with different types in different units or
-namespaces, and `""` stands for a target that is no named record or enum (an
-integer, a pointer or an array of the record).
+namespaces, and `""` stands for one nothing can spell, or that is known by the
+typedef's own name wherever it is used (`uint32_t`, whoever declares it).
 
 Only typedefs a file or a namespace declares. One inside a class or a function
 is not the library's name for the type, and one a toolchain header declares is
-not the library's. A name whose one target is spelled the same is left out.
+not the library's (`pthread_t`; the library's own `typedef pthread_t
+uv_thread_t;` is). A name whose one target is spelled the same is left out.
 """
-function _type_typedefs(type_refs::AbstractDict)::Dict{String,Vector{String}}
-    targets = Dict{String,Set{String}}()
-    for ti in values(type_refs)
+function _type_typedefs(type_refs::AbstractDict, other = _ -> nothing)::Dict{String,Vector{Any}}
+    records = Dict{String,Set{String}}()
+    values_ = Dict{String,Dict{String,String}}()
+    for (off, ti) in type_refs
         (ti isa AbstractDict && get(ti, "kind", nothing) == "typedef") || continue
         name = get(ti, "name", nothing)
         (name isa AbstractString && !isempty(name)) || continue
         _is_system_decl_file(get(ti, "decl_file_path", "")) && continue
         _namespace_scope(get(ti, "scope_parent", missing), type_refs) || continue
-        push!(get!(() -> Set{String}(), targets, String(name)), _typedef_target_name(ti, type_refs))
+        target = _typedef_target_name(ti, type_refs)
+        spelled = isempty(target) ? other(off) : nothing
+        if spelled === nothing || first(spelled) == name
+            push!(get!(() -> Set{String}(), records, String(name)), target)
+        else
+            get!(() -> Dict{String,String}(), values_, String(name))[first(spelled)] = last(spelled)
+        end
     end
-    return Dict{String,Vector{String}}(
-        n => sort!(collect(t)) for (n, t) in targets if any(x -> !isempty(x) && x != n, t))
+    out = Dict{String,Vector{Any}}()
+    for n in union(keys(records), keys(values_))
+        r = sort!(collect(get(() -> Set{String}(), records, n)))
+        v = sort!(collect(get(() -> Dict{String,String}(), values_, n)))
+        (isempty(v) && !any(x -> !isempty(x) && x != n, r)) && continue
+        out[n] = Any[r; [Dict{String,Any}("c_type" => c, "julia_type" => j) for (c, j) in v]]
+    end
+    return out
 end
 
 # Whether a DIE whose `scope_parent` is `parent` is declared at the unit's level

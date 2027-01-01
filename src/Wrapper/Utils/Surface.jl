@@ -701,3 +701,87 @@ function _drop_unnamed_type_records!(metadata::Dict{String,Any};
     (structs isa Dict && any(k -> unnamed(string(k)), keys(structs))) || return 0
     return _apply_surface_type_filter!(metadata, String[]; runtime_defined = runtime_defined, among = unnamed).dropped
 end
+
+"""
+    _names_local_type(dem) -> Bool
+
+Whether the demangled name `dem` holds a type with no name that is declared
+inside a function (`f(int)::{lambda(int)#1}`, `f() const::{unnamed type#1}`), or
+one with internal linkage (`\$_0`). C++ outside that function cannot name such
+a type by where it is; a closure that initialises a variable
+(`ns::twice::{lambda(int)#1}`) is `decltype(ns::twice)`.
+"""
+function _names_local_type(dem::AbstractString)::Bool
+    occursin(r"\$_\d", dem) && return true
+    return any(m -> !occursin(r"[\w>\]](?<!\bconst)(?<!\bvolatile)(?<!\bnoexcept)::$",
+                              SubString(dem, 1, prevind(dem, m.offset))),
+               eachmatch(r"\{(?:lambda|unnamed type)", dem))
+end
+
+"""
+    _drop_unnamed_type_globals!(metadata; runtime_defined) -> Vector{String}
+
+Remove from `globals` every variable whose own name holds a type with no name
+(`callable_vtable<(lambda at <file>:<line>:<col>)>::s_vtable`) and that no user
+of the library can name, and return their names, without directories, sorted.
+
+The accessor was named by that spelling, the directory of the build included
+(concurrencpp, 2026-12-31). A static data member of a class template over a
+closure is nameable when the closure is: it initialises a variable
+(`_names_local_type` on the symbol), or a function a user can call takes,
+returns or holds it (`Tally<decltype(adder(1))>`). Such a variable keeps its
+accessor, under a name without the directory. A function that is itself an
+instance over a local closure cannot be called by name, so what it takes proves
+nothing: every member function takes its own class.
+
+A generic function's closure is one place in the source and a type per
+instance, so two kept variables can have one spelling. Neither is bound then:
+no accessor could say which it reads.
+"""
+function _drop_unnamed_type_globals!(metadata::Dict{String,Any};
+                                     runtime_defined::Union{Set{String},Nothing}=nothing)::Vector{String}
+    globals = get(metadata, "globals", nothing)
+    globals isa AbstractDict || return String[]
+    text(d, k) = (v = get(d, k, nothing); v isa AbstractString ? String(v) : "")
+    spelled(k) = (g = globals[k]; join(filter(!isempty, (text(g, "scope"), something(get(g, "name", nothing), k))), "::"))
+    unnamed = sort!([String(k) for (k, g) in globals if g isa AbstractDict && _names_unnamed_type(spelled(k))])
+    isempty(unnamed) && return String[]
+
+    # The types with no name that a user has in hand: spelled by a function he
+    # can name, or by a record one of those reaches.
+    can_name(f) = f isa AbstractDict &&
+        !_names_local_type(join(_qualified_name_parts(text(f, "demangled")), "::"))
+    functions = Any[f for f in something(get(metadata, "functions", nothing), ()) if can_name(f)]
+    others = Dict{String,Any}(String(k) => g for (k, g) in globals if !(k in unnamed))
+    held = Set{String}()
+    hold!(s) = s isa AbstractString && _names_unnamed_type(s) &&
+        foreach(m -> push!(held, m.match), eachmatch(_UNNAMED_TYPE_PLACE, s))
+    for f in functions, t in (get(f, "return_type", nothing), something(get(f, "parameters", nothing), ())...)
+        t isa AbstractDict && (hold!(get(t, "c_type", nothing)); hold!(get(t, "julia_type", nothing)))
+    end
+    foreach(g -> g isa AbstractDict && hold!(get(g, "c_type", nothing)), values(others))
+    structs = something(get(metadata, "struct_definitions", nothing), Dict{String,Any}())
+    for k in _surface_type_keys(merge(metadata, Dict{String,Any}("functions" => functions, "globals" => others));
+                                runtime_defined = runtime_defined)
+        hold!(k)
+        foreach(m -> m isa AbstractDict && hold!(get(m, "c_type", nothing)),
+                something(get(structs[k], "members", nothing), ()))
+    end
+
+    kept = Dict{String,Vector{String}}()
+    dropped = String[]
+    for k in unnamed
+        s = spelled(k)
+        dem = something(_demangle(_global_symbol(k, globals[k])), "")
+        if all(m -> m.match in held, eachmatch(_UNNAMED_TYPE_PLACE, s)) ||
+           (occursin(r"\{(lambda|unnamed type)", dem) && !_names_local_type(dem))
+            push!(get!(() -> String[], kept, s), k)
+        else
+            push!(dropped, k)
+        end
+    end
+    foreach(ks -> length(ks) > 1 && append!(dropped, ks), values(kept))
+    names = sort!([_without_directories(spelled(k)) for k in dropped])
+    foreach(k -> delete!(globals, k), dropped)
+    return names
+end

@@ -147,6 +147,7 @@ const TESTS = TestFile[
     T("test_blob_member_names.jl", :unit, [:c, :cpp]),
     T("test_blob_accessors.jl", :unit, [:c, :cpp]),
     T("test_union_members.jl", :unit, [:c, :cpp]),
+    T("test_record_setters.jl", :unit, [:c, :cpp]),
     T("test_cpp_finalizers.jl", :unit, [:cpp, :Symbols, :Demangle, :TypeMap, :Metadata]),
     T("test_factory_field_order.jl", :unit, [:cpp, :Demangle, :TypeMap, :Metadata]),
     T("test_factory_ctor_collisions.jl", :unit, [:cpp, :Demangle, :TypeMap, :Metadata]),
@@ -223,7 +224,10 @@ const TESTS = TestFile[
     T("test_type_underscores.jl", :unit, [:c, :cpp]),
     # Closures and other unnamed types, spelled by the file they are in (llama.cpp).
     T("test_closure_names.jl", :unit, [:dwarf, :c, :cpp, PARSER...]),
+    # Variables whose own name holds one (concurrencpp).
+    T("test_closure_globals.jl", :unit, [:cpp, :Demangle]),
     T("test_typedef_names.jl", :unit, [:c, :cpp, PARSER...]),
+    T("test_typedef_values.jl", :unit, [:c, :cpp, PARSER...]),
     T("test_member_twins.jl", :unit, [:c, :cpp]),
     T("test_name_screen.jl", :unit, [:c, :cpp]),
     T("test_type_name_collisions.jl", :unit, [:c, :cpp]),
@@ -258,7 +262,9 @@ const TESTS = TestFile[
     T("test_bundled_linker.jl", :unit, [:build, :Cache, :CompileIR, :Library]),
     T("test_libdw_reader.jl", :unit, [:dwarf, :DwarfDump, :ParseDwarfDump]),
     T("test_cpp_globals.jl", :unit, [:dwarf, :cpp, PARSER...]),
-    T("test_tls_globals.jl", :unit, [:build, :dwarf, :c, :cpp, :Symbols, :UnitTools, :TlsUnit, :IRFacts]),
+    # Each instance of a variable template has an accessor of its own.
+    T("test_variable_templates.jl", :unit, [:dwarf, :cpp, :c, :Demangle, :TlsUnit]),
+    T("test_tls_globals.jl", :unit, [:build, :dwarf, :c, :cpp, :Demangle, :Symbols, :UnitTools, :TlsUnit, :IRFacts]),
     T("test_jlcs_library.jl", :unit, [:build, :dialect]),
     T("test_jlcs_abi_version.jl", :unit, [:build, :dialect]),
     T("test_jlcs_soname.jl", :unit, [:build, :dialect]),
@@ -310,6 +316,8 @@ const TESTS = TestFile[
     T("test_enum_legacy_names.jl", :unit, [:c]),
     T("test_padding_class.jl", :unit, [:c]),
     T("test_struct_values.jl", :unit, [:c, :cpp]),
+    T("test_wide_readers.jl", :unit, [:c, :cpp]),
+    T("test_scalar_constructors.jl", :unit, [:c, :cpp]),
     T("test_cpp_varargs_byvalue.jl", :unit, [:cpp, :Demangle, :TypeMap, :Metadata]),
     T("test_cpp_padding_class.jl", :unit, [:cpp, :Demangle, :TypeMap, :Metadata]),
     T("test_llvm_tool_table.jl", :unit, [:build]),
@@ -356,6 +364,9 @@ const TESTS = TestFile[
     T("test_heap_objects.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     # A class with no constructor in its source, and a virtual call on a zeroed record (concurrencpp's async_lock).
     T("test_implicit_ctor.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
+    T("test_header_order.jl", :unit, [:build, :cpp, :UnitTools]),
+    # The closures a generated unit runs in threads share no variable with it (GLM lost types at random).
+    T("test_threaded_closures.jl", :unit, [:build, :cpp, :ForcedUnit, :UnitTools]),
     # The Rust front end, on vendored dumps and IR (test/fixtures/rust).
     T("test_rust_abi.jl", :unit, [:rust, :build]),
     T("test_rust_dwarf.jl", :unit, [:rust]),
@@ -445,7 +456,9 @@ const TESTS = TestFile[
     T("test_underscore_names_live.jl", :dev, [:build, :cpp], locks = ["underscore_names_test"]),
     T("test_type_underscores_live.jl", :dev, [:build, :c, :cpp], locks = ["type_underscore_test"]),
     T("test_closure_names_live.jl", :dev, [:build, :dwarf, :cpp, :ParseDwarfDump], locks = ["closure_name_test"]),
+    T("test_closure_globals_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["closure_global_test"]),
     T("test_typedef_names_live.jl", :dev, [:build, :c, :cpp], locks = ["typedef_name_test"]),
+    T("test_typedef_values_live.jl", :dev, [:build, :c, :cpp], locks = ["typedef_value_test"]),
     T("test_member_twins_live.jl", :dev, [:build, :c, :cpp], locks = ["member_twins_test"]),
     T("test_surface_bases_live.jl", :dev, [:build, :cpp], locks = ["surface_bases_test"]),
     T("test_base_same_name_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["base_same_name_test"]),
@@ -511,6 +524,7 @@ const TESTS = TestFile[
     T("test_vptr_blob_live.jl", :dev, [:build, :c, :cpp], locks = ["vptr_blob_test"]),
     T("test_blob_accessors_live.jl", :dev, [:build, :c, :cpp], locks = ["blob_accessors_test"]),
     T("test_union_members_live.jl", :dev, [:build, :c, :cpp], locks = ["union_members_test"]),
+    T("test_record_setters_live.jl", :dev, [:build, :c, :cpp], locks = ["record_setters_test"]),
     T("test_over_aligned_records_live.jl", :dev, [:build, :c, :cpp, :dialect], locks = ["over_aligned_test"]),
     T("test_pointee_records_live.jl", :dev, [:build, :dwarf, :c, :cpp, :ParseDwarfDump, :DwarfRecords, :Metadata],
       locks = ["system_struct_test"]),
@@ -521,6 +535,8 @@ const TESTS = TestFile[
     T("test_identifier_names_live.jl", :dev, [:build, :dwarf, :c, :cpp], locks = ["identifier_names_test"]),
     T("test_padding_class_live.jl", :dev, [:build, :c, :cpp, :dialect], locks = ["padding_class_test"]),
     T("test_struct_values_live.jl", :dev, [:build, :c, :cpp], locks = ["struct_values_test"]),
+    T("test_wide_readers_live.jl", :dev, [:build, :c, :cpp], locks = ["wide_readers_test"]),
+    T("test_scalar_constructors_live.jl", :dev, [:build, :c, :cpp], locks = ["scalar_constructor_test"]),
     T("test_cpp_varargs_byvalue_live.jl", :dev, [:build, :cpp, :dialect, :Metadata], locks = ["padding_class_test"]),
     T("test_cpp_padding_class_live.jl", :dev, [:build, :cpp, :dialect, :Metadata], locks = ["padding_class_test"]),
     T("test_wide_enums_live.jl", :dev, [:dwarf, :cpp], locks = ["wide_enum_test"]),
@@ -528,6 +544,9 @@ const TESTS = TestFile[
       locks = ["typemap_c_test", "typemap_cpp_test"]),
     T("test_nested_type_aliases_live.jl", :dev, [:dwarf, :cpp], locks = ["nested_type_test"]),
     T("test_cpp_globals_live.jl", :dev, [:dwarf, :cpp, PARSER...], locks = ["cpp_globals_test"], toolchain = true),
+    # Each instance of a variable template, read and written through its own accessor.
+    T("test_variable_templates_live.jl", :dev, [:dwarf, :cpp, :Demangle, :TlsUnit, :DwarfRecords],
+      locks = ["variable_template_test"], toolchain = true),
     # Thread-local globals, read from a second thread.
     T("test_tls_globals_live.jl", :dev, [:build, :dwarf, :c, :cpp, :Symbols, :TlsUnit, :GeneratedUnits, :IRFacts],
       locks = ["tls_global_test"], toolchain = true),
@@ -559,6 +578,9 @@ const TESTS = TestFile[
       locks = ["heap_row_alone_test"]),
     T("test_implicit_ctor_live.jl", :dev, [:build, :cpp, :dialect, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["implicit_ctor_test"]),
+    # A header that compiles only after another one (concurrencpp's errors.h), in both units.
+    T("test_header_order_live.jl", :dev, [:build, :cpp, :dialect, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
+      locks = ["header_order_test"]),
     T("test_fragment_header_live.jl", :dev, [:build, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["fragment_header_test"]),
     T("test_default_args_live.jl", :dev, [:build, :dwarf, :cpp, :UnitTools, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],

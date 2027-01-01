@@ -80,7 +80,9 @@ if requires("a class whose source declares no constructor, live", :libJLCS, :cla
             @test (c, haskey(md["struct_definitions"], c), c in implicit) == (c, true, false)
         end
         # Those left out are no gap of the library, and are not reported as one.
-        @test !any(f -> f["class"] in ("Plain", "Bound", "Shape", "Loose"), heap["skipped"])
+        @test !any(f -> f["class"] in ("Plain", "Bound", "Shape"), heap["skipped"])
+        # `Loose` the compiler was never asked about, and the wrap says so.
+        @test [get(f, "unasked", false) for f in heap["skipped"] if f["class"] == "Loose"] == [true]
         @test !("Plain" in heap["plain"])
     end
 

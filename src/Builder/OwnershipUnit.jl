@@ -3222,9 +3222,9 @@ another key's type spelled another way, which have no row of their own
 
 The unit is compiled whole. A row a diagnostic names is dropped and the unit
 compiled again, unless the error is in its copy or its move, which it then loses
-(`lose_parts!`), or in what its kind adds (`demote_containers!`); when no row is named, an include block that does not compile
-is checked header by header (one that does not compile alone leaves the unit)
-and then each row is tried alone. A header that DEFINES functions with external linkage is an
+(`lose_parts!`), or in what its kind adds (`demote_containers!`); when no row is named, each row is tried alone.
+The include block is compiled before any row is judged and, where it does not
+compile, settled (`Compiler._settle_include_block`). A header that DEFINES functions with external linkage is an
 implementation file the library's own unit already includes: it leaves the
 unit too, since linking it twice is "multiple definition of"
 (`Compiler._strong_definitions`): each header is asked by itself, then, where
@@ -3258,9 +3258,18 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
     probe = joinpath(cache_dir, "replibuild_own_probe.cpp")
     probe_ir = joinpath(cache_dir, "replibuild_own_probe.ll")
     shim_headers = String[String(h) for h in config.wrap.shim_headers]
-    row_headers() = sort!(unique(String[String(h) for r in rows for h in r["headers"]]))
+    row_headers(some = rows) = sort!(unique(String[String(h) for r in some for h in r["headers"]]))
     # A header that only defines a record's members comes last (`Compiler._include_block`).
-    headers() = Compiler._include_block(shim_headers, row_headers(), late_headers)
+    # Settled where that does not compile (`Compiler._settle_include_block`).
+    planned_headers() = Compiler._include_block(shim_headers, row_headers(), late_headers)
+    function headers_compile(hs, tag)
+        p = joinpath(cache_dir, "replibuild_own_probe_c$(tag).cpp")
+        (hok, hout) = Compiler._unit_probe(config, p, unit_text(hs, Any[]))
+        rm(p; force = true)
+        return hok ? nothing : Compiler._first_error_line(hout)
+    end
+    block = Compiler._UnitBlock(headers_compile)
+    headers() = Compiler._unit_block!(block, planned_headers())
     why = Dict{String,String}()          # key => the last reason one of its rows was dropped
     function drop!(reason_of)
         keep = Dict{String,Any}[]
@@ -3306,15 +3315,14 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         end
         return true
     end
-    compiles(hs, tag) = begin
-        p = joinpath(cache_dir, "replibuild_own_probe_$(tag).cpp")
-        (ok, out) = Compiler._unit_probe(config, p, unit_text(hs, Any[]))
-        rm(p; force = true)
-        ok ? nothing : Compiler._first_error_line(out)
-    end
     # What the headers define that is the library's own, or `nothing` where
     # they do not compile.
+    # Runs in several threads at once (`drop_headers!`,
+    # `Compiler._defining_headers_in_block`), so everything it assigns is its
+    # own: unmarked, `ok` was this function's `ok` below, one variable for
+    # every thread, and a header was judged by another header's compile.
     definitions_of(hs, tag) = begin
+        local p, ir, ok, found
         p = joinpath(cache_dir, "replibuild_own_probe_$(tag).cpp")
         ir = joinpath(cache_dir, "replibuild_own_probe_$(tag).ll")
         (ok, _) = Compiler._unit_probe(config, p, unit_text(hs, Any[]); ir = ir)
@@ -3368,12 +3376,22 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         return stated === nothing ? val_facts("") : stated
     end
 
-    # The include block by itself first: a header that does not compile alone
-    # puts its errors on the lines of rows that are fine.
-    headers_checked = false
-    check_headers!() = (headers_checked || (headers_checked = true; drop_headers!(compiles, "c")); nothing)
-    block_compiles() = first(Compiler._unit_probe(config, probe, unit_text(headers(), Any[])))
-    block_compiles() || check_headers!()
+    # The include block by itself first: a header that does not compile in it
+    # puts its errors on the lines of rows that are fine. Where it has to be
+    # settled, the headers only an exception class's or a member's row brings are
+    # settled after the others, and cost those nothing.
+    function settle_headers!()
+        added(r) = row_kind(r) === :exception || _is_member_key(r["key"])
+        bad = Compiler._settle_block!(block, planned_headers(),
+                                      () -> [shim_headers,
+                                             Compiler._include_block(String[], row_headers(filter(!added, rows)), late_headers),
+                                             Compiler._include_block(String[], row_headers(filter(added, rows)), late_headers)])
+        isempty(bad) && return
+        println("  ownership unit: ", Compiler._left_out_line(bad))
+        leave_out!(bad)          # a row another header declares the type of still compiles
+        return
+    end
+    settle_headers!()
 
     ok = false
     msg = ""
@@ -3415,10 +3433,6 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
                 end
                 demote_containers!(rows, named) && continue
                 drop!((_, r) -> haskey(named, Int(r["id"])) ? "does not compile: $(named[Int(r["id"])])" : nothing)
-            elseif !headers_checked && !block_compiles()
-                # Asked again: the headers may have changed since. In a block
-                # that compiles, one that compiles only after another is fine.
-                check_headers!()
             elseif !tried_alone
                 tried_alone = true
                 hs = headers()
@@ -3437,6 +3451,7 @@ function generate(config, cpp_files::Vector{String}, plan::AbstractDict;
         end
         (ok && pass < 3 && isfile(probe_ir) && !isempty(_foreign_definitions(probe_ir))) || break
         (pass == 1 && drop_headers!(defines, "d"; excuse = true)) || drop_defining_in_block!() || break
+        settle_headers!()
         ok = false
         tried_alone = false          # another include block: its rows are judged afresh
     end
