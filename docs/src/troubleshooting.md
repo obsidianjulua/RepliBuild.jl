@@ -67,6 +67,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | A C++ class has no constructor | The same flag. If the class is still missing, [`[types] records`](toml.md#Types-declared-only-in-headers). |
 | A template type or a container is missing | [`[types] templates`](toml.md#C-templates-and-containers) |
 | A `printf`-style function takes only its fixed arguments | [`[wrap.varargs]`](toml.md#Variadic-functions) |
+| A returned string is cut short, or has other characters after its end | The function gives its length in another parameter: [`[wrap.lengths]`](toml.md#Results-with-a-length) |
 | Memory grows with every call that returns a string | [`[wrap.cstring_owned]`](toml.md#Strings-the-caller-must-free) |
 | A struct became raw bytes, with a warning | Julia cannot reproduce its layout. Use the accessor functions the wrapper defines for it. |
 | `UndefVarError` for a type the library defines | Its name is one Julia already uses, so it is not exported. Write `MyModule.Number`. |

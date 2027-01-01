@@ -10,6 +10,8 @@ int core_scale(int x);
 /* cbase_bump, called from this library */
 int core_bump(void);
 int core_version(void);
+/* an array, and how many it has ([wrap.lengths]) */
+const int *core_levels(int *count);
 
 #ifdef __cplusplus
 }

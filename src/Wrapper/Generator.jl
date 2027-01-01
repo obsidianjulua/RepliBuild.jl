@@ -31,6 +31,7 @@ wrapper is generated again with JIT dispatch.
 - `generate_docs`: Include comprehensive documentation (default: true)
 - `blocking`: Where a graph's libraries collect what `[wrap] blocking` names, for
   the caller to check over all of them; without it this wrap checks its own.
+- `lengths`: the same for `[wrap.lengths]`.
 - `aot_compile`: The AOT stage, called as
   `aot_compile(config, library_path; needed_symbols) -> Bool`. Defaults to
   `ThunkBuilder.build_aot_thunks`; tests pass a stand-in.
@@ -44,7 +45,8 @@ function wrap_library(config::RepliBuildConfig, library_path::String;
                      generate_docs::Bool=true,
                      aot_compile=nothing,
                      graph_imports=nothing,
-                     blocking::Union{Nothing,_BlockingCalls}=nothing)
+                     blocking::Union{Nothing,_BlockingCalls}=nothing,
+                     lengths::Union{Nothing,_Lengths}=nothing)
 
     # The two generators read C and C++ metadata, and take any language that
     # is not C for C++. A Rust project's metadata is another shape.
@@ -76,7 +78,7 @@ function wrap_library(config::RepliBuildConfig, library_path::String;
     end
 
     return wrap_introspective(config, library_path, headers, generate_docs=generate_docs,
-                              aot_compile=aot_compile, graph_imports=graph_imports, blocking=blocking)
+                              aot_compile=aot_compile, graph_imports=graph_imports, blocking=blocking, lengths=lengths)
 end
 
 # ThunkBuilder is loaded after Wrapper (it imports from it), so the default AOT
@@ -1160,6 +1162,9 @@ function wrap_basic(config::RepliBuildConfig, library_path::String; generate_doc
     isempty(config.wrap.blocking) || error("""
         [wrap] blocking needs compilation metadata: this wrap has none ($(metadata_file)
         is absent). Build first, or drop the key.""")
+    isempty(config.wrap.lengths) || error("""
+        [wrap.lengths] needs compilation metadata: this wrap has none ($(metadata_file)
+        is absent). Build first, or drop the table.""")
     wrapper_content = generate_basic_module(config, library_path, functions, data_symbols,
                                            module_name, registry, generate_docs)
 
@@ -1427,7 +1432,8 @@ This is the culmination of RepliBuild's vision: automatic, accurate, language-ag
 """
 function wrap_introspective(config::RepliBuildConfig, library_path::String, headers::Vector{String};
                            generate_docs::Bool=true, aot_compile=nothing, graph_imports=nothing,
-                           blocking::Union{Nothing,_BlockingCalls}=nothing)
+                           blocking::Union{Nothing,_BlockingCalls}=nothing,
+                           lengths::Union{Nothing,_Lengths}=nothing)
 
     if !isfile(library_path)
         error("Library not found: $library_path")
@@ -1805,6 +1811,10 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # The functions that wait (`[wrap] blocking`), of those left to bind.
     blocking_calls = blocking === nothing ? _BlockingCalls(config.wrap.blocking) : blocking
     _match_blocking!(blocking_calls, metadata, before_filter; cpp = config.wrap.language != :c)
+    # The functions whose returned pointer has its length in a parameter (`[wrap.lengths]`).
+    returned_lengths = lengths === nothing ? _Lengths(config.wrap.lengths) : lengths
+    _match_lengths!(returned_lengths, metadata, before_filter)
+    lengths === nothing && _check_lengths(returned_lengths; bound = false)
 
     # Store function pointer typedefs for callback documentation
     if haskey(header_types, "function_pointers") && !isempty(header_types["function_pointers"])
@@ -1920,6 +1930,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     aot_failure[] === nothing ||
         (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
+    _bind_lengths!(returned_lengths, wrapper_content)
+    lengths === nothing && _check_lengths(returned_lengths)
     if !isempty(blocking_calls.patterns)
         already = Set(keys(blocking_calls.called))
         _blocking_enders!(blocking_calls, metadata, get(emitted_facts, "deleters", ()))

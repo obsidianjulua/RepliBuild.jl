@@ -340,7 +340,9 @@ value in the same module, it gets its enum's name in front: with a C++ class
   ```
 
   A `Ptr`, a `Ref` and `C_NULL` pass as before.
-- A `char*` result is copied into a `String`. A NULL result is `nothing`.
+- A `char*` result is copied into a `String`, up to its zero byte. A NULL result
+  is `nothing`. Where another parameter holds its length, name it in
+  [`[wrap.lengths]`](toml.md#Results-with-a-length).
 - If the caller must free the result, say so in
   [`[wrap.cstring_owned]`](toml.md#Strings-the-caller-must-free), and the
   wrapper frees it after copying.

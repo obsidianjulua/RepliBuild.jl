@@ -46,6 +46,7 @@ gml_probe_code(load::String, prelude::String) = """
     check("generated_header", M.RCore.core_version() == 7, M.RCore.core_version())
     check("core_scale", M.RCore.core_scale(5) == 36, M.RCore.core_scale(5))
     println("PROBE total: ", M.Cxxlib.cxx_total(5))
+    @isdefined(levels) && println("PROBE levels: ", levels(M))
     println("PROBE_DONE")
     """
 
@@ -151,6 +152,13 @@ else
     write(toml, recipe * "\n[wrap]\nblocking = [\"core_scale\", \"core_scael\"]\n")
     err = try RepliBuild.wrap(toml); "" catch e; sprint(showerror, e) end
     @test occursin("\"core_scael\": matched nothing", err) && !occursin("\"core_scale\"", err)
+    # ── [wrap.lengths]: one table the same way ────────────────────────────────
+    write(toml, recipe * "\n[wrap.lengths]\ncore_levels = \"count\"\n")
+    RepliBuild.wrap(toml)
+    @test get(gml_run("include($(repr(graph_file)))"; prelude = "levels(M) = Base.invokelatest(M.RCore.core_levels)"), "levels", "") == "Int32[3, 1, 4]"
+    write(toml, recipe * "\n[wrap.lengths]\ncore_levels = \"count\"\ncore_lvls = \"count\"\n")
+    err = try RepliBuild.wrap(toml); "" catch e; sprint(showerror, e) end
+    @test occursin("\"core_lvls\" = \"count\": matched nothing", err) && !occursin("\"core_levels\"", err)
     write(toml, recipe)
     RepliBuild.wrap(toml)
 

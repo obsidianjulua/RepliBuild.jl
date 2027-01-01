@@ -237,6 +237,7 @@ const TESTS = TestFile[
     T("test_symbol_hygiene.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :TypeMap, :Metadata]),
     T("test_config_surface.jl", :unit, [:build]),
     T("test_blocking.jl", :unit, [:build, :c, :cpp, :IRFacts, :Metadata]),
+    T("test_lengths.jl", :unit, [:build, :c, :cpp]),
     T("test_exclude_symbols.jl", :unit, [:build, :c, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_surface_types.jl", :unit, [:c, :cpp]),
     T("test_surface_bases.jl", :unit, [:c, :cpp, :Demangle, :Metadata, :TypeMap]),
@@ -672,6 +673,8 @@ const TESTS = TestFile[
     # A `char*` that points into a string argument (strchr, strcpy), on both plain ccall paths and the varargs one.
     T("test_blocking_live.jl", :dev, [:build, :c, :cpp],
       locks = ["blocking_test"]),
+    T("test_lengths_live.jl", :dev, [:build, :c, :cpp, :dialect],
+      locks = ["lengths_test"]),
     T("test_cstring_return_live.jl", :dev, [:build, :c, :cpp],
       locks = ["cstring_return_c_test", "cstring_return_cpp_test"]),
     # A callback that leaves through a wrapper by longjmp (Lua's error path).
