@@ -107,6 +107,8 @@ a bug: a build that succeeds is not a complete wrapper.
 | `AOT thunk pointer is null` while building a system image | The wrapper's start-up code has not run in the workload. Call its `__init__` first ([Make it fast](performance.md#Compile-it-into-a-system-image)). |
 | A wrong value, or a crash inside the library | [Debug it](debugging.md): the crash report names the library's source line, and gdb can stop in the library and in the C++ call stubs. |
 | `method too new to be called from this world context` | A wrapper was loaded and called inside one function. Load it at the top level, or call through `Base.@invokelatest M.f(x)`. |
+| Floating-point results differ in the last digits from the same library in a C program | Wrap it again: a wrapper from an older RepliBuild ran Julia's math functions in the library. If they still differ, name `m` in `link_libraries` and build again ([The system functions a library calls](calling.md#The-system-functions-a-library-calls)). |
+| `free(): invalid pointer` with `LD_PRELOAD` set to another allocator | A wrapped library does not see a preloaded allocator. Start Julia without it. |
 | A crash when freeing memory on Windows | Memory the library allocated was freed with `Libc.free`. Use the library's own function, or `M.libc_free`. |
 
 ## Registering and loading

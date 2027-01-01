@@ -102,7 +102,7 @@ function _extra_link_libs_snippet(config)
         for _lib in $lit
             _h = nothing
             for _cand in (_lib, "lib" * _lib, "lib" * _lib * ".so")
-                _h = Libdl.dlopen(_cand, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL; throw_error = false)
+                _h = Libdl.dlopen(_cand, $(LibraryOpen.text(:process)); throw_error = false)
                 _h === nothing || break
             end
             _h === nothing && @warn "extra_link_libs: no candidate soname opened. Harmless if this names a library merged into libc (m, pthread, dl, rt on glibc >= 2.34) — there is nothing left to preload. Otherwise the main library may fail to resolve; use a full soname or path." lib=_lib
@@ -145,7 +145,7 @@ function _link_dir_preload_snippet(config)
         # to this file, before their build-time paths.
         for (_rel, _dll) in $entries
             _here = normpath(joinpath(@__DIR__, _rel))
-            Libdl.dlopen(isfile(_here) ? _here : _dll, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+            Libdl.dlopen(isfile(_here) ? _here : _dll, $(LibraryOpen.text(:process)))
         end
 """
     end
@@ -155,7 +155,7 @@ function _link_dir_preload_snippet(config)
         # and Windows binds an import to a module already loaded under that name.
         for _dll in $lit
             _sib = joinpath(@__DIR__, basename(_dll))
-            Libdl.dlopen(isfile(_sib) ? _sib : _dll, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+            Libdl.dlopen(isfile(_sib) ? _sib : _dll, $(LibraryOpen.text(:process)))
         end
 """
 end

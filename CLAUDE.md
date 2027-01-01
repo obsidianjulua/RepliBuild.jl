@@ -678,7 +678,7 @@ If you are asked to work on it:
   once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
+  file: `LibraryOpen`, `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -1156,6 +1156,31 @@ the test named when you touch the area.
   (Tier 1 section). `LD_DEBUG=bindings` says which file a reference bound to.
   (`test_codegen_flags.jl`; `test_tier1_alias_binding.jl`, unwired.)
 
+- **Every open of a wrapped library asks for `RTLD_DEEPBIND`, and takes its
+  flags from `LibraryOpen`** (2026-12-31, `src/Runtime/LibraryOpen.jl`:
+  `flags` for RepliBuild's own opens, `text` for code it writes). Without it
+  the process's global scope answers the library's imports before the
+  libraries it was linked with, and Julia's `libopenlibm` is in that scope: a
+  C wrapper's library, and a C++ one's with compiled thunks, got other last
+  digits than in C and no `errno`, while a JIT C++ wrapper's library was right.
+  - **The first open decides**, for the library and for every dependency it
+    maps: a later open with the flag does not repair it. So anything new that
+    opens one, in text or at run time, asks `LibraryOpen`, and a library a
+    wrapper opens ahead of its own (`extra_link_libs`, the thunks library)
+    counts.
+  - The thunks library is opened the same way: it names the wrapped library as
+    its first dependency, so a thunk calls that one's function and not another
+    library's of the same name.
+  - A library that imports `expf` and does not name libm as a dependency still
+    gets Julia's: it has no dependency to answer. The recipe's `link_libraries`
+    says it.
+  - The price is known: an allocator put in front with `LD_PRELOAD` no longer
+    reaches the library, while glibc's own `strdup` still uses it, so
+    `free(strdup(s))` in the library aborts. Julia opens its own libraries
+    with the same flag. Do not take the flag off for it without asking.
+
+  (`test_library_open.jl`, which refuses an open in `src/` that spells its own
+  flags; devtests `test_library_open_live.jl`.)
 - **The build does not load the library it built** (2026-12-02). A load
   runs the library's static initializers, and a library may refuse a second
   one in a process: ggml's installs a terminate handler and asserts it was
@@ -1164,8 +1189,8 @@ the test named when you touch the area.
   load its wrapper, so any load by the build is that first one.
   - **The check that every symbol resolves loads in a child process**
     (`_assert_library_resolves`, `_load_check_verdict`): a plain Julia that
-    opens the `preload` list and then the library `RTLD_NOW | RTLD_LOCAL`
-    and prints one verdict line, which is what the build reads, not how the
+    opens the `preload` list and then the library (`RTLD_NOW`, else as its
+    wrapper will) and prints one verdict line, which is what the build reads, not how the
     child ended. It sets the Windows error mode itself (a file that is not
     an image is a modal box otherwise) and has a time limit. A library
     whose initializer ends the process is a build error with its output. No

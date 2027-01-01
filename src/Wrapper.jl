@@ -38,6 +38,7 @@ import ..CxxMembers # ...and the one the functions of a member are (MembersCpp)
 import ..OwnershipUnit # the convention a fixed array's description follows (GeneratorCpp)
 import ..CxxOverrides # the convention an object Julia implements follows (VirtualOverrides)
 import ..AlignedRecords # the storage Julia cannot align a record to (`_record_storage_align`)
+import ..LibraryOpen # the flags the wrapper opens its library with
 
 export wrap_library, wrap_basic, extract_symbols
 export TypeRegistry, SymbolInfo, ParamInfo

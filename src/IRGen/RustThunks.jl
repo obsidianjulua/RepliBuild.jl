@@ -51,6 +51,7 @@ import SHA
 import ..MLIRNative
 import ..RustABI
 import ..Compiler
+import ..LibraryOpen
 
 export thunk_name, thunk_module, load, call_raw, aot_library, aot_library_name
 
@@ -324,7 +325,7 @@ function load(library::AbstractString, metadata::AbstractDict; opt_level::Int = 
     library = abspath(String(library))
     functions = metadata["functions"]
     types = metadata["types"]
-    handle = Libdl.dlopen(library, Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
+    handle = Libdl.dlopen(library, LibraryOpen.flags(:own; now = true))
     (callees, unbound) = callee_addresses(handle, functions)
     (ir, made, skipped) = thunk_module(functions, types; only = Set{String}(keys(callees)))
     merge!(skipped, unbound)

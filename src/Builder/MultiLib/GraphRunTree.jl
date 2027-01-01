@@ -39,6 +39,7 @@ module GraphRunTree
 
 using TOML
 import ..BuildGraph
+import ..LibraryOpen
 
 export lay_out, lay_out_graph, preload_text, relink!
 
@@ -318,7 +319,7 @@ function preload_text(pairs::AbstractVector{<:Pair{<:AbstractString,<:AbstractSt
                                "Run RepliBuild.build on the project again.")
             end
             for (r, _) in LIBRARIES
-                Base.Libc.Libdl.dlopen(Base.joinpath(dir, r))
+                Base.Libc.Libdl.dlopen(Base.joinpath(dir, r), $(LibraryOpen.text(:own; libdl = "Base.Libc.Libdl")))
             end
         end
         end # module _RunTree
