@@ -73,9 +73,9 @@ probe("sizes_and_offsets") do p
 end
 
 probe("not_names_of_the_type") do p
-    for n in (:tick_ptr, :tick_one)
-        check(p, "$n is bound", isdefined(M, n), false)
-    end
+    # An array of it is no name of anything, and a pointer to it is the pointer.
+    check(p, "tick_one is bound", isdefined(M, :tick_one), false)
+    check(p, "tick_ptr", M.tick_ptr, Ptr{M.tick_s})
 end
 
 probe("names_with_two_meanings") do p

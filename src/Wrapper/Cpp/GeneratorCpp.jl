@@ -1377,6 +1377,10 @@ function _report_inline_constructors(plan; what::String = "constructor", graph::
         for s in skipped
             reason = String(get(s, "reason", "?"))
             # A header's failure is its own group: the row is not at fault.
+            startswith(reason, Compiler._LEFT_OUT_HEADER) ?
+                (reason = "its header does not compile, even after the library's other headers ($(_left_out_headers(reason)); " *
+                          "each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
+            # (The reason in metadata built before headers were settled.)
             startswith(reason, "its header does not compile on its own") ?
                 (reason = "its header does not compile on its own (a fragment, or one that needs another included first; " *
                           "each compiler message is in the metadata's $(what == "constructor" ? "inline_constructors" : "inline_methods"))") :
@@ -1405,6 +1409,34 @@ function _report_inline_constructors(plan; what::String = "constructor", graph::
             println("  wrap: $(length(classes)) class(es) with an inline $(what) left undefined, $reason: ",
                     show(classes))
         end
+    end
+    return
+end
+
+"The header a reason of `Compiler._left_out_reason` names."
+function _left_out_headers(reason::AbstractString)::String
+    m = match(r"\(([^:()]+): ", reason)
+    return m === nothing ? "a header" : String(m.captures[1])
+end
+
+"""
+    _report_unasked_classes(heap_meta)
+
+The wrap report's lines for the classes the build's forced unit could not ask
+the compiler about (`heap_constructors`' `skipped` rows marked `unasked`): their
+header could not be in the unit, or the unit was given up. Each may be a class
+C++ makes, and has no `Managed<X>(args...)` here.
+"""
+function _report_unasked_classes(heap_meta)
+    by_reason = Dict{String,Vector{String}}()
+    for s in get(heap_meta, "skipped", Any[])
+        (s isa AbstractDict && get(s, "unasked", false) == true) || continue
+        push!(get!(() -> String[], by_reason, String(get(s, "reason", "?"))), String(get(s, "class", "?")))
+    end
+    for reason in sort!(collect(keys(by_reason)))
+        classes = sort!(unique(by_reason[reason]))
+        println("  wrap: $(length(classes)) class(es) the build could not make an object of with C++ new, so no ",
+                "`Managed<X>(args...)`, $reason: ", join(first(classes, 8), ", "), length(classes) > 8 ? ", …" : "")
     end
     return
 end
@@ -7339,7 +7371,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     let _g = _field_getproperty_chunk(julia_struct_name, _respelled, _inject)
                         isempty(_g) || push!(struct_chunks, _g)
                     end
-                    isempty(_inject) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, first.(_inject)))
+                    let _n = _listed_names(_respelled, first.(_inject))
+                        isempty(_n) || push!(struct_chunks, _propertynames_chunk(julia_struct_name, _n))
+                    end
                     member_reach[julia_struct_name] = _record_reach(vcat(
                         String[_blob_member_name(String(get(m, "name", "unknown")), make_cpp_identifier) for m in layout_members],
                         first.(_inject)))
@@ -7426,8 +7460,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         union!(holdable, _defined_type_names(join(c for c in enum_chunks if c isa String)))
         union!(holdable, setdiff(_BUILTIN_JULIA_SPELLINGS, ("Any", "Nothing", "Ref")), ("NTuple",))
 
+        # A template spelling is no Julia type; its struct's name is.
+        value_type(t) = _is_julia_type_spelling(t) ? t : _sanitize_cpp_type_name(t)
+        holds(t) = all(m -> m.match in holdable, eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", t))
+        # Instances of variable templates two of which have one Julia name.
+        unbound = _unbound_template_instances(global_vars, g -> holds(value_type(get(g, "julia_type", "Any"))))
+        _report_unbound_template_instances(global_vars, unbound)
+
         # Sorted: `globals` is a metadata Dict, iterated in hash order.
         for var_name in sort!(collect(keys(global_vars)); by = string)
+            haskey(unbound, var_name) && continue
             var_info = global_vars[var_name]
             julia_type = get(var_info, "julia_type", "Any")
             # The key is the symbol the loader binds (`_ZN3cfg5depthE`); the
@@ -7435,14 +7477,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # method is (`cfg_depth`, `geo_Vec3_live_count`). Metadata older
             # than `symbol` and `scope` keys a global by its name.
             symbol = _global_symbol(var_name, var_info)
-            scope = String(something(get(var_info, "scope", ""), ""))
-            bare = String(get(var_info, "name", var_name))
-            qualified = isempty(scope) ? bare : scope * "::" * bare
+            scope = _without_build_directory(String(something(get(var_info, "scope", ""), "")))
+            bare = _without_build_directory(String(get(var_info, "name", var_name)))
+            qualified = something(_template_instance_label(scope, bare, symbol),
+                                  isempty(scope) ? bare : scope * "::" * bare)
             # The value and the pointer accessor are screened apart, both named
             # from the library's spelling (GeneratorC's loop says why).
-            (base_name, screen_src) = isempty(scope) ?
-                (make_cpp_identifier(bare), var_name) :
-                (make_cpp_identifier(replace(qualified, "::" => "_")), symbol)
+            base_name = _global_accessor_name(scope, bare, symbol)
+            screen_src = isempty(scope) ? var_name : symbol
             safe_name = _screened_function_name(base_name, screen_src)
             ptr_name = _screened_function_name(base_name * "_ptr", screen_src)
             sym_expr = Base.isidentifier(symbol) ? ":$symbol" : "Symbol($(repr(symbol)))"
@@ -7459,9 +7501,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # Residual, accepted: if the sanitized name is not a type this module
             # declares, these two accessors throw when called. One function, not
             # 98k lines.
-            if !_is_julia_type_spelling(julia_type)
-                julia_type = _sanitize_cpp_type_name(julia_type)
-            end
+            julia_type = value_type(julia_type)
 
             # A type the wrapper cannot hold by value (`std::string`, a type
             # this module does not emit, `Any`) gets the raw pointer only: a
@@ -7470,7 +7510,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # A thread-local global is read through the accessor the build
             # compiled for it, in the calling thread (`_thread_local_global_chunk`).
             if _is_thread_local_global(var_info)
-                value = all(m -> m.match in holdable, eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", julia_type))
+                value = holds(julia_type)
                 push!(func_chunks, _thread_local_global_chunk(value ? safe_name : nothing, ptr_name,
                                                               qualified, julia_type, var_info))
                 value && push!(exports, safe_name)
@@ -7478,7 +7518,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 continue
             end
 
-            if !all(m -> m.match in holdable, eachmatch(r"[A-Za-z_][A-Za-z0-9_]*", julia_type))
+            if !holds(julia_type)
                 push!(func_chunks, """
                 \"""
                     $(ptr_name)()
@@ -7838,6 +7878,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         isempty(heap_unowned) || println("  wrap: $(length(heap_unowned)) class(es) made with C++ new that no Managed type ",
                                          "owns (its library's own deleter frees them, or it has none): ",
                                          join(first(sort(heap_unowned), 8), ", "), length(heap_unowned) > 8 ? ", …" : "")
+        _report_unasked_classes(heap_meta)
         isempty(plain) || println("  wrap: $(length(plain)) class(es) are plain data, made as Julia values, not with new: ",
                                   join(first(sort(String[String(x) for x in plain]), 8), ", "), length(plain) > 8 ? ", …" : "")
     end
@@ -11650,7 +11691,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     end
     _drop_shadowed_member_accessors!(struct_chunks, bits_member_chunks, func_chunks)
     _drop_shadowed_union_accessors!(union_accessor_chunks, added_union_accessors, func_chunks)
-    union_accessor_defs = join(union_accessor_chunks)
+    union_accessor_defs = _split_wide_readers(join(union_accessor_chunks))
     # Where a `const char*` overload and a `std::string` overload differ only
     # at one position, a Julia string goes to the `std::string` one there,
     # read off the final text (`_string_beside_char_pointer`).
@@ -11675,7 +11716,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # file, so the list of names exported and the text defining them cannot be
     # built from different inputs — which is exactly how 102 undefined exports
     # reached the Hub (see `_export_statement`). Must stay below the dedup.
-    _structs = join(struct_chunks)
+    _structs = _split_wide_readers(join(struct_chunks))
     _funcs   = join(func_chunks)
 
     # The thunk set is what the FINAL text calls. The loop recorded a thunk
@@ -11731,6 +11772,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                     _underscore_type_alias_chunk(_moved_aliases)
     # A padded struct also takes its members alone (`_member_constructor_chunk`).
     introspection *= _member_constructor_chunk(_structs, struct_member_fields, _structs * _funcs)
+    # One whose members are behind an anonymous union, too (`_scalar_constructor_chunk`).
+    introspection *= _scalar_constructor_chunk(
+        _structs, dwarf_structs, k -> (n = String(_sanitize_cpp_type_name(k)); get(_definition_keys, n, k) == k ? n : nothing),
+        m -> _member_definition_cpp(m, dwarf_structs, _definition_keys), make_cpp_identifier, _structs * _funcs)
     # The records with a callback among their members: their docstrings say what
     # each is called with (`_callback_member_docs_chunk`). An owning factory type
     # stands for its class and has a docstring of its own.
@@ -11969,7 +12014,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # bound by now (`_typedef_aliases`).
     (_typedef_names, _typedefs_refused) = _typedef_aliases(
         metadata, union(_layout_names, imported_jl_names), union(keys(taken), keys(_toplevel_names(_enums))),
-        vcat(_nested_aliases, _shared_aliases, _derived_aliases, _moved_aliases), _sanitize_cpp_type_name)
+        vcat(_nested_aliases, _shared_aliases, _derived_aliases, _moved_aliases), _sanitize_cpp_type_name,
+        _ccall_param_type)
     _report_typedef_aliases(_typedefs_refused)
     introspection *= _typedef_alias_chunk(_typedef_names, introspection)
 

@@ -92,6 +92,7 @@ short name, which has no symbol of its own to look up).
 function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
                               rename::Bool = true,
                               keep_underscores::Union{Nothing,Bool} = nothing)::String
+    raw = _without_build_directory(raw)
     # A function that stands for a member under the member's name (the
     # build's virtual-call function, `virtual_dispatch`) is named as the
     # member is: by the member's symbol (`_NAME_SYMBOL_OF`), which is also

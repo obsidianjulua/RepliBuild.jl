@@ -9,8 +9,8 @@
 # (`Wrapper._typedef_aliases`).
 #
 # The fixture has a struct, a union, an enum, a type only declared, one the name
-# screen moved, a typedef of a typedef, and what must not be bound: a pointer
-# and an array of the struct, a name of two types in two files, a function's
+# screen moved, a typedef of a typedef, and what must not be bound to it: a
+# pointer to the struct (bound as the pointer) and an array of it, a name of two types in two files, a function's
 # name and one of Julia's.
 #
 # Negative check: make `_typedef_aliases` return two empty lists; "each typedef

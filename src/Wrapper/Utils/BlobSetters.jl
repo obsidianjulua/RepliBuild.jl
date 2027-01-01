@@ -325,6 +325,32 @@ Base.setproperty!(x::$name, s::Symbol, v) = _rb_immutable_setfield_error($name, 
 """
 
 """
+    _member_setter_chunk(name; respelled, signpost = true) -> String
+
+`setproperty` of a record a C wrapper changes with `with` alone, written only in
+a module that has `setproperties` for its other records: the module's function
+has to work on every record `with` works on (the Hub's capstone, 2026-12-31).
+It takes the names `with` takes, and refuses any other with `with`'s error, so
+`with` answers as it did. `signpost` is false for a `mutable struct` (a named
+union), whose `x.f = v` works. Calls `_member_setter_helper_chunk`'s function.
+"""
+function _member_setter_chunk(name::String; respelled=Pair{String,String}[], signpost::Bool=true)
+    set = isempty(respelled) ? "setproperty(x::$name, s::Symbol, v) = _rb_set_member(x, s, v)" :
+        join(["function setproperty(x::$name, s::Symbol, v)"; _respelling_lines(respelled);
+              "    return _rb_set_member(x, s, v)"; "end"], "\n")
+    return signpost ? _field_setter_text(name, set) : set * "\n\n"
+end
+
+_member_setter_helper_chunk() = """
+function _rb_set_member(x::T, s::Symbol, v) where {T}
+    Base.fieldindex(T, s, false) == 0 &&
+        Base.throw(Base.ArgumentError(Base.string(T) * " has no field " * Base.string(s)))
+    return _rb_setfield_copy(x, s, v)
+end
+
+"""
+
+"""
     _field_setter_helpers_chunk() -> String
 
 What the `_field_setter_chunk` methods call, emitted once. Every name is

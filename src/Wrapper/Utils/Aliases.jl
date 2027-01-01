@@ -332,46 +332,92 @@ function _legacy_enum_alias_chunk(aliases::AbstractVector{<:Pair})::String
     """
 end
 
-"""
-    _typedef_aliases(metadata, emitted, taken, known, sanitize) -> (aliases, refused)
+# What a typedef of a number or a pointer may be bound to. Not here: `void` and
+# an array (no value of either crosses a call), and a type Julia has none for.
+const _TYPEDEF_NUMBERS = setdiff(_JULIA_BUILTIN_TYPES, ("Cvoid", "Nothing", "Any", "Cstring"))
 
-`typedef name => type as bound` for the names a library gives its records and
-enums beside their tags. DWARF names a type by its tag, and so does the wrapper
-(`uv_loop_s`); the header, its documentation and every C program say
-`uv_loop_t`. The build's `type_typedefs` says which names those are
-(`Compiler._type_typedefs`); older metadata has none, since `typedef_table`
+"""
+    _typedef_value_type(target, param_type, emitted) -> Union{String,Nothing}
+
+The Julia type of a typedef's target that is no record or enum (an entry
+`Dict("c_type", "julia_type")` of `type_typedefs`): the type the generator
+declares a parameter of it with (`param_type(julia_type, c_type)`), a number or
+a `Ptr`, so `uv_file` is `Cint` as in every `ccall` that passes one. A pointer
+to a type this module does not emit is `Ptr{Cvoid}`. `nothing` for any other
+type, and for a pointer to a function: `Ptr{Cvoid}` under the callback's name
+would say neither what it is called with nor how to make one.
+"""
+function _typedef_value_type(target::AbstractDict, param_type, emitted)
+    c = String(get(target, "c_type", ""))
+    # `complex long double` is mapped to a type of another size.
+    (startswith(replace(c, r"^const\s+" => ""), "function_ptr(") || endswith(c, "long double")) && return nothing
+    t = String(param_type(String(get(target, "julia_type", "Any")), c))
+    t in _TYPEDEF_NUMBERS && return t
+    return startswith(t, "Ptr{") ? _resolve_forward_ptr(t, emitted) : nothing
+end
+
+"""
+    _typedef_aliases(metadata, emitted, taken, known, sanitize, param_type = (jt, ct) -> jt) -> (aliases, refused)
+
+`typedef name => type as bound` for the names a library gives types. DWARF
+names a record or enum by its tag, and so does the wrapper (`uv_loop_s`); the
+header, its documentation and every C program say `uv_loop_t`. A number or a
+pointer has no other name at all: `uv_thread_t` is `Culong`
+(`_typedef_value_type`, with the generator's own `param_type`). The build's
+`type_typedefs` says which names those are (`Compiler._type_typedefs`); older
+metadata has none, or those of records and enums alone, since `typedef_table`
 keeps one target of several, and binds nothing here.
 
 Additive: the alias gives way to everything. `emitted` are the types this
 module binds, `taken` every top-level name of its final text, enumerators and
 older names kept working included, `known` the aliases already among them. A
-name that is free (`_free_alias_name`) and names exactly one emitted type is
-bound. One that names several, or a type of which the build kept one definition
-of several (`conflict`), is bound to none; those, and a name something else
-has, are `refused`, each with its reason (`_report_typedef_aliases`). A name of
-a type this module does not have is neither. Both are sorted.
+name that is free (`_free_alias_name`) and names exactly one type, emitted or a
+number or pointer, is bound. One that names several, or a type of which the
+build kept one definition of several (`conflict`), is bound to none; those, and
+a name something else has, are `refused`, each with its reason
+(`_report_typedef_aliases`). Two spellings of one Julia type (`long` and `long
+long` on this host) are one type. A name of a type this module does not have is
+neither, and so is one Julia has for the same type (`Float64`). Both are sorted.
 """
-function _typedef_aliases(metadata, emitted, taken, known, sanitize)
+function _typedef_aliases(metadata, emitted, taken, known, sanitize, param_type = (jt, ct) -> jt)
     aliases = Pair{String,String}[]
     refused = Pair{String,String}[]
     table = get(metadata, "type_typedefs", nothing)
     table isa AbstractDict || return (aliases, refused)
     defs = something(get(metadata, "struct_definitions", nothing), Dict{String,Any}())
-    conflicted(t) = any(k -> (d = get(defs, k, nothing); d isa AbstractDict && get(d, "conflict", false) == true),
-                        (t, "__enum__" * t))
+    emitted = Set{String}(emitted)
+    conflicted(t) = t isa AbstractString &&
+        any(k -> (d = get(defs, k, nothing); d isa AbstractDict && get(d, "conflict", false) == true), (t, "__enum__" * t))
+    spelled(t) = t isa AbstractDict ? "`$(get(t, "c_type", ""))`" :
+                 isempty(t) ? "one that is no struct, union or enum" : "`$t`"
     for name in sort!(collect(String, keys(table)))
         _plain_identifier(name) || continue
-        targets = String.(table[name])
-        bound = [String(sanitize(t)) for t in targets if !isempty(t)]
-        any(in(emitted), bound) || continue
-        target = first(bound)
-        if length(targets) > 1
-            push!(refused, name => "it names different types in different places: " *
-                                   join((isempty(t) ? "one that is no struct, union or enum" : "`$t`" for t in targets), ", "))
-        elseif name == target || (name => target) in known
+        targets = table[name]
+        # Per target the Julia type, and whether this module can bind it.
+        bound = Tuple{String,Bool}[]
+        for t in targets
+            if t isa AbstractDict
+                j = _typedef_value_type(t, param_type, emitted)
+                push!(bound, (something(j, ""), j !== nothing))
+            elseif !isempty(t)
+                j = String(sanitize(t))
+                push!(bound, (j, j in emitted))
+            end
+        end
+        any(last, bound) || continue
+        target = first(bound[findfirst(last, bound)])
+        # The metadata's own type of a pointer, so that pointers to two types
+        # this module has neither of are still two.
+        one_type = all(t -> t isa AbstractDict, targets) && all(last, bound) &&
+            allequal(_concrete_ctype(b) for (b, _) in bound) &&
+            allequal(startswith(b, "Ptr{") ? String(get(t, "julia_type", "")) : "" for (t, (b, _)) in zip(targets, bound))
+        if length(targets) > 1 && !one_type
+            any(b -> b == (name, true), bound) ||
+                push!(refused, name => "it names different types in different places: " * join(map(spelled, targets), ", "))
+        elseif name == target || (name => target) in known || _is_julias_name_of(name, target)
             continue
-        elseif conflicted(targets[1])
-            push!(refused, name => "the library has several different types named `$(targets[1])`")
+        elseif conflicted(first(targets))
+            push!(refused, name => "the library has several different types named `$(first(targets))`")
         elseif !_free_alias_name(name, taken)
             push!(refused, name => (name in taken ? "the module has something else of that name" :
                                                     "the name is Julia's own") * "; the type is `$target`")
@@ -382,15 +428,33 @@ function _typedef_aliases(metadata, emitted, taken, known, sanitize)
     return (aliases, refused)
 end
 
+# Whether `name` is, in any module, the number type `target` spells: a library's
+# `typedef double Float64;` already answers to it.
+function _is_julias_name_of(name::AbstractString, target::AbstractString)::Bool
+    target in _TYPEDEF_NUMBERS || return false
+    b = _fresh_binding(name)
+    return b !== nothing && something(b) === getglobal(Base, Symbol(target))
+end
+
 """
     _typedef_alias_chunk(aliases, introspection) -> String
 
 The section of `_typedef_aliases`, or `""` with nothing to alias. It stands
 after the layout tables (`introspection`'s text says which there are), which
-answer to each alias as they do to the type's own name.
+answer to each alias of a record or enum as they do to the type's own name.
 """
 function _typedef_alias_chunk(aliases::AbstractVector{<:Pair}, introspection::AbstractString)::String
     isempty(aliases) && return ""
+    is_value((_, t)) = t in _TYPEDEF_NUMBERS || startswith(t, "Ptr{")
+    values_ = filter(is_value, aliases)
+    aliases = filter(!is_value, aliases)
+    numbers = isempty(values_) ? "" : """
+    # ── Numbers and pointers under the names the library's typedefs give them ─
+    # The type a parameter declared with the name has in the calls below.
+    $(join(("const $(a) = $(n)" for (a, n) in values_), "\n"))
+
+    """
+    isempty(aliases) && return numbers
     tables = [t for t in ("STRUCT_SIZES", "STRUCT_OFFSETS", "STRUCT_MEMBER_C_NAMES")
               if occursin("\nconst $t = ", introspection)]
     keyed = isempty(tables) ? "" : """
@@ -400,7 +464,7 @@ function _typedef_alias_chunk(aliases::AbstractVector{<:Pair}, introspection::Ab
     $(join(("    Base.haskey($t, name) && ($t[alias] = $t[name])" for t in tables), "\n"))
     end
     """
-    return """
+    return numbers * """
     # ── Types under the names the library's typedefs give them ───────────────
     # A type is defined under its tag (`struct tag`); each name below is the
     # library's `typedef` of one, bound to the same type.
@@ -409,7 +473,7 @@ function _typedef_alias_chunk(aliases::AbstractVector{<:Pair}, introspection::Ab
     """
 end
 
-"Say which typedef names of the module's types it does not bind, and why (`_typedef_aliases`)."
+"Say which typedef names of types it does not bind, and why (`_typedef_aliases`)."
 function _report_typedef_aliases(refused::AbstractVector{<:Pair})
     isempty(refused) && return nothing
     @info "wrap: $(length(refused)) typedef name(s) of a type are not bound: " *

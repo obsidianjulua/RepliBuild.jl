@@ -1,4 +1,5 @@
 #include "shapes.h"
+#define GU_NOTE_TEXT std::string
 #include "note.h"
 
 namespace gu {

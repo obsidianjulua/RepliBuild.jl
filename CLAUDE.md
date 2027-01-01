@@ -1099,6 +1099,19 @@ the test named when you touch the area.
   variable whose scope chain is unknown is skipped, never bound by its bare
   name. C keys are already the symbol and C wrappers are unchanged. Needs a
   rebuild. (`test_cpp_globals.jl`, devtests `test_cpp_globals_live.jl`.)
+- **An instance of a variable template is named from its symbol** (2026-12-31,
+  `Compiler._variable_template_args`, `_global_accessor_name`). clang gives
+  every instance, and every one of a static data member template, the
+  template's bare DWARF name, so `slot<A>` and `slot<B>` were one `ty_slot()`
+  that read an arbitrary one, and the dedup's report called the rest destructor
+  variants (a global's chunk names no symbol). Never name or compare globals
+  by `scope` and `name` alone. Two instances of one Julia name are bound by
+  neither, a global that is no instance keeps the name
+  (`_unbound_template_instances`), and a thread-local instance is refused in
+  the plan: declared by its bare name it is an undefined variable, and the link
+  that fails costs every thread-local global its accessor. Names reach a
+  package on a re-wrap. (`test_variable_templates.jl`, devtests
+  `test_variable_templates_live.jl`.)
 - **A thread-local global is read through an accessor the build compiles**
   (2026-11-23, `compile_project`'s step 4c). `cglobal` resolves once, in the
   thread that calls first. The linked IR says which variables are
@@ -1423,12 +1436,28 @@ the test named when you touch the area.
     declared through the pair has the opening half as its `decl_file`)
     leaves every header after it inside its scope, so the errors land on
     rows that are fine: 1,944 of Jolt's constructors were skipped as "does
-    not compile". When the include block fails, each header is compiled
-    alone, in parallel (`check_headers!`), dropped from every row's list,
-    and a row left with none is skipped as "its header does not compile on
-    its own", which the wrap report groups apart. Row tracing is only
-    sound once the includes are. A block that compiles has no header at
-    fault, so none is asked alone then, whatever a row's error (2026-12-23).
+    not compile". Row tracing is only sound once the includes are, and a
+    block that compiles has no header at fault, whatever a row's error
+    (2026-12-23).
+    **A block that fails loses the fewest headers, and none for failing by
+    itself** (2026-12-31, `_settle_include_block`, in all three units): each
+    is judged in its place, after the ones before it; one that fails there
+    goes behind the others (concurrencpp's `errors.h`, whose macro another
+    header defines) and leaves only when it fails there too. Judged alone,
+    `result.h` left with it, and `result<bool>` its constructors and its
+    `Managed` type.
+    - **A new kind of row puts the headers only it brings in a group of its
+      own, after the others** (`header_groups`: the rows, then the
+      destructors', then the implicit constructors'), and where the unit
+      cannot be settled with such rows they leave (`drop_added!`). A block
+      that compiles as planned is written as planned.
+    - The block compiles from then on (`_unit_block!`): where a row that left
+      took the header another one compiles after, the last block stays.
+    - What is left out is said: the header by the build, its classes in
+      `wrap:` lines, those with no `Managed<X>(args...)` too (`lost_heap!`,
+      `_report_unasked_classes`).
+
+    (`test_header_order.jl`, devtests `test_header_order_live.jl`.)
   - **A row whose definition reaches, through the unit's own definitions, a
     symbol nothing the library loads with defines is skipped before the
     relink** (2026-12-10, `_unit_reach` over the probe's IR, against
@@ -1466,8 +1495,8 @@ the test named when you touch the area.
     the class's own left out. Both units ask `_record_unit_headers` (the
     ownership unit through `_record_headers`); the include block puts a
     header that only defines members last (`_include_block`, `_late_headers`:
-    `impl.h` sorts before `node.h`), and such a header is judged by itself
-    after its class's headers (`_header_context`). Where no unit of the
+    `impl.h` sorts before `node.h`), and what such a header
+    defines is judged after its class's headers (`_header_context`). Where no unit of the
     library uses a member of that header the DWARF has nothing, and the
     skip reason names the declaring header and says to name the umbrella
     header in `[wrap] shim_headers` (`_no_body_reason`); a definition
@@ -1735,7 +1764,7 @@ the test named when you touch the area.
     could use an object of (`_classes_worth_making`). Such a row is a guess
     the compiler answers: what it refuses is dropped without a word, a header
     only such rows bring goes last in the include block, and where the unit
-    cannot be settled with them they leave (`drop_implicit!`), never another
+    cannot be settled with them they leave (`drop_added!`), never another
     row. In a graph the first library that describes the class makes it.
     A class Julia can implement that has no virtual destructor keeps refusing
     a raw pointer: the `delete` such a row brings is not its deleter.
@@ -1873,7 +1902,7 @@ the test named when you touch the area.
   - **A probe that reads compiler diagnostics compiles with colour off**
     (`GraphBuild.UNIT_FLAGS`, with `-w -Wno-error`). CMake projects ask for
     `-fdiagnostics-color=always` (ROOT does), `_unit_bad_lines` then read no
-    row, and one header that did not compile alone failed the whole forced
+    row, and one header that did not compile failed the whole forced
     unit: every row of the fixture's `shapes` was lost.
   - **What a linked library exports is left to it** (`_left_to_linked`,
     `GraphMode.provided_symbols`, the plans' `linked`): a dependent's debug
@@ -3010,6 +3039,14 @@ the test named when you touch the area.
 - Blob structs get `setproperty`/`setproperties` built in the same loop as the getters.
   `with()` forwards to them. C++ field structs get `setproperty` too
   (`_field_setter_chunk`), so a record keeps its setters when it stops being a blob.
+  **A C wrapper that has `setproperties` has it for every record `with` works on**
+  (2026-12-31, `_member_setter_chunk`; capstone): a new way C emits a record pushes
+  one onto `member_setters`. It refuses an unknown name with `with`'s own
+  `ArgumentError`, since `with` asks the setter about a name that is no field. A
+  library with no record that needs a setter keeps `with` alone: no new name in
+  its module. `propertynames` lists a member's C spelling beside its field's
+  (`_listed_names`). (`test_record_setters.jl`, devtests
+  `test_record_setters_live.jl` on `test/record_setters_test`.)
 - **A bitfield record's other members are read and written like any record's**
   (2026-12-30). C: the record goes through the byte blob's accessor loop, so
   a member kind added there reaches it, and its `get_<m>`/`set_<m>` call those
@@ -3092,8 +3129,14 @@ the test named when you touch the area.
   target, typedefs of a file or a namespace alone), never `typedef_table`, which
   keeps one of several targets by content. A name with two targets, or of a
   `conflict` type, is bound to none and said in a `wrap:` line. Needs a rebuild.
-  (`test_typedef_names.jl`, devtests `test_typedef_names_live.jl` on
-  `test/typedef_name_test`.)
+  A typedef of a number or a pointer (`uv_thread_t`) is bound by the same
+  function to the type the generator's own `_ccall_param_type` gives a parameter
+  of it (`_typedef_value_type`), never to one of a second table; not a function
+  pointer, an array or `void`, nor a standard name the library declares again
+  (`uint32_t`).
+  (`test_typedef_names.jl`, `test_typedef_values.jl`, devtests
+  `test_typedef_names_live.jl` on `test/typedef_name_test`,
+  `test_typedef_values_live.jl` on `test/typedef_value_test`.)
 - **An operator's name is a function of the operator alone** (2026-11-18).
   Which operator a function is comes from its symbol (`_operator_spelling`,
   demangled in-process), never from `Class_name` text: `Cls_foo_operator` is
@@ -3248,8 +3291,20 @@ the test named when you touch the area.
   the file's own name (`_planned_name` in both sanitizers; where two files
   share a name, their path below the directory they share, `_place_files`). A
   new emitter or a build step that makes a name of a type's spelling goes
-  through a sanitizer or `_without_directories`. (`test_closure_names.jl`,
+  through a sanitizer or `_without_directories` (`_without_build_directory`
+  under the wrap's plan). (`test_closure_names.jl`,
   devtests `test_closure_names_live.jl`, which builds in two directories.)
+  - **A variable whose own name holds such a type** (a static member of a class
+    template over a closure, `callable_vtable<(lambda at …)>::s_vtable`) has an
+    accessor only where C++ code can name the type: the symbol says the closure
+    initialises a variable (`_names_local_type`), or a function a user can name
+    spells or reaches it. The others, and two kept ones with one spelling, are
+    left out and named in a `wrap:` line (`_drop_unnamed_type_globals!`).
+  - **`wrap` warns about any top-level name that holds the project's, a
+    dependency's or an include directory's path**, read off the final text
+    (`_names_holding_directory`). A warning and no refusal: the function is
+    right, and one name is not worth the module. (`test_closure_globals.jl`,
+    devtests `test_closure_globals_live.jl`.)
 - Emitted introspection (`DISPATCH_TIER`/`dispatch_tier`, `STRUCT_SIZES`/
   `STRUCT_OFFSETS`/`struct_size`/`member_offset`) is derived from the final chunks, is
   unexported, and uses each generator's own sanitizer. `_vptr$X` member names must be
@@ -3370,6 +3425,26 @@ the test named when you touch the area.
   columns; a snippet spliced into a body is brought to column 0 first
   (`_column0`) and indented there. (`test_wrapper_text_layout.jl`.)
 
+- **No generated function returns more than `MAX_READER_TYPES` (63) types by a
+  name it is given** (2026-12-31, `Wrapper/Utils/WideReaders.jl`). Julia numbers
+  the types of a returned Union in seven bits: from 128 on (1.12 to 1.14) the
+  caller gets another type's value or the process ends, with no error, for any
+  shape of function, its own `getfield(x, s)` included. GLM's swizzle vectors
+  have a thousand. `_split_wide_readers` runs over the final struct text of both
+  generators and writes such a record's `getproperty` and `setproperty` as one
+  method per name (`_rb_member(x, Val(s))`, `_rb_set_member`); a body reads
+  another member of its own record by that method, never by `getproperty`,
+  which inference then meets twice and answers `Any`. A record under the limit
+  keeps its text. `_assert_no_wide_readers` refuses any other emitter's; the Rust
+  generator is not asked. (`test_wide_readers.jl`, devtests
+  `test_wide_readers_live.jl`.)
+- **A constructor from the values behind an anonymous union is added only where
+  one list of members can be meant** (2026-12-31, `_scalar_constructor_chunk`).
+  The scalars listed first cover the record's bytes exactly, no union allows as
+  many scalars of other types, and no function of the name takes as many
+  arguments; else `wrap` names the struct. Its arguments are typed
+  (`_RB_SCALAR`), or it would replace Julia's own constructor from the fields.
+  (`test_scalar_constructors.jl`, devtests `test_scalar_constructors_live.jl`.)
 - **Every top-level name a wrapper binds from a library identifier passes the
   name screen** (2026-11-18, `Wrapper/NameScreen.jl`). It asks Julia
   (`_function_name_refusal`: syntax, a binding every module owns such as `eval`
@@ -3662,7 +3737,8 @@ the test named when you touch the area.
     names, and without that header the unit did not compile and the
     library was built without it (found 2026-11-27 on `sret_inplace_test`).
     The rest is the forced unit's rules: one row per line, the include
-    block checked alone, no strong definition but its own helpers, and a
+    block compiled first and settled where it fails (the headers only an
+    exception class's or a member's row brings after the others), no strong definition but its own helpers, and a
     relink that fails falls back to the library without it (`refused!`).
     Before that, a row whose helpers reach a symbol nothing the library
     loads with defines (`unreached`: `_unit_reach` over the probe's IR,
@@ -5482,6 +5558,25 @@ the test named when you touch the area.
   called anywhere in `src/`. A key the toolchain maps to `""` is a force-clear: the
   child must get it empty, not inherit the parent's value. On Windows the merge is
   case-insensitive (`_overlay_env`). (`test_llvm_env_isolation.jl`.)
+
+- **A closure a generated unit runs in several threads assigns only
+  variables of its own** (2026-12-31). The units judge headers in parallel
+  (`Threads.@threads` in `drop_headers!`, `Compiler._each_verdict`,
+  `_defining_headers_in_block`, `_alone_verdicts`), each compile made by a
+  closure of the unit's `generate`. In Julia a closure that assigns a name
+  its enclosing function also assigns shares that one variable, so with
+  every thread: the ownership unit's `definitions_of` wrote `(ok, _) = …`,
+  `generate` has an `ok` further down, and a header was judged by another
+  header's compile. The Hub's GLM lost `std::vector<vec3>`,
+  `std::array<vec2, 3>` and `std::string` on some builds and not on others
+  (8 of 20 runs of its reproduction on 8 threads, none on 1); registered
+  5.1.0 has the defect. A closure reachable from a threaded loop declares
+  what it assigns `local`, or uses names the function does not.
+  `test_threaded_closures.jl` walks the parsed source of the three units for
+  one that does not: a new unit with a threaded check is added to its list,
+  and a new helper that runs its argument in threads to `PARALLEL_CALLS`
+  there. A build that describes fewer types on one run than on another is
+  this class before it is anything else: rerun with `JULIA_NUM_THREADS=1`.
 
 - **`llvm-dwarfdump` is the system's first, and a bundled copy only from
   LLVM 20** (2026-11-17, `Tools.PROVIDERS`: `system_first`, `min_llvm`).

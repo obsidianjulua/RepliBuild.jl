@@ -200,8 +200,9 @@ end
             # What a record held as bytes had: its bytes, and a constructor from them.
             @test bac_call(Pal, bac_get(q, :_data)) === q
             @test collect(bac_get(q, :_data)) == reinterpret(UInt8, [q])
-            # A struct that never was bytes gains nothing.
-            @test !Base.invokelatest(hasmethod, set, Tuple{Pt, Symbol, Any})
+            # The module exports `setproperty`, so a struct that never was bytes takes
+            # it too (test_record_setters.jl).
+            @test bac_get(bac_call(set, bac_call(Pt), :y, 4), :y) == 4
         end
     end
 end

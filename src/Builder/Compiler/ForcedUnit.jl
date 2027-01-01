@@ -567,12 +567,12 @@ the rows that compiled as `bound`, each with its function's symbol (`shim`).
 The unit is compiled whole to IR. When that fails, every row a diagnostic
 names (`_unit_bad_lines`: each row is one line) is skipped with the
 compiler's error and the unit is compiled again. Before any of that the
-include block is compiled by itself: when it fails, each header is checked
-alone, in parallel, and dropped from every row where it does not compile on
-its own (a row left with no header is skipped for that reason, never as a
-row that "does not compile"). When the rows' diagnostics name no row, the
-same header check runs if it has not and the include block does not compile
-(in one that does, no header is at fault), and each remaining constructor is
+include block is compiled by itself: when it fails it is settled
+(`_settle_include_block`), which moves a header that compiles only after
+another one behind it and leaves out the fewest others (a row left with no
+header is skipped for that reason, never as a row that "does not compile"). It
+compiles from then on (`_unit_block!`), so when the rows' diagnostics name no
+row, no header is at fault, and each remaining constructor is
 checked alone, in parallel (in groups first, halved where one fails, so a
 row that compiles rarely costs a compile of its own); if that still leaves
 errors naming no row, each member function is, and then each
@@ -613,6 +613,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     hforced = heap === nothing ? Dict{String,Any}[] : copyrows(heap, "candidates")
     hplain = Set{String}()
     hskipped = Dict{String,Any}[]
+    hunasked = Set{String}()                      # classes the unit could not ask about (`lost_heap!`)
     hdels = Dict{String,String}()                 # class => its delete row's symbol
     dels_bad = Set{String}()                      # types whose delete row did not compile
     ends_why = Dict{String,String}()              # destructor row's symbol => why it did not (`_unbound_destructors`)
@@ -656,19 +657,43 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # beside every header probed. A local copy, because one of them can turn
     # out to be a header the unit must not include (`drop_defining_headers!`).
     shim_headers = String[String(h) for h in config.wrap.shim_headers]
-    # A header that only defines a record's members comes last (`_include_block`).
-    # The headers only an `implicit` heap row brings (`_implicit_constructor_rows`)
-    # follow all the others, so every other row is judged as it is without them.
+    # The include block's groups: the umbrella, then what the rows list, where a
+    # header that only defines a record's members comes last (`_include_block`).
+    # The headers only a destructor row brings (`_virtual_destructor_plan`)
+    # follow all of those, and the ones only an `implicit` heap row brings
+    # (`_implicit_constructor_rows`) come last: a kind of row the unit did not
+    # always have changes neither the order nor the verdict of the others.
     is_implicit(f) = get(f, "implicit", false) == true
-    function unit_headers(rows)
-        block = _include_block(shim_headers, String[String(h) for f in rows if !is_implicit(f) for h in f["headers"]], late_headers)
-        return unique(vcat(block, _include_block(String[], String[String(h) for f in rows if is_implicit(f) for h in f["headers"]], late_headers)))
+    is_ends(f) = haskey(f, "ends")
+    function header_groups()
+        rows = vcat(forced, mforced, dforced, hforced)
+        listed(some) = String[String(h) for f in some for h in f["headers"]]
+        return [shim_headers,
+                _include_block(String[], listed(f for f in rows if !is_implicit(f) && !is_ends(f)), late_headers),
+                _include_block(String[], listed(f for f in rows if is_ends(f)), late_headers),
+                _include_block(String[], listed(f for f in rows if is_implicit(f)), late_headers)]
     end
-    # Those rows are a guess the compiler answers, so the unit never fails for
-    # one: they all leave where the unit cannot be settled with them.
-    function drop_implicit!()
-        any(is_implicit, hforced) || return false
-        hforced = Dict{String,Any}[h for h in hforced if !is_implicit(h)]
+    planned_headers() = unique(String[h for g in header_groups() for h in g])
+    # `nothing` where the headers compile in that order, else the first error.
+    function headers_compile(headers, tag)
+        path = joinpath(cache_dir, "replibuild_ctors_probe_h_$(tag).cpp")
+        (hok, hout) = _unit_probe(config, path, _inline_ctor_unit_text(headers, Any[]))
+        rm(path; force = true)
+        return hok ? nothing : _first_error_line(hout)
+    end
+    block = _UnitBlock(headers_compile)
+    unit_headers() = _unit_block!(block, planned_headers())
+    # Those rows never cost the others the unit: where it cannot be settled
+    # with them they leave, the implicit ones (a guess the compiler answers)
+    # first, then the destructors.
+    function drop_added!(why)
+        if any(is_implicit, hforced)
+            hforced = Dict{String,Any}[h for h in hforced if !is_implicit(h)]
+            return true
+        end
+        any(is_ends, dforced) || return false
+        foreach(f -> is_ends(f) && (ends_why[String(f["symbol"])] = "the unit did not compile with it: $why"), dforced)
+        dforced = Dict{String,Any}[f for f in dforced if !is_ends(f)]
         return true
     end
     # Such a header the unit had to leave out, per class: the header and why,
@@ -692,15 +717,14 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     end
     # `probe`: the text the rows are judged by, whose member rows carry their
     # qualified twins (`_default_argument_line`); same lines, same rows.
-    unit_text(; probe::Bool = false) = _inline_ctor_unit_text(unit_headers(vcat(forced, mforced, dforced, hforced)),
-                                         forced, mforced, dforced, hforced, del_types(); probe = probe)
+    unit_text(headers = unit_headers(); probe::Bool = false) = _inline_ctor_unit_text(headers, forced, mforced, dforced, hforced, del_types(); probe = probe)
     # Each row of `rows` (all of one `kind`, `_unit_row_of_line`'s) compiled
     # alone (`-fsyntax-only`) under the unit's whole include block: the
     # compiler's first error line per row, or `nothing`. The rows are tried in
     # groups first (`_alone_verdicts`); a row's verdict and its text are still
     # its own compile's, from the same file name (the error line can name it).
     function alone(rows, kind::Symbol)
-        all_headers = unit_headers(vcat(forced, mforced, dforced, hforced))
+        all_headers = unit_headers()
         at(k, g) = k === kind ? rows[g] : Any[]
         tag = (ctor = "c", method = "m", default = "a", heap = "n", del = "x")[kind]
         return _alone_verdicts(length(rows)) do g, round, k
@@ -713,40 +737,49 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             return rok ? nothing : _first_error_line(rout)
         end
     end
-    # Each header alone (the umbrella beside it, as in the unit), in parallel;
-    # one that does not compile on its own leaves every row's list, and a row
-    # left with none is skipped for that reason. Done once.
-    headers_checked = false
-    function check_headers!()
-        headers_checked && return
-        headers_checked = true
-        all_rows = vcat(forced, mforced, dforced, hforced)
-        hs = sort!(unique(String[h for f in all_rows for h in f["headers"]]))
-        verdict = Vector{Union{Nothing,String}}(nothing, length(hs))
-        Threads.@threads for i in eachindex(hs)
-            path = joinpath(cache_dir, "replibuild_ctors_probe_h_$(i).cpp")
-            ctx = _header_context(hs[i], all_rows, late_headers)
-            (hok, hout) = _unit_probe(config, path, _inline_ctor_unit_text(vcat(shim_headers, ctx, [hs[i]]), Any[]))
-            hok || (verdict[i] = _first_error_line(hout))
-            rm(path; force = true)
-        end
-        bad_header = Dict{String,String}(hs[i] => verdict[i] for i in eachindex(hs) if verdict[i] !== nothing)
-        isempty(bad_header) && return
-        note_left_out!(bad_header, h -> "it does not compile after its class's header: $(bad_header[h])")
+    # The headers of `bad` leave the umbrella and every row. A row left with
+    # none is skipped for `reason_of` one of its headers; an object that could
+    # then not be made or ended by its own destructor is said too.
+    function leave_out_headers!(bad, reason_of)
+        filter!(h -> !haskey(bad, h), shim_headers)
+        lost = Dict{UInt,String}()
         for f in vcat(forced, mforced, dforced, hforced)
-            f["was_headers"] = f["headers"]
-            f["headers"] = String[h for h in f["headers"] if !haskey(bad_header, h)]
+            was = String[String(h) for h in f["headers"]]
+            f["headers"] = String[h for h in was if !haskey(bad, h)]
+            (isempty(f["headers"]) && !isempty(was)) && (lost[objectid(f)] = reason_of(minimum(h for h in was if haskey(bad, h))))
         end
-        function no_header(_, f)
-            isempty(f["headers"]) || return nothing
-            h = first(sort!(String[x for x in f["was_headers"] if haskey(bad_header, x)]))
-            return "its header does not compile on its own ($(basename(h)): $(bad_header[h]))"
+        gone(f) = get(lost, objectid(f), nothing)
+        forced = drop!(forced, skipped, (_, f) -> gone(f))
+        mforced = drop!(mforced, mskipped, (_, f) -> gone(f))
+        foreach(f -> (is_ends(f) && gone(f) !== nothing) && (ends_why[String(f["symbol"])] = gone(f)), dforced)
+        dforced = Dict{String,Any}[f for f in dforced if gone(f) === nothing]
+        lost_heap!(gone)
+        return
+    end
+    # The heap rows `why_of` gives a reason leave without the compiler having
+    # judged them, each class named once: the wrap says these
+    # (`GeneratorCpp._report_unasked_classes`).
+    function lost_heap!(why_of)
+        for h in hforced
+            r = why_of(h)
+            (r === nothing || String(h["class"]) in hunasked) && continue
+            push!(hunasked, String(h["class"]))
+            push!(hskipped, merge(row(h), Dict{String,Any}("reason" => r, "unasked" => true)))
         end
-        forced = drop!(forced, skipped, no_header)
-        mforced = drop!(mforced, mskipped, no_header)
-        dforced = Dict{String,Any}[f for f in dforced if !isempty(f["headers"])]
-        hforced = Dict{String,Any}[f for f in hforced if !isempty(f["headers"])]
-        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced, hforced))
+        hforced = Dict{String,Any}[h for h in hforced if why_of(h) === nothing]
+        return
+    end
+    # The include block by itself, before any row is judged: a header that
+    # is half of a pair (Jolt's `WrapShaderBegin.h` opens namespaces its
+    # partner closes) leaves every header after it inside its scope, and the
+    # errors then land on the lines of rows that are fine. One that does not
+    # compile is settled (`_settle_include_block`): the fewest headers leave.
+    function settle_headers!()
+        bad = _settle_block!(block, planned_headers(), header_groups)
+        isempty(bad) && return
+        note_left_out!(bad, h -> "it does not compile after its class's header: $(bad[h])")
+        println("  forced unit: ", _left_out_line(bad))
+        leave_out_headers!(bad, h -> _left_out_reason(h, bad[h]))
         return
     end
     # A header that DEFINES functions or variables with external linkage is an
@@ -765,23 +798,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     function leave_out_defining!(bad)
         isempty(bad) && return false
         merge!(dropped_defining, bad)
-        filter!(h -> !haskey(bad, h), shim_headers)
         note_left_out!(bad, h -> "it defines what the library's own unit defines ($(_demangled_or_self(bad[h])))")
-        for f in vcat(forced, mforced, dforced, hforced)
-            f["was_headers"] = f["headers"]
-            f["headers"] = String[h for h in f["headers"] if !haskey(bad, h)]
-        end
-        function no_header(_, f)
-            isempty(f["headers"]) || return nothing
-            h = first(sort!(String[x for x in f["was_headers"] if haskey(bad, x)]))
-            return "its header defines functions the library's own unit defines ($(basename(h)): " *
-                   "$(_demangled_or_self(bad[h]))), and a second inclusion would define them twice"
-        end
-        forced = drop!(forced, skipped, no_header)
-        mforced = drop!(mforced, mskipped, no_header)
-        dforced = Dict{String,Any}[f for f in dforced if !isempty(f["headers"])]
-        hforced = Dict{String,Any}[f for f in hforced if !isempty(f["headers"])]
-        foreach(f -> delete!(f, "was_headers"), vcat(forced, mforced, dforced, hforced))
+        leave_out_headers!(bad, h -> "its header defines functions the library's own unit defines ($(basename(h)): " *
+                                     "$(_demangled_or_self(bad[h]))), and a second inclusion would define them twice")
+        settle_headers!()
         return true
     end
     # What `headers` define that is the library's own, or `nothing` where they
@@ -799,7 +819,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # in its smaller context, or cleared and that bring a definition back
     # through a header they include: judged where the unit includes them.
     drop_defining_in_block!() = leave_out_defining!(
-        _defining_headers_in_block(definitions_of, unit_headers(vcat(forced, mforced, dforced, hforced))))
+        _defining_headers_in_block(definitions_of, unit_headers()))
     function drop_defining_headers!()
         # `nothing`, too, for one that does not compile here: it is not
         # judged, and `drop_defining_in_block!` is what judges it.
@@ -857,40 +877,12 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         dforced = Dict{String,Any}[f for f in dforced if !haskey(f, "header_source")]
         hforced = Dict{String,Any}[f for f in hforced if !haskey(f, "header_source")]
     end
-    # The include block by itself, before any row is judged: a header that
-    # is half of a pair (Jolt's `WrapShaderBegin.h` opens namespaces its
-    # partner closes) leaves every header after it inside its scope, and the
-    # errors then land on the lines of rows that are fine. Judged first, each
-    # of those rows was skipped as "does not compile" (1,944 of Jolt's
-    # constructors, every one its HelloWorld needs) before the per-header
-    # check, which ran only once no row was named, could see the culprit.
-    block_compiles() = first(_unit_probe(config, probe, _inline_ctor_unit_text(
-        unit_headers(vcat(forced, mforced, dforced, hforced)), Any[])))
-    # A header only the implicit rows bring, and that does not compile after the
-    # others, takes those rows with it and nothing else.
-    if any(is_implicit, hforced) && !block_compiles()
-        implicit = Dict{String,Any}[h for h in hforced if is_implicit(h)]
-        drop_implicit!()
-        base = unit_headers(vcat(forced, mforced, dforced, hforced))
-        if first(_unit_probe(config, probe, _inline_ctor_unit_text(base, Any[])))
-            extra = setdiff(sort!(unique(String[h for f in implicit for h in f["headers"]])), base)
-            fits = Vector{Bool}(undef, length(extra))
-            Threads.@threads for i in eachindex(extra)
-                path = joinpath(cache_dir, "replibuild_ctors_probe_i_$(i).cpp")
-                fits[i] = first(_unit_probe(config, path, _inline_ctor_unit_text(vcat(base, [extra[i]]), Any[])))
-                rm(path; force = true)
-            end
-            bad = Set{String}(extra[i] for i in eachindex(extra) if !fits[i])
-            append!(hforced, Dict{String,Any}[h for h in implicit if !any(in(bad), h["headers"])])
-            block_compiles() || drop_implicit!()
-        end
-    end
-    block_compiles() || check_headers!()
-    text = unit_text()
+    settle_headers!()
     ok = false
     msg = ""
-    # What was tried once no diagnostic named a row: 0 nothing yet, 1 the
-    # headers and each constructor alone, 2 each member function alone, 3 each
+    judged = String[]                # the include block the rows were judged with
+    # What was tried once no diagnostic named a row: 0 nothing yet, 1 each
+    # constructor alone, 2 each member function alone, 3 each
     # default-argument, heap and delete row alone.
     stage = 0
     # The constructors already given a whole-call row (`_inlined_constructor_rows`).
@@ -917,9 +909,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
     # that leaves a definition, in the include block.
     for pass in 1:3
     for round in 1:16
-        round == 13 && drop_implicit!() && (text = unit_text())
+        round in (13, 15) && drop_added!(msg)
         (isempty(forced) && isempty(mforced) && isempty(dforced) && isempty(hforced)) && break
-        ptext = unit_text(probe = true)
+        judged = unit_headers()
+        ptext = unit_text(judged; probe = true)
         (ok, out) = _unit_probe(config, probe, ptext; ir = probe_ir)
         if ok
             # A constructor the guard accepted and the unit still did not
@@ -931,9 +924,9 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
                                               inlined_tried)
             isempty(extra) && break
             append!(dforced, extra)
-            text = unit_text()
             continue
         end
+        msg = _first_error_line(out)
         bad = _unit_bad_lines(out, probe)
         rows = _unit_row_of_line(ptext)
         bad_ctor = Dict{Int,String}()
@@ -985,13 +978,9 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             # Only default-argument, heap or delete rows were named this round.
         elseif stage == 0
             stage = 1
-            # No row is named: a header (`check_headers!`), when the include
-            # block does not compile. One that does is no row's trouble, and
-            # its headers are not asked by themselves: a header that compiles
-            # only after another one would leave, and its rows with it.
-            headers_checked || block_compiles() || check_headers!()
-            # ...then each remaining constructor alone, against every header
-            # that compiles, in parallel: a class template's specialization
+            # No row is named, and the include block compiles (`unit_headers`),
+            # so no header is at fault: each remaining constructor alone,
+            # against every header, in parallel: a class template's specialization
             # needs its arguments' headers too. A constructor's error sits
             # inside the placement-new helper and clang prints no note for the
             # explicit instantiation that asked for it, so no line names its
@@ -1021,22 +1010,19 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             drop_heap!(Dict{Int,String}(k => v for (k, v) in enumerate(bh) if v !== nothing))
             foreach(k -> bx[k] === nothing || push!(dels_bad, dl[k]), eachindex(dl))
         else
-            msg = _first_error_line(out)
-            drop_implicit!() || break
+            drop_added!(msg) || break
         end
-        text = unit_text()
     end
         (ok && pass < 3 && isfile(probe_ir) && !isempty(_foreign_strong_definitions(probe_ir))) || break
         (pass == 1 && drop_defining_headers!()) || drop_defining_in_block!() || break
         ok = false
         stage = 0                    # another include block: its rows are judged afresh
-        text = unit_text()
     end
     if !ok
         forced = drop!(forced, skipped, (_, _) -> "the unit did not compile: $msg")
         mforced = drop!(mforced, mskipped, (_, _) -> "the unit did not compile: $msg")
         dforced = Dict{String,Any}[]
-        hforced = Dict{String,Any}[]
+        lost_heap!(_ -> "the unit did not compile: $msg")
     end
     if ok && isfile(probe_ir)
         # Whatever the header check could not attribute: a unit that still
@@ -1047,7 +1033,7 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             forced = drop!(forced, skipped, (_, _) -> why)
             mforced = drop!(mforced, mskipped, (_, _) -> why)
             dforced = Dict{String,Any}[]
-            hforced = Dict{String,Any}[]
+            lost_heap!(_ -> why)
         end
     end
     if !isempty(dropped_defining)
@@ -1080,12 +1066,10 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         return "its definition needs $(dm === nothing ? x : dm), which nothing the library loads with defines"
     end
     if ok && !isempty(forced) && reach !== nothing
-        n = length(forced)
         forced = drop!(forced, skipped, (_, f) -> begin
             v = _constructor_variants(String(f["symbol"]))
             needs(v, v, f)
         end)
-        length(forced) < n && (text = unit_text())
     end
     if ok && !isempty(mforced)
         # A member the unit only declares has no body in its header, and is
@@ -1096,14 +1080,12 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         # place). A member the unit defines is kept only when nothing its
         # body reaches is undefined.
         (defined, declared) = _ir_defined_declared(probe_ir)
-        n = length(mforced)
         mforced = drop!(mforced, mskipped, (_, f) -> begin
             sym = String(f["symbol"])
             (sym in declared && !(sym in defined)) &&
                 return _no_body_reason(f["headers"], late_headers; left_out = get(left_out_of, String(f["class"]), nothing))
             needs([sym], [sym], f)
         end)
-        length(mforced) < n && (text = unit_text())
     end
     if ok && !isempty(dforced)
         # A row stays when the member it calls is the library's API (in its
@@ -1140,7 +1122,6 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             end
         end
         unit_defines(x) = x in defined && (graph === nothing || x in own_use)
-        n = length(dforced)
         kept = Dict{String,Any}[]
         for f in dforced
             # A whole call of an `always_inline` constructor
@@ -1162,7 +1143,6 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             push!(kept, f)
         end
         dforced = kept
-        length(dforced) < n && (text = unit_text())
         # The constructor rows a whole call now stands for say so, for the
         # wrap report: theirs is no row the guard declined.
         let inl = Set{String}(String(f["symbol"]) for f in dforced if get(f, "inlined", false) == true)
@@ -1197,7 +1177,6 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         # constructor's (a trivial one, which `new T()` makes with no call,
         # included).
         hbodies = graph === nothing ? Dict{Tuple{Char,Int},Vector{String}}() : _row_bodies(graph[1])
-        n = length(hforced)
         kept = Dict{String,Any}[]
         for h in hforced
             (Int(h["omitted"]) == 0 || _row_selects_its_member(hbodies, h; heap = true)) || continue
@@ -1217,7 +1196,6 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             push!(kept, h)
         end
         hforced = kept
-        nbad = length(dels_bad)
         for h in hforced
             sym = get(del_of, String(h["type"]), nothing)
             sym === nothing && continue
@@ -1231,7 +1209,6 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
             end
             hdels[String(h["class"])] = sym
         end
-        (length(hforced) < n || length(dels_bad) > nbad) && (text = unit_text())
     end
     rm(probe; force = true)
     rm(probe_ir; force = true)
@@ -1240,7 +1217,16 @@ function generate_inline_definitions(config::RepliBuildConfig, cpp_files::Vector
         return (cpp_files, result()...)
     end
 
-    _write_if_changed(unit_path, text)
+    # The rows that are left, with the headers they list. A row may compile only
+    # because one that left brought a header, so a block smaller than the one
+    # they were judged with is compiled with them, and gives way to that one.
+    left_headers = _in_settled_order(block, planned_headers())
+    unit = unit_text(left_headers)
+    if left_headers != judged
+        first(_unit_probe(config, probe, unit)) || (unit = unit_text(judged))
+        rm(probe; force = true)
+    end
+    _write_if_changed(unit_path, unit)
     symbols = sort!(unique(vcat(String[String(f["symbol"]) for f in mforced],
                                 String[String(f["shim"]) for f in dforced],
                                 String[String(h["shim"]) for h in hforced], collect(values(hdels)),
