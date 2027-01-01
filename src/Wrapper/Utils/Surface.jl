@@ -159,8 +159,8 @@ its own methods. Measured on the Hub — box2d3 41.8% -> 80.4% reachable, glfw
 49.3% -> 90.4% — purely from adding that one seed.
 """
 function _surface_type_keys(metadata::Dict{String,Any};
-                            runtime_defined::Union{Set{String},Nothing}=nothing)::Set{String}
-    return _surface_type_keys_impl(metadata, runtime_defined)
+                            runtime_defined::Union{Set{String},Nothing}=nothing, named = ())::Set{String}
+    return _surface_type_keys_impl(metadata, runtime_defined, named)
 end
 
 
@@ -288,7 +288,7 @@ function _surface_inner_spellings(t::AbstractString)::Vector{String}
 end
 
 function _surface_type_keys_impl(metadata::Dict{String,Any},
-                                 runtime_defined::Union{Set{String},Nothing})::Set{String}
+                                 runtime_defined::Union{Set{String},Nothing}, named = ())::Set{String}
     structs = get(metadata, "struct_definitions", nothing)
     structs isa Dict || return Set{String}()
     keyset = Set{String}(string(k) for k in keys(structs))
@@ -319,7 +319,7 @@ function _surface_type_keys_impl(metadata::Dict{String,Any},
         return out
     end
 
-    seed = Set{String}()
+    seed = Set{String}(named)
     functions = get(metadata, "functions", nothing)
     if functions isa Vector
         for f in functions
@@ -621,18 +621,20 @@ A kept class that a dropped one derives from is named in the metadata's
 has a subclass decides what may delete its objects (`has_subclass`), and with
 the subclass gone a factory's objects would be deleted as the base alone.
 
-`among` narrows what may be dropped to the keys it answers `true` for.
+`among` narrows what may be dropped to the keys it answers `true` for. `named`
+are keys the recipe asks for itself (a C library's `[types] records`): they and
+what they hold are part of the surface.
 
 Returns `(kept, dropped, unmatched)`. `unmatched` is the caller's problem to
 report, same contract as `_apply_symbol_filter!`.
 """
 function _apply_surface_type_filter!(metadata::Dict{String,Any}, extra_patterns::Vector{String};
                                      runtime_defined::Union{Set{String},Nothing}=nothing,
-                                     among = Returns(true))
+                                     among = Returns(true), named = ())
     structs = get(metadata, "struct_definitions", nothing)
     structs isa Dict || return (kept=0, dropped=0, unmatched=String[])
 
-    reach = _surface_type_keys(metadata; runtime_defined=runtime_defined)
+    reach = _surface_type_keys(metadata; runtime_defined=runtime_defined, named=named)
     (matches, hit) = _glob_matcher(extra_patterns)
 
     names = _RecordNames(_struct_type_names(structs))

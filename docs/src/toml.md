@@ -518,6 +518,28 @@ for a template's instance (`boost::multiprecision::cpp_int`) names that
 instance. A class the build compiled and still cannot describe is named by
 `build` in a warning that says why.
 
+**In a C library** the key does the same. It is for a type the public header
+declares for callers alone, such as storage big enough for any request, and for
+a system struct the caller allocates:
+
+```toml
+[wrap]
+language     = "c"
+shim_headers = ["include/uv.h"]
+
+[types]
+template_headers = ["<sys/socket.h>"]     # more headers the entries need
+records = ["uv_any_handle", "union uv_any_req", "struct sockaddr_storage"]
+```
+
+```julia
+s = Ref(Libuv.sockaddr_storage())         # 128 bytes, for the library to fill
+```
+
+An entry is a type as C code writes it: a typedef's name, or `struct X`,
+`union X`, `enum X`. The wrapper gains the types you name, and the types they
+hold. No compiler flag is needed: `-fstandalone-debug` changes nothing in C.
+
 ## C++ templates and containers
 
 **How to tell.** You want to create a `std::vector<double>` in Julia and hand

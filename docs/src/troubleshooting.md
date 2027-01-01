@@ -64,6 +64,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | An inline function or method is missing | [Header-only libraries](header-only.md) |
 | A header's enum or constant is missing | `wrap` names the headers that `could not be read by themselves`, with the first error. List in `[wrap] headers` one that includes them after what they need. |
 | A struct or class has no fields | [`-fstandalone-debug`](toml.md#Types-declared-only-in-headers) |
+| A C type of the public header is not in the wrapper | Nothing in the library uses it: [`[types] records`](toml.md#Types-declared-only-in-headers). |
 | A C++ class has no constructor | The same flag. If the class is still missing, [`[types] records`](toml.md#Types-declared-only-in-headers). |
 | A template type or a container is missing | [`[types] templates`](toml.md#C-templates-and-containers) |
 | A `printf`-style function takes only its fixed arguments | [`[wrap.varargs]`](toml.md#Variadic-functions) |

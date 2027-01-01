@@ -279,11 +279,16 @@ See `test/test_dwarf_attribution.jl`.
 enables the system-header provenance filter: a type declared in a toolchain
 header is dropped instead of emitted. Omitted — as every synthetic-dump test
 does — the filter simply does not run, and parsing behaves exactly as before.
+
+`named` are the types a C recipe's `[types] records` lists, by name without
+`struct`/`union`/`enum`: one a system header declares keeps its layout and its
+typedef's name, as if the library had declared it.
 """
 function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
                           file_tables::Vector{Dict{Int,String}}=Vector{Dict{Int,String}}(),
                           exported::Union{Nothing,AbstractSet{String}}=nothing,
-                          api::AbstractSet{String}=Set{String}()
+                          api::AbstractSet{String}=Set{String}(),
+                          named::AbstractSet{String}=Set{String}()
                          )::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Vector{Any}}}
     # Which CU we are inside, 1-based; readelf emits line programs and DIEs in the
     # same section order, so the Nth "Compilation Unit @ offset" uses the Nth table.
@@ -3084,6 +3089,11 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
             push!(toolchain_seeds, resolve_type(v["type"], type_refs))
         end
     end
+    # ...and what the recipe names itself. A record of the library's own is here
+    # already and seeds nothing, so what it holds stays as it was.
+    isempty(named) || for t in _named_type_targets(named, die_order, type_refs)
+        haskey(struct_defs, t) || push!(toolchain_seeds, t)
+    end
     # The 1-byte empty records, the rule the empty-base marking above uses: a
     # record may hold one beside its real members (libstdc++'s `_Storage` holds
     # `_Empty_byte` beside the value of a `std::optional`, a fixed-extent
@@ -3224,7 +3234,7 @@ function parse_dwarf_dump(output::Union{AbstractString, LibDW.DumpLines};
     type_typedefs = _type_typedefs(type_refs, off -> begin
         c = resolve_type(String(off), type_refs)
         startswith(c, "unknown") ? nothing : (c, cpp_to_julia_type(c, struct_names, enum_names))
-    end)
+    end; named)
 
     # ABI facts for every record a function takes or returns BY VALUE. The
     # Tier-2 thunk needs them for exactly the records `struct_defs` cannot

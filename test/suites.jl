@@ -188,7 +188,7 @@ const TESTS = TestFile[
     T("test_default_arg_overloads.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_visible_records.jl", :unit,
-      [:build, :cpp, :Cache, :CompileIR, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump]),
+      [:build, :c, :cpp, :Cache, :CompileIR, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump, :DwarfRecords]),
     T("test_instantiate.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_template_members_hidden.jl", :unit,
       [:build, :cpp, :Cache, :Library, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
@@ -595,6 +595,9 @@ const TESTS = TestFile[
       locks = ["default_overload_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["visible_record_test"]),
+    # A C library's: the same key through the C bucket's compiler.
+    T("test_c_records_live.jl", :dev, [:build, :dwarf, :c, :FirstPassUnits, :DwarfDump, :DwarfRecords, :ParseDwarfDump, :Metadata],
+      locks = ["c_records_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp, :Library, :Symbols, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump],
       locks = ["instantiate_test"]),
     # A [types] templates entry's members under -fvisibility=hidden, and an instance only that unit names.
