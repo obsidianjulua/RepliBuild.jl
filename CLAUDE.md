@@ -4041,7 +4041,7 @@ the test named when you touch the area.
     function. A non-`const` `&` and a pointer take an existing object, as
     before, and an untyped pointer by reference is refused in
     `function_arg`: a `@cfunction` pointer is one.
-  - Measured limits, both stated in `docs/src/calling.md`: a function the
+  - Measured limits, both stated in `docs/src/std-types.md`: a function the
     wrapper calls with a plain `ccall` (C++ declares it `noexcept`) that
     blocks while a library thread's callback needs a collection hangs unless
     `[wrap] blocking` names it; a kept function that throws when called from inside a `noexcept` function
@@ -4222,7 +4222,7 @@ the test named when you touch the area.
     deleted overload leaves no DIE, a DWARF 4 build has no `DW_AT_deleted`,
     and a function that keeps a view with no twin (simdjson's
     `padded_string_view(const std::string&)`) says nothing: all three still
-    take a Julia string, and `calling.md` says so.
+    take a Julia string, and `std-types.md` says so.
   - `StdStrings.StdString <: AbstractString` is the lasting string: built
     by `lasting` through `string_arg` (the same constructor or `Builder`),
     ended once by `_end_lasting!` (finalizer and `RepliBuild.release!`),
@@ -6597,7 +6597,8 @@ Where the time goes was measured on Jolt, the largest Hub package
     somewhere; whether a user has anything to pass it, or can read what it
     returns, is the matrix's question. Before saying a standard type works,
     read its row.
-  - **A probe uses what the manual gives a user** (`docs/src/calling.md`):
+  - **A probe uses what the manual gives a user** (`docs/src/calling.md`,
+    `docs/src/std-types.md`):
     the module's functions and types, `create_std_*()`, `Ref(x)`. A `NO WAY`
     is its author's reading, so it shows what was looked for (`nomake`
     checks that the wrapper has no `create_…` function first).

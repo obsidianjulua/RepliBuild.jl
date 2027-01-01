@@ -527,7 +527,7 @@ wrapper.
 
 You do not need this to pass a Julia vector to a function that takes a
 `std::vector` of numbers or plain structs, or to get one back: that works
-with no entry ([Call the wrapper](calling.md#std::vector)).
+with no entry ([Call the wrapper](std-types.md#std::vector)).
 
 A template is compiled only for the type arguments somebody uses. List the
 ones you want:
@@ -545,7 +545,7 @@ template_headers = ["<fmt/format.h>"]      # headers for templates that are not 
   header, a plain name for one of the library's.
 - `std::vector`, `std::string`, `std::map` and `std::unordered_map` get a
   Julia constructor, `create_std_vector_double()`, and work like Julia
-  collections ([Call the wrapper](calling.md#Containers)). Any other template
+  collections ([Call the wrapper](std-types.md#Containers)). Any other template
   is compiled so its type exists in the wrapper, with no constructor.
   `std::vector<bool>` is one of those: it stores bits, not `bool`s.
 - A template of the library itself (`Imath::Vec3<double>`) is compiled with
