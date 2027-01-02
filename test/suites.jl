@@ -236,6 +236,8 @@ const TESTS = TestFile[
     T("test_demangle_fallback.jl", :unit, [:build, :dwarf, :c, :cpp, :Demangle]),
     T("test_symbol_hygiene.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :TypeMap, :Metadata]),
     T("test_config_surface.jl", :unit, [:build]),
+    # The flags a wrapped library is opened with (RTLD_DEEPBIND among them).
+    T("test_library_open.jl", :unit, [:build, :c, :cpp, :graph, :rust, :Library]),
     T("test_blocking.jl", :unit, [:build, :c, :cpp, :IRFacts, :Metadata]),
     T("test_exclude_symbols.jl", :unit, [:build, :c, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_surface_types.jl", :unit, [:c, :cpp]),
@@ -674,6 +676,8 @@ const TESTS = TestFile[
       locks = ["blocking_test"]),
     T("test_cstring_return_live.jl", :dev, [:build, :c, :cpp],
       locks = ["cstring_return_c_test", "cstring_return_cpp_test"]),
+    # A library's `expf` is the one it was linked with, not Julia's, whichever wrapper opens it.
+    T("test_library_open_live.jl", :dev, [:build, :c, :cpp, :dialect, :Library], locks = ["deepbind_test"], toolchain = true),
     # A callback that leaves through a wrapper by longjmp (Lua's error path).
     T("test_longjmp_wrappers_live.jl", :dev, [:build, :c], locks = ["longjmp_wrapper_test"]),
     T("test_alias_signatures_live.jl", :dev, [:build, :c, :cpp, :Symbols, :DwarfDump, :Metadata],

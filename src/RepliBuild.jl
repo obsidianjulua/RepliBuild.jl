@@ -533,6 +533,9 @@ end
 # LOAD MODULES
 # ============================================================================
 
+# The flags a wrapped library is opened with, by the wrapper, by RepliBuild at
+# run time and by the build's check.
+include("Runtime/LibraryOpen.jl")
 # The type every generated wrapper's C enums are (`OpenEnum`); wrappers name it.
 include("Runtime/OpenEnums.jl")
 # What a wrapper's type is when it is only a name: no way to make one in Julia.

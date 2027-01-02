@@ -507,6 +507,21 @@ Do not use Julia's `Libc.free` on memory the library allocated. On Windows the
 library and Julia use different C runtimes, and freeing across them crashes.
 `Libc.free` is for memory you got from `Libc.malloc`.
 
+## The system functions a library calls
+
+A wrapped library runs with the libraries it was linked with, as it does in a C
+program. When it calls `expf` or `pow` it gets the system's, not the ones that
+come with Julia, so its results are the same to the last digit, and `errno` is
+set as C sets it. (Name `m` in [`link_libraries`](toml.md#Libraries-it-links)
+when the library uses `<math.h>`: one that does not say so gets Julia's.)
+
+One exception: when Julia runs with another memory allocator in place of the
+system's (jemalloc or tcmalloc through `LD_PRELOAD`), a wrapped library uses
+that allocator too, and its math functions are then Julia's, which can differ
+in the last digit and do not set `errno`. A warning says so when the first
+wrapper loads. Anything else put in front with `LD_PRELOAD` does not reach a
+wrapped library.
+
 ## Pointers
 
 A function that returns `T*` returns a `Ptr{T}` when the wrapper has the type

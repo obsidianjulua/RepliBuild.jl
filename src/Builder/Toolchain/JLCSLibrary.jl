@@ -45,6 +45,7 @@
 module JLCSLibrary
 
 import ..SRC_DIR
+import ..LibraryOpen
 import Artifacts, LazyArtifacts, Libdl, TOML
 import Zlib_jll, Zstd_jll
 
@@ -340,9 +341,9 @@ that loads and has no `jlcs_abi_version` (built before the check existed),
 tell and not a version.
 """
 function library_abi_version(path::AbstractString)::Union{Int, Nothing}
-    # The flags the `ccall`s' own open uses: the first open of a library
-    # decides how its symbols bind.
-    h = dlopen_quiet(path, Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND)
+    # The first open of a library decides how its symbols bind, and libJLCS is
+    # opened as a wrapped library is: it frees what the C++ runtime allocated.
+    h = dlopen_quiet(path, LibraryOpen.flags(:own))
     h === nothing && return nothing
     f = Libdl.dlsym(h, :jlcs_abi_version; throw_error = false)
     return f === nothing ? 0 : Int(ccall(f, Cint, ()))

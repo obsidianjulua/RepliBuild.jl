@@ -66,7 +66,7 @@ end
         # The one open: a C++ runtime, by name.
         @test _lc_opens(:_found_in_runtimes!) == Any[:rt]
         # And the child's script is where the library is loaded.
-        @test occursin("Libdl.dlopen(ARGS[1], Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)", _LC._LOAD_CHECK_SCRIPT)
+        @test occursin("Libdl.dlopen(ARGS[1], Libdl.RTLD_NOW | Libdl.RTLD_LOCAL", _LC._LOAD_CHECK_SCRIPT)
     end
 
     @testset "what the child said" begin

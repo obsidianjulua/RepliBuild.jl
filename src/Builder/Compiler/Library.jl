@@ -627,26 +627,28 @@ end
 # loader shows a modal box for a file that is not an image, and a process
 # Julia started waits behind it; the error mode makes that an error the open
 # returns (`JLCSLibrary.dlopen_quiet`'s reason, set for the whole process).
-const _LOAD_CHECK_SCRIPT = raw"""
+# It opens the library as the wrapper will (`LibraryOpen`), but for `RTLD_NOW`.
+const _LOAD_CHECK_SCRIPT = replace(raw"""
 const Libdl = Base.Libc.Libdl
 Sys.iswindows() && ccall((:SetErrorMode, "kernel32"), UInt32, (UInt32,), 0x8001)
 say(tag, text) = (println("RB_LOAD_CHECK ", tag); print(text); println(); flush(stdout))
 for p in ARGS[2:end]
     try
-        Libdl.dlopen(p, Libdl.RTLD_NOW | Libdl.RTLD_GLOBAL)
+        Libdl.dlopen(p, FLAGS_OF_A_PRELOAD)
     catch e
         say("preload", p * ": " * sprint(showerror, e))
         exit(0)
     end
 end
 try
-    Libdl.dlopen(ARGS[1], Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
+    Libdl.dlopen(ARGS[1], FLAGS_OF_THE_LIBRARY)
 catch e
     say("refused", sprint(showerror, e))
     exit(0)
 end
 say("ok", "")
-"""
+""", "FLAGS_OF_A_PRELOAD" => LibraryOpen.inline(:process; now = true),
+     "FLAGS_OF_THE_LIBRARY" => LibraryOpen.inline(:own; now = true))
 
 """
     _load_check_verdict(lib_path, preload; timeout) -> (Symbol, String)

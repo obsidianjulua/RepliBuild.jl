@@ -231,14 +231,14 @@ end
         good = W._extra_link_libs_snippet(
             (ingest = CFG.IngestConfig("/x", String[], [real]),))
         m = Module(:PreloadGood)
-        Core.eval(m, :(using Libdl))
+        Core.eval(m, :(using Libdl; import RepliBuild))     # as every wrapper does
         @test_nowarn include_string(m, good)
 
         bad = W._extra_link_libs_snippet(
             (ingest = CFG.IngestConfig("/x", String[],
                                        ["replibuild_no_such_library_anywhere"]),))
         m2 = Module(:PreloadBad)
-        Core.eval(m2, :(using Libdl))
+        Core.eval(m2, :(using Libdl; import RepliBuild))
         @test_logs (:warn,) match_mode=:any include_string(m2, bad)
     end
 

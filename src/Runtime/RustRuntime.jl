@@ -25,6 +25,7 @@ using Libdl
 import SHA
 
 import ..RustThunks
+import ..LibraryOpen
 import .._read_json
 
 export RustPanic, RustError, Library, invoke, thunk, variant, drop!, isowned
@@ -129,7 +130,7 @@ function Library(path::AbstractString; metadata::AbstractString = joinpath(dirna
         error("RustRuntime: the wrapper of $(basename(path)) was generated for the thunk convention " *
               "`$convention`, and this RepliBuild's is `$(RustThunks.CONVENTION)`: its calls would hand a " *
               "thunk the wrong arguments. Run RepliBuild.wrap on the project again.")
-    handle = Libdl.dlopen(String(path), Libdl.RTLD_NOW | Libdl.RTLD_LOCAL)
+    handle = Libdl.dlopen(String(path), LibraryOpen.flags(:own; now = true))
     return Library(String(path), String(metadata), handle,
                    something(Libdl.dlsym_e(handle, :__rb_catch), C_NULL),
                    something(Libdl.dlsym_e(handle, :__rb_panic_message), C_NULL),

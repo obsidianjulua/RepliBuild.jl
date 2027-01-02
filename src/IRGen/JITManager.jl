@@ -15,6 +15,7 @@ import .._read_json
 import ..AlignedRecords
 import ..NoLayout
 import ..CxxClasses
+import ..LibraryOpen
 
 export get_jit_thunk, ensure_jit_initialized, JITContext, invoke, CxxException
 
@@ -836,7 +837,7 @@ end
 # on another thread) and keep Julia's signal handlers.
 function _rb_open_keeping_signals(path::AbstractString)
     Sys.islinux() || return nothing
-    Libdl.dlopen(path; throw_error = false)
+    Libdl.dlopen(path, LibraryOpen.flags(:own); throw_error = false)
     _rb_keep_julia_signals(path)
     return nothing
 end
@@ -1664,7 +1665,7 @@ function open_thunks_library(thunks_path::AbstractString)
     # What was loaded before is not this library's doing.
     before = _foreign_jlcs(jlcs)
     handle = try
-        Libdl.dlopen(thunks_path, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+        Libdl.dlopen(thunks_path, LibraryOpen.flags(:process))
     catch e
         said = sprint(showerror, e)
         relink = occursin(r"libJLCS\.(?:so|dll|dylib)", said) ? """
@@ -1874,7 +1875,7 @@ function _serve_by_jit(thunks_path::AbstractString, other::AbstractString)::Unio
                 String[m.captures[1] for m in eachmatch(r"\(_FPTR_\w+, \"(\w+)\"\)", wrapper.text)]
         (isempty(slots) || any(s -> _engine_lookup(eng, s) != C_NULL, slots)) ||
             return "the JIT's module has none of the thunks the wrapper calls"
-        handle = Libdl.dlopen(real, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+        handle = Libdl.dlopen(real, LibraryOpen.flags(:process))
         _JIT_SERVED[handle] = eng
         return handle
     end
@@ -2224,7 +2225,7 @@ function initialize_global_jit(binary_path::String)
             JLCSIRGenerator.apply_type_imports!(metadata, dirname(rp))
 
             # Register dispatch_ symbols for virtual methods
-            lib_handle = Libdl.dlopen(rp)
+            lib_handle = Libdl.dlopen(rp, LibraryOpen.flags(:own))
             for (class_name, class_info) in eng.vtable_info.classes
                 for method in class_info.virtual_methods
                     dispatch_name = "dispatch_$(replace(method.mangled_name, "::" => "_", "(" => "_", ")" => "_"))"
