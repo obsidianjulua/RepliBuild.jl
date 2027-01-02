@@ -64,16 +64,18 @@ a bug: a build that succeeds is not a complete wrapper.
 | An inline function or method is missing | [Header-only libraries](header-only.md) |
 | A header's enum or constant is missing | `wrap` names the headers that `could not be read by themselves`, with the first error. List in `[wrap] headers` one that includes them after what they need. |
 | A struct or class has no fields | [`-fstandalone-debug`](toml.md#Types-declared-only-in-headers) |
+| A C type of the public header is not in the wrapper | Nothing in the library uses it: [`[types] records`](toml.md#Types-declared-only-in-headers). |
 | A C++ class has no constructor | The same flag. If the class is still missing, [`[types] records`](toml.md#Types-declared-only-in-headers). |
 | A template type or a container is missing | [`[types] templates`](toml.md#C-templates-and-containers) |
 | A `printf`-style function takes only its fixed arguments | [`[wrap.varargs]`](toml.md#Variadic-functions) |
+| A returned string is cut short, or has other characters after its end | The function gives its length in another parameter: [`[wrap.lengths]`](toml.md#Results-with-a-length) |
 | Memory grows with every call that returns a string | [`[wrap.cstring_owned]`](toml.md#Strings-the-caller-must-free) |
 | A struct became raw bytes, with a warning | Julia cannot reproduce its layout. Use the accessor functions the wrapper defines for it. |
 | `UndefVarError` for a type the library defines | Its name is one Julia already uses, so it is not exported. Write `MyModule.Number`. |
 | A function or struct is missing under its own name | The wrapper needed that name itself and gave the library's a different one. Read the `names:` lines `wrap` printed: `String` is `String_`, `Integer` is `c_Integer` ([Find your way around](calling.md#Find-your-way-around)). |
 | The wrapper is full of internal functions | [Leaving things out](toml.md#Leaving-things-out) |
 | The module fails to load: a redefined constant, duplicate fields | Internal types are colliding: [`surface_types_only`](toml.md#Leaving-things-out) |
-| A function's name is hundreds of characters long | [`[wrap.rename]`](toml.md#Names) |
+| A function's name is hundreds of characters long | [`[wrap.rename]`, `[wrap.rename_types]`](toml.md#Names) |
 
 ## Messages from the TOML
 

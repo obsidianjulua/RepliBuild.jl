@@ -164,6 +164,10 @@ gt_target(root, id, kind; name = id, sources = String[], lang = "CXX", deps = St
               occursin("[graph.types.app]", e)
         e = refused("capi")
         @test occursin("[graph.types.capi] names capi, a C library", e)
+        # `records` are C types there as in a single C library.
+        c_types = Dict("capi" => _GT_CM.parse_types_config(Dict{String,Any}("types" =>
+            Dict{String,Any}("records" => ["struct S"], "template_headers" => ["capi.h"]))))
+        @test only(values(_GT_GB.library_types(g, c_types; only = ["app"]))).records == ["struct S"]
         @test occursin("which this recipe does not build: add it to [graph] targets", refused("other"))
         @test refused("other"; only = nothing) == ""         # every library is built then
         for (name, kind) in (("hdr", "interface"), ("tool", "executable"))

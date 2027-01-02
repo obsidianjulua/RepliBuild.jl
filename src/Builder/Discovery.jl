@@ -79,10 +79,13 @@ const PRESERVED_TOML_KEYS = [
     # Which functions wait for something: nothing in the sources a scan reads
     # says so, and without the key a call to one can hang Julia's other threads.
     ("wrap", "blocking"),
+    # Which parameter holds the length of what a function returns: no header says.
+    ("wrap", "lengths"),
     # A consumer-facing name chosen by hand (a template instantiation's derived
     # name carries every template argument); consumers call it, so losing the
     # table renames their API back.
     ("wrap", "rename"),
+    ("wrap", "rename_types"),
     # Same class as exclude_symbols and worse to lose silently: the package
     # opted into emitting only reachable types BECAUSE the full DWARF set does
     # not load. A forced re-discovery that resets this regenerates a wrapper
@@ -734,6 +737,8 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         ConfigurationManager.Tier1Config(false, String[], 64, false),  # tier1 (opt-in)
         Dict{String,String}(),                   # rename
         String[],                                # blocking
+        Dict{String,Union{String,Int}}(),        # lengths
+        Dict{String,String}(),                   # rename_types
     )
 
     llvm_config = ConfigurationManager.LLVMConfig(

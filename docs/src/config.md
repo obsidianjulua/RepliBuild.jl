@@ -48,7 +48,7 @@ folder holding `replibuild.toml` unless they are absolute.
 |:----|:--------|:--------|
 | `language` | `"cpp"` | `"c"` or `"cpp"`, in lower case. Chooses the compiler. Anything other than `"c"` is treated as C++. A project with a `[rust]` section is `"rust"` and needs no `language`. |
 | `module_name` | CamelCase of the project name | The Julia module's name, and the wrapper file's (`julia/<module_name>.jl`). |
-| `shim_headers` | none | Headers that define the macros in `[wrap.macros]`, written as in an `#include`. Used only together with `[wrap.macros]` or `shim_defines`. For C++, also the library's own header that defines or repeats what its classes declare: see [Types declared only in headers](toml.md#Types-declared-only-in-headers). |
+| `shim_headers` | none | Headers that define the macros in `[wrap.macros]`, written as in an `#include`. Used by `[wrap.macros]`, `shim_defines`, and `records` and `instantiate` of `[types]`. For C++, also the library's own header that defines or repeats what its classes declare: see [Types declared only in headers](toml.md#Types-declared-only-in-headers). |
 | `shim_defines` | none | `#define`s placed before those headers, in that one generated file: `"NAME"` or `"NAME=VALUE"`. Compiles a single-header library's implementation. Needs `shim_headers`. |
 | `exclude_symbols` | none | Patterns for functions and globals to leave out of the wrapper. A C++ function is matched on its name, on its full name with its parameters (never its return type), or on its symbol name. `build` reads the list too: it does not compile a header-defined constructor or member function that a pattern names. One that matches nothing is an error. |
 | `blocking` | none | Patterns for the functions that wait: for a thread, a lock, I/O, or an event loop that calls your callbacks. Each is called so that Julia's other threads keep running meanwhile; without it such a call can hang ([Functions that wait](calling.md#Functions-that-wait)). Matched as `exclude_symbols` is; for a C++ destructor write `"ns::Pool::~Pool()"`, which covers every way the wrapper ends such an object. One that names no function the wrapper calls is an error. In a `[graph]` project the list is for all its libraries. Not for `[rust]` projects. |
@@ -113,6 +113,27 @@ lua_pushfstring = [["Cstring"], ["Cint"], ["Cstring", "Cint"]]
 a `String`, then frees the buffer with the named function. `"free"` means the
 C library's `free`.
 
+For a function that also has a `[wrap.lengths]` entry, the result need not be a
+`char*`.
+
+### `[wrap.lengths]`
+
+`function = "parameter"`. The function returns a pointer, and the named
+parameter holds how long what it points at is. The wrapper then returns exactly
+that much, copied: a `String` for `char*`, a `Vector{UInt8}` for `void*`, a
+`Vector{T}` for any other `T*`, and `nothing` for a null pointer
+([Results with a length](toml.md#Results-with-a-length)).
+
+- The function is a name or a pattern, matched as `exclude_symbols` is.
+- The parameter is its name in the C or C++ declaration, or its place among
+  the parameters (`2` for the second) where it has no name.
+- A parameter the function fills (`size_t *len`, `int &count`) is no longer an
+  argument of the Julia function. One the caller gives (`int n`) still is.
+- `<name>_ptr` has every argument and returns the pointer.
+
+For C and C++ projects, `[graph]` ones included; an error in a `[rust]`
+project. Functions with a variable number of arguments cannot have an entry.
+
 ### `[wrap.rename]`
 
 `"pattern" = "julia_name"`. The pattern names a function by the name the
@@ -124,13 +145,25 @@ A function that `wrap` reports under a changed name (`String` as `String_`) is
 keyed by the name the library gave it (`String`). The name you choose must not
 be a Julia type.
 
+### `[wrap.rename_types]`
+
+`"type" = "JuliaName"`. The type is a struct, class, union or enum, named as in
+C or C++, with its namespace or without (`"glm::vec<3, float, (glm::qualifier)0>"`),
+or by the Julia name the wrapper gives it. `*` and `?` are wildcards; an entry
+must match exactly one type. What the wrapper names after the type follows it:
+a class's member functions, its `Managed` type, the makers of containers of it.
+The old name is gone. An entry that matches no type or several, and a name that
+Julia or anything else in the module already has, are errors. `wrap` alone
+applies it; no rebuild. Not for `[graph]` or `[rust]` projects, where it is an
+error. See [Names](toml.md#Names).
+
 ## `[types]`
 
 | Key | Default | Meaning |
 |:----|:--------|:--------|
 | `templates` | none | C++ template instantiations to compile in: `"std::vector<double>"`. A library template's member functions are wrapped, under `[compile] visibility = "hidden"` too; one that is not valid for the listed arguments is left out and named by `build`. |
 | `template_headers` | none | Headers those need, beyond the standard ones found automatically. `"<fmt/format.h>"` for a system-style include, `"mylib.h"` for a quoted one. A library template's instance that only this list makes gets its constructors from these headers. |
-| `records` | none | C++ classes that no source file of the library uses, to make them appear in the wrapper. Spelled as in C++ (`ns::Class`). Not for templates. |
+| `records` | none | Types that no source file of the library uses, to make them appear in the wrapper. C++: classes, spelled as in C++ (`ns::Class`), not templates. C: a typedef's name, `struct X`, `union X` or `enum X`, one of a system header included. The headers are `[wrap] shim_headers`, then `template_headers`. An entry that does not compile is an error naming it. Not for `[rust]` and `[ingest]` projects. |
 | `instantiate` | none | C++ functions to compile from the headers into the library, so that they are in the wrapper: an instance of a function template (`"ns::f<double>"`), a member of a class template's instance (`"ns::Box<int>::size"`), an inline function nothing in the library calls (`"ns::init"`). Spelled as in C++, without the return type. Where the name is several overloads, add the parameter list of the one meant, as declared: `"ns::f<double>(double)"`, `"ns::C::get() const"`, `"ns::C::parse(int) &"`. A constructor that is a template is named by its parameter list (`"ns::C::C(const int&)"`), and a friend function defined inside a class as a function of its namespace, with its parameter list (`"ns::operator==(const ns::C&, const ns::C&)"`). The headers are `[wrap] shim_headers`, then `template_headers`. An entry that cannot be compiled from them is an error naming it. C++ only: anything else is an error. |
 | `custom` | none | A table mapping a C type name to a Julia type, for a type the wrapper cannot map: `MyHandle = "Ptr{Cvoid}"`. |
 | `strictness` | `"warn"` | What to do with a type that has no exact Julia equivalent: `"strict"` fails, `"warn"` reports and continues, `"permissive"` continues silently. |
@@ -308,7 +341,7 @@ these keys from the old file:
 
 - `[dependencies]`, `[graph]`, `[rust]` and `[platform.*]`, whole;
 - `[types] templates`, `template_headers`, `records`, `instantiate`;
-- `[wrap] macros`, `varargs`, `cstring_owned`, `rename`, `shim_headers`,
+- `[wrap] macros`, `varargs`, `cstring_owned`, `lengths`, `rename`, `rename_types`, `shim_headers`,
   `shim_defines`, `exclude_symbols`, `blocking`, `surface_types_only`,
   `surface_types_extra`, `headers`, `tier1`;
 - `[compile] visibility`, `[link] promote_statics`.
@@ -326,6 +359,11 @@ recipe you have tuned by hand; keep the file in version control.
 - `[compile] visibility` other than `"default"` or `"hidden"`, or `"hidden"`
   together with a different `-fvisibility=` in `flags`.
 - `[wrap] blocking` that is not a list of names, or in a `[rust]` project.
+- `[types] records` in a `[rust]` or `[ingest]` project.
+- `[wrap.lengths]` with a value that is neither a parameter's name nor its
+  place, or in a `[rust]` project.
+- `[wrap.rename_types]` with a value that is not a plain Julia name, or in a
+  `[graph]` or `[rust]` project.
 - `shim_defines` without `shim_headers`, or an entry that is not `NAME` or
   `NAME=VALUE`.
 - `submodules` on a dependency that is not `git`, or an entry that is not a
@@ -343,8 +381,13 @@ recipe you have tuned by hand; keep the file in version control.
 - A `[wrap.varargs]` type name outside the allowed list, or a `proven_at` that
   differs from the dependency's `commit`.
 - An `exclude_symbols`, `surface_types_extra` or `[wrap.rename]` pattern that
-  matches nothing, or a `blocking` one that names no function the wrapper
-  calls.
+  matches nothing, or a `blocking` or `[wrap.lengths]` one that names no
+  function the wrapper calls.
+- A `[wrap.lengths]` entry for a function that has no such parameter, whose
+  parameter is not an integer or a pointer to one, that returns no pointer, or
+  that returns a pointer to a type the wrapper has no fields for.
+- A `[wrap.rename_types]` entry that matches no type or several, or whose new
+  name is taken.
 - A `[wrap] headers` entry that is not found.
 - The built library exports none of its functions: `visibility = "hidden"` on
   a library that does not mark its public functions.

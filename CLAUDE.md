@@ -678,7 +678,7 @@ If you are asked to work on it:
   once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `LibraryOpen`, `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
+  file: `LibraryOpen`, `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `ReturnedLengths`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -1836,6 +1836,17 @@ the test named when you touch the area.
   which is invalid for a non-template and is why `[types] templates` could
   not do this. (`test_visible_records.jl`, devtests
   `test_visible_records_live.jl`.)
+  **A C library has the key too** (2026-12-31, `_generate_visible_c_records`;
+  libuv's `union uv_any_handle`): `replibuild_records.c`, one `static T *const`
+  per entry, checked and compiled by the C bucket's clang. Nothing in that unit
+  has external linkage. The parser gets the entries as `named`: a type of a
+  SYSTEM header they name keeps its layout (a seed of
+  `_promote_toolchain_records!`) and its typedef's name, which a C++ entry does
+  not; a library record they name seeds nothing, or what it holds would bring
+  system types in. `surface_types_only` keeps them (`_c_record_keys`). In a graph
+  a C library's table takes `records` and `template_headers`; `[rust]` and
+  `[ingest]` refuse the key (`_check_records`). (`test_visible_records.jl`,
+  devtests `test_c_records_live.jl`.)
 - **`[types] instantiate` makes the build emit a function the headers
   define** (2026-12-02, `generate_instantiated_functions`): a function
   template's instance, a member of a class template's instance, an inline
@@ -3103,6 +3114,25 @@ the test named when you touch the area.
   with `rename = false`). `_check_renames` then refuses an unmatched key and
   a chosen name another function derives or the wrapper binds otherwise. The
   old name is bound nowhere. (`test_function_name_derivation.jl`.)
+- **`[wrap.rename_types]` is one table both type sanitizers answer from**
+  (2026-12-31, `Wrapper/Utils/TypeRenames.jl`, `_TypeNamePlan.renames`). Resolved
+  once per wrap against the metadata, before the name screen; each mistake is in
+  one error.
+  - **An emitter that names a type asks the sanitizer, or `_chosen_spelling` where
+    it reads a metadata spelling as Julia's** (a `Ptr{X}` field, the struct order).
+    One that uses the raw name is right until the type is renamed, and then a field
+    is `Ptr{Cvoid}` or a struct comes out as bytes. To find them: wrap a library
+    with every type renamed and compare with the plain wrapper, names replaced.
+  - A member function's prefix, and its constructor's and destructor's own name,
+    come from `_renamed_member` inside the function name plan; a static member's
+    accessor asks `_renamed_type`. Names made of type arguments go through
+    `_with_renamed_types`.
+  - **The older names are bound nowhere**: an alias section for an earlier name
+    skips `_is_chosen_type`. A new one does too. A library's typedef name stays.
+  - A type named as the metadata spells one of C's (`struct Bool`) is renamed in the
+    metadata by the name screen, which moves it there anyway. The screen never moves a chosen name:
+    it refuses the wrap.
+  (`test_type_renames.jl`, devtests `test_type_renames_live.jl`.)
 - **Two C++ names never share a Julia name because the curated pass dropped
   underscores** (2026-12-12, `_function_name_plan`). The pass collapses `__`
   and strips a trailing `_`, so spdlog's `logger::flush()` and its helper
@@ -3690,6 +3720,30 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_blocking.jl`, devtests
   `test_blocking_live.jl` on `test/blocking_test`.)
+- **`[wrap.lengths]` names the parameter that holds how long a returned pointer's
+  data is, and one derivation serves every path** (2026-12-31,
+  `Wrapper/Utils/ReturnedLengths.jl`, `Runtime/ReturnedLengths.jl`). `<name>`
+  returns a copy of exactly that much; `<name>_ptr` is the call as it was.
+  - **The entry is a fact on the function's row** (`counted`, put there by
+    `_match_lengths!`); a function without one is emitted as it always was. Code
+    that calls a function by its wrapper's name with the metadata's parameters
+    takes the row through `_without_filled_count` (the method proxies do), or
+    leaves such a function out (factories, `_safe`, the array convenience).
+  - **The count the function fills is a `Ref` under the argument's own name**, so
+    both functions have the same conversions and call text.
+  - The copy is made inside the call (`_within_call`), with every pointer argument
+    held: the pointer may be into one. On a plain call that is what the `ccall`
+    roots already, and gives no GC frame (`test_lengths.jl`).
+  - **Left without its count, a function may be called as another of its name**:
+    `_check_counted_overloads` refuses the wrap before the dedup can pick one. The
+    build's own row for the call that leaves a last, defaulted count out is the
+    same function and is dropped.
+  - An entry nothing reads is an error (`_check_lengths`, over the finished text
+    by `_lengths_marker`; over all the libraries of a graph). A new emitter for
+    such a function writes that marker.
+
+  Reaches a package on a re-wrap. (`test_lengths.jl`, devtests
+  `test_lengths_live.jl` on `test/lengths_test`, `test_graph_mode_live.jl`.)
 - **`<X>_<X>` is the complete-object constructor (C1) and `<X>_destroy_<X>` the
   complete-object destructor (D1)** (2026-11-18, `_structor_bindings`). C2/D2
   stand in only for a class with no virtual base; with one and no C1/D1 the
@@ -6793,8 +6847,8 @@ struct. Still open:
   other is taken by reference: `function_arg` checks the pointer's type,
   which is the same. No maker or call method is defined for such a name
   (the JLCS invariants), so only a pointer the library itself hands out can
-  be passed wrong. Telling the two apart needs distinct names, and a type's
-  name has no rename key (Not Yet Built).
+  be passed wrong. `[wrap.rename_types]` gives the two distinct names, and each
+  then has both (2026-12-31); without it nothing changed.
 - **clang 21 writes no linkage name on a constructor's or destructor's
   in-class declaration** (read 2026-12-04 on a clang 21.1.8 dump of
   `test/std_function_test`: `C2` and `D2` definitions only, where clang 23
@@ -7115,12 +7169,16 @@ DWARF-resolved destructors — **is** built.)
     registry that vendors ROOT's whole tree (`lib/*.pcm`, rootmaps,
     `include/`, `etc/`), the size of the DWARF parse, and libCling running
     inside Julia.
-- A type's Julia name carries its full template arguments
-  (`_sanitize_c_type_name`, `_sanitize_cpp_type_name`) and has no rename key
-  (2026-11-13; functions got `[wrap.rename]` that day). A type's name reaches
-  struct definitions, every signature spelling it (`_as_declared`), the
-  layout tables, `type_manifest.json` and the thunk side, through more than
-  one derivation, so a `[types.rename]` is not a one-place change.
+- `[wrap.rename_types]` in a graph project, where it is an error at load
+  (2026-12-31). It needs one table over the graph's libraries, as `[wrap]
+  blocking` has: a type is renamed by the library that owns it, the libraries
+  after it import the chosen name from `type_manifest.json`, and a key has to
+  match in one of them. Types the build names after a renamed one
+  (`vec<3, float>_anon1`) keep that name.
+- A C record with a member whose type is spelled with a doubled underscore
+  (`uv__queue`) can be written before that type and come out as a byte blob
+  (found 2026-12-31 on libuv's `uv__io_s`): the struct order looks a member's
+  raw spelling up in a table keyed by sanitized names. Every access is right.
 - A `std::vector` whose element is itself a `std::vector` (or any type with no
   Julia layout in the wrapper) gets a method table but no `CppVector` factory,
   with a warning (2026-11-13; clipper2's `Paths64`/`PathsD`). A factory needs

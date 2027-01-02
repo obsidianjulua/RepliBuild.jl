@@ -230,6 +230,16 @@ struct WrapConfig
     # library says could stand in for the list. Empty by default and never on by
     # itself: during a plain call nothing is collected, and callers lean on it.
     blocking::Vector{String}
+    # [wrap.lengths]: function (the exclude_symbols dialect and spellings) => the
+    # parameter that holds how long what it returns is, by its C name or its
+    # 1-based place. C says of a `char*` return neither that it has no NUL nor
+    # where its length is, so the recipe does.
+    lengths::Dict{String,Union{String,Int}}
+    # [wrap.rename_types]: the Julia name to bind for a type, keyed by its C or
+    # C++ name or by the Julia name it would have (anchored globs). Resolved once
+    # per wrap (`Wrapper._resolve_type_renames`) into what both type sanitizers
+    # answer, so the type, what is named after it and its member functions follow.
+    rename_types::Dict{String,String}
 end
 
 """Nested struct for [llvm] section"""
@@ -518,7 +528,8 @@ function load_config(toml_path::String="replibuild.toml")::RepliBuildConfig
         parse_workflow_config(data),
         parse_cache_config(data),
         dependencies_config,
-        _check_instantiate(parse_types_config(data), wrap_config, graph_config, toml_path),
+        _check_records(_check_instantiate(parse_types_config(data), wrap_config, graph_config, toml_path),
+                       wrap_config, ingest_config, toml_path),
         ingest_config,
         graph_config,
         rust_config,
@@ -593,6 +604,24 @@ function _check_instantiate(types::TypesConfig, wrap::WrapConfig, graph, toml_pa
     wrap.language === :cpp ||
         error("$toml_path: [types] instantiate names C++ functions, and [wrap] language is " *
               "$(repr(string(wrap.language))).")
+    return types
+end
+
+"""
+    _check_records(types, wrap, ingest, toml_path) -> types
+
+`[types] records` names types a generated unit of the build describes
+(`Compiler.generate_visible_records`, C and C++), so a project RepliBuild
+compiles no such unit for refuses it: a Rust one, and an ingested library.
+"""
+function _check_records(types::TypesConfig, wrap::WrapConfig, ingest, toml_path::AbstractString)::TypesConfig
+    isempty(types.records) && return types
+    wrap.language === :rust &&
+        error("$toml_path: [types] records names C and C++ types. A [rust] project's types come from its crate: " *
+              "remove the key.")
+    ingest === nothing ||
+        error("$toml_path: [types] records has the build describe the types it names, and an [ingest] project " *
+              "builds nothing: its types are those the library's own debug information has. Remove the key.")
     return types
 end
 
@@ -963,6 +992,24 @@ function parse_wrap_config(data::Dict)::WrapConfig
         RepliBuild: [wrap] blocking is for C and C++ projects. A [rust] project's
         functions cannot be named in it yet: remove the key.""")
 
+    # [wrap.lengths] leveldb_get = "vallen"
+    # An error, not a warning: a dropped entry leaves text read to the next NUL.
+    lengths = Dict{String,Union{String,Int}}()
+    lengths_raw = get(wrap, "lengths", Dict{String,Any}())
+    lengths_raw isa AbstractDict || error("""
+        RepliBuild: [wrap.lengths] is a table of `function = "parameter"` entries: the
+        parameter that holds how long what the function returns is. Got: $(repr(lengths_raw))""")
+    for (k, v) in lengths_raw
+        ok = !isempty(strip(String(k))) && ((v isa AbstractString && !isempty(strip(v))) || (v isa Integer && !(v isa Bool) && v >= 1))
+        ok || error("""
+            RepliBuild: [wrap.lengths] $(repr(String(k))) = $(repr(v)): the value is the name of one of the
+            function's parameters, as its header writes it, or its place among them (1 is the first).""")
+        lengths[String(k)] = v isa Integer ? Int(v) : String(strip(v))
+    end
+    (isempty(lengths) || !(get(wrap, "language", "") == "rust" || haskey(data, "rust"))) || error("""
+        RepliBuild: [wrap.lengths] is for C and C++ projects: a Rust function that returns
+        a slice or a string already says how long it is. Remove the table.""")
+
     # [wrap] surface_types_only = true / surface_types_extra = ["MD_*_DETAIL"]
     # Same glob dialect as exclude_symbols, and for the same reason.
     surface_types_only = get(wrap, "surface_types_only", false)
@@ -1071,8 +1118,34 @@ function parse_wrap_config(data::Dict)::WrapConfig
         cstring_owned,
         tier1,
         rename,
-        String[String(p) for p in blocking]
+        String[String(p) for p in blocking],
+        lengths,
+        _parse_rename_types(data, wrap)
     )
+end
+
+# [wrap.rename_types]: `"C or C++ name" = "JuliaName"`. A type's name has no `!`.
+function _parse_rename_types(data::AbstractDict, wrap::AbstractDict)::Dict{String,String}
+    out = Dict{String,String}()
+    raw = get(wrap, "rename_types", Dict())
+    raw isa AbstractDict || error("""
+        RepliBuild: [wrap.rename_types] must be a table of `"C++ type" = "JuliaName"` entries,
+        got $(repr(raw)).""")
+    isempty(raw) && return out
+    where_ = haskey(data, "graph") ? "a [graph]" :
+             (get(wrap, "language", "") == "rust" || haskey(data, "rust")) ? "a [rust]" : nothing
+    where_ === nothing || error("""
+        RepliBuild: [wrap.rename_types] does not work in $where_ project: remove the table.
+        In your own code, `const Name = M.the_type` gives a type a short name.""")
+    for (k, v) in raw
+        key = String(k)
+        isempty(strip(key)) && error("RepliBuild: [wrap.rename_types] has an empty key.")
+        (v isa AbstractString && occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", v) && _is_julia_binding_name(String(v))) || error("""
+            RepliBuild: [wrap.rename_types] $(repr(key)) = $(repr(v)): the value must be a plain
+            Julia name for the type (letters, digits and `_`; not a reserved word).""")
+        out[key] = String(v)
+    end
+    return out
 end
 
 """
@@ -1652,7 +1725,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[], String[]),
         LinkConfig("2", false, String[], String[], false, true),
         BinaryConfig(:shared, "", false),
-        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[]),
+        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[], Dict{String,Union{String,Int}}(), Dict{String,String}()),
         LLVMConfig(:auto, ""),
         WorkflowConfig([:discover, :compile, :link, :binary, :wrap]),
         CacheConfig(true, ".replibuild_cache"),
@@ -1819,6 +1892,9 @@ function save_config(config::RepliBuildConfig)
     if !isempty(config.wrap.blocking)
         wrap_dict["blocking"] = config.wrap.blocking
     end
+    if !isempty(config.wrap.lengths)
+        wrap_dict["lengths"] = config.wrap.lengths
+    end
     if config.wrap.surface_types_only
         wrap_dict["surface_types_only"] = config.wrap.surface_types_only
     end
@@ -1833,6 +1909,9 @@ function save_config(config::RepliBuildConfig)
     end
     if !isempty(config.wrap.rename)
         wrap_dict["rename"] = config.wrap.rename
+    end
+    if !isempty(config.wrap.rename_types)
+        wrap_dict["rename_types"] = config.wrap.rename_types
     end
     if config.wrap.tier1.enable
         tier1_dict = Dict{String,Any}("enable" => true)

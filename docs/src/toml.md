@@ -58,7 +58,8 @@ Read the library's public headers and its build files (`CMakeLists.txt`,
 | C++: are function templates, or inline functions nothing calls, missing? | `[types] instantiate` | [C++ functions only the headers define](#C-functions-only-the-headers-define) |
 | Does the wrapper carry internal functions or types? | `visibility`, `exclude_symbols`, `surface_types_only` | [Leaving things out](#Leaving-things-out) |
 | Does a function wait for a thread, a lock or an event loop? | `[wrap] blocking` | [Functions that wait](calling.md#Functions-that-wait) |
-| Is a name unusable? | `[wrap.rename]` | [Names](#Names) |
+| Does a function return a pointer and its length in another parameter? | `[wrap.lengths]` | [Results with a length](#Results-with-a-length) |
+| Is a name unusable? | `[wrap.rename]`, `[wrap.rename_types]` | [Names](#Names) |
 | Must one recipe work on Linux and Windows? | `[platform.*]` | [Linux and Windows in one file](#Linux-and-Windows-in-one-file) |
 | Is it a CMake project of several libraries? | `[graph]` | [CMake projects](graph.md) |
 
@@ -472,6 +473,59 @@ default.
 
 **If you leave it out.** Every call leaks the buffer.
 
+## Results with a length
+
+**How to tell.** A function returns a pointer, and another parameter says how
+many characters or elements are there:
+
+```c
+char *leveldb_get(leveldb_t *db, const leveldb_readoptions_t *options,
+                  const char *key, size_t keylen, size_t *vallen, char **errptr);
+TSRange *ts_tree_included_ranges(const TSTree *self, uint32_t *length);
+```
+
+Name the function and that parameter:
+
+```toml
+[wrap.lengths]
+leveldb_get             = "vallen"
+ts_tree_included_ranges = "length"
+
+[wrap.cstring_owned]                    # both results are the caller's to free
+leveldb_get             = "leveldb_free"
+ts_tree_included_ranges = "free"
+```
+
+The Julia function leaves the length out of its arguments, and returns a copy
+of exactly that much:
+
+```julia
+M.leveldb_get(db, opts, key, sizeof(key), err)   # a String, zero bytes included
+M.ts_tree_included_ranges(tree)                  # a Vector{TSRange}
+```
+
+- The result is a `String` for `char*`, a `Vector{UInt8}` for `void*`, and a
+  `Vector{T}` for any other `T*`. A null pointer is `nothing`.
+- The length counts what the pointer points at: characters, bytes, structs. Do
+  not name a parameter that counts something else, such as audio frames of
+  several samples each.
+- A length the caller gives (`const float *row(m, int n)`) stays an argument.
+- One the function fills is 0 when the call is made. Do not name a parameter
+  that must also tell the function something, such as the room in a buffer.
+- A parameter with no name in the header is named by its place: `f = 2`.
+- The memory is not freed unless `[wrap.cstring_owned]` names a function for
+  it.
+- `M.leveldb_get_ptr(db, opts, key, n, len, err)` has every argument and returns
+  the pointer itself, with `len = Ref{Csize_t}()`.
+
+If another function of the same name takes what is left of the arguments, `wrap`
+stops and names both: give one a name of its own in
+[`[wrap.rename]`](#Names).
+
+**If you leave it out.** A `char*` result is read up to its first zero byte,
+which may be too early or past its end. Any other pointer is returned as a
+pointer, for you to read.
+
 ## Types declared only in headers
 
 **How to tell.** A struct or class you can see in a header appears in the
@@ -521,6 +575,28 @@ An entry is any name C++ accepts for the class: an alias the library defines
 for a template's instance (`boost::multiprecision::cpp_int`) names that
 instance. A class the build compiled and still cannot describe is named by
 `build` in a warning that says why.
+
+**In a C library** the key does the same. It is for a type the public header
+declares for callers alone, such as storage big enough for any request, and for
+a system struct the caller allocates:
+
+```toml
+[wrap]
+language     = "c"
+shim_headers = ["include/uv.h"]
+
+[types]
+template_headers = ["<sys/socket.h>"]     # more headers the entries need
+records = ["uv_any_handle", "union uv_any_req", "struct sockaddr_storage"]
+```
+
+```julia
+s = Ref(Libuv.sockaddr_storage())         # 128 bytes, for the library to fill
+```
+
+An entry is a type as C code writes it: a typedef's name, or `struct X`,
+`union X`, `enum X`. The wrapper gains the types you name, and the types they
+hold. No compiler flag is needed: `-fstandalone-debug` changes nothing in C.
 
 ## C++ templates and containers
 
@@ -784,8 +860,39 @@ _ZN8stl_test6scaledIlEET_S1_i = "scaled_long"  # by its symbol name in the libra
 - The old name no longer exists.
 - A key that matches nothing, or a new name that is already taken, is an error.
 
-Types cannot be renamed. In your own code, `const Normal =
-M.normal_distribution_double_…` gives one a short name.
+Give a type a name of your own with `[wrap.rename_types]`:
+
+```toml
+[wrap.rename_types]
+"glm::vec<3, float, (glm::qualifier)0>" = "Vec3"     # by its C++ name
+"function<void (Item&&)>"               = "MoveCallback"
+uv_loop_s                               = "Loop"     # a C struct
+```
+
+Everything the wrapper names after the type follows:
+
+| Without the entry | With it |
+|:------------------|:--------|
+| `M.vec_3_float_glm_qualifier_0` | `M.Vec3` |
+| `M.glm_vec_3_float_glm_qualifier0_length()` | `M.Vec3_length()` |
+| `M.ManagedGrid_double_3(2, 3)` | `M.ManagedGrid(2, 3)` |
+| `M.std_vector_glm_vec_3_float_glm_qualifier_0([v, w])` | `M.std_vector_Vec3([v, w])` |
+
+- The key is the type's C or C++ name, with its namespace or without, or the
+  Julia name the wrapper gives it without the entry. `typeof(x)` or
+  `names(M; all = true)` shows that name. `*` and `?` are wildcards, and an
+  entry must match exactly one type.
+- The value is a plain Julia name that nothing in the module and nothing in
+  Julia has: not `Matrix`, nor the name of one of the library's functions.
+- The old name no longer exists. A name from a `typedef` (`uv_loop_t`) stays.
+- Member functions take the new name in front, whatever namespace the class is
+  in, and a constructor is `Vec3_Vec3`. A `[wrap.rename]` entry for one still wins, and may be keyed by either
+  name. A class declared inside the renamed one keeps its own name, and a type
+  that only mentions the renamed one in its template arguments does too.
+- Two C++ types that come out as one Julia name (`function<void (Item&)>` and
+  `function<void (Item&&)>`) can be given a name each, by their C++ names. Each
+  can then be made from a Julia function: `M.MoveCallback(f)`.
+- Run `wrap` again; no rebuild is needed.
 
 ## Linux and Windows in one file
 
@@ -818,9 +925,9 @@ other name is an error.
 | Needs `build`, then `wrap` | Needs only `wrap` |
 |:---------------------------|:------------------|
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
-| `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
+| `[link]`: libraries, folders, optimization level | `[wrap.rename]`, `[wrap.rename_types]` |
 | `[dependencies]` | `[wrap.varargs]` |
-| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
+| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]`, `[wrap.lengths]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |
 
 Running `build` when nothing it reads has changed costs almost nothing, so when

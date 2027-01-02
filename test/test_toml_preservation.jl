@@ -42,6 +42,9 @@ const DISC = RepliBuild.Discovery
         [wrap.rename]
         "demo_pdf_*" = "pdf"
 
+        [wrap.rename_types]
+        "demo::Dist<double>" = "Dist"
+
         [wrap.varargs]
         demo_log = [["Cint"], ["Cint", "Cdouble"]]
         """)
@@ -49,6 +52,7 @@ const DISC = RepliBuild.Discovery
         @test kept !== nothing
         # A hand-chosen consumer-facing name; consumers call it.
         @test kept[("wrap", "rename")] == Dict("demo_pdf_*" => "pdf")
+        @test kept[("wrap", "rename_types")] == Dict("demo::Dist<double>" => "Dist")
         @test kept[("types", "templates")] == ["std::vector<int>"]
         @test kept[("types", "template_headers")] == ["<vector>"]
         # A class no source mentions cannot be found again by a scan.

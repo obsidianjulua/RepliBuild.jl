@@ -476,7 +476,8 @@ function _anon_enum_constants_chunk(constants, taken::AbstractDict, chunks, fina
                 push!(bound, q)
                 push!(lines, "const $q = $jt($value)")
                 old = with_type_names(() -> String(sanitize(String(c[4]))) * "_" * String(enumerator(raw)), _NO_TYPE_NAMES)
-                push!(get!(() -> String[], earlier, old), q)
+                _is_chosen_type(String(sanitize(String(c[4])))) ||
+                    push!(get!(() -> String[], earlier, old), q)
             end
             if length(class_values[n]) > 1
                 push!(notes, "`$raw` names constants of several classes with different values; " *

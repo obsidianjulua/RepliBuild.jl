@@ -373,7 +373,8 @@ library each is for, in a build of `g` with `only` (as `plan_graph` takes it).
 A table names a target as a `[graph] targets` entry does (`find_target`). An
 error, naming the table, for one that names no target, a target that is no
 library of this build (folded into others, not selected, an executable or an
-interface target), a C library, or a library another table names already. It
+interface target), a C library's `templates` or `instantiate`, which name C++
+things, or a library another table names already. It
 reads no file, so a wrong name is refused before anything is generated.
 """
 function library_types(g::TargetGraph, types::AbstractDict{String,TypesConfig};
@@ -405,9 +406,10 @@ function library_types(g::TargetGraph, types::AbstractDict{String,TypesConfig};
                       "that is to have the entries, one compiled with the headers' include folder. $libraries")
             error("$table names $(t.name), which this recipe does not build: add it to [graph] targets. $libraries")
         end
-        _library_bucket(vcat([t], [byid[x] for x in folds[t.id]])) == :c &&
-            error("$table names $(t.name), a C library. The table lists C++ types and functions, which only a " *
-                  "C++ library can have.")
+        cxx_only = String[k for k in ("templates", "instantiate") if !isempty(getfield(types[name], Symbol(k)))]
+        !isempty(cxx_only) && _library_bucket(vcat([t], [byid[x] for x in folds[t.id]])) == :c &&
+            error("$table names $(t.name), a C library. Its $(join(cxx_only, " and ")) entries are C++, which only a " *
+                  "C++ library can have; a C library's table takes `records` and `template_headers`.")
         haskey(named, t.id) && error("$table and $(named[t.id]) both name the library $(t.name). Keep one.")
         named[t.id] = table
         out[t.id] = types[name]

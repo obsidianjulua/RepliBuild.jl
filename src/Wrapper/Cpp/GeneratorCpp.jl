@@ -5392,7 +5392,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     factory_prefixes = ("create_", "new_", "make_", "alloc_", "init_", "build_")
     factory_funcs = Dict{String, Vector{Any}}()  # struct_types key -> [func_info, ...]
     for func in functions
-        get(func, "is_method", false) && continue
+        (get(func, "is_method", false) || haskey(func, "counted")) && continue     # (an array is no object made)
         f_name = func["name"]
         i = findfirst(p -> startswith(lowercase(f_name), p), factory_prefixes)
         i === nothing && continue
@@ -6863,7 +6863,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                     # If the field is Ptr{X} and X hasn't been defined yet,
                     # substitute Ptr{Cvoid} to avoid UndefVarError (same ABI size).
-                    sanitized_type = _resolve_forward_ptr(sanitized_type, defined_struct_names)
+                    sanitized_type = _resolve_forward_ptr(_chosen_spelling(sanitized_type), defined_struct_names)
 
                     # Same hazard for a BARE field type, and worse. `Ptr{X}` at
                     # least has a fixed width; a bare `x::T` needs T to exist at
@@ -8039,7 +8039,8 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         proxied_enum(t) = haskey(emitted_enum_base, String(t))
         free_kinds = _by_name_and_count(_free_real_kinds(functions, struct_types, proxied_enum))
         for cls_nm in sort(collect(keys(idiomatic_classes)))
-            methods = get(class_methods, cls_nm, Any[])
+            # (Called as the raw function is: without a count it fills, `[wrap.lengths]`.)
+            methods = Any[_without_filled_count(m) for m in get(class_methods, cls_nm, Any[])]
             isempty(methods) && continue
 
             push!(struct_chunks, """
@@ -10321,6 +10322,16 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                (vtable_only || mangled in virtual_symbols || haskey(func, "virtual_dispatch"))
                 invoke_arg_list[1] = _virtual_object_text(invoke_arg_list[1], func, demangled, heap_owned_set)
             end
+            # A pointer with its length in a parameter (`[wrap.lengths]`) may point into an
+            # argument, whose conversion (a string's copy) is held until it is read.
+            if haskey(func, "counted")
+                for (pi, a) in enumerate(invoke_arg_list)
+                    startswith(a, r"RepliBuild\.JITManager\.(?:pointer_arg|virtual_object)\(") || continue
+                    string_setup *= "_rb_p$pi = $a\n    "
+                    invoke_arg_list[pi] = "_rb_p$pi"
+                    push!(held, "_rb_p$pi")
+                end
+            end
             invoke_args = join(invoke_arg_list, ", ")
             jit_ret_type = return_type["julia_type"]
             jit_c_ret = get(return_type, "c_type", "void")
@@ -10412,6 +10423,9 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             is_cstring_ret = !is_void_ret && jit_ret_type == "Cstring"
             cstring_free_sym = is_cstring_ret ?
                 get(config.wrap.cstring_owned, func_name, "") : ""
+            counted = is_void_ret ? nothing :
+                _counted_plan(func, param_sig_parts, param_names, this_injected ? 1 : 0, String(jit_ret_type),
+                              get(config.wrap.cstring_owned, func_name, ""))
             # A `const std::string&` return is read into a `String` where the
             # library keeps it, with the address under `<name>_ptr`
             # (`_string_ref_return_plan`): presented like a `char*` return.
@@ -10636,7 +10650,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 invoke_call = _with_strings(invoke_call)
                 # A return read through an address is read inside the call.
                 within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = c -> _streamed(_written(c)))
-                if is_cstring_ret
+                if counted !== nothing
+                    func_def = _counted_wrapper_pair(julia_name, param_sig, counted, doc_comment,
+                        "    # [Tier 2] Dispatch to MLIR AOT Thunk (Complex ABI / Packed / Union)\n    " * string_setup, invoke_call, within)
+                elseif is_cstring_ret
                     _aot_head = "    # [Tier 2] Dispatch to MLIR AOT Thunk (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
                         _aot_head * "ptr = " * invoke_call,
@@ -10705,7 +10722,10 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 invoke_call = _with_strings(invoke_call)
                 # A return read through an address is read inside the call.
                 within = _within_call(raw_call, vcat(held, fixed_syms), ends; checked = _checked, written = c -> _streamed(_written(c)))
-                if is_cstring_ret
+                if counted !== nothing
+                    func_def = _counted_wrapper_pair(julia_name, param_sig, counted, doc_comment,
+                        "    # [Tier 2] Dispatch to MLIR JIT (Complex ABI / Packed / Union)\n    " * string_setup, invoke_call, within)
+                elseif is_cstring_ret
                     _jit_head = "    # [Tier 2] Dispatch to MLIR JIT (Complex ABI / Packed / Union)\n    " * string_setup
                     func_def = _cstring_wrapper_pair(julia_name, param_sig,
                         _jit_head * "ptr = " * invoke_call,
@@ -10759,7 +10779,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             push!(func_chunks, func_def)
             push!(exports, julia_name)
             text_view_sibling && push!(exports, _text_view_sibling(julia_name, text_view_ret))
-            (is_cstring_ret || (string_ref_reader !== nothing && string_ref_ptr) || array_ref_ptr) &&
+            (is_cstring_ret || counted !== nothing || (string_ref_reader !== nothing && string_ref_ptr) || array_ref_ptr) &&
                 push!(exports, "$(julia_name)_ptr")
             array_held && push!(exports, "$(julia_name)_held")
             text_with_sibling && push!(exports, text_sibling)
@@ -10770,7 +10790,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             # (`_is_nounwind`): which tier makes the call must not decide what
             # the function offers. A mangled function has one on the ccall path
             # alone, as before.
-            if !newly_typed_return && !_is_cpp_function(func)
+            if !newly_typed_return && !_is_cpp_function(func) && !haskey(func, "counted")
                 safe = _managed_safe_wrapper(julia_name, param_sig, param_names,
                                              String(return_type["julia_type"]), deleters, idiomatic_classes)
                 safe === nothing || (push!(func_chunks, safe[1]); push!(exports, safe[2]))
@@ -11068,6 +11088,14 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                 """
             end
+        elseif haskey(func, "counted")
+            # A pointer with its length in a parameter (`[wrap.lengths]`).
+            counted = _counted_plan(func, param_sig_parts, param_names, this_injected ? 1 : 0, julia_return_type,
+                                    get(config.wrap.cstring_owned, func_name, ""))
+            _ct_call = "ccall((:$mangled, LIBRARY_PATH), $julia_return_type, $ccall_types, $ccall_args)"
+            func_def = _counted_wrapper_pair(julia_name, param_sig, counted, doc_comment, "$conversion_code    ", _ct_call,
+                _within_call(_ct_call, _pointer_arguments(ccall_param_names, param_types, counted), String[]))
+            push!(exports, "$(julia_name)_ptr")
         elseif julia_return_type == "Cstring"
             # Cstring return: NULL → nothing, else copy to String; owned buffers
             # ([wrap.cstring_owned]) freed through the library's deallocator.
@@ -11141,7 +11169,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         # Generate safe wrapper if return type is a managed struct. Not for a
         # return typed from its declaration alone: `GetIO()` hands back memory
         # the context owns, and a finalizer on it frees what imgui still uses.
-        if !newly_typed_return
+        if !newly_typed_return && !haskey(func, "counted")
             safe = _managed_safe_wrapper(julia_name, param_sig, param_names, julia_return_type,
                                          deleters, idiomatic_classes)
             safe === nothing || (push!(func_chunks, safe[1]); push!(exports, safe[2]))
@@ -11223,7 +11251,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
         end
 
         # Generate convenience wrapper if we have array pointer parameters
-        if has_array_ptr_params
+        if has_array_ptr_params && !haskey(func, "counted")
             convenience_sig = join(["$pname::$ptype" for (pname, ptype) in zip(convenience_param_names, convenience_param_types)], ", ")
 
             # Resolve the return type the same way the base wrapper does. For a
@@ -11361,7 +11389,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             end
 
             # Generate sanitized factory name
-            safe_name = replace(replace(replace(container_type, "::" => "_"), "<" => "_"), ">" => "")
+            safe_name = replace(replace(replace(_with_renamed_types(container_type), "::" => "_"), "<" => "_"), ">" => "")
             safe_name = replace(replace(safe_name, " " => ""), "," => "_")
 
             # Determine element type for CppVector. The element is read from
@@ -11666,6 +11694,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
     # last definition per dispatch signature (include()-identical semantics).
     # Before it, `operator()`/`[]`/`,` get their old shared name back beside
     # their own, deduplicated as it always was (`_operator_legacy_aliases`).
+    _check_counted_overloads(func_chunks)
     (func_chunks, _legacy_operator_names) = _operator_legacy_aliases(func_chunks)
     # Only ever appended to from the enum position on, so it stays valid.
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_operator_names))

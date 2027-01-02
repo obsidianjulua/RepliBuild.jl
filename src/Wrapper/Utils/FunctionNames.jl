@@ -93,6 +93,10 @@ function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
                               rename::Bool = true,
                               keep_underscores::Union{Nothing,Bool} = nothing)::String
     raw = _without_build_directory(raw)
+    # A member of a class `[wrap.rename_types]` names has the chosen name in
+    # front. What it would be called without that still matches a
+    # `[wrap.rename]` key (`before`).
+    (raw, unrenamed) = _renamed_raw(raw, mangled)
     # A function that stands for a member under the member's name (the
     # build's virtual-call function, `virtual_dispatch`) is named as the
     # member is: by the member's symbol (`_NAME_SYMBOL_OF`), which is also
@@ -128,7 +132,9 @@ function _julia_function_name(raw::AbstractString, mangled::AbstractString = "";
     # underscores were kept, still matches it.
     rt = _RENAMES[]
     if rename && rt !== nothing
-        chosen = _apply_rename!(rt, n, mangled; legacy = legacy, shared = shared)
+        before = unrenamed === nothing ? nothing : _curated_function_name(
+            (o = _operator_spelling(unrenamed, mangled); o === nothing ? unrenamed : o[1]), mangled)
+        chosen = _apply_rename!(rt, n, mangled; legacy = legacy, shared = shared, before = before)
         chosen === nothing || return chosen
     end
     # The name screen (NameScreen.jl), last: a name Julia or the wrapper's own
@@ -512,7 +518,8 @@ spelling (`_function_name_plan`); `identity`, each symbol's C++ name
 twins, destructor variants and default-argument entry points share and two
 different functions do not; and `bound`, filled while the run names them, the
 names the derivation gave each symbol that no `[wrap.rename]` chose.
-`_dedup_method_chunks` reads the last two.
+`_dedup_method_chunks` reads the last two. `renamed` has the members of a class
+`[wrap.rename_types]` names, as the generator spells each and as it is named.
 """
 struct _NamePlan
     keep::Set{String}
@@ -520,6 +527,7 @@ struct _NamePlan
     parts::Dict{String,Tuple{String,String}}
     bound::Dict{String,Set{String}}
     legacy::Dict{String,Tuple{String,String}}
+    renamed::Dict{String,Tuple{String,String}}
 end
 
 # The plan of the generator run in progress (`with_function_names`).
@@ -561,9 +569,22 @@ function _function_raw_spelling(f)
     n = String(get(f, "name", ""))
     c = String(get(f, "class", ""))
     member = get(f, "is_method", false) == true && !isempty(c)
-    return (member ? "$(c)_$(n)" : n,
-            member ? "$(c)::$(n)" : replace(n, r"^replibuild_shim_" => ""),
-            member ? (c, n) : nothing)
+    id = member ? "$(c)::$(n)" : replace(n, r"^replibuild_shim_" => "")
+    (c, n) = member ? something(_renamed_member(c, n), (c, n)) : (c, n)
+    return (member ? "$(c)_$(n)" : n, id, member ? (c, n) : nothing)
+end
+
+# `raw` as the derivation reads it, and as it was given where the two differ: a
+# member of a renamed class (`_renamed_member`, which the plan's `parts` are
+# made of) is spelled by the generator with its C++ class.
+function _renamed_raw(raw::AbstractString, mangled::AbstractString)::Tuple{String,Union{Nothing,String}}
+    p = _NAME_PLAN[]
+    (p === nothing || isempty(p.renamed)) && return (String(raw), nothing)
+    for m in (String(mangled), get(_NAME_SYMBOL_OF, String(mangled), ""))
+        r = get(p.renamed, m, nothing)
+        r !== nothing && raw == r[1] && return (r[2], String(raw))
+    end
+    return (String(raw), nothing)
 end
 
 """
@@ -591,6 +612,7 @@ function _function_name_plan(functions)::_NamePlan
     groups = Dict{String,Vector{Tuple{String,String}}}()   # curated => (symbol, kept)
     identity = Dict{String,String}()
     parts = Dict{String,Tuple{String,String}}()
+    renamed = Dict{String,Tuple{String,String}}()
     for f in functions
         f isa AbstractDict || continue
         mangled = String(get(f, "mangled", get(f, "name", "")))
@@ -598,6 +620,8 @@ function _function_name_plan(functions)::_NamePlan
         (raw, id, cn) = _function_raw_spelling(f)
         identity[mangled] = id
         cn === nothing || (parts[mangled] = cn)
+        given = cn === nothing ? raw : "$(f["class"])_$(f["name"])"
+        given == raw || (renamed[mangled] = (_without_build_directory(given), raw))
         op = _operator_spelling(raw, mangled)
         base = op === nothing ? raw : op[1]
         cur = _curated_function_name(base, mangled)
@@ -612,7 +636,7 @@ function _function_name_plan(functions)::_NamePlan
         end
     end
     return _NamePlan(keep, identity, parts, Dict{String,Set{String}}(),
-                     Dict{String,Tuple{String,String}}())
+                     Dict{String,Tuple{String,String}}(), renamed)
 end
 
 """
@@ -647,13 +671,15 @@ with_generator_scope(f, metadata) =
 # records the name it binds (`rt.derived`), which the name screen may still move.
 function _apply_rename!(rt::_RenameTable, derived::String, mangled::AbstractString;
                         legacy::Union{Nothing,String} = nothing,
-                        shared::Union{Nothing,String} = nothing)::Union{Nothing,String}
+                        shared::Union{Nothing,String} = nothing,
+                        before::Union{Nothing,String} = nothing)::Union{Nothing,String}
     symbol = isempty(mangled) ? derived : String(mangled)
     chosen = Dict{String,Vector{String}}()      # Julia name => keys that chose it
     for (key, re, value) in rt.entries
         (occursin(re, derived) || (!isempty(mangled) && occursin(re, mangled)) ||
          (legacy !== nothing && occursin(re, legacy)) ||
-         (shared !== nothing && occursin(re, shared))) || continue
+         (shared !== nothing && occursin(re, shared)) ||
+         (before !== nothing && occursin(re, before))) || continue
         rt.hit[key] += 1
         push!(get!(() -> String[], chosen, value), key)
     end

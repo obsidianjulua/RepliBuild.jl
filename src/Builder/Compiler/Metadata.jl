@@ -42,6 +42,9 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
         (exported = _without_excluded_symbols(exported, symbols, config.wrap.exclude_symbols))
     (dwarf_return_types, struct_defs, global_vars, typedef_table, record_abi, pointee_records, type_typedefs) =
         extract_dwarf_return_types(binary_path; exported = exported, api = instantiated,
+                                   # the C types the recipe names keep their layout wherever they are declared
+                                   named = config.wrap.language == :c ?
+                                           Set{String}(_c_record_name(r) for r in config.types.records) : Set{String}(),
                                    # a graph library may have nothing to call (GraphMode.no_surface)
                                    no_functions_ok = config.graph !== nothing)
     # The access of the members whose declaration the link replaced: before

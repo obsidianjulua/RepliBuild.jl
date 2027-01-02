@@ -188,7 +188,7 @@ const TESTS = TestFile[
     T("test_default_arg_overloads.jl", :unit,
       [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit]),
     T("test_visible_records.jl", :unit,
-      [:build, :cpp, :Cache, :CompileIR, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump]),
+      [:build, :c, :cpp, :Cache, :CompileIR, :UnitTools, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump, :DwarfRecords]),
     T("test_instantiate.jl", :unit, [:build, :cpp, :Symbols, :Demangle, :UnitTools, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_template_members_hidden.jl", :unit,
       [:build, :cpp, :Cache, :Library, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
@@ -222,6 +222,7 @@ const TESTS = TestFile[
     T("test_function_name_derivation.jl", :unit, [:c, :cpp, :Demangle, :TypeMap, :Metadata]),
     T("test_underscore_names.jl", :unit, [:c, :cpp]),
     T("test_type_underscores.jl", :unit, [:c, :cpp]),
+    T("test_type_renames.jl", :unit, [:build, :c, :cpp]),
     # Closures and other unnamed types, spelled by the file they are in (llama.cpp).
     T("test_closure_names.jl", :unit, [:dwarf, :c, :cpp, PARSER...]),
     # Variables whose own name holds one (concurrencpp).
@@ -239,6 +240,7 @@ const TESTS = TestFile[
     # The flags a wrapped library is opened with (RTLD_DEEPBIND among them).
     T("test_library_open.jl", :unit, [:build, :c, :cpp, :graph, :rust, :Library]),
     T("test_blocking.jl", :unit, [:build, :c, :cpp, :IRFacts, :Metadata]),
+    T("test_lengths.jl", :unit, [:build, :c, :cpp]),
     T("test_exclude_symbols.jl", :unit, [:build, :c, :cpp, :Symbols, :Demangle, :FirstPassUnits, :ForcedUnitPlans]),
     T("test_surface_types.jl", :unit, [:c, :cpp]),
     T("test_surface_bases.jl", :unit, [:c, :cpp, :Demangle, :Metadata, :TypeMap]),
@@ -456,6 +458,7 @@ const TESTS = TestFile[
     # Overloads told apart by what their containers hold (tinygltf::Value's shape).
     T("test_container_overloads_live.jl", :dev, [:build, :cpp], locks = ["container_overloads_test"]),
     T("test_underscore_names_live.jl", :dev, [:build, :cpp], locks = ["underscore_names_test"]),
+    T("test_type_renames_live.jl", :dev, [:build, :c, :cpp], locks = ["type_rename_test"]),
     T("test_type_underscores_live.jl", :dev, [:build, :c, :cpp], locks = ["type_underscore_test"]),
     T("test_closure_names_live.jl", :dev, [:build, :dwarf, :cpp, :ParseDwarfDump], locks = ["closure_name_test"]),
     T("test_closure_globals_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["closure_global_test"]),
@@ -597,6 +600,9 @@ const TESTS = TestFile[
       locks = ["default_overload_test"]),
     T("test_visible_records_live.jl", :dev, [:build, :dwarf, :cpp, :FirstPassUnits, :ForcedUnitPlans, :ForcedUnit, :GeneratedUnits],
       locks = ["visible_record_test"]),
+    # A C library's: the same key through the C bucket's compiler.
+    T("test_c_records_live.jl", :dev, [:build, :dwarf, :c, :FirstPassUnits, :DwarfDump, :DwarfRecords, :ParseDwarfDump, :Metadata],
+      locks = ["c_records_test"]),
     T("test_instantiate_live.jl", :dev, [:build, :dwarf, :cpp, :Library, :Symbols, :FirstPassUnits, :ForcedUnitPlans, :DwarfDump],
       locks = ["instantiate_test"]),
     # A [types] templates entry's members under -fvisibility=hidden, and an instance only that unit names.
@@ -674,6 +680,8 @@ const TESTS = TestFile[
     # A `char*` that points into a string argument (strchr, strcpy), on both plain ccall paths and the varargs one.
     T("test_blocking_live.jl", :dev, [:build, :c, :cpp],
       locks = ["blocking_test"]),
+    T("test_lengths_live.jl", :dev, [:build, :c, :cpp, :dialect],
+      locks = ["lengths_test"]),
     T("test_cstring_return_live.jl", :dev, [:build, :c, :cpp],
       locks = ["cstring_return_c_test", "cstring_return_cpp_test"]),
     # A library's `expf` is the one it was linked with, not Julia's, whichever wrapper opens it.

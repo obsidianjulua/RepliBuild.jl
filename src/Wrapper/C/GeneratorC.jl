@@ -1961,6 +1961,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # (`in__s::in_s_v`): the table is keyed by Julia names.
                     (dep_type !== nothing && occursin("::", dep_type)) &&
                         (dep_type = _sanitize_c_type_name(dep_type))
+                    dep_type === nothing || (dep_type = _chosen_spelling(dep_type))
                     if !isnothing(dep_type) && haskey(julia_to_cpp_struct, dep_type)
                         cpp_dep = julia_to_cpp_struct[dep_type]
                         if cpp_dep != struct_name
@@ -2961,7 +2962,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                         # If the field is Ptr{X} and X hasn't been defined yet,
                         # substitute Ptr{Cvoid} to avoid UndefVarError (same ABI size).
-                        sanitized_type = _resolve_forward_ptr(sanitized_type, defined_struct_names)
+                        sanitized_type = _resolve_forward_ptr(_chosen_spelling(sanitized_type), defined_struct_names)
 
                         push!(struct_chunks, "    $sanitized_name::$sanitized_type\n")
                         
@@ -4497,6 +4498,14 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                 """
             end
+        elseif haskey(func, "counted")
+            # A pointer with its length in a parameter (`[wrap.lengths]`).
+            counted = _counted_plan(func, param_sig_parts, param_names, 0, julia_return_type,
+                                    get(config.wrap.cstring_owned, func_name, ""))
+            _ct_call = "ccall((:$mangled, LIBRARY_PATH), $julia_return_type, $ccall_types, $ccall_args)"
+            func_def = _counted_wrapper_pair(julia_name, param_sig, counted, doc_comment, "$conversion_code    ", _ct_call,
+                _within_call(_ct_call, _pointer_arguments(ccall_param_names, param_types, counted), String[]))
+            push!(exports, "$(julia_name)_ptr")
         elseif julia_return_type == "Cstring"
             # Cstring return: NULL → nothing, else copy to String; owned buffers
             # ([wrap.cstring_owned]) are freed through the library's own
@@ -4671,7 +4680,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
         end
 
         # Generate convenience wrapper if we have array pointer parameters
-        if has_array_ptr_params
+        if has_array_ptr_params && !haskey(func, "counted")
             convenience_sig = join(["$pname::$ptype" for (pname, ptype) in zip(convenience_param_names, convenience_param_types)], ", ")
 
             # Resolve the return type the same way the base wrapper does. For a
@@ -4890,6 +4899,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
     # A function whose own underscores were kept still answers to the name it
     # shared, where that is not ambiguous (`_underscore_legacy_aliases`).
+    _check_counted_overloads(func_chunks)
     (func_chunks, _legacy_names, _legacy_pairs) = _underscore_legacy_aliases(func_chunks)
     append!(all_exports, filter(n -> !startswith(n, "_rb_"), _legacy_names))
     func_chunks = _dedup_method_chunks(func_chunks)

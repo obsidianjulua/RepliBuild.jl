@@ -24,6 +24,7 @@ those arguments is (`ty_slot_ty_A`, `ty_slot_std_pair_int_int`,
 `ty_numbered_minus_3`).
 """
 function _global_accessor_name(scope::AbstractString, bare::AbstractString, symbol::AbstractString)::String
+    scope = something(_renamed_type(scope), scope)        # a static member of a renamed class
     base = make_cpp_identifier(isempty(scope) ? String(bare) : replace(scope * "::" * bare, "::" => "_"))
     args = _variable_template_args(symbol, bare)
     args === nothing && return base

@@ -208,9 +208,71 @@ const _VRC = RepliBuild.ConfigurationManager
             @test _VR.generate_visible_records(_VRC.load_config(toml), files) === files
             write(toml, "[project]\nname = \"vr\"\nroot = \"$(escape_string(dir))\"\n\n[wrap]\nlanguage = \"c\"\n\n" *
                         "[types]\nrecords = [\"S\"]\n")
+            # A C project with no entry has no unit either (one with some: below).
+            write(toml, replace(read(toml, String), "[\"S\"]" => "[]"))
             cfg = _VRC.load_config(toml)
             @test _VR.generate_visible_records(cfg, files) === files
             @test _VR._report_invisible_records(cfg, joinpath(dir, "no_metadata.json")) == String[]
         end
+    end
+
+    # libuv's `union uv_any_handle` (2026-12-31): a C recipe's entries did nothing.
+    @testset "a C library: the unit, and what an entry names in the metadata" begin
+        text = _VR._visible_c_records_unit_text(["include/uv.h", "<sys/socket.h>"],
+                                                ["uv_any_handle", "struct sockaddr_storage"])
+        @test occursin("#include \"include/uv.h\"\n#include <sys/socket.h>\n", text)
+        # One line an entry, which asks for the complete type and defines
+        # nothing another unit could see.
+        rows = filter(contains("replibuild_record_"), split(text, '\n'))
+        @test length(rows) == 2 && all(startswith("static "), rows)
+        @test occursin("struct sockaddr_storage *const", rows[2]) && occursin("sizeof(struct sockaddr_storage)", rows[2])
+        @test !_VR._is_generated_force_tu("/x/replibuild_records.c")      # a plain C source of the build
+
+        @test _VR._c_record_name(" union  any_req ") == "any_req" && _VR._c_record_name("any_req_t") == "any_req_t"
+        @test _VR._c_record_name("structure") == "structure"
+        md = Dict{String,Any}(
+            "struct_definitions" => Dict{String,Any}("any_req" => Dict{String,Any}(), "__enum__mode" => Dict{String,Any}()),
+            "type_typedefs" => Dict{String,Any}("any_req_t" => Any["any_req"], "mode_t_" => Any["mode"], "gone_t" => Any["gone"],
+                "port" => Any[Dict{String,Any}("c_type" => "unsigned short", "julia_type" => "Cushort")]))
+        keys_of(e) = _VR._c_record_keys(md, e)
+        @test keys_of("any_req") == keys_of("union any_req") == keys_of("any_req_t") == ["any_req"]
+        @test keys_of("enum mode") == keys_of("mode_t_") == ["__enum__mode"]
+        @test keys_of("port") == String[]                     # a number has no definition, and is described
+        @test all(e -> keys_of(e) === nothing, ["gone_t", "int", "struct any_req_t"])
+    end
+
+    @testset "a C type of a system header keeps its name and is laid out when asked for" begin
+        refs = Dict{String,Any}(
+            "1" => Dict{String,Any}("kind" => "struct", "name" => "_G_fpos_t", "decl_file_path" => "/usr/include/a.h"),
+            "2" => Dict{String,Any}("kind" => "typedef", "name" => "fpos_t", "target" => "1", "scope_parent" => nothing,
+                                    "decl_file_path" => "/usr/include/a.h"))
+        @test isempty(_VR._type_typedefs(refs))
+        @test _VR._type_typedefs(refs; named = Set(["fpos_t"])) == Dict("fpos_t" => ["_G_fpos_t"])
+        @test _VR._named_type_targets(Set(["fpos_t"]), ["1", "2"], refs) == ["_G_fpos_t", "fpos_t"]
+        @test _VR._named_type_targets(Set{String}(), ["1", "2"], refs) == String[]
+    end
+
+    @testset "refused where no unit is compiled: a [rust] project, an [ingest] one" begin
+        mktempdir() do dir
+            refused(text) = (t = joinpath(dir, "replibuild.toml"); write(t, "[project]\nname = \"vr\"\n" * text);
+                             try _VRC.load_config(t); "" catch e; sprint(showerror, e) end)
+            records = "[types]\nrecords = [\"S\"]\n"
+            rust = "[rust]\nmanifest = \"Cargo.toml\"\n"
+            ingest = "[wrap]\nlanguage = \"c\"\n[ingest]\nlibrary = \"libvr.so\"\nheaders = []\n"
+            @test occursin("[types] records names C and C++ types", refused(rust * records))
+            @test occursin("[ingest] project builds nothing", refused(ingest * records))
+            @test !occursin("[types] records", refused(rust)) && !occursin("[types] records", refused(ingest))
+            @test refused("[wrap]\nlanguage = \"c\"\n" * records) == ""
+        end
+    end
+
+    @testset "surface_types_only keeps a named type and what it holds" begin
+        md() = Dict{String,Any}("functions" => Any[], "struct_definitions" => Dict{String,Any}(
+            "any_req" => Dict{String,Any}("members" => Any[Dict{String,Any}("name" => "a", "c_type" => "a_req")]),
+            "a_req" => Dict{String,Any}("members" => Any[]), "other" => Dict{String,Any}("members" => Any[])))
+        kept(; kw...) = (m = md(); RepliBuild.Wrapper._apply_surface_type_filter!(m, String[]; kw...);
+                         sort!(collect(keys(m["struct_definitions"]))))
+        @test kept() == String[]
+        @test kept(named = ["any_req"]) == ["a_req", "any_req"]
     end
 end
