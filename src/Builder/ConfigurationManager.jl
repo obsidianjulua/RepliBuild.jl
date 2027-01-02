@@ -230,6 +230,11 @@ struct WrapConfig
     # library says could stand in for the list. Empty by default and never on by
     # itself: during a plain call nothing is collected, and callers lean on it.
     blocking::Vector{String}
+    # [wrap.lengths]: function (the exclude_symbols dialect and spellings) => the
+    # parameter that holds how long what it returns is, by its C name or its
+    # 1-based place. C says of a `char*` return neither that it has no NUL nor
+    # where its length is, so the recipe does.
+    lengths::Dict{String,Union{String,Int}}
 end
 
 """Nested struct for [llvm] section"""
@@ -982,6 +987,24 @@ function parse_wrap_config(data::Dict)::WrapConfig
         RepliBuild: [wrap] blocking is for C and C++ projects. A [rust] project's
         functions cannot be named in it yet: remove the key.""")
 
+    # [wrap.lengths] leveldb_get = "vallen"
+    # An error, not a warning: a dropped entry leaves text read to the next NUL.
+    lengths = Dict{String,Union{String,Int}}()
+    lengths_raw = get(wrap, "lengths", Dict{String,Any}())
+    lengths_raw isa AbstractDict || error("""
+        RepliBuild: [wrap.lengths] is a table of `function = "parameter"` entries: the
+        parameter that holds how long what the function returns is. Got: $(repr(lengths_raw))""")
+    for (k, v) in lengths_raw
+        ok = !isempty(strip(String(k))) && ((v isa AbstractString && !isempty(strip(v))) || (v isa Integer && !(v isa Bool) && v >= 1))
+        ok || error("""
+            RepliBuild: [wrap.lengths] $(repr(String(k))) = $(repr(v)): the value is the name of one of the
+            function's parameters, as its header writes it, or its place among them (1 is the first).""")
+        lengths[String(k)] = v isa Integer ? Int(v) : String(strip(v))
+    end
+    (isempty(lengths) || !(get(wrap, "language", "") == "rust" || haskey(data, "rust"))) || error("""
+        RepliBuild: [wrap.lengths] is for C and C++ projects: a Rust function that returns
+        a slice or a string already says how long it is. Remove the table.""")
+
     # [wrap] surface_types_only = true / surface_types_extra = ["MD_*_DETAIL"]
     # Same glob dialect as exclude_symbols, and for the same reason.
     surface_types_only = get(wrap, "surface_types_only", false)
@@ -1090,7 +1113,8 @@ function parse_wrap_config(data::Dict)::WrapConfig
         cstring_owned,
         tier1,
         rename,
-        String[String(p) for p in blocking]
+        String[String(p) for p in blocking],
+        lengths
     )
 end
 
@@ -1671,7 +1695,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[], String[]),
         LinkConfig("2", false, String[], String[], false, true),
         BinaryConfig(:shared, "", false),
-        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[]),
+        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[], Dict{String,Union{String,Int}}()),
         LLVMConfig(:auto, ""),
         WorkflowConfig([:discover, :compile, :link, :binary, :wrap]),
         CacheConfig(true, ".replibuild_cache"),
@@ -1837,6 +1861,9 @@ function save_config(config::RepliBuildConfig)
     end
     if !isempty(config.wrap.blocking)
         wrap_dict["blocking"] = config.wrap.blocking
+    end
+    if !isempty(config.wrap.lengths)
+        wrap_dict["lengths"] = config.wrap.lengths
     end
     if config.wrap.surface_types_only
         wrap_dict["surface_types_only"] = config.wrap.surface_types_only

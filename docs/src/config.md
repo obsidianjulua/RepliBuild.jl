@@ -113,6 +113,27 @@ lua_pushfstring = [["Cstring"], ["Cint"], ["Cstring", "Cint"]]
 a `String`, then frees the buffer with the named function. `"free"` means the
 C library's `free`.
 
+For a function that also has a `[wrap.lengths]` entry, the result need not be a
+`char*`.
+
+### `[wrap.lengths]`
+
+`function = "parameter"`. The function returns a pointer, and the named
+parameter holds how long what it points at is. The wrapper then returns exactly
+that much, copied: a `String` for `char*`, a `Vector{UInt8}` for `void*`, a
+`Vector{T}` for any other `T*`, and `nothing` for a null pointer
+([Results with a length](toml.md#Results-with-a-length)).
+
+- The function is a name or a pattern, matched as `exclude_symbols` is.
+- The parameter is its name in the C or C++ declaration, or its place among
+  the parameters (`2` for the second) where it has no name.
+- A parameter the function fills (`size_t *len`, `int &count`) is no longer an
+  argument of the Julia function. One the caller gives (`int n`) still is.
+- `<name>_ptr` has every argument and returns the pointer.
+
+For C and C++ projects, `[graph]` ones included; an error in a `[rust]`
+project. Functions with a variable number of arguments cannot have an entry.
+
 ### `[wrap.rename]`
 
 `"pattern" = "julia_name"`. The pattern names a function by the name the
@@ -308,7 +329,7 @@ these keys from the old file:
 
 - `[dependencies]`, `[graph]`, `[rust]` and `[platform.*]`, whole;
 - `[types] templates`, `template_headers`, `records`, `instantiate`;
-- `[wrap] macros`, `varargs`, `cstring_owned`, `rename`, `shim_headers`,
+- `[wrap] macros`, `varargs`, `cstring_owned`, `lengths`, `rename`, `shim_headers`,
   `shim_defines`, `exclude_symbols`, `blocking`, `surface_types_only`,
   `surface_types_extra`, `headers`, `tier1`;
 - `[compile] visibility`, `[link] promote_statics`.
@@ -327,6 +348,8 @@ recipe you have tuned by hand; keep the file in version control.
   together with a different `-fvisibility=` in `flags`.
 - `[wrap] blocking` that is not a list of names, or in a `[rust]` project.
 - `[types] records` in a `[rust]` or `[ingest]` project.
+- `[wrap.lengths]` with a value that is neither a parameter's name nor its
+  place, or in a `[rust]` project.
 - `shim_defines` without `shim_headers`, or an entry that is not `NAME` or
   `NAME=VALUE`.
 - `submodules` on a dependency that is not `git`, or an entry that is not a
@@ -344,8 +367,11 @@ recipe you have tuned by hand; keep the file in version control.
 - A `[wrap.varargs]` type name outside the allowed list, or a `proven_at` that
   differs from the dependency's `commit`.
 - An `exclude_symbols`, `surface_types_extra` or `[wrap.rename]` pattern that
-  matches nothing, or a `blocking` one that names no function the wrapper
-  calls.
+  matches nothing, or a `blocking` or `[wrap.lengths]` one that names no
+  function the wrapper calls.
+- A `[wrap.lengths]` entry for a function that has no such parameter, whose
+  parameter is not an integer or a pointer to one, that returns no pointer, or
+  that returns a pointer to a type the wrapper has no fields for.
 - A `[wrap] headers` entry that is not found.
 - The built library exports none of its functions: `visibility = "hidden"` on
   a library that does not mark its public functions.

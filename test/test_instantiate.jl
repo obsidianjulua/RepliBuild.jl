@@ -71,7 +71,7 @@ const _INC = RepliBuild.ConfigurationManager
         mk(lang) = _INC.WrapConfig(true, :clang, lang, "", true, Dict{String,Vector{Vector{String}}}(), "",
                                    Dict{String,Dict{String,Any}}(), String[], String[], String[], false,
                                    String[], String[], Dict{String,String}(),
-                                   _INC.Tier1Config(false, String[], 64, false), Dict{String,String}(), String[])
+                                   _INC.Tier1Config(false, String[], 64, false), Dict{String,String}(), String[], Dict{String,Union{String,Int}}())
         types(entries) = _INC.TypesConfig(:warn, true, false, true, Dict{String,String}(),
                                           String[], String[], String[], entries)
         # A Rust project lists its generic functions in [rust] instantiate.

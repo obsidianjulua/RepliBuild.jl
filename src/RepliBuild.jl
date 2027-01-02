@@ -562,6 +562,8 @@ include("IRGen.jl")
 include("Builder/OwnershipUnit.jl")
 # How a function the recipe says waits is called (`[wrap] blocking`).
 include("Runtime/BlockingCalls.jl")
+# What a function returned with its length in a parameter (`[wrap.lengths]`), copied.
+include("Runtime/ReturnedLengths.jl")
 # A C++ object Julia holds where C++ built it, ended by the destructor the
 # build compiled for its type; wrappers name it.
 include("Runtime/CxxObjects.jl")

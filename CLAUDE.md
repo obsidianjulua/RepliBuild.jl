@@ -678,7 +678,7 @@ If you are asked to work on it:
   once and starts no process. (`test_jlcs_soname.jl`, `test_thunks_other_dialect.jl`, devtests
   `test_jlcs_soname_live.jl`, `test_thunks_other_dialect_live.jl`.)
 - `Runtime/` — what a generated wrapper calls at run time, one module per
-  file: `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
+  file: `OpenEnums`, `AlignedRecords`, `BlockingCalls`, `ReturnedLengths`, `NoLayout`, `CxxClasses`, `StdStrings`, `CxxObjects`,
   `CxxExceptions`, `CxxFunctions`, `CxxOverrides`, `CxxArrays`, `CxxTuples`, `CxxTexts`, `CxxStreams`, `CxxContainers`, `CxxMembers`, `CxxElements`, `RustRuntime`. `RepliBuild.jl` includes each
   where its dependencies are loaded (`AlignedRecords` before `JITManager`,
   which imports it; `CxxObjects` after `JITManager` and `OwnershipUnit`), so
@@ -3669,6 +3669,30 @@ the test named when you touch the area.
 
   Reaches a package on a re-wrap. (`test_blocking.jl`, devtests
   `test_blocking_live.jl` on `test/blocking_test`.)
+- **`[wrap.lengths]` names the parameter that holds how long a returned pointer's
+  data is, and one derivation serves every path** (2026-12-31,
+  `Wrapper/Utils/ReturnedLengths.jl`, `Runtime/ReturnedLengths.jl`). `<name>`
+  returns a copy of exactly that much; `<name>_ptr` is the call as it was.
+  - **The entry is a fact on the function's row** (`counted`, put there by
+    `_match_lengths!`); a function without one is emitted as it always was. Code
+    that calls a function by its wrapper's name with the metadata's parameters
+    takes the row through `_without_filled_count` (the method proxies do), or
+    leaves such a function out (factories, `_safe`, the array convenience).
+  - **The count the function fills is a `Ref` under the argument's own name**, so
+    both functions have the same conversions and call text.
+  - The copy is made inside the call (`_within_call`), with every pointer argument
+    held: the pointer may be into one. On a plain call that is what the `ccall`
+    roots already, and gives no GC frame (`test_lengths.jl`).
+  - **Left without its count, a function may be called as another of its name**:
+    `_check_counted_overloads` refuses the wrap before the dedup can pick one. The
+    build's own row for the call that leaves a last, defaulted count out is the
+    same function and is dropped.
+  - An entry nothing reads is an error (`_check_lengths`, over the finished text
+    by `_lengths_marker`; over all the libraries of a graph). A new emitter for
+    such a function writes that marker.
+
+  Reaches a package on a re-wrap. (`test_lengths.jl`, devtests
+  `test_lengths_live.jl` on `test/lengths_test`, `test_graph_mode_live.jl`.)
 - **`<X>_<X>` is the complete-object constructor (C1) and `<X>_destroy_<X>` the
   complete-object destructor (D1)** (2026-11-18, `_structor_bindings`). C2/D2
   stand in only for a class with no virtual base; with one and no C1/D1 the

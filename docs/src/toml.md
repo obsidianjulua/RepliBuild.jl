@@ -58,6 +58,7 @@ Read the library's public headers and its build files (`CMakeLists.txt`,
 | C++: are function templates, or inline functions nothing calls, missing? | `[types] instantiate` | [C++ functions only the headers define](#C-functions-only-the-headers-define) |
 | Does the wrapper carry internal functions or types? | `visibility`, `exclude_symbols`, `surface_types_only` | [Leaving things out](#Leaving-things-out) |
 | Does a function wait for a thread, a lock or an event loop? | `[wrap] blocking` | [Functions that wait](calling.md#Functions-that-wait) |
+| Does a function return a pointer and its length in another parameter? | `[wrap.lengths]` | [Results with a length](#Results-with-a-length) |
 | Is a name unusable? | `[wrap.rename]` | [Names](#Names) |
 | Must one recipe work on Linux and Windows? | `[platform.*]` | [Linux and Windows in one file](#Linux-and-Windows-in-one-file) |
 | Is it a CMake project of several libraries? | `[graph]` | [CMake projects](graph.md) |
@@ -468,6 +469,59 @@ default.
 
 **If you leave it out.** Every call leaks the buffer.
 
+## Results with a length
+
+**How to tell.** A function returns a pointer, and another parameter says how
+many characters or elements are there:
+
+```c
+char *leveldb_get(leveldb_t *db, const leveldb_readoptions_t *options,
+                  const char *key, size_t keylen, size_t *vallen, char **errptr);
+TSRange *ts_tree_included_ranges(const TSTree *self, uint32_t *length);
+```
+
+Name the function and that parameter:
+
+```toml
+[wrap.lengths]
+leveldb_get             = "vallen"
+ts_tree_included_ranges = "length"
+
+[wrap.cstring_owned]                    # both results are the caller's to free
+leveldb_get             = "leveldb_free"
+ts_tree_included_ranges = "free"
+```
+
+The Julia function leaves the length out of its arguments, and returns a copy
+of exactly that much:
+
+```julia
+M.leveldb_get(db, opts, key, sizeof(key), err)   # a String, zero bytes included
+M.ts_tree_included_ranges(tree)                  # a Vector{TSRange}
+```
+
+- The result is a `String` for `char*`, a `Vector{UInt8}` for `void*`, and a
+  `Vector{T}` for any other `T*`. A null pointer is `nothing`.
+- The length counts what the pointer points at: characters, bytes, structs. Do
+  not name a parameter that counts something else, such as audio frames of
+  several samples each.
+- A length the caller gives (`const float *row(m, int n)`) stays an argument.
+- One the function fills is 0 when the call is made. Do not name a parameter
+  that must also tell the function something, such as the room in a buffer.
+- A parameter with no name in the header is named by its place: `f = 2`.
+- The memory is not freed unless `[wrap.cstring_owned]` names a function for
+  it.
+- `M.leveldb_get_ptr(db, opts, key, n, len, err)` has every argument and returns
+  the pointer itself, with `len = Ref{Csize_t}()`.
+
+If another function of the same name takes what is left of the arguments, `wrap`
+stops and names both: give one a name of its own in
+[`[wrap.rename]`](#Names).
+
+**If you leave it out.** A `char*` result is read up to its first zero byte,
+which may be too early or past its end. Any other pointer is returned as a
+pointer, for you to read.
+
 ## Types declared only in headers
 
 **How to tell.** A struct or class you can see in a header appears in the
@@ -838,7 +892,7 @@ other name is an error.
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
 | `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
 | `[dependencies]` | `[wrap.varargs]` |
-| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]` |
+| `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]`, `[wrap.lengths]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |
 
 Running `build` when nothing it reads has changed costs almost nothing, so when
