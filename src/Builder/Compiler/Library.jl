@@ -647,8 +647,8 @@ catch e
     exit(0)
 end
 say("ok", "")
-""", "FLAGS_OF_A_PRELOAD" => LibraryOpen.text(:process; now = true),
-     "FLAGS_OF_THE_LIBRARY" => LibraryOpen.text(:own; now = true))
+""", "FLAGS_OF_A_PRELOAD" => LibraryOpen.inline(:process; now = true),
+     "FLAGS_OF_THE_LIBRARY" => LibraryOpen.inline(:own; now = true))
 
 """
     _load_check_verdict(lib_path, preload; timeout) -> (Symbol, String)

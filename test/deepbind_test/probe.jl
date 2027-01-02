@@ -4,7 +4,8 @@
 # other way round; `opened_before` opens the library without the flag and then
 # loads the wrapper, which is how every C wrapper's library was opened once;
 # `decoy` loads `libdecoy.so` from beside the wrapper first, whose `dm::root` is
-# another function of the same name.
+# another function of the same name; `interposed` runs with the allocator of
+# interposer.c in front of the C library's (`LD_PRELOAD`).
 using RepliBuild
 import Libdl
 
@@ -21,8 +22,27 @@ const M = include(WRAPPER)
 CASE == "base_first" || (@eval const B = include(BASE))
 
 const (SUM, EXP_ERRNO, LOG_ERRNO) = parse.((UInt64, Cint, Cint), split(NATIVE, ','))
-say("sum", M.dm_sum() == SUM, M.dm_sum())
-say("errno", (M.dm_exp_errno(1e4), M.dm_log_errno(-1.0)) == (EXP_ERRNO, LOG_ERRNO), (M.dm_exp_errno(1e4), M.dm_log_errno(-1.0)))
+const ERRNO = (M.dm_exp_errno(1e4), M.dm_log_errno(-1.0))
+if CASE == "interposed"
+    # The library is opened as it was before the flag, and Julia's math answers.
+    say("as_before", M.dm_sum() != SUM && ERRNO == (0, 0), ERRNO)
+    ip = Libdl.dlopen(ENV["LD_PRELOAD"])
+    calls() = ccall(Libdl.dlsym(ip, :ip_calls), Clong, ())
+    before = calls()
+    M.dm_allocate(200_000)
+    n = calls() - before
+    say("counted", n >= 200_000, n)
+else
+    say("sum", M.dm_sum() == SUM, M.dm_sum())
+    say("errno", ERRNO == (EXP_ERRNO, LOG_ERRNO), ERRNO)
+end
+
+# The C library's memory freed by the library, and the library's freed by Julia.
+say("strdup", all(_ -> M.dm_dup("hello") == 5, 1:200))
+foreach(_ -> Libc.free(M.dm_make(100)), 1:200)
+say("freed_here", true)
+foreach(_ -> M.libc_free(M.dm_make(100)), 1:200)
+say("libc_free", true)
 
 # Julia's own function, called by the library.
 twice(x::Cdouble)::Cdouble = (GC.gc(false); 2x)
@@ -49,3 +69,7 @@ if isdefined(M, :dm_refuse)
     say("one_dialect", length(copies("libJLCS.so")) == 1, copies("libJLCS.so"))
 end
 println("PROBE_DONE")
+foreach(flush, (stdout, stderr))
+# Not through the end of the process: there Julia's own libraries, which it opens
+# with the flag, free what such an allocator gave them (Julia 1.13, `libgfortran`).
+CASE == "interposed" && ccall(:_exit, Cvoid, (Cint,), 0)

@@ -1209,7 +1209,7 @@ function generate_basic_module(config::RepliBuildConfig, lib_path::String,
 
     function __init__()
         try
-            _LIB[] = Libdl.dlopen(_LIB_PATH, $(LibraryOpen.text(:process)))
+            _LIB[] = Libdl.dlopen(_LIB_PATH, $(LibraryOpen.inline(:process)))
         catch e
             push!(_LOAD_ERRORS, string(e))
             @error "Failed to load library $(basename(lib_path))" exception=e

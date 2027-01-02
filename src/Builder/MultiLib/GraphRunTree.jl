@@ -301,6 +301,7 @@ function preload_text(pairs::AbstractVector{<:Pair{<:AbstractString,<:AbstractSt
         # project's build tree with these libraries in it), so that a library
         # which finds files by its own location finds the project's.
         module _RunTree
+        import RepliBuild
         const LIBRARIES = Pair{String,String}[
         """)
     spell(p) = repr(replace(String(p), '\\' => '/'))
@@ -319,7 +320,7 @@ function preload_text(pairs::AbstractVector{<:Pair{<:AbstractString,<:AbstractSt
                                "Run RepliBuild.build on the project again.")
             end
             for (r, _) in LIBRARIES
-                Base.Libc.Libdl.dlopen(Base.joinpath(dir, r), $(LibraryOpen.text(:own; libdl = "Base.Libc.Libdl")))
+                Base.Libc.Libdl.dlopen(Base.joinpath(dir, r), $(LibraryOpen.text(:own)))
             end
         end
         end # module _RunTree

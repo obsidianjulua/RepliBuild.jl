@@ -515,10 +515,12 @@ come with Julia, so its results are the same to the last digit, and `errno` is
 set as C sets it. (Name `m` in [`link_libraries`](toml.md#Libraries-it-links)
 when the library uses `<math.h>`: one that does not say so gets Julia's.)
 
-So something put in front of every library with `LD_PRELOAD` does not reach a
-wrapped one. Do not preload another memory allocator (jemalloc, tcmalloc): a
-library that frees what `strdup` gave it then hands one allocator's memory to
-the other, and the program aborts.
+One exception: when Julia runs with another memory allocator in place of the
+system's (jemalloc or tcmalloc through `LD_PRELOAD`), a wrapped library uses
+that allocator too, and its math functions are then Julia's, which can differ
+in the last digit and do not set `errno`. A warning says so when the first
+wrapper loads. Anything else put in front with `LD_PRELOAD` does not reach a
+wrapped library.
 
 ## Pointers
 

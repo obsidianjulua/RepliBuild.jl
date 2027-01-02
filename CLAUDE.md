@@ -1158,7 +1158,9 @@ the test named when you touch the area.
 
 - **Every open of a wrapped library asks for `RTLD_DEEPBIND`, and takes its
   flags from `LibraryOpen`** (2026-12-31, `src/Runtime/LibraryOpen.jl`:
-  `flags` for RepliBuild's own opens, `text` for code it writes). Without it
+  `flags` for RepliBuild's own opens, `text` for a wrapper, which calls `flags`
+  when it loads, `inline` for code with no RepliBuild: the build's load check
+  and the wrapper of a library with no metadata). Without it
   the process's global scope answers the library's imports before the
   libraries it was linked with, and Julia's `libopenlibm` is in that scope: a
   C wrapper's library, and a C++ one's with compiled thunks, got other last
@@ -1174,10 +1176,15 @@ the test named when you touch the area.
   - A library that imports `expf` and does not name libm as a dependency still
     gets Julia's: it has no dependency to answer. The recipe's `link_libraries`
     says it.
-  - The price is known: an allocator put in front with `LD_PRELOAD` no longer
-    reaches the library, while glibc's own `strdup` still uses it, so
-    `free(strdup(s))` in the library aborts. Julia opens its own libraries
-    with the same flag. Do not take the flag off for it without asking.
+  - **The flag is left off where another allocator stands in front of the C
+    library's** (`interposer`; jemalloc preloaded, one linked into the program):
+    the library would not see it while glibc's own `strdup` does, and
+    `free(strdup(s))` in the library aborts. The loader is asked, once per
+    process and never at wrap time: the program's `malloc` against
+    `libc.so.6`'s. Never `LD_PRELOAD`'s text, and not through `RTLD_DEFAULT`,
+    which searches from the caller, a precompiled file. libJLCS is opened by
+    the same answer (`library_abi_version`): it frees what `__cxa_demangle`
+    allocated.
 
   (`test_library_open.jl`, which refuses an open in `src/` that spells its own
   flags; devtests `test_library_open_live.jl`.)

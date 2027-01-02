@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 int db_next(void);
@@ -32,3 +33,16 @@ int dm_log_errno(double x) { errno = 0; volatile double r = log(x); (void) r; re
 
 double dm_apply(double (*f)(double), double x) { return f(x) + 1.0; }
 int dm_next(void) { return db_next(); }
+
+// Memory: what the C library allocated and this one frees, the other way round,
+// and a count of calls. `volatile`, or the compiler takes the pairs out.
+int dm_dup(const char *s) {
+    char *volatile p = strdup(s);
+    int n = (int) strlen(p);
+    free(p);
+    return n;
+}
+void *dm_make(int n) { return calloc(1, (size_t) n); }
+void dm_allocate(int times) {
+    for (int i = 0; i < times; i++) { void *volatile p = malloc(24); free(p); }
+}
