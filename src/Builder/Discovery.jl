@@ -85,6 +85,7 @@ const PRESERVED_TOML_KEYS = [
     # name carries every template argument); consumers call it, so losing the
     # table renames their API back.
     ("wrap", "rename"),
+    ("wrap", "rename_types"),
     # Same class as exclude_symbols and worse to lose silently: the package
     # opted into emitting only reachable types BECAUSE the full DWARF set does
     # not load. A forced re-discovery that resets this regenerates a wrapper
@@ -737,6 +738,7 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         Dict{String,String}(),                   # rename
         String[],                                # blocking
         Dict{String,Union{String,Int}}(),        # lengths
+        Dict{String,String}(),                   # rename_types
     )
 
     llvm_config = ConfigurationManager.LLVMConfig(

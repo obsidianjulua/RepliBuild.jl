@@ -1961,6 +1961,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
                     # (`in__s::in_s_v`): the table is keyed by Julia names.
                     (dep_type !== nothing && occursin("::", dep_type)) &&
                         (dep_type = _sanitize_c_type_name(dep_type))
+                    dep_type === nothing || (dep_type = _chosen_spelling(dep_type))
                     if !isnothing(dep_type) && haskey(julia_to_cpp_struct, dep_type)
                         cpp_dep = julia_to_cpp_struct[dep_type]
                         if cpp_dep != struct_name
@@ -2961,7 +2962,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
 
                         # If the field is Ptr{X} and X hasn't been defined yet,
                         # substitute Ptr{Cvoid} to avoid UndefVarError (same ABI size).
-                        sanitized_type = _resolve_forward_ptr(sanitized_type, defined_struct_names)
+                        sanitized_type = _resolve_forward_ptr(_chosen_spelling(sanitized_type), defined_struct_names)
 
                         push!(struct_chunks, "    $sanitized_name::$sanitized_type\n")
                         

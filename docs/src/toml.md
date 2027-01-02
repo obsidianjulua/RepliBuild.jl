@@ -59,7 +59,7 @@ Read the library's public headers and its build files (`CMakeLists.txt`,
 | Does the wrapper carry internal functions or types? | `visibility`, `exclude_symbols`, `surface_types_only` | [Leaving things out](#Leaving-things-out) |
 | Does a function wait for a thread, a lock or an event loop? | `[wrap] blocking` | [Functions that wait](calling.md#Functions-that-wait) |
 | Does a function return a pointer and its length in another parameter? | `[wrap.lengths]` | [Results with a length](#Results-with-a-length) |
-| Is a name unusable? | `[wrap.rename]` | [Names](#Names) |
+| Is a name unusable? | `[wrap.rename]`, `[wrap.rename_types]` | [Names](#Names) |
 | Must one recipe work on Linux and Windows? | `[platform.*]` | [Linux and Windows in one file](#Linux-and-Windows-in-one-file) |
 | Is it a CMake project of several libraries? | `[graph]` | [CMake projects](graph.md) |
 
@@ -856,8 +856,39 @@ _ZN8stl_test6scaledIlEET_S1_i = "scaled_long"  # by its symbol name in the libra
 - The old name no longer exists.
 - A key that matches nothing, or a new name that is already taken, is an error.
 
-Types cannot be renamed. In your own code, `const Normal =
-M.normal_distribution_double_…` gives one a short name.
+Give a type a name of your own with `[wrap.rename_types]`:
+
+```toml
+[wrap.rename_types]
+"glm::vec<3, float, (glm::qualifier)0>" = "Vec3"     # by its C++ name
+"function<void (Item&&)>"               = "MoveCallback"
+uv_loop_s                               = "Loop"     # a C struct
+```
+
+Everything the wrapper names after the type follows:
+
+| Without the entry | With it |
+|:------------------|:--------|
+| `M.vec_3_float_glm_qualifier_0` | `M.Vec3` |
+| `M.glm_vec_3_float_glm_qualifier0_length()` | `M.Vec3_length()` |
+| `M.ManagedGrid_double_3(2, 3)` | `M.ManagedGrid(2, 3)` |
+| `M.std_vector_glm_vec_3_float_glm_qualifier_0([v, w])` | `M.std_vector_Vec3([v, w])` |
+
+- The key is the type's C or C++ name, with its namespace or without, or the
+  Julia name the wrapper gives it without the entry. `typeof(x)` or
+  `names(M; all = true)` shows that name. `*` and `?` are wildcards, and an
+  entry must match exactly one type.
+- The value is a plain Julia name that nothing in the module and nothing in
+  Julia has: not `Matrix`, nor the name of one of the library's functions.
+- The old name no longer exists. A name from a `typedef` (`uv_loop_t`) stays.
+- Member functions take the new name in front, whatever namespace the class is
+  in, and a constructor is `Vec3_Vec3`. A `[wrap.rename]` entry for one still wins, and may be keyed by either
+  name. A class declared inside the renamed one keeps its own name, and a type
+  that only mentions the renamed one in its template arguments does too.
+- Two C++ types that come out as one Julia name (`function<void (Item&)>` and
+  `function<void (Item&&)>`) can be given a name each, by their C++ names. Each
+  can then be made from a Julia function: `M.MoveCallback(f)`.
+- Run `wrap` again; no rebuild is needed.
 
 ## Linux and Windows in one file
 
@@ -890,7 +921,7 @@ other name is an error.
 | Needs `build`, then `wrap` | Needs only `wrap` |
 |:---------------------------|:------------------|
 | `[compile]`: flags, defines, include folders, `visibility`, `source_files`, `header_sources` | `[wrap] exclude_symbols` |
-| `[link]`: libraries, folders, optimization level | `[wrap.rename]` |
+| `[link]`: libraries, folders, optimization level | `[wrap.rename]`, `[wrap.rename_types]` |
 | `[dependencies]` | `[wrap.varargs]` |
 | `[types]` or `[graph.types.<target>]`: `templates`, `template_headers`, `records`, `instantiate` | `[wrap.cstring_owned]`, `[wrap.lengths]` |
 | `[wrap.macros]`, `shim_headers`, `shim_defines` | `[wrap] surface_types_only`, `surface_types_extra` |

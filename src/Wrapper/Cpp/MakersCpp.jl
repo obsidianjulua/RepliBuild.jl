@@ -99,7 +99,7 @@ function _maker_spelling(plan, scope)
 end
 
 # A type in a function's name. (`2UL` is `2`: compilers write an integer's suffix two ways.)
-_maker_word(type) = String(_sanitize_cpp_type_name(replace(type, r"(?<![\w.])(\d+)[uUlL]+\b" => s"\1")))
+_maker_word(type) = String(_sanitize_cpp_type_name(replace(_with_renamed_types(type), r"(?<![\w.])(\d+)[uUlL]+\b" => s"\1")))
 
 """
     _container_makers(plans; scope_of, taken, struct_of) -> (makers, shared)
@@ -116,7 +116,7 @@ function _container_makers(plans; scope_of = _ -> nothing, taken = Set{String}()
     for plan in sort(collect(Any, plans); by = p -> p.kind.id)
         (_has_elements(plan) && plan.builds) || continue
         (type, std) = _maker_spelling(plan, scope_of(plan.key))
-        base = std ? _maker_word(type) : "make_" * _maker_word(_maker_type(plan.key))
+        base = std ? _maker_word(type) : "make_" * something(_renamed_type(plan.key), _maker_word(_maker_type(plan.key)))
         ms = get!(() -> Any[], by_name, base)
         any(m -> _same_type_spelling(m.type) == _same_type_spelling(type), ms) ||
             push!(ms, (plan = plan, type = type, T = something(std ? nothing : struct_of(plan), "NTuple{$(plan.kind.size), UInt8}")))

@@ -55,7 +55,7 @@ function _nested_type_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
         outer = get(dwarf_structs, scope, get(dwarf_structs, _innermost_scope_component(scope), nothing))
         (outer isa AbstractDict && get(outer, "kind", "struct") in ("struct", "class", "union")) || continue
         name = String(sanitize(key))
-        name in emitted_names || continue
+        (name in emitted_names && !_is_chosen_type(name)) || continue
         alias = String(sanitize(scope * "::" * key))
         (alias == name || alias in emitted_names || alias in taken || alias in dropped) && continue
         if haskey(out, alias)
@@ -111,7 +111,7 @@ function _shared_name_aliases(dwarf_structs, emitted_names, sanitize, taken)::Ve
         # entry's, never an alias.
         haskey(dwarf_structs, (startswith(key, "__enum__") ? "__enum__" : "") * bare) && continue
         target = String(sanitize(replace(key, r"^__enum__" => "")))
-        target in emitted_names || continue
+        (target in emitted_names && !_is_chosen_type(target)) || continue
         alias = String(sanitize(String(bare)))
         alias == target && continue
         (_free_alias_name(alias, taken) && !(alias in emitted_names) && !(alias in dropped)) || continue
@@ -167,13 +167,13 @@ function _legacy_derived_aliases(dwarf_structs, sanitize, upcasts, bound)::Vecto
     for k in sort!(collect(String, keys(dwarf_structs)))
         startswith(k, "__enum__") && continue
         o = old_key(k)
-        (o === nothing || o == k) && continue
+        (o === nothing || o == k || _is_chosen_type(jl(k))) && continue
         new = "Managed" * jl(k)
         new in taken && claim!("Managed" * jl(o), new)
     end
     for (fn, d, b) in upcasts
         od = old_key(d)
-        od === nothing && continue
+        (od === nothing || _is_chosen_type(jl(d)) || _is_chosen_type(jl(b))) && continue
         claim!(jl(od) * "_as_" * jl(old_key(b; as_base = true)), String(fn))
     end
     return [a => out[a] for a in sort!(collect(keys(out)))]
@@ -236,7 +236,7 @@ function _legacy_enumerator_aliases(enums, bound)::Vector{Pair{String,String}}
     out = Pair{String,String}[]
     taken = Set{String}(String.(bound))
     for (name, old, bases, finals) in enums
-        (old == name || isempty(old)) && continue
+        (old == name || isempty(old) || _is_chosen_type(name)) && continue
         for (base, final) in zip(bases, finals)
             final == base && continue
             prev = "$(old)_$(base)"
@@ -302,7 +302,7 @@ function _legacy_enum_type_aliases(raw_to_declared, taken)::Vector{Pair{String,S
     for (r, d) in raw_to_declared
         raw = String(r)
         declared = String(d)
-        raw == declared && continue
+        (raw == declared || _is_chosen_type(declared)) && continue
         occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", raw) || continue
         all(==('_'), raw) && continue
         (_reserved_word(raw) || !_bindable_name(raw)) && continue
@@ -414,7 +414,8 @@ function _typedef_aliases(metadata, emitted, taken, known, sanitize, param_type 
         if length(targets) > 1 && !one_type
             any(b -> b == (name, true), bound) ||
                 push!(refused, name => "it names different types in different places: " * join(map(spelled, targets), ", "))
-        elseif name == target || (name => target) in known || _is_julias_name_of(name, target)
+        elseif name == target || (name => target) in known || _is_julias_name_of(name, target) ||
+               (_is_chosen_type(target) && any(t -> t isa AbstractString && _name_before_rename(t, sanitize) == name, targets))
             continue
         elseif conflicted(first(targets))
             push!(refused, name => "the library has several different types named `$(first(targets))`")
