@@ -502,7 +502,12 @@ M.ts_tree_included_ranges(tree)                  # a Vector{TSRange}
 
 - The result is a `String` for `char*`, a `Vector{UInt8}` for `void*`, and a
   `Vector{T}` for any other `T*`. A null pointer is `nothing`.
+- The length counts what the pointer points at: characters, bytes, structs. Do
+  not name a parameter that counts something else, such as audio frames of
+  several samples each.
 - A length the caller gives (`const float *row(m, int n)`) stays an argument.
+- One the function fills is 0 when the call is made. Do not name a parameter
+  that must also tell the function something, such as the room in a buffer.
 - A parameter with no name in the header is named by its place: `f = 2`.
 - The memory is not freed unless `[wrap.cstring_owned]` names a function for
   it.
