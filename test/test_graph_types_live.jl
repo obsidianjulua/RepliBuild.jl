@@ -170,6 +170,17 @@ else
         @test !haskey(TOML.parsefile(out * "/box/graph_target.toml"), "generated_units")
     end
 
+    @testset "a C library's records" begin
+        write(proj * "/cside/cside.h", "union cside_any { int i; double d[3]; };\n")
+        gtl_toml(proj, "[graph.types.cside]\ntemplate_headers = [\"$proj/cside/cside.h\"]\n" *
+                       "records = [\"union cside_any\"]\n"; targets = ["cside"])
+        gtl_said(() -> RepliBuild.build(toml))
+        @test meta("cside")["struct_definitions"]["cside_any"]["kind"] == "union"
+        @test basename.(TOML.parsefile(out * "/cside/graph_target.toml")["generated_units"]) == ["replibuild_records.c"]
+        gtl_said(() -> RepliBuild.wrap(toml))
+        @test occursin("struct cside_any", read(out * "/cside/lib/Cside.jl", String))
+    end
+
     @testset "refusals" begin
         rproj = work * "/refused"
         cp(GTL_FIXTURE, rproj)

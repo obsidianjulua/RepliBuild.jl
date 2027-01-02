@@ -777,7 +777,7 @@ function _die_type_spelling(ref, type_refs::AbstractDict, depth::Int = 0)::Strin
 end
 
 """
-    _type_typedefs(type_refs, other = _ -> nothing) -> Dict{String,Vector{Any}}
+    _type_typedefs(type_refs, other = _ -> nothing; named = ()) -> Dict{String,Vector{Any}}
 
 Per typedef name, what it is another name of, sorted. A record or enum is its
 `struct_definitions` key (without `__enum__`): `typedef struct uv_loop_s
@@ -795,16 +795,17 @@ typedef's own name wherever it is used (`uint32_t`, whoever declares it).
 Only typedefs a file or a namespace declares. One inside a class or a function
 is not the library's name for the type, and one a toolchain header declares is
 not the library's (`pthread_t`; the library's own `typedef pthread_t
-uv_thread_t;` is). A name whose one target is spelled the same is left out.
+uv_thread_t;` is), unless the recipe asks for it by name (`named`). A name whose
+one target is spelled the same is left out.
 """
-function _type_typedefs(type_refs::AbstractDict, other = _ -> nothing)::Dict{String,Vector{Any}}
+function _type_typedefs(type_refs::AbstractDict, other = _ -> nothing; named = ())::Dict{String,Vector{Any}}
     records = Dict{String,Set{String}}()
     values_ = Dict{String,Dict{String,String}}()
     for (off, ti) in type_refs
         (ti isa AbstractDict && get(ti, "kind", nothing) == "typedef") || continue
         name = get(ti, "name", nothing)
         (name isa AbstractString && !isempty(name)) || continue
-        _is_system_decl_file(get(ti, "decl_file_path", "")) && continue
+        _is_system_decl_file(get(ti, "decl_file_path", "")) && !(name in named) && continue
         _namespace_scope(get(ti, "scope_parent", missing), type_refs) || continue
         target = _typedef_target_name(ti, type_refs)
         spelled = isempty(target) ? other(off) : nothing
@@ -837,6 +838,19 @@ function _namespace_scope(parent, type_refs::AbstractDict)::Bool
         p = get(d, "scope_parent", missing)
     end
     return false
+end
+
+# What the type names a C recipe asks for (`[types] records`) are records of: each
+# name itself, and the record a typedef of that name is another name of. Sorted.
+function _named_type_targets(named, die_order, type_refs::AbstractDict)::Vector{String}
+    out = Set{String}(String(n) for n in named)
+    for off in die_order
+        ti = type_refs[off]
+        (ti isa AbstractDict && get(ti, "kind", nothing) == "typedef" && get(ti, "name", nothing) in named) || continue
+        t = _typedef_target_name(ti, type_refs)
+        isempty(t) || push!(out, t)
+    end
+    return sort!(collect(out))
 end
 
 # The name of the record or enum a typedef is another name of, through further

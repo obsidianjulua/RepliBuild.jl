@@ -1581,8 +1581,10 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # type either.
     if config.wrap.surface_types_only
         before = length(get(metadata, "struct_definitions", Dict()))
+        named = config.wrap.language == :c ?
+            String[k for r in config.types.records for k in something(Compiler._c_record_keys(metadata, r), String[])] : String[]
         tf = _apply_surface_type_filter!(metadata, config.wrap.surface_types_extra;
-                                         runtime_defined=runtime_defined)
+                                         runtime_defined=runtime_defined, named=named)
 
         # Same stale-filter contract as exclude_symbols: a keep-pattern naming
         # nothing means the type was renamed or the glob mistyped, and the

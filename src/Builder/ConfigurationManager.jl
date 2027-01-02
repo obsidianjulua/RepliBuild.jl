@@ -518,7 +518,8 @@ function load_config(toml_path::String="replibuild.toml")::RepliBuildConfig
         parse_workflow_config(data),
         parse_cache_config(data),
         dependencies_config,
-        _check_instantiate(parse_types_config(data), wrap_config, graph_config, toml_path),
+        _check_records(_check_instantiate(parse_types_config(data), wrap_config, graph_config, toml_path),
+                       wrap_config, ingest_config, toml_path),
         ingest_config,
         graph_config,
         rust_config,
@@ -593,6 +594,24 @@ function _check_instantiate(types::TypesConfig, wrap::WrapConfig, graph, toml_pa
     wrap.language === :cpp ||
         error("$toml_path: [types] instantiate names C++ functions, and [wrap] language is " *
               "$(repr(string(wrap.language))).")
+    return types
+end
+
+"""
+    _check_records(types, wrap, ingest, toml_path) -> types
+
+`[types] records` names types a generated unit of the build describes
+(`Compiler.generate_visible_records`, C and C++), so a project RepliBuild
+compiles no such unit for refuses it: a Rust one, and an ingested library.
+"""
+function _check_records(types::TypesConfig, wrap::WrapConfig, ingest, toml_path::AbstractString)::TypesConfig
+    isempty(types.records) && return types
+    wrap.language === :rust &&
+        error("$toml_path: [types] records names C and C++ types. A [rust] project's types come from its crate: " *
+              "remove the key.")
+    ingest === nothing ||
+        error("$toml_path: [types] records has the build describe the types it names, and an [ingest] project " *
+              "builds nothing: its types are those the library's own debug information has. Remove the key.")
     return types
 end
 

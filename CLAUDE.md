@@ -1804,6 +1804,17 @@ the test named when you touch the area.
   which is invalid for a non-template and is why `[types] templates` could
   not do this. (`test_visible_records.jl`, devtests
   `test_visible_records_live.jl`.)
+  **A C library has the key too** (2026-12-31, `_generate_visible_c_records`;
+  libuv's `union uv_any_handle`): `replibuild_records.c`, one `static T *const`
+  per entry, checked and compiled by the C bucket's clang. Nothing in that unit
+  has external linkage. The parser gets the entries as `named`: a type of a
+  SYSTEM header they name keeps its layout (a seed of
+  `_promote_toolchain_records!`) and its typedef's name, which a C++ entry does
+  not; a library record they name seeds nothing, or what it holds would bring
+  system types in. `surface_types_only` keeps them (`_c_record_keys`). In a graph
+  a C library's table takes `records` and `template_headers`; `[rust]` and
+  `[ingest]` refuse the key (`_check_records`). (`test_visible_records.jl`,
+  devtests `test_c_records_live.jl`.)
 - **`[types] instantiate` makes the build emit a function the headers
   define** (2026-12-02, `generate_instantiated_functions`): a function
   template's instance, a member of a class template's instance, an inline

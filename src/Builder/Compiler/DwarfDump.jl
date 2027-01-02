@@ -383,6 +383,7 @@ Returns: (return_types, struct_defs, global_vars, typedef_table, record_abi, poi
 function extract_dwarf_return_types(binary_path::String;
                                     exported::Union{Nothing,AbstractSet{String}} = nothing,
                                     api::AbstractSet{String} = Set{String}(),
+                                    named::AbstractSet{String} = Set{String}(),
                                     no_functions_ok::Bool = false)::Tuple{Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Any}, Dict{String,String}, Dict{String,Dict{String,Any}}, Dict{String,Dict{String,Any}}, Dict{String,Vector{Any}}}
     # GNU binutils format only — `_dwarf_dumper()` picks readelf (ELF) or
     # objdump (PE). Both print from binutils' dwarf.c; llvm-dwarfdump is a
@@ -421,7 +422,7 @@ function extract_dwarf_return_types(binary_path::String;
     end
 
     (return_types, struct_defs, global_vars, typedefs, record_abi, pointee_records, type_typedefs) =
-        parse_dwarf_dump(output; file_tables=file_tables, exported=exported, api=api)
+        parse_dwarf_dump(output; file_tables=file_tables, exported=exported, api=api, named=named)
 
     # A non-empty dump that yields nothing is a dialect or format mismatch, not
     # a library without debug info — and it is indistinguishable downstream from

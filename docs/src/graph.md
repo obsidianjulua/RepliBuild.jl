@@ -290,7 +290,9 @@ The four keys are those of a recipe for one library, and mean the same:
 | `instantiate` | Functions: [C++ functions only the headers define](toml.md#C-functions-only-the-headers-define). |
 | `records` | Classes no source file mentions: [Types declared only in headers](toml.md#Types-declared-only-in-headers). When `build` warns that one has no definition, add the two `options` above. (The flag is clang's, and CMake tries it with its own compiler while it configures.) |
 
-- **Which library.** Any C++ library this recipe builds, whether you named it
+- **A C library** takes `records` and `template_headers`; the other two are for
+  C++.
+- **Which library.** Any library this recipe builds, whether you named it
   in `targets` or it came along. The headers are looked up in the include
   folders CMake gives that library, and compiled with its flags. For a target
   that is only headers (`add_library(x INTERFACE)`), use a library that
@@ -300,8 +302,8 @@ The four keys are those of a recipe for one library, and mean the same:
   function two libraries ask for is in the module of the one that loads
   first, and `wrap` says so for the other.
 - A table for a name that is not such a library stops `build` before anything
-  is compiled: an unknown target, a C library, a static library folded into
-  another. An entry that does not compile stops `build` too, and the message
+  is compiled: an unknown target, a static library folded into another, C++
+  entries for a C library. An entry that does not compile stops `build` too, and the message
   names the table and the entry.
 - A `[types]` section with entries is an error in a graph project, since it
   does not say which library they are for.
