@@ -84,7 +84,7 @@ jobs:
   devtests:
     name: devtests — LLVM ${{ matrix.llvm }}, Julia ${{ matrix.julia }}, ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
@@ -300,8 +300,10 @@ jobs:
 
       # One process either way (test/run.jl: a child pays Julia's compilation
       # of the build paths again, so children only win for a small selection).
+      # The whole suite on a Julia 1.13 cell takes 100 to 125 minutes (2026-12-31),
+      # twice a 1.14 cell's: the limit is for a hang, not for the suite's length.
       - name: devtests.jl
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: julia --project=. test/devtests.jl ${{ steps.scope.outputs.args }}
 
       # A failure on another LLVM or Julia is rarely reproducible on the dev
