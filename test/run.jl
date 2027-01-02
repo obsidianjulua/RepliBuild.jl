@@ -9,12 +9,17 @@
 #     julia --project=. test/run.jl unit                  # the toolchain-free tests, one process
 #     julia --project=. test/run.jl unit --changed        # the unit files for the diff
 #     julia --project=. test/run.jl dev --files=test_c_sret_abi.jl,test_abi_nested.jl
-#     julia --project=. test/run.jl dev --list            # print the selection, run nothing
+#     julia --project=. test/run.jl dev --shard=1/2       # the first of two parts of the selection (test/shards.jl)
+#     julia --project=. test/run.jl dev --list            # print the selection, run nothing (also --plan)
 #
 # Options: --processes (a child per job, in parallel: --jobs=N, default
 # min(4, threads ÷ 3), or --serial), --tail (print each child's log as it
 # finishes), --timeout=S (per child), --no-deps (do not add the fixture jobs a
 # selected file needs), --list.
+#
+# `--shard=k/n` is applied last, after every other option and after the fixture jobs
+# are added: the n parts are together exactly what the same command without it
+# runs, each job in one part, a fixture in the part of the files that read it.
 #
 # Every job is a test file or a fixture build (`fixture:<name>`, see
 # test/support/fixture.jl) from test/suites.jl. By default the selected jobs run
@@ -31,6 +36,7 @@
 using Dates
 
 include(joinpath(@__DIR__, "suites.jl"))
+include(joinpath(@__DIR__, "shards.jl"))
 
 const ROOT = dirname(@__DIR__)
 const LOGS = joinpath(@__DIR__, ".logs")
@@ -51,7 +57,7 @@ end
 function parse_args(argv)
     opts = Dict{String,Any}("suite" => nothing, "area" => Symbol[], "changed" => nothing, "files" => String[],
                             "jobs" => max(1, min(4, Sys.CPU_THREADS ÷ 3)), "list" => false, "inprocess" => nothing,
-                            "deps" => true, "tail" => false, "timeout" => nothing, "toolchain" => false)
+                            "deps" => true, "tail" => false, "timeout" => nothing, "toolchain" => false, "shard" => nothing)
     for a in argv
         if a in ("pkg", "unit", "dev", "all")
             opts["suite"] = Symbol(a)
@@ -75,7 +81,13 @@ function parse_args(argv)
             opts["deps"] = false
         elseif a == "--toolchain"
             opts["toolchain"] = true
-        elseif a == "--list"
+        elseif startswith(a, "--shard=")
+            m = match(r"^(\d+)/(\d+)$", a[9:end])
+            m === nothing && error("run.jl: --shard takes k/n, as in --shard=1/2, got `$a`")
+            k, n = parse(Int, m[1]), parse(Int, m[2])
+            1 <= k <= n || error("run.jl: --shard=k/n needs 1 <= k <= n, got `$a`")
+            opts["shard"] = (k, n)
+        elseif a in ("--list", "--plan")
             opts["list"] = true
         elseif a == "--tail"
             opts["tail"] = true
@@ -429,6 +441,11 @@ function main(argv)
         why *= "; files " * join(opts["files"], ", ")
     end
     opts["deps"] && (sel = with_deps(sel, all_jobs))
+    if opts["shard"] !== nothing
+        k, n = opts["shard"]
+        why *= "; part $k of $n of $(length(sel)) job(s)"
+        sel = shard_jobs(sel, k, n)
+    end
     println("run.jl: $(length(sel)) of $(length(all_jobs)) $(suite) job(s) — $why")
     if opts["list"]
         foreach(j -> println("  ", j.id, isempty(j.after) ? "" : "  (after " * join(j.after, ", ") * ")"), sel)

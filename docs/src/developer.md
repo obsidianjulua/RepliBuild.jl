@@ -34,6 +34,7 @@ julia --project=. test/unit.jl                  # unit: every toolchain-free reg
 julia --project=. test/devtests.jl              # dev: everything that compiles or JITs
 julia --project=. test/devtests.jl --changed    # only what the diff against origin/main touches
 julia --project=. test/devtests.jl --area=cpp   # one area: build, dwarf, c, cpp, dialect, graph
+julia --project=. test/devtests.jl --shard=1/2  # one of two parts of the selection; --plan prints it, runs nothing
 julia --project=. test/run.jl dev --files=test_c_sret_abi.jl --processes --tail
 ```
 
@@ -41,6 +42,11 @@ Jobs run in one process by default; `--processes` runs a child per job with
 its output in `test/.logs/<job>.log`. To add a test, add its line to
 `test/suites.jl`: the suite, the areas of `src/` it covers, the fixture
 directories it locks and the fixture jobs it runs after.
+
+In CI (`.github/workflows/tier2-linux.yml`) a pull request runs the whole dev
+suite on the newest LLVM and Julia, in two parts (`--shard=1/2` and
+`--shard=2/2`, one job each), and the files marked `toolchain = true` on the
+other cells. After a merge every cell runs the whole suite in two parts.
 
 Dialect and ABI truth lives in `test/test_mlir_templates.jl`,
 `test/test_jlcs_invariants.jl`, `test/test_jlcs_producers.jl`,
