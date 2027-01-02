@@ -307,6 +307,10 @@ have unresolved names. The failure comes later, as `could not load symbol` at
 the first call that needs the missing library, or not at all on your machine
 and then on someone else's.
 
+A library that uses `<math.h>` and does not name `m` does load, but Julia's own
+math functions answer it. They can differ from the system's in the last digit,
+and they do not set `errno`.
+
 ## Macros
 
 **How to tell.** Search the public headers for `#define`. Two kinds matter:

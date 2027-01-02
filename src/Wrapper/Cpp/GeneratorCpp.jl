@@ -11635,7 +11635,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             _preload_snippet,
             """
             # Load main library explicitly to ensure symbols are available
-            LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+            LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, $(LibraryOpen.text(:process)))
 
             # Load AOT thunks library if it was successfully generated
             if !isempty(THUNKS_LIBRARY_PATH) && isfile(THUNKS_LIBRARY_PATH)
@@ -11681,7 +11681,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
                 _preload_snippet,
                 """
                 # Load library explicitly to ensure symbols are available
-                LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+                LIB_HANDLE[] = Libdl.dlopen(LIBRARY_PATH, $(LibraryOpen.text(:process)))
                 """,
                 _identity_snippet,
                 _setvbuf_snippet]) * "\n"

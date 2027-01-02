@@ -29,6 +29,7 @@ import ..host_record_abi
 import .._glob_matcher
 import .._without_directories
 import ..StdStrings
+import ..LibraryOpen
 
 export compile_to_ir, link_optimize_ir, create_library, create_executable, compile_project,
        ingest_library,
