@@ -4374,7 +4374,7 @@ function _generate_introspective_module_c(config::RepliBuildConfig, lib_path::St
         lto_shape_ok = lto_shape_ok && isempty(carriers)
 
         # Whole-module LTO path (legacy, scale-limited — see CLAUDE.md caveats)
-        lto_eligible = config.link.enable_lto && lto_shape_ok
+        lto_eligible = config.link.enable_lto && lto_shape_ok && !_is_blocking(mangled)
 
         # Tier 1 sliced llvmcall: the pre-pass produced a verified slice AND
         # the ABI shape gates pass AND the C safety gate passes. Takes

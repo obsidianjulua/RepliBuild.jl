@@ -29,6 +29,7 @@ makedocs(;
         ],
         "Use the wrapper" => [
             "Call the wrapper" => "calling.md",
+            "C++ standard library types" => "std-types.md",
             "Load it anywhere" => "use.md",
             "Build a package on it" => "using-wrappers.md",
             "Make it fast" => "performance.md",

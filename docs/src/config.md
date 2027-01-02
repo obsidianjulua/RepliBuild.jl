@@ -51,6 +51,7 @@ folder holding `replibuild.toml` unless they are absolute.
 | `shim_headers` | none | Headers that define the macros in `[wrap.macros]`, written as in an `#include`. Used only together with `[wrap.macros]` or `shim_defines`. For C++, also the library's own header that defines or repeats what its classes declare: see [Types declared only in headers](toml.md#Types-declared-only-in-headers). |
 | `shim_defines` | none | `#define`s placed before those headers, in that one generated file: `"NAME"` or `"NAME=VALUE"`. Compiles a single-header library's implementation. Needs `shim_headers`. |
 | `exclude_symbols` | none | Patterns for functions and globals to leave out of the wrapper. A C++ function is matched on its name, on its full name with its parameters (never its return type), or on its symbol name. `build` reads the list too: it does not compile a header-defined constructor or member function that a pattern names. One that matches nothing is an error. |
+| `blocking` | none | Patterns for the functions that wait: for a thread, a lock, I/O, or an event loop that calls your callbacks. Each is called so that Julia's other threads keep running meanwhile; without it such a call can hang ([Functions that wait](calling.md#Functions-that-wait)). Matched as `exclude_symbols` is; for a C++ destructor write `"ns::Pool::~Pool()"`, which covers every way the wrapper ends such an object. One that names no function the wrapper calls is an error. In a `[graph]` project the list is for all its libraries. Not for `[rust]` projects. |
 | `surface_types_only` | `false` | Emit only the types that wrapped functions and globals use. |
 | `surface_types_extra` | none | Patterns for types to keep when `surface_types_only` is on. One that matches nothing is an error. |
 | `headers` | every header at the top of each include folder | The headers read for enums and callback types that the compiled library does not record. An entry that is not found is an error. |
@@ -308,7 +309,7 @@ these keys from the old file:
 - `[dependencies]`, `[graph]`, `[rust]` and `[platform.*]`, whole;
 - `[types] templates`, `template_headers`, `records`, `instantiate`;
 - `[wrap] macros`, `varargs`, `cstring_owned`, `rename`, `shim_headers`,
-  `shim_defines`, `exclude_symbols`, `surface_types_only`,
+  `shim_defines`, `exclude_symbols`, `blocking`, `surface_types_only`,
   `surface_types_extra`, `headers`, `tier1`;
 - `[compile] visibility`, `[link] promote_statics`.
 
@@ -324,6 +325,7 @@ recipe you have tuned by hand; keep the file in version control.
 - `[wrap.varargs]` entry that is not a list of lists.
 - `[compile] visibility` other than `"default"` or `"hidden"`, or `"hidden"`
   together with a different `-fvisibility=` in `flags`.
+- `[wrap] blocking` that is not a list of names, or in a `[rust]` project.
 - `shim_defines` without `shim_headers`, or an entry that is not `NAME` or
   `NAME=VALUE`.
 - `submodules` on a dependency that is not `git`, or an entry that is not a
@@ -341,7 +343,8 @@ recipe you have tuned by hand; keep the file in version control.
 - A `[wrap.varargs]` type name outside the allowed list, or a `proven_at` that
   differs from the dependency's `commit`.
 - An `exclude_symbols`, `surface_types_extra` or `[wrap.rename]` pattern that
-  matches nothing.
+  matches nothing, or a `blocking` one that names no function the wrapper
+  calls.
 - A `[wrap] headers` entry that is not found.
 - The built library exports none of its functions: `visibility = "hidden"` on
   a library that does not mark its public functions.

@@ -76,6 +76,9 @@ const PRESERVED_TOML_KEYS = [
     # re-discovery is worse than losing most keys here, because the wrapper
     # still generates: it just quietly regrows the surface someone cut.
     ("wrap", "exclude_symbols"),
+    # Which functions wait for something: nothing in the sources a scan reads
+    # says so, and without the key a call to one can hang Julia's other threads.
+    ("wrap", "blocking"),
     # A consumer-facing name chosen by hand (a template instantiation's derived
     # name carries every template argument); consumers call it, so losing the
     # table renames their API back.
@@ -730,6 +733,7 @@ function generate_config(root_dir::String, scan::ScanResults, binaries::Vector{B
         Dict{String,String}(),                   # cstring_owned
         ConfigurationManager.Tier1Config(false, String[], 64, false),  # tier1 (opt-in)
         Dict{String,String}(),                   # rename
+        String[],                                # blocking
     )
 
     llvm_config = ConfigurationManager.LLVMConfig(

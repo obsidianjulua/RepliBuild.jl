@@ -221,7 +221,7 @@ function _undefined_ccall_types(source::AbstractString)::Vector{Tuple{String,Str
     # Julia at include, and took all 1004 functions with it while this function
     # reported nothing wrong. Argument annotations here are types, not values,
     # and lower to a foreigncall with the same eager resolution as above.
-    for m in eachmatch(r"@ccall\s+[A-Za-z_][\w.]*\.var\"[^\"]*\"\(([^)]*)\)::([A-Za-z_][\w{}, ]*)", code)
+    for m in eachmatch(r"@ccall\s+(?:gc_safe = true\s+)?[A-Za-z_][\w.]*\.var\"[^\"]*\"\(([^)]*)\)::([A-Za-z_][\w{}, ]*)", code)
         anns = String[]
         for part in _split_toplevel_commas(replace(String(m.captures[1]), ';' => ','))
             occursin("::", part) && push!(anns, last(split(part, "::"; limit = 2)))

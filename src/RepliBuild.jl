@@ -560,6 +560,8 @@ include("IRGen.jl")
 # value (must one be ended, can it be copied): a step of the build, loaded
 # here because which types those are is IRGen's answer.
 include("Builder/OwnershipUnit.jl")
+# How a function the recipe says waits is called (`[wrap] blocking`).
+include("Runtime/BlockingCalls.jl")
 # A C++ object Julia holds where C++ built it, ended by the destructor the
 # build compiled for its type; wrappers name it.
 include("Runtime/CxxObjects.jl")

@@ -109,17 +109,31 @@ across files let the last file's `#0` decide for all of them.
 A name is one function's in a linked module, and not across several files: see
 `_externally_defined`.
 """
-function _nounwind_definitions(ir_files)::Set{String}
+_nounwind_definitions(ir_files)::Set{String} = _definitions_with(ir_files, "nounwind")
+
+"""
+    _noreturn_definitions(ir_files) -> Set{String}
+
+Symbols DEFINED in `ir_files` that never return to their caller: `noreturn` on
+the definition, which clang writes for a function declared so and LLVM for one it
+proves so (`int lua_error(lua_State *)`, whose every path jumps). Such a function
+leaves by `longjmp`, ends the program or runs forever.
+"""
+_noreturn_definitions(ir_files)::Set{String} = _definitions_with(ir_files, "noreturn")
+
+# The definitions carrying the function attribute `attribute`; the reading is
+# `_nounwind_definitions`' (its docstring).
+function _definitions_with(ir_files, attribute::AbstractString)::Set{String}
     unquote(n) = startswith(n, "\"") ?
         replace(n[2:end-1], r"\\([0-9A-Fa-f]{2})" => h -> string(Char(parse(UInt8, h[2:3], base=16)))) : n
-    has_nounwind(attrs) = occursin(r"(?:^|\s)nounwind(?:\s|$)", attrs)
+    has(attrs) = attribute in eachsplit(attrs)
 
     out = Set{String}()
     external = _externally_defined(ir_files)
     for f in ir_files
         isfile(f) || continue
         # Per file: `#N` names a group of this module only (docstring).
-        group_nounwind = Dict{String,Bool}()
+        group_has = Dict{String,Bool}()
         defs = Tuple{String,String,Bool}[]     # (symbol, text after the parameter list, file-local)
         for line in eachline(f)
             if startswith(line, "define ")
@@ -139,12 +153,12 @@ function _nounwind_definitions(ir_files)::Set{String}
                 push!(defs, (unquote(String(m.captures[1])), line[i:end], _file_local_define(line)))
             elseif startswith(line, "attributes #")
                 g = match(r"^attributes (#\d+) = \{(.*)\}", line)
-                g === nothing || (group_nounwind[g.captures[1]] = has_nounwind(g.captures[2]))
+                g === nothing || (group_has[g.captures[1]] = has(g.captures[2]))
             end
         end
         for (name, tail, file_local) in defs
             file_local && name in external && continue
-            if has_nounwind(tail) || any(r -> get(group_nounwind, r.match, false), eachmatch(r"#\d+", tail))
+            if has(tail) || any(r -> get(group_has, r.match, false), eachmatch(r"#\d+", tail))
                 push!(out, name)
             end
         end

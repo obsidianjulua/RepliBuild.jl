@@ -399,10 +399,11 @@ they compiled generated units (v2), before the override unit (v3), before
 the ownership unit's list, stream, container, member and view rows (v4), or
 before its rows for exception classes (v5), or before the system records a
 pointer names and a member's access read from the units' own IR (v6 and
-earlier), or before its smart pointer conversions (v7), has another metadata key, and is extracted again (with its units) on
-its next build.
+earlier), before its smart pointer conversions (v7), or before the functions
+that never return were recorded (v8), has another metadata key, and is
+extracted again (with its units) on its next build.
 """
-const METADATA_STEPS = "replibuild-graph-metadata-v8: generated units, the override unit, smart pointer conversions, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
+const METADATA_STEPS = "replibuild-graph-metadata-v9: generated units, the override unit, smart pointer conversions, functions that never return, list, stream, container, member, view, tuple and text rows, exception classes, pointee records, member access"
 
 """
     metadata_key(link_key; row_base = 0) -> String
@@ -815,6 +816,9 @@ function wrap_graph_project(config::RepliBuildConfig)::String
     # derives from. Topological order, so an owner is always wrapped first.
     metadatas = Dict{String,Any}(lib.id => _read_json(_metadata_path(lib)) for lib in plan.libraries)
     earlier = Any[]
+    # `[wrap] blocking` is one list for the graph's libraries: a pattern has to name a
+    # function of one of them.
+    blocking = W._BlockingCalls(config.wrap.blocking)
     for lib in plan.libraries
         if no_surface(metadatas[lib.id])
             println("  wrap: $(lib.name): $_NO_SURFACE_NOTE")
@@ -823,12 +827,13 @@ function wrap_graph_project(config::RepliBuildConfig)::String
         cfg = library_config(config, lib, names)
         subclassed = W._graph_subclassed([metadatas[o.id] for o in plan.libraries if o.id != lib.id])
         path = W.wrap_library(cfg, lib.library; generate_docs = true,
-                              graph_imports = (earlier = copy(earlier), subclassed = subclassed))
+                              graph_imports = (earlier = copy(earlier), subclassed = subclassed), blocking)
         push!(entries, names[lib.id] => replace(relpath(path, dirname(graph_file)), '\\' => '/'))
         manifest = W._read_type_manifest(dirname(lib.library))
         manifest === nothing && error("graph mode: wrap of $(lib.name) wrote no $(W.TYPE_MANIFEST)")
         push!(earlier, W._earlier_library(names[lib.id], manifest, metadatas[lib.id], lib.library))
     end
+    W._check_blocking_calls(blocking)
     # The run tree again, so the graph module opens each library through it.
     runs = GraphRunTree.lay_out_graph(gc.out_dir, CMakeGraph.read_cmake_graph(gc.cmake_dir),
                                       [lib.id => _rel(gc, lib.library) for lib in plan.libraries])

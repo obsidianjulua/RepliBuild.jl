@@ -318,6 +318,10 @@ _counted_safe_ccall(ret, types, args) = quote
     _r
 end
 
+# Which of the two a thunk call is: the safe one always (a function named in
+# `[wrap] blocking`, `BlockingCalls`), or only while C++ holds a Julia function.
+_chosen_ccall(always::Bool, safe, plain) = always ? safe : :(SAFE_CALLS[] > 0 ? $safe : $plain)
+
 # =============================================================================
 # Fast function pointer lookup with lock-free read path
 # =============================================================================
@@ -493,12 +497,15 @@ end
 #   Void return:                     void ciface(args_ptr)
 
 """
-    _invoke_call(fptr, ::Type{T}, inner_ptrs)
+    _invoke_call(fptr, ::Type{T}, inner_ptrs, always = Val(false))
 
 Call JIT function with correct ABI. Uses @generated to resolve ccall return type
-at compile time (ccall requires a concrete type, not a TypeVar).
+at compile time (ccall requires a concrete type, not a TypeVar). `Val(true)`
+makes the call collection-safe whatever `SAFE_CALLS` says (`_chosen_ccall`).
 """
-@generated function _invoke_call(fptr::Ptr{Cvoid}, ::Type{T}, inner_ptrs::Vector{Ptr{Cvoid}}) where T
+_invoke_call(fptr::Ptr{Cvoid}, ::Type{T}, inner_ptrs::Vector{Ptr{Cvoid}}) where T =
+    _invoke_call(fptr, T, inner_ptrs, Val(false))
+@generated function _invoke_call(fptr::Ptr{Cvoid}, ::Type{T}, inner_ptrs::Vector{Ptr{Cvoid}}, ::Val{always}) where {T, always}
     if T === Any
         # An unresolved wrapper ret type would take the sret path below with
         # Ref{Any}() — an undefined reference the JIT then scribbles raw bytes
@@ -548,7 +555,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
                            (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, inner_ptrs))
         end
         safe = _counted_safe_ccall(T, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
-        return :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, $T, (Ptr{Ptr{Cvoid}},), inner_ptrs))
+        return _chosen_ccall(always, safe, :(ccall(fptr, $T, (Ptr{Ptr{Cvoid}},), inner_ptrs)))
     else
         # Struct return: void ciface(T* sret, void** args_ptr) — sret convention
         if ismutabletype(T)
@@ -570,7 +577,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
                         (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, p, inner_ptrs))
             else
                 safe = _counted_safe_ccall(:Cvoid, (:(Ptr{Cvoid}), :(Ptr{Ptr{Cvoid}})), (:p, :inner_ptrs))
-                :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, Cvoid, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), p, inner_ptrs))
+                _chosen_ccall(always, safe, :(ccall(fptr, Cvoid, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), p, inner_ptrs)))
             end
             return quote
                 ret_obj = ccall(:jl_new_struct_uninit, Any, (Any,), $T)::$T
@@ -598,7 +605,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
         return quote
             ret_buf = Ref{$T}()
             GC.@preserve ret_buf begin
-                if SAFE_CALLS[] > 0
+                if $always || SAFE_CALLS[] > 0
                     ret_ptr = Base.unsafe_convert(Ptr{Cvoid}, ret_buf)
                     $safe
                 else
@@ -611,7 +618,7 @@ at compile time (ccall requires a concrete type, not a TypeVar).
 end
 
 """
-    _invoke_void(fptr, inner_ptrs)
+    _invoke_void(fptr, inner_ptrs, always = Val(false))
 
 The void-return call, `void ciface(void** args)`: [`_invoke_call`](@ref)'s
 counterpart, shared the same way by `invoke` and both AOT forms.
@@ -626,14 +633,15 @@ process died with no message (exit status 0x20474343, the SEH code of an
 uncaught C++ exception), where the JIT `invoke` raised CxxException for the same
 throw (`test_aot_thunks.jl`, probe `throw_void`).
 """
-@generated function _invoke_void(fptr::Ptr{Cvoid}, inner_ptrs::Vector{Ptr{Cvoid}})
+_invoke_void(fptr::Ptr{Cvoid}, inner_ptrs::Vector{Ptr{Cvoid}}) = _invoke_void(fptr, inner_ptrs, Val(false))
+@generated function _invoke_void(fptr::Ptr{Cvoid}, inner_ptrs::Vector{Ptr{Cvoid}}, ::Val{always}) where {always}
     if Sys.iswindows()
         lib = GlobalRef(MLIRNative, :libJLCS)
         return :(ccall((:jlcs_guard_void, $lib), Cvoid,
                        (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), fptr, inner_ptrs))
     end
     safe = _counted_safe_ccall(:Cvoid, (:(Ptr{Ptr{Cvoid}}),), (:inner_ptrs,))
-    return :(SAFE_CALLS[] > 0 ? $safe : ccall(fptr, Cvoid, (Ptr{Ptr{Cvoid}},), inner_ptrs))
+    return _chosen_ccall(always, safe, :(ccall(fptr, Cvoid, (Ptr{Ptr{Cvoid}},), inner_ptrs)))
 end
 
 # =============================================================================

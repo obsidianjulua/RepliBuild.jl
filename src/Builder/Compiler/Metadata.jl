@@ -231,6 +231,7 @@ function extract_compilation_metadata(config::RepliBuildConfig, source_files::Ve
     _override_unit().identify!(functions, overrides)
     _mark_noexcept!(functions, candidates, nounwind)
     _mark_byval_params!(functions, byval)
+    _mark_noreturn!(functions, linked_ir)
 
     # The inline constructors the library declares and does not define, for the
     # forced unit (`generate_inline_constructors`): computed from THIS binary on
@@ -574,6 +575,23 @@ function _mark_noexcept!(functions, candidates::Set{String},
                  get(func, "alias_of", get(func, "mangled", "")) in nounwind
         func["is_noexcept"] = proven && get(func, "name", "") in candidates
         nounwind === nothing || (func["nounwind"] = proven)
+    end
+    return functions
+end
+
+"""
+    _mark_noreturn!(functions, linked_ir)
+
+Record on every function whether it never returns to its caller, as `noreturn`
+(`_noreturn_definitions` of the module(s) the library was linked from). No IR
+(ingest) writes no key, which a reader takes as "not known". `[wrap] blocking`
+asks: a call that never comes back must not tell Julia it left for C.
+"""
+function _mark_noreturn!(functions, linked_ir)
+    linked_ir === nothing && return functions
+    never = _noreturn_definitions(linked_ir)
+    for func in functions
+        func["noreturn"] = get(func, "alias_of", get(func, "mangled", "")) in never
     end
     return functions
 end

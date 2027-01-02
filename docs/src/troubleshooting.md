@@ -94,6 +94,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | `no method matching unsafe_convert(::Type{Ptr{T}}, ::T)` | A pointer parameter was given a struct. Pass `Ref(x)`. |
 | `MethodError` passing a `Ref` to a struct parameter | A parameter declared as a struct takes the struct itself. |
 | `MethodError` passing `2` where the signature says `Cdouble` or `Int32` | That parameter takes exactly one type. Write `2.0` or `Int32(2)`. |
+| A call never returns, with no CPU use, or the program freezes at a garbage collection | The function (or a C++ destructor) waits for another thread, and that thread waits for Julia. Name it in `[wrap] blocking` ([Functions that wait](calling.md#Functions-that-wait)). |
 | `MethodError` calling a C++ overload | The position where the overloads differ needs the exact type: a `String` for `char*`, the enum value for an enum, `Ref` or `Ptr` for a struct pointer ([Overloads](calling.md#Overloads-and-default-arguments)). |
 | A variadic function rejects its extra arguments | Each combination is its own function: `f_Cint(…)`, not `f(…)`. |
 | `no method matching unsafe_convert(::Type{Ptr{Nothing}}, ::Cstring)` | A `<name>_ptr` result was passed to a `void*` parameter. Wrap it: `Ptr{Cvoid}(p)`. |

@@ -64,7 +64,7 @@ calls that change" below before running old code against a new wrapper.
 - **C++ standard types cross as Julia values.** None of these needs a line
   in `replibuild.toml`; each reaches a package on a rebuild.
   - **Maps, sets, lists, optionals and variants**
-    ([Maps, sets, lists and optionals](calling.md#Maps,-sets,-lists-and-optionals)).
+    ([Maps, sets, lists and optionals](std-types.md#Maps,-sets,-lists-and-optionals)).
     A `std::map` is a `Dict`, a `std::set` a `Set`, a `std::list` or
     `std::deque` a `Vector`, a `std::optional` its value or `nothing`, a
     `std::variant` the value it holds; nested to any depth, as a parameter
@@ -74,41 +74,41 @@ calls that change" below before running old code against a new wrapper.
     a `Vector` of held objects, and an enum element is the wrapper's enum.
   - **`std::vector<bool>`** takes a `Vector{Bool}` or a `BitVector`, comes
     back as one, and is written back as an out-parameter
-    ([Vectors of bool](calling.md#Vectors-of-bool)).
+    ([Vectors of bool](std-types.md#Vectors-of-bool)).
   - **`std::span` and other views of elements** take a Julia vector and
     come back as one
-    ([std::span and other views of elements](calling.md#std::span-and-other-views-of-elements)).
+    ([std::span and other views of elements](std-types.md#std::span-and-other-views-of-elements)).
     A vector of exactly the element type is viewed where it is; any other
     is converted for the call. A view the library writes through takes only
     a `Vector`, a `Memory` or a contiguous view of one.
   - **`std::initializer_list<T>`** takes a vector or a tuple
-    ([std::initializer_list](calling.md#std::initializer_list)).
+    ([std::initializer_list](std-types.md#std::initializer_list)).
   - **`std::pair` and `std::tuple`** take a `Pair` or a `Tuple`
     (`pair_sum(3 => 2.5)`), and the struct that comes back converts with
     `convert(Pair, p)` and `convert(Tuple, t)`
-    ([std::pair and std::tuple](calling.md#std::pair-and-std::tuple)).
+    ([std::pair and std::tuple](std-types.md#std::pair-and-std::tuple)).
   - **`std::complex`** takes a Julia complex number, by value, by reference
     and as the element of a vector, list or span
-    ([std::complex](calling.md#std::complex)).
+    ([std::complex](std-types.md#std::complex)).
   - **Streams.** A `std::ostream&` takes any `IO`, written when the call
     returns; a `std::istream&` takes an `IO`, a `String` or bytes. For a
     stream the library keeps, the module has `std_ostringstream()` and
     `std_istringstream(text)`
-    ([std::ostream and std::istream](calling.md#std::ostream-and-std::istream)).
+    ([std::ostream and std::istream](std-types.md#std::ostream-and-std::istream)).
   - **Text.** A returned `std::string_view` is a `String`. A
     `std::filesystem::path` takes and returns a `String`. `std::wstring`,
     `std::u8string`, `std::u16string` and `std::u32string` cross as Julia
     strings both ways. A vector, span or list of string views takes a
     vector of strings. A `std::string&` the function writes takes a `Ref`
     of a string: `r = Ref("abc"); append(r, "x"); r[]`
-    ([Paths, wide strings and other text](calling.md#Paths,-wide-strings-and-other-text)).
+    ([Paths, wide strings and other text](std-types.md#Paths,-wide-strings-and-other-text)).
   - **A `float` or `double` parameter takes any real number**: `f(1)`,
     `f(1//3)`, `f(pi)`. Beside an integer overload it takes every real but
     an integer. This one comes with `wrap` alone.
   - **A smart pointer passes where C++ takes a reference to its object**
     (`T&`, `const T&`).
 - **Read and change a live C++ object**
-  ([Members of an object](calling.md#Members-of-an-object)).
+  ([Members of an object](std-types.md#Members-of-an-object)).
   `RepliBuild.member(x, :name)` reads a member where the object is, as a
   Julia value: text, a vector, a `Dict`, an atomic's value, a smart
   pointer's object. `RepliBuild.setmember!(x, :name, value)` writes it, and
@@ -116,7 +116,7 @@ calls that change" below before running old code against a new wrapper.
   address, typed, for passing to the library's own functions.
   `RepliBuild.elements(x)` reads a container in place, with no copy, as an
   `AbstractVector`, `AbstractDict` or `AbstractSet`
-  ([Reading a container where it is](calling.md#Reading-a-container-where-it-is)).
+  ([Reading a container where it is](std-types.md#Reading-a-container-where-it-is)).
   The module has a maker for each container type it carries
   (`std_vector_int(x)`), for a container the library keeps.
 - **Implement a class's virtual functions in Julia**
@@ -376,7 +376,7 @@ new wrapper.
   takes one by value, the object is copied as C++ copies it; one C++ cannot
   copy is moved, and using it afterwards is an error; `RepliBuild.move(x)`
   hands it over without a copy
-  ([Objects returned by value](calling.md#Objects-returned-by-value)). A
+  ([Objects returned by value](std-types.md#Objects-returned-by-value)). A
   `std::vector` of plain data is now copied into a Julia `Vector` instead,
   and the object is under the function's name with `_held` (below).
 - **C++ standard types cross as Julia values.** None of these needs a
@@ -395,32 +395,32 @@ new wrapper.
     on both sides. A signature with any other class by value, or a
     `long double`, is refused by name. Two `std::function` types that differ
     only in a `&` have one name in the wrapper; that name makes neither, and
-    `wrap` says so ([std::function](calling.md#std::function)).
+    `wrap` says so ([std::function](std-types.md#std::function)).
   - **`std::string_view`.** A parameter declared `std::string_view`, by
     value or by `const&`, takes a Julia `String`. So does a library's own
     view type, such as `fmt::string_view`. Nothing is copied, and a NUL
     inside the string is a character. Beside a `const char*` or
     `std::string` overload of the same name the string goes there, as before
-    ([std::string_view](calling.md#std::string_view)).
+    ([std::string_view](std-types.md#std::string_view)).
   - **A string with its own allocator** (a `std::basic_string` whose
     allocator is the library's) takes and returns a Julia `String`.
   - **A function returning `const std::string&`** returns a Julia `String`,
     a copy of the library's string as it is at the call
-    ([A string the library keeps](calling.md#A-string-the-library-keeps)).
+    ([A string the library keeps](std-types.md#A-string-the-library-keeps)).
   - **A `std::string` member of a struct** reads as a `String`: `o.name` on
     an object Julia holds, and `RepliBuild.member(x, :a, :b)` for C++'s
     `x.a.b` through a pointer the library returned or a struct inside a
     struct. The `first` of a `std::pair` reads the same way. A struct copied
     out of C++ still holds the string's bytes. Wide strings, arrays of
     strings and pointers to strings are not read
-    ([A string inside a struct](calling.md#A-string-inside-a-struct)).
+    ([A string inside a struct](std-types.md#A-string-inside-a-struct)).
   - **A string the function keeps.** Where a class deletes the overload that
     takes a temporary (`void hold(const std::string&&) = delete;`), a Julia
     string is an `ArgumentError`. `M.std_string(text)` makes a `std::string`
     that lives until Julia releases it. It passes as the object itself at
     `const std::string&` and at `std::string&`, and is copied where the
     string is taken by value
-    ([A string the function keeps](calling.md#A-string-the-function-keeps)).
+    ([A string the function keeps](std-types.md#A-string-the-function-keeps)).
   - **`std::string` under `-Xclang -fno-use-ctor-homing`.** A library built
     with that flag had no `std::string` crossing as text. It has now.
   - **`std::vector`.** A parameter declared `std::vector<T>`,
@@ -437,7 +437,7 @@ new wrapper.
     overloads that differ only in what their vector holds are told apart by
     the Julia vector's element type. `std::vector<bool>`, a vector of what
     is not plain data, and a pointer to a vector are what they were
-    ([std::vector](calling.md#std::vector)).
+    ([std::vector](std-types.md#std::vector)).
   - **`std::array`.** A parameter declared `std::array<T, N>`, by value, by
     `const&` or by `&&`, takes a tuple of `N` elements or a `Ref` of one. An
     element that does not fit is an `InexactError` before any C++ runs. One
@@ -447,7 +447,7 @@ new wrapper.
     filled and returned: earcut's polygon argument takes
     `[[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]]`. A `std::array` taken only by
     reference had no usable Julia argument before
-    ([std::array](calling.md#std::array)).
+    ([std::array](std-types.md#std::array)).
 - **Make a C++ object from Julia with `new`.** For a class that is not plain
   data, `ManagedX(args...)` makes the object with C++ `new`, through the
   class's own `operator new`, and owns it. The object is deleted once: by
@@ -460,7 +460,7 @@ new wrapper.
   `T` begins with. `RepliBuild.pointee(x)` gives the object's address, typed.
   An object Julia holds, given where the function takes a pointer to a
   different struct, is an `ArgumentError`
-  ([Objects returned by value](calling.md#Objects-returned-by-value)).
+  ([Objects returned by value](std-types.md#Objects-returned-by-value)).
 - **A reference to a base class takes an object of a derived class.** A
   `const Base&` parameter refused a pointer to a derived object, a `Ref` of
   one, and a derived object that Julia holds or owns, although a `Base*`
