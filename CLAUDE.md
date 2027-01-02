@@ -50,6 +50,7 @@ julia --project=. test/devtests.jl --changed    # only what the diff against ori
 julia --project=. test/devtests.jl --area=c     # one area: build, dwarf, c, cpp, dialect, graph, rust, pipeline
 julia --project=. test/devtests.jl --area=ForcedUnit   # or a file of src/Builder/Compiler/, by its name
 julia --project=. test/devtests.jl --toolchain  # the toolchain set: what CI runs on every cell of a pull request
+julia --project=. test/devtests.jl --shard=1/2 --plan   # one of two parts of any selection; --plan prints it, runs nothing
 julia --project=. test/run.jl dev --files=test_c_sret_abi.jl --processes --tail   # a child per job, logs printed
 julia --project=. test/test_<name>.jl           # single file
 cd src/mlir && ./build.sh               # build the JLCS dialect locally (wins over the prebuilt artifact)
@@ -6134,6 +6135,17 @@ Start here for any ABI question: register state is observable.
   the other cells run `devtests.jl --toolchain`: the fixture jobs and the dev
   files `test/suites.jl` marks `toolchain = true`. A push to `main` and a
   manual run are the whole suite on every cell.
+  - **The whole suite is two jobs per cell** (2027-01-02, `--shard=1/2` and
+    `2/2`; the toolchain set stays one): 6 jobs on a pull request (5 of
+    tests), 9 on `main`, one of each being `plan`, which writes the
+    cells. `test/shards.jl` cuts a selection: a file and the jobs it runs
+    `after` stay together, the long jobs its table lists are dealt by time,
+    every other file goes by a hash of its name. So a new test needs nothing
+    there. The table only balances; its header says how to write it again
+    when one part of a cell takes much longer than the other. More parts are
+    one number, `SHARDS` in the workflow.
+  - A file that reads what another job left behind without naming it in
+    `after` can land in the other part and fail there alone: name it.
   - The two kinds of cell answer different questions. A red toolchain cell
     beside a green full cell points at the compiler, the dumper, the
     demangler or the dialect's LLVM; a red full cell points at the change.

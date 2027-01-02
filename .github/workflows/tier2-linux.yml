@@ -23,6 +23,11 @@ name: Tier 2 (Linux)
 # cell points at the compiler, the dumper or the dialect's LLVM, and a red
 # full cell at the change. A push to main and a manual run are the whole
 # suite on every cell, so each cell's full verdict follows a merge.
+#
+# The whole suite runs as SHARDS jobs per cell (`devtests.jl --shard=k/n`,
+# test/shards.jl), each with its own setup, two to three minutes; the
+# toolchain set is one job. The `plan` job writes the list of jobs, because
+# which cells are cut depends on the event.
 
 on:
   workflow_dispatch:
@@ -81,34 +86,62 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cells: ${{ steps.cells.outputs.cells }}
+    steps:
+      - name: Choose the cells and what each runs
+        id: cells
+        env:
+          EVENT: ${{ github.event_name }}
+          ONE_LLVM: ${{ inputs.llvm }}
+          ONE_JULIA: ${{ inputs.julia }}
+          # The two supported majors of each. Not MIN_LLVM_VERSION
+          # (src/Builder/Toolchain/LLVMEnvironment.jl), which is the floor build.sh enforces.
+          # Julia versions are exact for the reason test.yml gives: the C bucket
+          # runs on each Julia's own libLLVM.
+          ALL_LLVM: '["22", "23"]'
+          ALL_JULIA: '["1.13.2", "1.14.0-beta1"]'
+          # The cell that runs the whole suite on a pull request: the newest LLVM
+          # with the newest Julia above. Both must be values of those lists, or
+          # no cell of a pull request runs the whole suite (the pkg suite checks
+          # this file for it, and runs the script below for each event).
+          FULL_LLVM: "23"
+          FULL_JULIA: "1.14.0-beta1"
+          # Into how many jobs a cell's whole suite is cut.
+          SHARDS: "2"
+        # x86-64 only. To bring the AArch64 cell back (apt.llvm.org publishes
+        # arm64 for every branch it carries), add cells with
+        # `runner: "ubuntu-24.04-arm"` to what this prints.
+        run: |
+          cells=$(jq -cn \
+            --arg event "$EVENT" --arg one_llvm "$ONE_LLVM" --arg one_julia "$ONE_JULIA" \
+            --argjson all_llvm "$ALL_LLVM" --argjson all_julia "$ALL_JULIA" \
+            --arg full_llvm "$FULL_LLVM" --arg full_julia "$FULL_JULIA" --argjson shards "$SHARDS" '
+            [ (if $one_llvm == "" then $all_llvm[] else $one_llvm end) as $llvm
+            | (if $one_julia == "" then $all_julia[] else $one_julia end) as $julia
+            | {llvm: $llvm, julia: $julia, runner: "ubuntu-latest"}
+              + if $event == "pull_request" and ($llvm != $full_llvm or $julia != $full_julia)
+                then {suite: "toolchain", part: 1, parts: 1}
+                else {suite: "whole", part: range(1; $shards + 1), parts: $shards}
+                end ]')
+          echo "cells=$cells" >> "$GITHUB_OUTPUT"
+          jq . <<< "$cells"
+
   devtests:
-    name: devtests — LLVM ${{ matrix.llvm }}, Julia ${{ matrix.julia }}, ${{ matrix.runner }}
+    needs: plan
+    name: devtests — LLVM ${{ matrix.llvm }}, Julia ${{ matrix.julia }}, ${{ matrix.runner }}${{ matrix.parts > 1 && format(' ({0}/{1})', matrix.part, matrix.parts) || '' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 210
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
-        # The two supported majors of each. Not MIN_LLVM_VERSION
-        # (src/Builder/Toolchain/LLVMEnvironment.jl), which is the floor build.sh enforces.
-        # Julia versions are exact for the reason test.yml gives: the C bucket
-        # runs on each Julia's own libLLVM.
-        llvm: ${{ fromJSON(inputs.llvm && format('["{0}"]', inputs.llvm) || '["22", "23"]') }}
-        julia: ${{ fromJSON(inputs.julia && format('["{0}"]', inputs.julia) || '["1.13.2", "1.14.0-beta1"]') }}
-        # x86-64 only. To bring the AArch64 cell back (apt.llvm.org publishes
-        # arm64 for every branch it carries), add under this matrix:
-        #   include:
-        #     - llvm: "23"
-        #       julia: "1.13.2"
-        #       runner: ubuntu-24.04-arm
-        runner: [ubuntu-latest]
+        include: ${{ fromJSON(needs.plan.outputs.cells) }}
     env:
       LLVM_MAJOR: ${{ matrix.llvm }}
-      # The cell that runs the whole suite on a pull request: the newest LLVM
-      # with the newest Julia of the matrix above. Both must be values of that
-      # matrix, or no cell of a pull request runs the whole suite (the pkg
-      # suite checks this file for it).
-      FULL_LLVM: "23"
-      FULL_JULIA: "1.14.0-beta1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -255,7 +288,14 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.julia }}
+      # One cache per cell, which its parts share: named by the whole matrix, as
+      # the action does by default, each part would save the same 450 to 750 MB
+      # depot, and the repository's 10 GB of caches are already full. The part
+      # that ends second finds the key taken and saves nothing.
       - uses: julia-actions/cache@v2
+        with:
+          cache-name: julia-cache;workflow=${{ github.workflow }};job=${{ github.job }};llvm=${{ matrix.llvm }};julia=${{ matrix.julia }};runner=${{ matrix.runner }}
+          include-matrix: false
 
       - name: Instantiate
         shell: julia --project=. {0}
@@ -282,28 +322,30 @@ jobs:
           status.tier2_ready || error("check_environment(): Tier 2 is not ready (report above)")
           RepliBuild.MLIRNative.test_dialect()
 
-      # What this cell runs: on a pull request the whole suite on the full cell
-      # and the toolchain set on the others; otherwise the whole suite.
-      - name: Choose what this cell runs
+      # What `plan` chose for this job: on a pull request the whole suite on the
+      # full cell and the toolchain set on the others; otherwise the whole suite.
+      - name: What this job runs
         id: scope
         env:
-          EVENT: ${{ github.event_name }}
-          JULIA: ${{ matrix.julia }}
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.part }}/${{ matrix.parts }}
         run: |
-          if [ "$EVENT" = "pull_request" ] && { [ "$LLVM_MAJOR" != "$FULL_LLVM" ] || [ "$JULIA" != "$FULL_JULIA" ]; }; then
-            echo "args=--toolchain" >> "$GITHUB_OUTPUT"
-            echo "- devtests: the toolchain set. The whole suite runs on LLVM $FULL_LLVM with Julia $FULL_JULIA, and on every cell once this is on main." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SUITE" = "toolchain" ]; then
+            echo "args=--toolchain --shard=$SHARD" >> "$GITHUB_OUTPUT"
+            echo "- devtests: the toolchain set. The whole suite runs on the newest LLVM and Julia, and on every cell once this is on main." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "args=" >> "$GITHUB_OUTPUT"
-            echo "- devtests: the whole suite" >> "$GITHUB_STEP_SUMMARY"
+            echo "args=--shard=$SHARD" >> "$GITHUB_OUTPUT"
+            echo "- devtests: part $SHARD of the whole suite" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # One process either way (test/run.jl: a child pays Julia's compilation
       # of the build paths again, so children only win for a small selection).
-      # The whole suite on a Julia 1.13 cell takes 100 to 125 minutes (2026-12-31),
-      # twice a 1.14 cell's: the limit is for a hang, not for the suite's length.
+      # The limit is for a hang. On 2027-01-02 the whole suite took 83 minutes
+      # (Julia 1.14), 100 (1.13, LLVM 23) and over 120 (1.13, LLVM 22), so half
+      # of it is 42 to about 70, and the toolchain set 20. A part that nears
+      # the limit wants SHARDS raised, not the limit.
       - name: devtests.jl
-        timeout-minutes: 180
+        timeout-minutes: 120
         run: julia --project=. test/devtests.jl ${{ steps.scope.outputs.args }}
 
       # A failure on another LLVM or Julia is rarely reproducible on the dev
@@ -313,7 +355,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: tier2-linux-${{ runner.arch }}-llvm${{ matrix.llvm }}-julia${{ matrix.julia }}-attempt${{ github.run_attempt }}
+          name: tier2-linux-${{ runner.arch }}-llvm${{ matrix.llvm }}-julia${{ matrix.julia }}-part${{ matrix.part }}of${{ matrix.parts }}-attempt${{ github.run_attempt }}
           path: |
             test/*/julia/
             test/*/replibuild.toml

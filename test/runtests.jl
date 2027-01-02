@@ -561,9 +561,10 @@ end
 # whether the change or the toolchain was at fault. A pull request now runs the
 # whole suite on one cell and the toolchain set on the others (test/suites.jl:
 # `toolchain = true`, and the fixtures); main runs every cell whole after a
-# merge. Three things can silently undo that, and are held here: a full cell
-# that is no cell of the matrix (a Julia bumped in one place), a push trigger
-# whose paths are not the pull request's, and a set that grows into the suite.
+# merge. What can silently undo that is held here: a full cell that is no cell
+# of the matrix (a Julia bumped in one place), a part of the whole suite that no
+# job runs, a push trigger whose paths are not the pull request's, and a set
+# that grows into the suite.
 @testset "A pull request runs the whole dev suite on one cell, the toolchain set on the others" begin
     dev = [t for t in TESTS if t.suite === :dev]
     set = [t for t in TESTS if t.toolchain]
@@ -598,24 +599,126 @@ end
 
     # The workflow. Read as text, like the path filters above.
     wf = read(joinpath(dirname(@__DIR__), ".github", "workflows", "tier2-linux.yml"), String)
-    # The full cell is a cell: both of its values are in the matrix's own lists.
-    matrix_list(key) = (m = match(Regex("^\\s*" * key * ":\\s*\\\$\\{\\{.*\\|\\|\\s*'\\[(.*?)\\]'", "m"), wf);
-                        m === nothing ? String[] : [String(strip(x, ['"', ' '])) for x in split(m.captures[1], ',')])
-    full(key) = (m = match(Regex("^\\s*" * key * ":\\s*\"([^\"]+)\"\\s*\$", "m"), wf); m === nothing ? "" : String(m.captures[1]))
-    @test length(matrix_list("llvm")) >= 2 && length(matrix_list("julia")) >= 2
-    @test (full("FULL_LLVM"), full("FULL_LLVM") in matrix_list("llvm")) == (full("FULL_LLVM"), true)
-    @test (full("FULL_JULIA"), full("FULL_JULIA") in matrix_list("julia")) == (full("FULL_JULIA"), true)
+    # The full cell is a cell: both of its values are in the lists the jobs are
+    # made from.
+    value(key) = (m = match(Regex("^\\s*" * key * ":\\s*(['\"])(.*)\\1\\s*\$", "m"), wf); m === nothing ? "" : String(m[2]))
+    list(key) = [String(strip(x, ['"', ' '])) for x in split(strip(value(key), ['[', ']']), ','; keepempty = false)]
+    llvms, julias, shards = list("ALL_LLVM"), list("ALL_JULIA"), parse(Int, value("SHARDS"))
+    full = (value("FULL_LLVM"), value("FULL_JULIA"))
+    @test length(llvms) >= 2 && length(julias) >= 2 && shards >= 1
+    @test (full, full[1] in llvms, full[2] in julias) == (full, true, true)
     # ... the newest of each, so the rule needs no second reading when a version moves.
-    @test full("FULL_LLVM") == last(sort(matrix_list("llvm"); by = x -> parse(Int, x)))
-    @test full("FULL_JULIA") == last(sort(matrix_list("julia"); by = x -> VersionNumber(x)))
-    # Only a pull request narrows, only to the set, and the suite's step takes the choice.
-    @test count("--toolchain", replace(wf, r"^\s*#.*$"m => "")) == 1
-    @test occursin(r"\"\$EVENT\" = \"pull_request\" \] && \{ \[ \"\$LLVM_MAJOR\" != \"\$FULL_LLVM\" \] \|\| \[ \"\$JULIA\" != \"\$FULL_JULIA\" \]; \}; then\s*\n\s*echo \"args=--toolchain\"", wf)
-    @test occursin("run: julia --project=. test/devtests.jl \${{ steps.scope.outputs.args }}", wf)
+    @test full == (last(sort(llvms; by = x -> parse(Int, x))), last(sort(julias; by = VersionNumber)))
+
+    # The jobs each event gets, from the workflow's own script: one line
+    # `llvm julia suite part/parts` per job.
+    script = let lines = split(wf, '\n'), at = findfirst(l -> strip(l) == "id: cells", lines)
+        @test at !== nothing
+        from = at + findfirst(l -> strip(l) == "run: |", lines[at+1:end])
+        body = Iterators.takewhile(l -> isempty(strip(l)) || startswith(l, "          "), lines[from+1:end])
+        join((chopprefix(l, "          ") for l in body), "\n")
+    end
+    @test occursin("\"cells=\$cells\" >> \"\$GITHUB_OUTPUT\"", script)
+    whole(cells) = ["$l $j whole $k/$shards" for (l, j) in cells for k in 1:shards]
+    every = [(l, j) for l in llvms for j in julias]
+    if !Sys.iswindows() && Sys.which("bash") !== nothing && Sys.which("jq") !== nothing
+        function planned(event; llvm = "", julia = "")
+            mktempdir() do dir
+                out = joinpath(dir, "out")
+                env = ["EVENT" => event, "ONE_LLVM" => llvm, "ONE_JULIA" => julia, "GITHUB_OUTPUT" => out]
+                append!(env, [k => value(k) for k in ("ALL_LLVM", "ALL_JULIA", "FULL_LLVM", "FULL_JULIA", "SHARDS")])
+                run(pipeline(addenv(`bash -eo pipefail -c $script`, env...); stdout = devnull))
+                cells = chopprefix(strip(read(out, String)), "cells=")
+                readlines(pipeline(IOBuffer(cells), `jq -r '.[] | "\(.llvm) \(.julia) \(.suite) \(.part)/\(.parts)"'`))
+            end
+        end
+        @test sort(planned("push")) == sort(whole(every))
+        @test sort(planned("workflow_dispatch")) == sort(whole(every))
+        @test planned("workflow_dispatch"; llvm = llvms[1], julia = julias[1]) == whole([(llvms[1], julias[1])])
+        @test sort(planned("pull_request")) ==
+              sort(vcat(whole([full]), ["$l $j toolchain 1/1" for (l, j) in every if (l, j) != full]))
+    else
+        @test_skip "the workflow's job list: no bash or jq here"
+    end
+    # Each job runs what the list says, and only the toolchain jobs narrow.
+    code = replace(wf, r"^\s*#.*$"m => "")
+    @test count("--toolchain", code) == 1
+    @test occursin("include: \${{ fromJSON(needs.plan.outputs.cells) }}", code)
+    @test occursin("SUITE: \${{ matrix.suite }}", code) && occursin("SHARD: \${{ matrix.part }}/\${{ matrix.parts }}", code)
+    @test occursin(r"if \[ \"\$SUITE\" = \"toolchain\" \]; then\s*\n\s*echo \"args=--toolchain --shard=\$SHARD\"", code)
+    @test occursin(r"else\s*\n\s*echo \"args=--shard=\$SHARD\"", code)
+    @test occursin("run: julia --project=. test/devtests.jl \${{ steps.scope.outputs.args }}", code)
+    # Two parts of a cell never upload under one name.
+    @test occursin(r"name: tier2-linux-.*matrix\.part \}\}of\$\{\{ matrix\.parts \}\}", code)
     # main runs it whole after a merge, for the paths a pull request runs for.
     @test occursin(r"^  push:\s*\n(?:\s*#.*\n)*\s*branches: \[main\]"m, wf)
     @test trigger_paths(wf, "push") == trigger_paths(wf, "pull_request")
     @test length(trigger_paths(wf, "push")) >= 3
+end
+
+# ── The parts of a suite are the suite ───────────────────────────────────────
+# CI runs the dev suite as several jobs (`--shard=k/n`, test/shards.jl). A file
+# in no part is a test that silently never runs, and a file apart from the
+# fixture it reads fails only there.
+@testset "The parts of a selection are the selection" begin
+    dev = RUNNER.suite_jobs(:dev)
+    selections = ["dev" => dev, "toolchain" => RUNNER.with_deps(filter(j -> j.toolchain, dev), dev),
+                  "unit" => RUNNER.suite_jobs(:unit)]
+    ids(jobs) = [j.id for j in jobs]
+    for (name, jobs) in selections, n in 1:4
+        parts = [RUNNER.shard_jobs(jobs, k, n) for k in 1:n]
+        # Every job in exactly one part, each part in the list's order.
+        @test (name, n, sort(reduce(vcat, ids.(parts)))) == (name, n, sort(ids(jobs)))
+        @test all(p -> ids(p) == filter(in(Set(ids(p))), ids(jobs)), parts)
+        @test (name, n, any(isempty, parts)) == (name, n, false)
+        # What a job runs after is in its part, and a fixture that some file
+        # reads is in no part without one.
+        for p in parts, j in p
+            @test issubset(j.after, ids(p))
+            readers = [x.id for x in jobs if j.id in x.after]
+            isempty(readers) || @test (j.id, n, issubset(readers, ids(p))) == (j.id, n, true)
+        end
+        # The names decide, not the order they come in.
+        where_ = RUNNER.shard_of(jobs, n)
+        for other in (reverse(jobs), jobs[sortperm([RUNNER.name_hash("shuffle" * j.id) for j in jobs])])
+            @test ids(other) != ids(jobs)
+            @test RUNNER.shard_of(other, n) == where_
+        end
+    end
+
+    # A new test file moves no other one.
+    new = RUNNER.Job("test_made_up.jl", "test/test_made_up.jl", String[], String[], String[], [:c], 1, false)
+    for n in 2:4
+        before, after = RUNNER.shard_of(dev, n), RUNNER.shard_of(vcat(dev, new), n)
+        @test pop!(after, new.id) in 1:n
+        @test after == before
+    end
+    # The hash is this number everywhere (FNV-1a's published value for "a").
+    @test RUNNER.name_hash("a") == 0xaf63dc4c8601ec8c >> 32
+
+    # The table names jobs that exist, and the parts are near each other by it.
+    @test issubset(keys(RUNNER.SHARD_SECONDS), ids(dev))
+    seconds(p) = sum(j -> get(RUNNER.SHARD_SECONDS, j.id, RUNNER.SHARD_DEFAULT_SECONDS), p)
+    halves = [seconds(RUNNER.shard_jobs(dev, k, 2)) for k in 1:2]
+    @test maximum(halves) < 1.5 * minimum(halves)
+
+    # The option: what it lists, after the other options, and what it refuses.
+    function listed(args)
+        mktemp() do path, io
+            redirect_stdout(() -> RUNNER.main(args), io)
+            close(io)
+            [String(strip(first(split(l, "  (after")))) for l in eachline(path) if startswith(l, "  ")]
+        end
+    end
+    for narrow in (String[], ["--toolchain"], ["--area=c"])
+        all_ = listed(["dev", narrow..., "--list"])
+        parts = [listed(["dev", narrow..., "--shard=$k/2", "--plan"]) for k in 1:2]
+        @test !any(isempty, parts) && isempty(intersect(parts...))
+        @test sort(vcat(parts...)) == sort(all_)
+    end
+    for bad in ("0/2", "3/2", "1", "1/0", "a/b", "")
+        @test_throws ErrorException RUNNER.parse_args(["dev", "--shard=$bad"])
+    end
 end
 
 # ── No included file can end the suite early ─────────────────────────────────

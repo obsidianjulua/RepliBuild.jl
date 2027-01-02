@@ -716,7 +716,7 @@ const EXPERIMENTAL = ["test_static_promotion.jl", "test_slicer.jl", "test_tier1_
 
 # The whole repository is one change for these: a diff that touches them runs
 # every suite it asks for.
-const EVERYTHING_PATHS = ["Project.toml", "Manifest.toml", "deps/", "test/support/", "test/run.jl",
+const EVERYTHING_PATHS = ["Project.toml", "Manifest.toml", "deps/", "test/support/", "test/run.jl", "test/shards.jl",
                           "test/suites.jl", "test/runtests.jl", "test/unit.jl", "test/devtests.jl",
                           ".github/", "src/RepliBuild.jl"]
 # Paths no test depends on: documentation, the changelog, the rulebook, repo metadata.
