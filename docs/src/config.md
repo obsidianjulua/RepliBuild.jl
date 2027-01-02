@@ -124,6 +124,18 @@ A function that `wrap` reports under a changed name (`String` as `String_`) is
 keyed by the name the library gave it (`String`). The name you choose must not
 be a Julia type.
 
+### `[wrap.rename_types]`
+
+`"type" = "JuliaName"`. The type is a struct, class, union or enum, named as in
+C or C++, with its namespace or without (`"glm::vec<3, float, (glm::qualifier)0>"`),
+or by the Julia name the wrapper gives it. `*` and `?` are wildcards; an entry
+must match exactly one type. What the wrapper names after the type follows it:
+a class's member functions, its `Managed` type, the makers of containers of it.
+The old name is gone. An entry that matches no type or several, and a name that
+Julia or anything else in the module already has, are errors. `wrap` alone
+applies it; no rebuild. Not for `[graph]` or `[rust]` projects, where it is an
+error. See [Names](toml.md#Names).
+
 ## `[types]`
 
 | Key | Default | Meaning |
@@ -308,7 +320,7 @@ these keys from the old file:
 
 - `[dependencies]`, `[graph]`, `[rust]` and `[platform.*]`, whole;
 - `[types] templates`, `template_headers`, `records`, `instantiate`;
-- `[wrap] macros`, `varargs`, `cstring_owned`, `rename`, `shim_headers`,
+- `[wrap] macros`, `varargs`, `cstring_owned`, `rename`, `rename_types`, `shim_headers`,
   `shim_defines`, `exclude_symbols`, `blocking`, `surface_types_only`,
   `surface_types_extra`, `headers`, `tier1`;
 - `[compile] visibility`, `[link] promote_statics`.
@@ -326,6 +338,8 @@ recipe you have tuned by hand; keep the file in version control.
 - `[compile] visibility` other than `"default"` or `"hidden"`, or `"hidden"`
   together with a different `-fvisibility=` in `flags`.
 - `[wrap] blocking` that is not a list of names, or in a `[rust]` project.
+- `[wrap.rename_types]` with a value that is not a plain Julia name, or in a
+  `[graph]` or `[rust]` project.
 - `shim_defines` without `shim_headers`, or an entry that is not `NAME` or
   `NAME=VALUE`.
 - `submodules` on a dependency that is not `git`, or an entry that is not a
@@ -345,6 +359,8 @@ recipe you have tuned by hand; keep the file in version control.
 - An `exclude_symbols`, `surface_types_extra` or `[wrap.rename]` pattern that
   matches nothing, or a `blocking` one that names no function the wrapper
   calls.
+- A `[wrap.rename_types]` entry that matches no type or several, or whose new
+  name is taken.
 - A `[wrap] headers` entry that is not found.
 - The built library exports none of its functions: `visibility = "hidden"` on
   a library that does not mark its public functions.

@@ -230,6 +230,11 @@ struct WrapConfig
     # library says could stand in for the list. Empty by default and never on by
     # itself: during a plain call nothing is collected, and callers lean on it.
     blocking::Vector{String}
+    # [wrap.rename_types]: the Julia name to bind for a type, keyed by its C or
+    # C++ name or by the Julia name it would have (anchored globs). Resolved once
+    # per wrap (`Wrapper._resolve_type_renames`) into what both type sanitizers
+    # answer, so the type, what is named after it and its member functions follow.
+    rename_types::Dict{String,String}
 end
 
 """Nested struct for [llvm] section"""
@@ -1071,8 +1076,33 @@ function parse_wrap_config(data::Dict)::WrapConfig
         cstring_owned,
         tier1,
         rename,
-        String[String(p) for p in blocking]
+        String[String(p) for p in blocking],
+        _parse_rename_types(data, wrap)
     )
+end
+
+# [wrap.rename_types]: `"C or C++ name" = "JuliaName"`. A type's name has no `!`.
+function _parse_rename_types(data::AbstractDict, wrap::AbstractDict)::Dict{String,String}
+    out = Dict{String,String}()
+    raw = get(wrap, "rename_types", Dict())
+    raw isa AbstractDict || error("""
+        RepliBuild: [wrap.rename_types] must be a table of `"C++ type" = "JuliaName"` entries,
+        got $(repr(raw)).""")
+    isempty(raw) && return out
+    where_ = haskey(data, "graph") ? "a [graph]" :
+             (get(wrap, "language", "") == "rust" || haskey(data, "rust")) ? "a [rust]" : nothing
+    where_ === nothing || error("""
+        RepliBuild: [wrap.rename_types] does not work in $where_ project: remove the table.
+        In your own code, `const Name = M.the_type` gives a type a short name.""")
+    for (k, v) in raw
+        key = String(k)
+        isempty(strip(key)) && error("RepliBuild: [wrap.rename_types] has an empty key.")
+        (v isa AbstractString && occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", v) && _is_julia_binding_name(String(v))) || error("""
+            RepliBuild: [wrap.rename_types] $(repr(key)) = $(repr(v)): the value must be a plain
+            Julia name for the type (letters, digits and `_`; not a reserved word).""")
+        out[key] = String(v)
+    end
+    return out
 end
 
 """
@@ -1652,7 +1682,7 @@ function create_default_config(toml_path::String="replibuild.toml")::RepliBuildC
         CompileConfig(String[], String[], ["-std=c++17", "-fPIC"], Dict{String,String}(), true, false, :default, String[], String[]),
         LinkConfig("2", false, String[], String[], false, true),
         BinaryConfig(:shared, "", false),
-        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[]),
+        WrapConfig(true, :clang, :cpp, "", true, Dict{String,Vector{Vector{String}}}(), "", Dict{String,Dict{String,Any}}(), String[], String[], String[], false, String[], String[], Dict{String,String}(), Tier1Config(false, String[], 64, false), Dict{String,String}(), String[], Dict{String,String}()),
         LLVMConfig(:auto, ""),
         WorkflowConfig([:discover, :compile, :link, :binary, :wrap]),
         CacheConfig(true, ".replibuild_cache"),
@@ -1833,6 +1863,9 @@ function save_config(config::RepliBuildConfig)
     end
     if !isempty(config.wrap.rename)
         wrap_dict["rename"] = config.wrap.rename
+    end
+    if !isempty(config.wrap.rename_types)
+        wrap_dict["rename_types"] = config.wrap.rename_types
     end
     if config.wrap.tier1.enable
         tier1_dict = Dict{String,Any}("enable" => true)

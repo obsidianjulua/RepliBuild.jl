@@ -11,12 +11,14 @@ names, per kind (`:type`, records, unions and enums; `:enumerator`), each with
 the Julia names its members have instead, sorted. A name whose sanitized
 spelling is not in it is named as if there were no plan. `files` is what the
 files of unnamed types are called where two have one name (`_place_files`).
+`renames` is the recipe's own names for types (`_TypeRenames`), which win.
 """
 struct _TypeNamePlan
     split::Dict{Symbol,Dict{String,Vector{String}}}
     files::Dict{String,String}
+    renames::_TypeRenames
 end
-_TypeNamePlan(split) = _TypeNamePlan(split, Dict{String,String}())
+_TypeNamePlan(split, files = Dict{String,String}()) = _TypeNamePlan(split, files, _TypeRenames())
 
 # No name keeps its own underscores: how the sanitizers read without a plan.
 const _NO_TYPE_NAMES = _TypeNamePlan(Dict(:type => Dict{String,Vector{String}}(),
@@ -38,8 +40,13 @@ _without_build_directory(name::AbstractString,
                          plan::Union{Nothing,_TypeNamePlan} = _TYPE_NAMES[])::String =
     plan === nothing ? _without_directories(name) : _without_directories(name, plan.files)
 
-function _planned_name(plan::Union{Nothing,_TypeNamePlan}, kind::Symbol, name::AbstractString,
-                       curated)::String
+_planned_name(plan::Union{Nothing,_TypeNamePlan}, kind::Symbol, name::AbstractString, curated)::String =
+    (plan === nothing || kind !== :type || isempty(plan.renames.chosen)) ? _own_planned_name(plan, kind, name, curated) :
+        _chosen_type_name(plan.renames, name, () -> _own_planned_name(plan, kind, name, curated))
+
+# The name without `[wrap.rename_types]`.
+function _own_planned_name(plan::Union{Nothing,_TypeNamePlan}, kind::Symbol, name::AbstractString,
+                           curated)::String
     # No Julia name holds the directory the library was built in.
     name = _without_build_directory(name, plan)
     cur = curated(name)
@@ -77,7 +84,7 @@ function _innermost_type_spelling(t)::String
 end
 
 """
-    _type_name_plan(metadata, language) -> _TypeNamePlan
+    _type_name_plan(metadata, language; renames = Dict()) -> _TypeNamePlan
 
 Which types and enumerators keep the underscores of their own spelling. The
 sanitizers collapse a run of underscores and strip trailing ones, so `pt_s` and
@@ -99,8 +106,10 @@ name a signature, a member or a global spells: a type that is only declared
 (`struct op__q;`) is a type too, and `Ptr{op_q}` was read as the other one's.
 The build resolves a typedef to the tag it names, so `typedef struct node_ {…}
 node;` is one name here. Enumerators are grouped apart from types.
+`renames` is `[wrap.rename_types]`, resolved against the same types.
 """
-function _type_name_plan(metadata::AbstractDict, language::Symbol)::_TypeNamePlan
+function _type_name_plan(metadata::AbstractDict, language::Symbol;
+                         renames::AbstractDict = Dict{String,String}())::_TypeNamePlan
     types = Set{String}()
     enumerators = Set{String}()
     type!(n) = (isempty(n) || push!(types, n); nothing)
@@ -151,7 +160,13 @@ function _type_name_plan(metadata::AbstractDict, language::Symbol)::_TypeNamePla
         end
         Dict{String,Vector{String}}(cur => sort!(collect(kept)) for (cur, kept) in groups if length(kept) > 1)
     end
-    return _TypeNamePlan(Dict(:type => split_names(types), :enumerator => split_names(enumerators)), files)
+    plan = _TypeNamePlan(Dict(:type => split_names(types), :enumerator => split_names(enumerators)), files)
+    isempty(renames) && return plan
+    resolved = with_type_names(plan) do
+        _resolve_type_renames(renames, types, enumerators, metadata, language,
+                              t -> String(_type_julia_spelling(t, _type_sanitizer(language))))
+    end
+    return _TypeNamePlan(plan.split, plan.files, resolved)
 end
 
 """
@@ -257,7 +272,7 @@ function _underscore_enumerator_aliases(chunks, finals::AbstractDict, taken, lan
         push!(get!(() -> Set{String}(), owners, curated(base)), c.name)
     end
     for c in chunks
-        c isa _PendingEnum || continue
+        (c isa _PendingEnum && !_is_chosen_type(c.name)) || continue
         names = get(finals, c.name, String[])
         length(names) == length(c.members) || continue
         for old in sort!(unique!(String[curated(first(m)) for m in c.members]))

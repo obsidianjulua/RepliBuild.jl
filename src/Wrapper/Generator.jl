@@ -1157,6 +1157,9 @@ function wrap_basic(config::RepliBuildConfig, library_path::String; generate_doc
         [wrap.rename] needs compilation metadata: this wrap has none ($(metadata_file)
         is absent), so the basic generator binds every function under its symbol name.
         Build first, or drop the table.""")
+    isempty(config.wrap.rename_types) || error("""
+        [wrap.rename_types] needs compilation metadata: this wrap has none ($(metadata_file)
+        is absent). Build first, or drop the table.""")
     isempty(config.wrap.blocking) || error("""
         [wrap] blocking needs compilation metadata: this wrap has none ($(metadata_file)
         is absent). Build first, or drop the key.""")
@@ -1876,7 +1879,8 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     # Types and enumerators that differ only in underscores, decided once from
     # the library's own metadata: the screen, every generation and the type
     # manifest name them alike.
-    type_names = _type_name_plan(metadata, registry.language == :c ? :c : :cpp)
+    # ...with the recipe's own names for types (`[wrap.rename_types]`).
+    type_names = _type_name_plan(metadata, registry.language == :c ? :c : :cpp; renames = config.wrap.rename_types)
     ((wrapper_content, (needed_thunks, rename_table)), screen, wrap_metadata) =
         _screened_generations(metadata, type_sanitize; what = module_name, type_names) do generation_metadata
             # A record the screen moves carries its new name in this metadata,
@@ -1920,6 +1924,7 @@ function wrap_introspective(config::RepliBuildConfig, library_path::String, head
     aot_failure[] === nothing ||
         (wrapper_content = _report_aot_failure(aot_failure[], wrapper_content))
     _check_renames(rename_table, wrapper_content, module_name)
+    _check_type_renames(wrapper_content, module_name, type_names.renames)
     if !isempty(blocking_calls.patterns)
         already = Set(keys(blocking_calls.called))
         _blocking_enders!(blocking_calls, metadata, get(emitted_facts, "deleters", ()))

@@ -73,7 +73,7 @@ a bug: a build that succeeds is not a complete wrapper.
 | A function or struct is missing under its own name | The wrapper needed that name itself and gave the library's a different one. Read the `names:` lines `wrap` printed: `String` is `String_`, `Integer` is `c_Integer` ([Find your way around](calling.md#Find-your-way-around)). |
 | The wrapper is full of internal functions | [Leaving things out](toml.md#Leaving-things-out) |
 | The module fails to load: a redefined constant, duplicate fields | Internal types are colliding: [`surface_types_only`](toml.md#Leaving-things-out) |
-| A function's name is hundreds of characters long | [`[wrap.rename]`](toml.md#Names) |
+| A function's name is hundreds of characters long | [`[wrap.rename]`, `[wrap.rename_types]`](toml.md#Names) |
 
 ## Messages from the TOML
 

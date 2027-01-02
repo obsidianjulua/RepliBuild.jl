@@ -222,6 +222,7 @@ const TESTS = TestFile[
     T("test_function_name_derivation.jl", :unit, [:c, :cpp, :Demangle, :TypeMap, :Metadata]),
     T("test_underscore_names.jl", :unit, [:c, :cpp]),
     T("test_type_underscores.jl", :unit, [:c, :cpp]),
+    T("test_type_renames.jl", :unit, [:build, :c, :cpp]),
     # Closures and other unnamed types, spelled by the file they are in (llama.cpp).
     T("test_closure_names.jl", :unit, [:dwarf, :c, :cpp, PARSER...]),
     # Variables whose own name holds one (concurrencpp).
@@ -454,6 +455,7 @@ const TESTS = TestFile[
     # Overloads told apart by what their containers hold (tinygltf::Value's shape).
     T("test_container_overloads_live.jl", :dev, [:build, :cpp], locks = ["container_overloads_test"]),
     T("test_underscore_names_live.jl", :dev, [:build, :cpp], locks = ["underscore_names_test"]),
+    T("test_type_renames_live.jl", :dev, [:build, :c, :cpp], locks = ["type_rename_test"]),
     T("test_type_underscores_live.jl", :dev, [:build, :c, :cpp], locks = ["type_underscore_test"]),
     T("test_closure_names_live.jl", :dev, [:build, :dwarf, :cpp, :ParseDwarfDump], locks = ["closure_name_test"]),
     T("test_closure_globals_live.jl", :dev, [:build, :dwarf, :cpp], locks = ["closure_global_test"]),

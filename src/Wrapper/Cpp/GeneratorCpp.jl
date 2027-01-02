@@ -6863,7 +6863,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
 
                     # If the field is Ptr{X} and X hasn't been defined yet,
                     # substitute Ptr{Cvoid} to avoid UndefVarError (same ABI size).
-                    sanitized_type = _resolve_forward_ptr(sanitized_type, defined_struct_names)
+                    sanitized_type = _resolve_forward_ptr(_chosen_spelling(sanitized_type), defined_struct_names)
 
                     # Same hazard for a BARE field type, and worse. `Ptr{X}` at
                     # least has a fixed width; a bare `x::T` needs T to exist at
@@ -11361,7 +11361,7 @@ function _generate_introspective_module_cpp(config::RepliBuildConfig, lib_path::
             end
 
             # Generate sanitized factory name
-            safe_name = replace(replace(replace(container_type, "::" => "_"), "<" => "_"), ">" => "")
+            safe_name = replace(replace(replace(_with_renamed_types(container_type), "::" => "_"), "<" => "_"), ">" => "")
             safe_name = replace(replace(safe_name, " " => ""), "," => "_")
 
             # Determine element type for CppVector. The element is read from

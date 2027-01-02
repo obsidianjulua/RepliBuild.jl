@@ -292,6 +292,7 @@ accessor, which is not derived there, calls it directly.
 """
 function _screened_function_name(name::AbstractString, source::AbstractString = "")::String
     n = String(name)
+    _refuse_function_named_as_type(n, source)
     sc = _SCREEN[]
     why = _screen_decide!(sc, :function, n, _function_name_refusal(n))
     why === nothing && return n
@@ -361,9 +362,22 @@ function _screen_records(sc::_NameScreen, metadata::AbstractDict, sanitize)
     planned = Set{String}()
     # The Julia names the records and enums have without any move.
     declared = Set{String}(String(sanitize(n)) for n in names if _plain_identifier(n))
+    renames = _type_renames()
+    chosen = renames === nothing ? Dict{String,String}() : renames.screened
+    renames === nothing || union!(declared, keys(renames.chosen))
     for name in sort!(collect(names))
         _plain_identifier(name) || continue
         jl = String(sanitize(name))
+        # A name the recipe chose stands as it is, or the wrap is refused.
+        if _is_chosen_type(jl) || haskey(chosen, name)
+            to = get(chosen, name, jl)
+            push!(sc.kept[:type], to)
+            haskey(sc.move, (:type, to)) && _refuse_chosen_type(to, sc.move[(:type, to)])
+            to == jl && continue
+            push!(plan, name => to)
+            push!(sc.moves, _NameMove(:type, jl, to, :chosen, name))
+            continue
+        end
         why = if _is_pointee(get(something(defs, Dict{String,Any}()), name, nothing))
             # A system struct a signature names (`_adopt_pointee_records!`) was a
             # type of the module before it had a layout, and none of the screen's
@@ -1387,7 +1401,7 @@ function _screen_verdict(sc::_NameScreen, text::AbstractString)::Union{Nothing,_
     end
     moved = Set{Tuple{Symbol,String}}((m.kind, m.from) for m in sc.moves if m.why !== :syntax &&
                                       m.why !== :every_module && m.why !== :base_type &&
-                                      m.why !== :unbindable && m.why !== :scalar_type)
+                                      m.why !== :unbindable && m.why !== :scalar_type && m.why !== :chosen)
     # Nothing moved that did not have to, and nothing has to move that this
     # generation was not already told to (a name it was told to move and did
     # not meet is not a reason to generate again).
@@ -1504,7 +1518,7 @@ output: what it was, the name it is bound under now, and why.
 function _screen_report(sc::_NameScreen)::Vector{String}
     seen = Set{Tuple{Symbol,String,String}}()
     rows = Tuple{String,String,String,String}[]
-    for m in sort(sc.moves; by = m -> (String(m.kind), m.from, m.to))
+    for m in sort(filter(m -> m.why !== :chosen, sc.moves); by = m -> (String(m.kind), m.from, m.to))
         (m.kind, m.from, m.to) in seen && continue
         push!(seen, (m.kind, m.from, m.to))
         # A type the sanitizer had renamed is named as the library has it.
