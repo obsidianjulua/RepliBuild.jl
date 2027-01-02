@@ -109,7 +109,9 @@ if Sys.islinux() && requires("a wrapped library's math functions", :clang)
             (dir, (aot, jit)) = lo_build("lo_math", "cpp", ["math_calls.c", "throws.cpp"]; links, thunks = (true, false))
             @test isfile(joinpath(dir, "liblo_math_thunks.so"))
             native = lo_native(dir, base_dir)
-            lo_check(aot, base, native, ("first", "base_first"); names = [LO_BOTH; LO_CXX; "one_dialect"])
+            # A compiled thunk calls its own library's function, whatever was loaded first.
+            run(`clang++ -shared -fPIC $(joinpath(LO_DIR, "decoy.cpp")) -o $(joinpath(dir, "libdecoy.so"))`)
+            lo_check(aot, base, native, ("first", "base_first", "decoy"); names = [LO_BOTH; LO_CXX; "one_dialect"])
             lo_check(jit, base, native, ("first",); names = [LO_BOTH; LO_CXX; "one_dialect"])
         end
     end # requires

@@ -1169,8 +1169,8 @@ the test named when you touch the area.
     wrapper opens ahead of its own (`extra_link_libs`, the thunks library)
     counts.
   - The thunks library is opened the same way: it names the wrapped library as
-    its first dependency, so a thunk calls that one's function and not another
-    library's of the same name.
+    its first dependency, so a thunk calls that one's function and not that of
+    a library loaded before it (the live test's `decoy`).
   - A library that imports `expf` and does not name libm as a dependency still
     gets Julia's: it has no dependency to answer. The recipe's `link_libraries`
     says it.
